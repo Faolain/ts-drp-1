@@ -37,8 +37,8 @@ import type {
 } from "./internal/creator-closed-rollback-data.js";
 import { completeCreatorSuccessorLiveMaterial } from "./internal/creator-successor-live.js";
 import {
-	inspectCreatorTransitionAdvance,
 	inspectCreatorCheckpointTransition,
+	inspectCreatorTransitionAdvance,
 	resolveCreatorCheckpointAttachment,
 	resolveCreatorForwardPromotion,
 	type VerifiedCreatorCheckpointAttachment,

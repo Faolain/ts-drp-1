@@ -15,7 +15,7 @@ const scope = { objectId: "settlement-superseded-decline", author: "writer" };
 const digest = (byte: number): Uint8Array => new Uint8Array(32).fill(byte);
 const rebase = { sourceSequence: 4, sourceDigest: digest(4), disposition: "rebase", replacementSequence: null };
 const declined = { ...rebase, disposition: "expire", handedBack: { fromIntent: 0, reason: "superseded" } };
-const plan = (entries: readonly unknown[], extra: Record<string, unknown> = {}) =>
+const plan = (entries: readonly unknown[], extra: Record<string, unknown> = {}): SettlementPlan =>
 	({ scope, revision: 1, fenceSequence: 3, entries, ...extra }) as unknown as SettlementPlan;
 
 describe("a source the drain declines as superseded", () => {

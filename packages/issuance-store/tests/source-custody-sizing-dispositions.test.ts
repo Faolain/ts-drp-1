@@ -53,7 +53,8 @@ const context = (size: number): Context => {
 	exactCanonicalContextBytes.set(new Uint8Array(new Uint32Array([++marker]).buffer).subarray(0, Math.min(4, size)));
 	return { digest: hashDomain(DOMAIN, exactCanonicalContextBytes), exactCanonicalContextBytes };
 };
-const sorted = (contexts: readonly Context[]) => [...contexts].sort((a, b) => Buffer.compare(a.digest, b.digest));
+const sorted = (contexts: readonly Context[]): Context[] =>
+	[...contexts].sort((a, b) => Buffer.compare(a.digest, b.digest));
 
 type Disposition = "manual-review" | "expire-frontier" | "committed-member" | "split" | "replaced-source";
 const DISPOSITIONS: readonly Disposition[] = [
@@ -129,7 +130,7 @@ function writtenPlan(prior: SettlementPlan, potential: number, disposition: Disp
 			? undefined
 			: context(geometry.maxCompletionByteLength + (terminal + members) * geometry.maxCompletionMemberByteLength);
 	if (completion !== undefined) contexts.push(completion);
-	const receipt = (size = geometry.maxExpiryByteLength) => {
+	const receipt = (size = geometry.maxExpiryByteLength): Uint8Array<ArrayBufferLike> => {
 		const value = context(size);
 		contexts.push(value);
 		return value.digest;
@@ -157,7 +158,7 @@ function writtenPlan(prior: SettlementPlan, potential: number, disposition: Disp
 		const withContext = displaced
 			? {}
 			: {
-					sourceContextDigest: (() => {
+					sourceContextDigest: ((): Uint8Array<ArrayBufferLike> => {
 						displaced = true;
 						const value = context(geometry.maxContextByteLength);
 						contexts.push(value);

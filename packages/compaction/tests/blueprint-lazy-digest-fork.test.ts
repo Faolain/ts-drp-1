@@ -19,18 +19,18 @@ vi.mock("@ts-drp/canonical", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@ts-drp/canonical")>();
 	return {
 		...actual,
-		hashDomain: (...args: Parameters<typeof actual.hashDomain>) => {
+		hashDomain: (...args: Parameters<typeof actual.hashDomain>): Uint8Array<ArrayBufferLike> => {
 			calls.hash++;
 			return actual.hashDomain(...args);
 		},
 	};
 });
 
-const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
-const digestOf = (bytes: Uint8Array) => hex(hashDomain("ts-drp/state/v3", bytes));
+const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
+const digestOf = (bytes: Uint8Array): string => hex(hashDomain("ts-drp/state/v3", bytes));
 let runtimePromise: Promise<PreparedBlueprintRuntime> | undefined;
-function runtime() {
-	return (runtimePromise ??= (() => {
+function runtime(): Promise<PreparedBlueprintRuntime> {
+	return (runtimePromise ??= ((): Promise<PreparedBlueprintRuntime> => {
 		const canonicalBlueprintPackageBytes = encodeCanonical(blueprintPackage);
 		const expectedBlueprintDigest = hex(hashDomain("ts-drp/blueprint-admission/v3", canonicalBlueprintPackageBytes));
 		const preparedBlueprintAdmission = prepareBlueprintAdmission({
@@ -47,7 +47,7 @@ function runtime() {
 		});
 	})());
 }
-function machine(prepared: PreparedBlueprintRuntime) {
+function machine(prepared: PreparedBlueprintRuntime): BlueprintStateMachine {
 	const bytes = encodeCanonical({ map: {}, set: [], total: 1 });
 	return new BlueprintStateMachine({
 		exactCanonicalInitialStateBytes: bytes,

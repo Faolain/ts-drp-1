@@ -12,9 +12,9 @@ import { observeCanonicalCalls } from "@ts-drp/canonical/instrumentation";
 import type { DurableIssuanceStore, DurableIssueCommit } from "@ts-drp/issuance-store";
 import {
 	durableIssuancePruningMaintenanceForStore,
-	ISSUANCE_RETIREMENT_LIMITS,
 	type DurableIssuanceRecoveryCensus,
 	type DurableIssuanceRecoveryCensusCurrentProbe,
+	ISSUANCE_RETIREMENT_LIMITS,
 } from "@ts-drp/issuance-store/maintenance";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -83,7 +83,7 @@ async function populatedStore(): Promise<{
 			entries: [0, 1].map((sequence) => ({
 				sourceContextDigest: context.digest,
 				sourceSequence: sequence,
-				sourceDigest: commits[sequence]!.envelope.digest,
+				sourceDigest: commits[sequence].envelope.digest,
 				disposition: "rebase" as const,
 				replacementSequence: sequence + 2,
 			})),
@@ -184,7 +184,7 @@ it("census read + probe capture performs 0 encodes; carried exact bytes encodes 
 		const expectedBytes = encodeCanonical(observation, CLOSED_CAP);
 		expect(firstCharge.result).toEqual(expectedBytes);
 		// Returned buffer is a private copy: mutating it never alters the store's carried bytes.
-		(firstCharge.result as Uint8Array)[0]! ^= 0xff;
+		(firstCharge.result as Uint8Array)[0] ^= 0xff;
 
 		const secondCharge = await countCanonical(() => probe!.readCarriedExactBytes?.(observation, CLOSED_CAP));
 		expect(secondCharge.result).toEqual(expectedBytes);
@@ -212,7 +212,7 @@ it("census carried bytes fail closed on observation mutation, release, foreign w
 	await held(store, async () => {
 		// Mutation BEFORE captureCurrentProbe is refused.
 		const mutatedBefore = await reader(censusInput);
-		mutatedBefore.rows.issued[0]!.signature[0]! ^= 1;
+		mutatedBefore.rows.issued[0].signature[0] ^= 1;
 		expect(reader.captureCurrentProbe?.call(reader, censusInput, mutatedBefore)).toBeUndefined();
 
 		// Mutation AFTER captureCurrentProbe is refused by readCarriedExactBytes.
@@ -229,10 +229,10 @@ it("census carried bytes fail closed on observation mutation, release, foreign w
 		).toBe("exceeded");
 
 		// Tamper after probe capture: fail closed (undefined).
-		observation.rows.issued[0]!.signature[0]! ^= 1;
+		observation.rows.issued[0].signature[0] ^= 1;
 		expect(probe!.readCarriedExactBytes?.(observation, CLOSED_CAP)).toBeUndefined();
 		// Restore byte so we can test post-release refusal on the exact object.
-		observation.rows.issued[0]!.signature[0]! ^= 1;
+		observation.rows.issued[0].signature[0] ^= 1;
 		expect(probe!.readCarriedExactBytes?.(observation, CLOSED_CAP)).toEqual(expectedBytes);
 		releasedProbe = probe;
 		releasedObservation = observation;
@@ -333,7 +333,7 @@ it("rawLineage memoizes verified rawPending by exact bytes and fails closed on c
 
 	// Tamper 3: flip one byte in pending_unsigned -> must fail closed (never hit memo).
 	const corrupted = new Uint8Array(pendingBytes);
-	corrupted[corrupted.length - 1]! ^= 0xff;
+	corrupted[corrupted.length - 1] ^= 0xff;
 	raw
 		.prepare("UPDATE lineages SET pending_unsigned=? WHERE object_id=? AND author=?")
 		.run(corrupted, scope.objectId, scope.author);

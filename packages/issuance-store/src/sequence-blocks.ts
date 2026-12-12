@@ -5,10 +5,10 @@ import {
 	isValidDurableAuthorSequence,
 } from "./contract.js";
 import type {
-	DurableIssueCommit,
-	DurableIssueScope,
 	DurableIssuancePublishState,
 	DurableIssuanceStore,
+	DurableIssueCommit,
+	DurableIssueScope,
 	DurableLineage,
 	DurableSignedEnvelope,
 } from "./types.js";

@@ -114,7 +114,7 @@ function randomCanonicalValue(next: () => number, depth: number, primitiveLeaves
 				const obj: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
 				const count = Math.floor(next() * 6);
 				for (let i = 0; i < count; i++) {
-					obj[KEYS[Math.floor(next() * (KEYS.length - 2))]!] = randomCanonicalValue(next, depth + 1, true);
+					obj[KEYS[Math.floor(next() * (KEYS.length - 2))]] = randomCanonicalValue(next, depth + 1, true);
 				}
 				return obj;
 			}
@@ -129,7 +129,7 @@ function randomCanonicalValue(next: () => number, depth: number, primitiveLeaves
 			const obj: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
 			const count = Math.floor(next() * 7);
 			for (let i = 0; i < count; i++) {
-				const k = KEYS[Math.floor(next() * KEYS.length)]!;
+				const k = KEYS[Math.floor(next() * KEYS.length)];
 				obj[k] = randomCanonicalValue(next, depth + 1, primitiveLeavesOnly);
 			}
 			return obj;
@@ -205,7 +205,7 @@ describe("scanCanonicalFields differential and fuzz parity vs decodeCanonical", 
 			const wantedCount = Math.floor(next() * 6);
 			const wanted: string[] = [];
 			for (let i = 0; i < wantedCount; i++) {
-				wanted.push(KEYS[Math.floor(next() * KEYS.length)]!);
+				wanted.push(KEYS[Math.floor(next() * KEYS.length)]);
 			}
 			if (seed % 17 === 0) wanted.push("\ud800"); // Unpaired surrogate wanted key must be safely ignored.
 			const frozenWanted = Object.freeze(wanted);
@@ -218,7 +218,7 @@ describe("scanCanonicalFields differential and fuzz parity vs decodeCanonical", 
 			variants.push(mutated);
 
 			for (const [vIndex, variant] of variants.entries()) {
-				const limits = LIMITS[(seed + vIndex) % LIMITS.length]!;
+				const limits = LIMITS[(seed + vIndex) % LIMITS.length];
 				const expected = outcome(() => projectFromDecoded(reference.decodeCanonical(variant, limits), frozenWanted));
 				const actual = outcome(() => scanCanonicalFields(variant, frozenWanted, { limits, earlyExit: false }));
 				expect(actual, `seed=${seed} variant=${vIndex}`).toEqual(expected);
@@ -322,9 +322,9 @@ describe("scanCanonicalFields differential and fuzz parity vs decodeCanonical", 
 			blueprintDigest: "c".repeat(64),
 		});
 		expect(scanned!.slices.application).toBeDefined();
-		expect(scanned!.slices.application!.exact).toBe(true);
-		expect(scanned!.slices.application!.bytes).toEqual(encodeCanonical(appState));
-		expect(scanned!.slices.application!.maxDepth).toBe(3);
+		expect(scanned!.slices.application.exact).toBe(true);
+		expect(scanned!.slices.application.bytes).toEqual(encodeCanonical(appState));
+		expect(scanned!.slices.application.maxDepth).toBe(3);
 	});
 });
 

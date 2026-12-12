@@ -1,9 +1,9 @@
 import { encodeCanonical } from "@ts-drp/canonical";
 import { describe, expect, it, vi } from "vitest";
 import {
+	type BoundedReadRequest,
 	boundedRecoveryRoleReadSteps,
 	createBoundedRecoveryRoleRead,
-	type BoundedReadRequest,
 } from "../src/internal/bounded-read.js";
 import { AHE_BOUNDED_READ_LIMITS } from "../src/types.js";
 import {
@@ -27,7 +27,7 @@ vi.mock("../src/values.js", async (importOriginal) => {
 		},
 	};
 });
-const must = <T>(value: { ok: true; value: T } | { ok: false }) => {
+const must = <T>(value: { ok: true; value: T } | { ok: false }): T => {
 	if (!value.ok) throw Error("fixture native data refused");
 	return value.value;
 };
@@ -104,10 +104,10 @@ function fixture(count: number) {
 		requests,
 		bytes,
 		closure,
-		setBeforeRead: (hook: typeof beforeRead) => {
+		setBeforeRead: (hook: typeof beforeRead): void => {
 			beforeRead = hook;
 		},
-		setTerminal: (hook: typeof terminal) => {
+		setTerminal: (hook: typeof terminal): void => {
 			terminal = hook;
 		},
 	};
@@ -132,14 +132,14 @@ describe("bounded role currency linear immutable-evidence work", () => {
 	it("refuses borrowed corruption before, during and after native material reading", async () => {
 		for (const phase of ["entry", "matching-row", "already-read-row", "native-terminal"] as const) {
 			const f = fixture(4),
-				mutate = () => {
-					f.reader.blobs[0]!.bytes[0] ^= 1;
+				mutate = (): void => {
+					f.reader.blobs[0].bytes[0] ^= 1;
 				};
 			if (phase === "entry") mutate();
 			else if (phase === "native-terminal") f.setTerminal(mutate);
 			else
 				f.setBeforeRead((request) => {
-					if (request.kind === "blob" && request.digest === f.closure[phase === "matching-row" ? 0 : 3]!.digest)
+					if (request.kind === "blob" && request.digest === f.closure[phase === "matching-row" ? 0 : 3].digest)
 						mutate();
 				});
 			expect(await f.reader.checkCurrency(), phase).toEqual({ ok: false, reason: "READ_STALE_ROLE_VIEW" });
@@ -148,7 +148,7 @@ describe("bounded role currency linear immutable-evidence work", () => {
 	});
 	it("keeps actual native corruption distinct from mutable borrowed-buffer staleness", async () => {
 		const f = fixture(4);
-		f.bytes[2]![0] ^= 1;
+		f.bytes[2][0] ^= 1;
 		expect(await f.reader.checkCurrency()).toEqual({ ok: false, reason: "ADOPTED_BLOB_CORRUPT" });
 		await f.reader.release();
 	});

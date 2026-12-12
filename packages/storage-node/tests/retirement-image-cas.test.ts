@@ -5,13 +5,13 @@ import {
 	type AheRetirementPreparation,
 	type BlobDigest,
 	type ClosureDigest,
-	type NativeReadReservation,
 	decodeAheRetirementControl,
 	decodeGenerationRecordV1,
 	digestBlob,
 	encodeAheRetirementControl,
 	encodeGenerationRecordV1,
 	encodeHeadRecordV1,
+	type NativeReadReservation,
 	parseGenerationId,
 	parseHeadRevision,
 	parseStorageObjectId,
@@ -33,23 +33,23 @@ import {
 } from "../../../tests/fixtures/phase-6b/ahe-reclamation-contract.js";
 import { decodeCanonical, encodeCanonical, hashDomain } from "../../canonical/dist/src/index.js";
 import {
-	journalFutureAppendPostimageWidths,
+	captureJournalRetirementDrainPlan,
+	createJournalRetirementControlCodec,
+	createJournalRetirementControlRead,
+	createJournalRetirementImageCapture,
+	decodeJournalRetirementNativeCarriers,
 	encodeJournalRetirementControl,
 	encodeJournalRetirementNativeCarriers,
-	decodeJournalRetirementNativeCarriers,
-	journalRetirementNativeProgressFields,
-	captureJournalRetirementDrainPlan,
-	createJournalRetirementControlRead,
-	createJournalRetirementControlCodec,
-	journalRetirementRowCharge,
-	journalRetirementCanonicalRow,
-	createJournalRetirementImageCapture,
+	journalFutureAppendPostimageWidths,
 	type JournalFutureNativeWidths,
+	journalRetirementCanonicalRow,
 	journalRetirementFrameDigest,
 	journalRetirementImage,
-	reconstructJournalRetirementDrainSource,
-	LIVE_JOURNAL_RETIREMENT_LIMITS,
+	journalRetirementNativeProgressFields,
+	journalRetirementRowCharge,
 	LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES,
+	LIVE_JOURNAL_RETIREMENT_LIMITS,
+	reconstructJournalRetirementDrainSource,
 } from "../../live-journal/src/index.js";
 import { createSqliteAheDurableStore } from "../src/index.js";
 import { journalOwnAppendImageCounts } from "../src/internal/journal-own-append-image.js";
@@ -307,10 +307,10 @@ test("journal held probe refuses copied, rebound and mutated observations while 
 			kind: "malformed-input",
 		});
 		const rowMutated = must(await read(selector));
-		rowMutated.canonicalRows[0]!.fill(0);
+		rowMutated.canonicalRows[0].fill(0);
 		expect(read.captureCurrentProbe?.call(read, rowMutated)).toBeUndefined();
 		const carrierMutated = must(await read(selector));
-		carrierMutated.exactCanonicalControlCarriers[0]!.fill(0);
+		carrierMutated.exactCanonicalControlCarriers[0].fill(0);
 		expect(read.captureCurrentProbe?.call(read, carrierMutated)).toBeUndefined();
 		expect(must(await read(selector))).toEqual(original);
 		expect(await probe!.checkCurrent()).toEqual({ ok: true, value: null });
@@ -738,7 +738,7 @@ test("journal source-bound append refuses an oversized actual postwrite image be
 		const before = must(await store.readRetirementImage(selector));
 		expect(before.image.byteCharge).toBe(limit - candidateBytes + 1);
 		const nativeHeader = (
-			decodeCanonical(before.canonicalRows[0]!, { maxBytes: limit }) as [unknown, unknown, Record<string, unknown>]
+			decodeCanonical(before.canonicalRows[0], { maxBytes: limit }) as [unknown, unknown, Record<string, unknown>]
 		)[2];
 		const postHeaders = [nativeHeader, { ...currentNative, next_journal_sequence: 1 }];
 		expect(postHeaders.reduce((sum, row) => sum + journalRetirementRowCharge(row), candidateBytes)).toBeLessThanOrEqual(
@@ -1092,7 +1092,7 @@ test.each([
 				detachedSignature: signature,
 			};
 		};
-		const browserFrames = (frames: readonly Uint8Array[]) =>
+		const browserFrames = (frames: readonly Uint8Array[]): Uint8Array<ArrayBufferLike>[] =>
 			frames.map((bytes) => {
 				const [table, key, row] = decodeCanonical(bytes) as [string, unknown[], Record<string, unknown>];
 				const value =
@@ -1130,7 +1130,7 @@ test.each([
 								};
 				return encodeCanonical([table === "scopes" ? table : "acceptedEntries", key, value]);
 			});
-		const check = (width: JournalFutureNativeWidths | undefined, frames: readonly Uint8Array[]) => {
+		const check = (width: JournalFutureNativeWidths | undefined, frames: readonly Uint8Array[]): void => {
 			const decoded = frames.map((bytes) => decodeCanonical(bytes) as [string, unknown, unknown]);
 			expect(width).toEqual({
 				scopeCount: decoded.filter((frame) => frame[0] === "scopes").length,
@@ -1218,7 +1218,7 @@ test.each([
 			const fenceAppend = local(fence.authorSequence, successor.scope),
 				nextFence = { author: issuer, authorSequence: fence.authorSequence + 1 };
 			for (const [frames, shape] of [
-				[(rows: readonly Uint8Array[]) => rows, "sqlite"],
+				[(rows: readonly Uint8Array[]): readonly Uint8Array<ArrayBufferLike>[] => rows, "sqlite"],
 				[browserFrames, "browser"],
 			] as const) {
 				const horizon = journalFutureAppendPostimageWidths(
@@ -1307,7 +1307,7 @@ test("R9 complete current journal continuation widths match native append then s
 			)
 		).toString("hex"),
 	});
-	const browserFrames = (frames: readonly Uint8Array[]) =>
+	const browserFrames = (frames: readonly Uint8Array[]): Uint8Array<ArrayBufferLike>[] =>
 		frames.map((bytes) => {
 			const [table, key, row] = decodeCanonical(bytes) as [string, unknown[], Record<string, unknown>];
 			return encodeCanonical([
@@ -1336,7 +1336,7 @@ test("R9 complete current journal continuation widths match native append then s
 						},
 			]);
 		});
-	const check = (width: JournalFutureNativeWidths | undefined, frames: readonly Uint8Array[]) => {
+	const check = (width: JournalFutureNativeWidths | undefined, frames: readonly Uint8Array[]): void => {
 		const decoded = frames.map((bytes) => decodeCanonical(bytes) as [string, unknown, unknown]);
 		expect(width).toEqual({
 			scopeCount: decoded.filter((frame) => frame[0] === "scopes").length,
@@ -2131,7 +2131,7 @@ test.each(["local", "received", "mixed"] as const)(
 			if (variant !== "local") {
 				const captured = captureJournalRetirementDrainPlan(plan);
 				const received = rows.find((row) => row.exactCanonicalNativeFrameBytes !== undefined)!;
-				const owned = captured.prefixes[0]!.rows[received.journalSequence]!;
+				const owned = captured.prefixes[0].rows[received.journalSequence];
 				expect(owned.exactCanonicalNativeFrameBytes).not.toBe(received.exactCanonicalNativeFrameBytes);
 				expect(owned.exactCanonicalNativeFrameBytes).toEqual(received.exactCanonicalNativeFrameBytes);
 				const { exactCanonicalNativeFrameBytes: bytes, ...metadata } = received;
@@ -2163,7 +2163,7 @@ test.each(["local", "received", "mixed"] as const)(
 							...plan,
 							prefixes: [
 								{
-									...plan.prefixes[0]!,
+									...plan.prefixes[0],
 									rows: rows.map((row) => (row.journalSequence === received.journalSequence ? bad : row)),
 								},
 							],
@@ -2187,7 +2187,7 @@ test.each(["local", "received", "mixed"] as const)(
 							...plan,
 							prefixes: [
 								{
-									...plan.prefixes[0]!,
+									...plan.prefixes[0],
 									rows: rows.map((row) => (row.journalSequence === bad.journalSequence ? bad : row)),
 								},
 							],
@@ -2204,7 +2204,7 @@ test.each(["local", "received", "mixed"] as const)(
 					...plan,
 					prefixes: [
 						{
-							...plan.prefixes[0]!,
+							...plan.prefixes[0],
 							rows: rows.map((row, index) => (index === 0 ? { ...row, nativeFrameDigest: "0".repeat(64) } : row)),
 						},
 					],
@@ -2359,7 +2359,7 @@ test.each(["local", "received", "mixed"] as const)(
 				[native.record, undefined],
 				[encodeCanonical({ ...progress, drain: { ...descriptor, planDigest: "0".repeat(64) } }), native.plan_record],
 				[encodeCanonical({ ...progress, drain: { ...descriptor, planByteLength: 0 } }), native.plan_record],
-				[encodeJournalRetirementControl(before.control!), native.plan_record],
+				[encodeJournalRetirementControl(before.control), native.plan_record],
 				[native.record, encodeCanonical({ ...plan, sourceImage: { ...plan.sourceImage, byteCharge: 0 } })],
 				[native.record, new Uint8Array(LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES)],
 			])
@@ -2380,7 +2380,7 @@ test.each(["local", "received", "mixed"] as const)(
 					native.plan_record,
 				],
 				[
-					...(() => {
+					...((): readonly [Uint8Array<ArrayBufferLike>, Uint8Array<ArrayBufferLike>] => {
 						const altered = encodeJournalRetirementNativeCarriers({
 							...initial.control!,
 							drain: {
@@ -2437,12 +2437,12 @@ test.each(["local", "received", "mixed"] as const)(
 			const batch = must(await store.acquireRetirementControl(selector));
 			expect(batch.exactCanonicalControlCarriers).toEqual(initial.exactCanonicalControlCarriers);
 			// Public carriers are detached from the private native CAS source.
-			batch.exactCanonicalControlCarriers[1]!.fill(0);
+			batch.exactCanonicalControlCarriers[1].fill(0);
 			if (variant !== "local") {
 				// A validated public control is still untrusted at the next public
 				// codec call: its exposed typed-array leaves can be changed. Neither
 				// that change nor carrier mutation may change the private CAS plan.
-				const exposed = batch.control.drain!.plan.prefixes[0]!.rows.find(
+				const exposed = batch.control.drain!.plan.prefixes[0].rows.find(
 					(row) => row.exactCanonicalNativeFrameBytes !== undefined
 				)!;
 				exposed.exactCanonicalNativeFrameBytes!.fill(0);
@@ -3816,15 +3816,15 @@ test("R10 exact empty header drain joins bounded batches and reconstructs origin
 	const filename = join(directory, "journal.sqlite");
 	let store = createRetirementStore({ primaryFilename: filename });
 	const materials = Array.from({ length: 20 }, (_, epoch) => anchorMaterial(epoch));
-	const selector = { objectId: materials[0]!.scope.objectId };
+	const selector = { objectId: materials[0].scope.objectId };
 	const raw = new DatabaseSync(`${filename}.drp-live-journal-v1.sqlite`);
 	try {
-		expect(await store.installGenesis(materials[0]!.install)).toMatchObject({ ok: true });
+		expect(await store.installGenesis(materials[0].install)).toMatchObject({ ok: true });
 		for (const material of materials.slice(1))
 			expect(await store.installEpochAnchor(material.install)).toMatchObject({ ok: true });
 		expect(
 			await store.appendAccepted({
-				scope: materials[1]!.scope,
+				scope: materials[1].scope,
 				sourceKind: "local-issued",
 				author: "creator",
 				authorSequence: 0,
@@ -3835,7 +3835,7 @@ test("R10 exact empty header drain joins bounded batches and reconstructs origin
 		must(
 			await prepare.prepareFence({
 				throughEpoch: 18,
-				protectedScopes: [materials[18]!.scope],
+				protectedScopes: [materials[18].scope],
 				decisionDigest: "e".repeat(64),
 				sourceProofDigest: "f".repeat(64),
 			})
@@ -3863,18 +3863,18 @@ test("R10 exact empty header drain joins bounded batches and reconstructs origin
 		const headers = source.canonicalRows.flatMap((bytes) => {
 			const [table, key] = decodeCanonical(bytes) as [string, unknown[]];
 			return table === "scopes" && typeof key[1] === "number" && key[1] >= 2 && key[1] <= 17
-				? [{ scope: materials[key[1]]!.scope, exactCanonicalNativeFrameBytes: bytes }]
+				? [{ scope: materials[key[1]].scope, exactCanonicalNativeFrameBytes: bytes }]
 				: [];
 		});
 		const plan = {
 			baseControl: source.control,
 			sourceImage: source.image,
-			prefixes: [{ scope: materials[1]!.scope, highWatermark: 1, rows }],
+			prefixes: [{ scope: materials[1].scope, highWatermark: 1, rows }],
 			retiredEmptyHeaders: headers,
-			protectedHeaderScopes: [materials[0]!.scope, materials[18]!.scope, materials[19]!.scope],
+			protectedHeaderScopes: [materials[0].scope, materials[18].scope, materials[19].scope],
 		};
 		const foreignProtected = Array.from({ length: 8 }, (_, index) => ({
-			...materials[18]!.scope,
+			...materials[18].scope,
 			objectId: `foreign-source-${index}`,
 		}));
 		expect(
@@ -3884,16 +3884,16 @@ test("R10 exact empty header drain joins bounded batches and reconstructs origin
 			}).protectedHeaderScopes
 		).toEqual([...plan.protectedHeaderScopes, ...foreignProtected]);
 		for (const altered of [
-			{ ...plan, protectedHeaderScopes: [...plan.protectedHeaderScopes, headers[0]!.scope] },
-			{ ...plan, retiredEmptyHeaders: [...headers, headers[0]!] },
+			{ ...plan, protectedHeaderScopes: [...plan.protectedHeaderScopes, headers[0].scope] },
+			{ ...plan, retiredEmptyHeaders: [...headers, headers[0]] },
 			{
 				...plan,
-				retiredEmptyHeaders: [{ scope: materials[0]!.scope, exactCanonicalNativeFrameBytes: source.canonicalRows[0]! }],
+				retiredEmptyHeaders: [{ scope: materials[0].scope, exactCanonicalNativeFrameBytes: source.canonicalRows[0] }],
 			},
 			{
 				...plan,
 				retiredEmptyHeaders: [
-					{ ...headers[0]!, exactCanonicalNativeFrameBytes: headers[1]!.exactCanonicalNativeFrameBytes },
+					{ ...headers[0], exactCanonicalNativeFrameBytes: headers[1].exactCanonicalNativeFrameBytes },
 				],
 			},
 		])
@@ -3913,7 +3913,7 @@ test("R10 exact empty header drain joins bounded batches and reconstructs origin
 		const first = must(await store.acquireRetirementControl(selector));
 		// The public header leaf is detached just like received-row restoration
 		// bytes; a fresh public encode refuses it, but private CAS remains exact.
-		first.control.drain!.plan.retiredEmptyHeaders![0]!.exactCanonicalNativeFrameBytes.fill(0);
+		first.control.drain!.plan.retiredEmptyHeaders![0].exactCanonicalNativeFrameBytes.fill(0);
 		expect(() => encodeJournalRetirementNativeCarriers(first.control)).toThrow();
 		must(await first.drainBatch());
 		await first.release();
@@ -3927,7 +3927,7 @@ test("R10 exact empty header drain joins bounded batches and reconstructs origin
 		});
 		expect(
 			await store.appendAccepted({
-				scope: materials[19]!.scope,
+				scope: materials[19].scope,
 				sourceKind: "local-issued",
 				author: "creator",
 				authorSequence: 1,
@@ -3945,22 +3945,22 @@ test("R10 exact empty header drain joins bounded batches and reconstructs origin
 		expect(complete.control?.drain).toMatchObject({ cursor: 17, batches: 2 });
 		expect(complete.image).toMatchObject({ scopeCount: 4, rowCount: 0 });
 		expect(complete.drainSource).toEqual(partial.drainSource);
-		expect(await store.readSignedAnchorEnvelope({ scope: materials[2]!.scope, maxBytes: 262144 })).toMatchObject({
+		expect(await store.readSignedAnchorEnvelope({ scope: materials[2].scope, maxBytes: 262144 })).toMatchObject({
 			ok: true,
 			kind: "missing",
 		});
 		for (const epoch of [0, 1, 18, 19])
-			expect(await store.readSignedAnchorEnvelope({ scope: materials[epoch]!.scope, maxBytes: 262144 })).toMatchObject({
+			expect(await store.readSignedAnchorEnvelope({ scope: materials[epoch].scope, maxBytes: 262144 })).toMatchObject({
 				ok: true,
 				kind: "present",
 			});
-		expect(await store.installEpochAnchor(materials[2]!.install)).toMatchObject({
+		expect(await store.installEpochAnchor(materials[2].install)).toMatchObject({
 			ok: false,
 			kind: "retirement-fenced",
 		});
 		expect(
 			await store.appendAccepted({
-				scope: materials[19]!.scope,
+				scope: materials[19].scope,
 				sourceKind: "local-issued",
 				author: "creator",
 				authorSequence: 1,
@@ -4443,7 +4443,7 @@ test("R10 completed journal drain widths match actual mutation and retain protec
 		check(projected.afterLocal, appended.canonicalRows);
 		expect(appended.control?.drain).toBeNull();
 		expect(appended.control?.completed).toEqual(control.completed);
-		const protectedFrame = (frames: readonly Uint8Array[]) =>
+		const protectedFrame = (frames: readonly Uint8Array[]): Uint8Array<ArrayBufferLike> | undefined =>
 			frames.find((bytes) => {
 				const [table, key] = decodeCanonical(bytes) as [string, unknown[]];
 				return table === "scopes" && key[1] === 1;

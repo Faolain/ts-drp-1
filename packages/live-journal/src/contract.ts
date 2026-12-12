@@ -1227,7 +1227,7 @@ export function createLiveJournalSnapshotValidation(): LiveJournalSnapshotValida
 	const rows = new Map<string, { row: LiveJournalStoredRow; digest: string; bytes: number }>();
 	const installs = new Map<string, { stored: LiveJournalStoredScope; bytes: number }>();
 	let retainedBytes = 0;
-	const rowKey = (row: LiveJournalStoredRow) =>
+	const rowKey = (row: LiveJournalStoredRow): string =>
 		JSON.stringify([row.scope.objectId, row.scope.epoch, row.scope.anchorDigest, row.journalSequence]);
 	const room = (bytes: number): boolean => {
 		if (bytes > LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes) return false;

@@ -1,4 +1,4 @@
-import { encodeAheRetirementControl, type AheRetirementControl } from "@ts-drp/storage";
+import { type AheRetirementControl, encodeAheRetirementControl } from "@ts-drp/storage";
 
 /**
  * Outcome of an explicit, opt-in recovery-pool maintenance boundary. `preempted`: a waiting

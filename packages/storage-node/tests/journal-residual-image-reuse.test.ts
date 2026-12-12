@@ -63,7 +63,7 @@ vi.mock("@ts-drp/live-journal", async (importOriginal) => {
 	const original = await importOriginal<typeof import("@ts-drp/live-journal")>();
 	return {
 		...original,
-		journalRetirementFrameDigest: (...args: Parameters<typeof original.journalRetirementFrameDigest>) => {
+		journalRetirementFrameDigest: (...args: Parameters<typeof original.journalRetirementFrameDigest>): string => {
 			work.validated++;
 			return original.journalRetirementFrameDigest(...args);
 		},
@@ -150,13 +150,13 @@ async function buildDrainingJournal(): Promise<DrainingTemplate> {
 	const filename = join(directory, "journal.sqlite");
 	const store = open(filename);
 	const materials = Array.from({ length: EPOCHS }, (_, epoch) => anchorMaterial(epoch));
-	const selector = { objectId: materials[0]!.scope.objectId };
-	mustOk(await store.installGenesis(materials[0]!.install));
+	const selector = { objectId: materials[0].scope.objectId };
+	mustOk(await store.installGenesis(materials[0].install));
 	for (const material of materials.slice(1)) mustOk(await store.installEpochAnchor(material.install));
 	for (let sequence = 0; sequence < ROWS; sequence++)
 		mustOk(
 			await store.appendAccepted({
-				scope: materials[1]!.scope,
+				scope: materials[1].scope,
 				sourceKind: "local-issued",
 				author: "creator",
 				authorSequence: sequence,
@@ -167,7 +167,7 @@ async function buildDrainingJournal(): Promise<DrainingTemplate> {
 	must(
 		await prepare.prepareFence({
 			throughEpoch: 18,
-			protectedScopes: [materials[18]!.scope],
+			protectedScopes: [materials[18].scope],
 			decisionDigest: "e".repeat(64),
 			sourceProofDigest: "f".repeat(64),
 		})
@@ -195,15 +195,15 @@ async function buildDrainingJournal(): Promise<DrainingTemplate> {
 	const headers = source.canonicalRows.flatMap((bytes) => {
 		const [table, key] = decodeCanonical(bytes) as [string, unknown[]];
 		return table === "scopes" && typeof key[1] === "number" && key[1] >= 2 && key[1] <= 17
-			? [{ scope: materials[key[1]]!.scope, exactCanonicalNativeFrameBytes: bytes }]
+			? [{ scope: materials[key[1]].scope, exactCanonicalNativeFrameBytes: bytes }]
 			: [];
 	});
 	const plan = {
 		baseControl: source.control,
 		sourceImage: source.image,
-		prefixes: [{ scope: materials[1]!.scope, highWatermark: ROWS, rows }],
+		prefixes: [{ scope: materials[1].scope, highWatermark: ROWS, rows }],
 		retiredEmptyHeaders: headers,
-		protectedHeaderScopes: [materials[0]!.scope, materials[18]!.scope, materials[19]!.scope],
+		protectedHeaderScopes: [materials[0].scope, materials[18].scope, materials[19].scope],
 	};
 	const begin = must(await store.acquireRetirementControl(selector));
 	must(await begin.beginDrain(plan));
@@ -483,11 +483,11 @@ test("the residual image assembled from a capture's frames equals a full capture
 	const all = capture(() => true);
 	expect(journalRetirementImageOfCapturedFrames(all.frames)).toEqual(all.image);
 	let seed = 7;
-	const random = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+	const random = (): number => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
 	for (let trial = 0; trial < 40; trial++) {
 		const keepScopes = scopes.map(() => random() < 0.7),
 			keepRows = rows.map(() => random() < (trial % 4) / 4 + 0.1);
-		const keep = (table: string, index: number) => (table === "scopes" ? keepScopes : keepRows)[index]!;
+		const keep = (table: string, index: number): boolean => (table === "scopes" ? keepScopes : keepRows)[index];
 		const subset = all.frames.filter((frame, index) =>
 			keep(frame.table, frame.table === "scopes" ? index : index - scopes.length)
 		);
@@ -495,7 +495,7 @@ test("the residual image assembled from a capture's frames equals a full capture
 	}
 	expect(journalRetirementImageOfCapturedFrames([])).toEqual(capture(() => false).image);
 	// A frame that is not exactly the capture's [table, key, row] shape is not assembled (the caller captures).
-	const first = all.frames[0]!;
+	const first = all.frames[0];
 	expect(
 		journalRetirementImageOfCapturedFrames([{ ...first, key: [...first.key.slice(0, 2), "x".repeat(64)] }])
 	).toBeUndefined();

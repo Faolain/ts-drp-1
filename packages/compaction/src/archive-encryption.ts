@@ -1,7 +1,7 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 
-import type { ArchiveChunk, ArchiveSegment } from "./archive.js";
 import type { ArchiveSchemaVersion } from "./archive-columnar.js";
+import type { ArchiveChunk, ArchiveSegment } from "./archive.js";
 import { buildMerkleTree, inclusionProof, verifyInclusion } from "./ct-merkle.js";
 import { copyExactByteCarrier } from "./exact-byte-carrier.js";
 import type { InclusionProof } from "./types.js";
@@ -319,7 +319,7 @@ export async function encryptArchiveSegment(
 	const cryptoObj = getWebCrypto();
 	const iv =
 		input.iv === undefined
-			? (() => {
+			? ((): Uint8Array<ArrayBuffer> => {
 					const fresh = new Uint8Array(IV_BYTES);
 					cryptoObj.getRandomValues(fresh);
 					return fresh;
@@ -1363,7 +1363,7 @@ export async function encryptArchiveSegmentV2(
 	const signatureTotalBytes = input.segment.recordCount * 64;
 	let totalPlaintextBytes = 0;
 	for (let i = 0; i < chunks.length; i++) {
-		const ch = chunks[i]!;
+		const ch = chunks[i];
 		if (ch.index !== i) throw new TypeError("v2 archive chunks must be contiguous from index 0");
 		totalPlaintextBytes += ch.bytes.byteLength;
 	}
@@ -1374,7 +1374,7 @@ export async function encryptArchiveSegmentV2(
 	let contentChunkCount = -1;
 	let acc = 0;
 	for (let i = 0; i < chunks.length; i++) {
-		acc += chunks[i]!.bytes.byteLength;
+		acc += chunks[i].bytes.byteLength;
 		if (contentChunkCount === -1) {
 			if (acc === contentTotalBytes) contentChunkCount = i + 1;
 			else if (acc > contentTotalBytes) throw new TypeError("v2 archive chunk straddles content/signature boundary");
@@ -1402,7 +1402,7 @@ export async function encryptArchiveSegmentV2(
 	const seenIvs = new Set<string>();
 	let cumulativePlaintextBytes = 0;
 	for (let i = 0; i < chunks.length; i++) {
-		const ch = chunks[i]!;
+		const ch = chunks[i];
 		const plaintext = copyExactByteCarrier(ch.bytes, "v2 chunk plaintext", { maxBytes: V2_ENVELOPE_LIMITS.maxBytes });
 		cumulativePlaintextBytes += plaintext.byteLength;
 		if (cumulativePlaintextBytes > V2_ENVELOPE_LIMITS.maxBytes) {
@@ -1410,12 +1410,12 @@ export async function encryptArchiveSegmentV2(
 		}
 		const iv =
 			input.ivs === undefined
-				? (() => {
+				? ((): Uint8Array<ArrayBuffer> => {
 						const fresh = new Uint8Array(IV_BYTES);
 						cryptoObj.getRandomValues(fresh);
 						return fresh;
 					})()
-				: copyExactByteCarrier(input.ivs[i]!, "v2 chunk IV", { maxBytes: IV_BYTES });
+				: copyExactByteCarrier(input.ivs[i], "v2 chunk IV", { maxBytes: IV_BYTES });
 		if (iv.byteLength !== IV_BYTES) throw new TypeError("AES-256-GCM IV must be exactly 12 bytes");
 		const ivHex = bytesToHex(iv);
 		if (seenIvs.has(ivHex)) throw new TypeError("duplicate AES-256-GCM IV across chunks in the same segment");
@@ -1430,7 +1430,7 @@ export async function encryptArchiveSegmentV2(
 
 	const encryptedChunks: EncryptedArchiveChunk[] = [];
 	for (let i = 0; i < capturedChunks.length; i++) {
-		const { plaintext, iv } = capturedChunks[i]!;
+		const { plaintext, iv } = capturedChunks[i];
 		const aad = buildArchiveChunkAad({
 			objectId,
 			epoch,
@@ -1542,7 +1542,7 @@ export async function commitEncryptedArchiveSegmentsV2(
 function verifyCapturedV2EnvelopeInternal(env: EncryptedArchiveSegmentV2Envelope): boolean {
 	try {
 		for (let i = 0; i < env.encryptedChunks.length; i++) {
-			const ch = env.encryptedChunks[i]!;
+			const ch = env.encryptedChunks[i];
 			const computedChunkDigest = computeV2ChunkCiphertextDigest({
 				objectId: env.objectId,
 				epoch: env.epoch,
@@ -1739,11 +1739,11 @@ export async function decryptArchiveSegmentV2(
 
 		const decryptRange = async (fromIdx: number, toIdx: number): Promise<Uint8Array> => {
 			let totalLen = 0;
-			for (let i = fromIdx; i < toIdx; i++) totalLen += env.encryptedChunks[i]!.plaintextByteLength;
+			for (let i = fromIdx; i < toIdx; i++) totalLen += env.encryptedChunks[i].plaintextByteLength;
 			const assembled = new Uint8Array(totalLen);
 			let offset = 0;
 			for (let i = fromIdx; i < toIdx; i++) {
-				const ch = env.encryptedChunks[i]!;
+				const ch = env.encryptedChunks[i];
 				const aad = buildArchiveChunkAad({
 					objectId: env.objectId,
 					epoch: env.epoch,

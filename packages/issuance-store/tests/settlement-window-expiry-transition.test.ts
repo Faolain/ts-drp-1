@@ -23,7 +23,8 @@ import { assertSettlementPlanProgressTransition, copySettlementPlan, type Settle
 //   entry, an inherited or portable entry, a manual-review entry, or without the hand-back.
 
 const scope = { objectId: "window-room", author: "writer" };
-const bytes = (seed: number, length: number) => Uint8Array.from({ length }, (_, index) => (seed + index) % 256);
+const bytes = (seed: number, length: number): Uint8Array<ArrayBuffer> =>
+	Uint8Array.from({ length }, (_, index) => (seed + index) % 256);
 type Entry = SettlementPlan["entries"][number];
 type HandBack = NonNullable<SettlementPlan["handBacks"]>[number];
 const sourceDigest = bytes(3, 32);

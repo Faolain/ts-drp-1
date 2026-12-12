@@ -23,15 +23,15 @@ import {
 	createVerifiedArchivePager,
 	EMPTY_MERKLE_ROOT,
 	fetchVerifiedArchivePage,
-	type ResolvedArchivedItem,
 	resolveArchivedPageWithOverlay,
+	type ResolvedArchivedItem,
 	type UntrustedArchivePageFetchResult,
 	type UntrustedArchivePageResponse,
 	type UntrustedArchivePageSource,
 	type VerifiedArchivePage,
 	type VerifiedArchivePageErrorCode,
-	type VerifiedArchivePageResult,
 	type VerifiedArchivePager,
+	type VerifiedArchivePageResult,
 	type VerifiedArchivePagerOptions,
 	type VerifiedArchivePagerStats,
 	type VerifiedArchivePageViewResult,
@@ -73,19 +73,19 @@ import {
 	captureCreatorSuccessorOffer,
 	captureCreatorSuccessorPeers,
 	createCreatorSuccessorMaterialServer,
-	CreatorSuccessorExportUnavailable,
-	creatorSuccessorDepartedCarrierOf,
-	readCreatorSuccessorDepartedCarrier,
-	type CreatorSuccessorDepartedCarrier,
-	creatorRecipientRetirementResumeRequested,
 	type CreatorRecipientRecoveryContext,
+	creatorRecipientRetirementResumeRequested,
+	type CreatorSuccessorDepartedCarrier,
+	creatorSuccessorDepartedCarrierOf,
+	CreatorSuccessorExportUnavailable,
 	type CreatorSuccessorOffer,
 	maintainCreatorRecipientRecoveryPool,
 	prepareCreatorRecipientRecoveryPoolStep,
-	stepCreatorRecipientRecoveryPool,
+	readCreatorSuccessorDepartedCarrier,
 	readCreatorSuccessorExport,
 	receiveCreatorSuccessorAdoption,
 	selectRetainedCreatorSuccessorAdoption,
+	stepCreatorRecipientRecoveryPool,
 	verifyCreatorSuccessorAdoption,
 } from "@ts-drp/node/creator-adoption";
 import {
@@ -98,14 +98,14 @@ import {
 } from "@ts-drp/node/creator-adoption-stage";
 import {
 	bindCreatorLiveClose,
-	inspectHead,
-	maintainCreatorRecoveryPool,
-	prepareCreatorOrdinaryReadiness,
 	type BindCreatorLiveCloseInput,
-	type CreatorRecoveryPoolResult,
 	type CreatorLiveCloseHandle,
 	type CreatorLiveCloseResult,
 	type CreatorLiveCloseStatus,
+	type CreatorRecoveryPoolResult,
+	inspectHead,
+	maintainCreatorRecoveryPool,
+	prepareCreatorOrdinaryReadiness,
 } from "@ts-drp/node/creator-close";
 import { consumeCreatorAdoptionPendingRecovery } from "@ts-drp/node/internal/creator-adoption-recover";
 import {
@@ -131,79 +131,79 @@ import {
 	type CreatorSuccessorServingRouter,
 } from "./internal/creator-successor-serving.js";
 import {
+	abandonV3UnresolvedAcceptedWork,
 	activateV3LivePlane,
 	authorizeV3NewLocalOperation,
 	bindV3BlueprintLivePlane,
 	bindV3CreatorSupersession,
+	bindV3IngressCapacityRefusalListener,
+	bindV3IngressCopyRefusalObserver,
 	bindV3IngressPresentation,
 	bindV3MissingDependencyRequest,
 	bindV3PlaneWriteBehindPolicy,
+	carryV3PendingIngress,
 	consumeV3WriteBehindPublished,
 	deactivateV3LivePlaneJoined,
+	diffV3AuthorSequenceVector,
 	flushV3PlaneWriteBehind,
+	handV3SealIngress,
+	inspectV3RetainedWorkFrontier,
+	inspectV3UnresolvedAcceptedWork,
 	prepareV3LiveGeneration,
 	prepareV3TerminalMigrationSource,
 	queryV3RetainedHashes,
-	abandonV3UnresolvedAcceptedWork,
-	resumeV3PendingIssuanceIntent,
-	carryV3PendingIngress,
-	handV3SealIngress,
-	reofferV3CarriedPendingIngress,
-	releaseV3CarriedPendingIngress,
-	inspectV3RetainedWorkFrontier,
-	v3InstalledSettlementAdmittedThrough,
-	resolveV3RetainedWorkFromFrontier,
-	resolveV3ReplacedSources,
-	inspectV3UnresolvedAcceptedWork,
-	type V3SourceAbandonment,
-	type V3SourceAbandonmentRequest,
-	type V3UnresolvedAcceptedWork,
 	readV3ApplicationProjectionOrder,
 	readV3ApplicationProjectionOrderTail,
-	type V3ApplicationProjectionOrderCursor,
+	readV3AuthorSequenceVector,
+	readV3PlaneArchiveIndexRoot,
+	readV3RetainedSummary,
 	recoverV3LiveReplica,
 	recoverV3PlaneSequenceBlockGap,
-	readV3PlaneArchiveIndexRoot,
-	readV3AuthorSequenceVector,
-	diffV3AuthorSequenceVector,
-	readV3RetainedSummary,
+	releaseV3AdoptionIngressHold,
+	releaseV3CarriedPendingIngress,
+	reofferV3CarriedPendingIngress,
 	republishV3RetainedTo,
 	requestV3RetainedRepair,
-	type V3RetainedSummary,
-	v3RetainedSummaryHeld,
+	resolveV3ReplacedSources,
+	resolveV3RetainedWorkFromFrontier,
+	resumeV3PendingIssuanceIntent,
+	ROOM_APPLICATION_STATE_BYTES,
 	routeV3Ingress,
 	routeV3RetainedIngress,
 	routeV3RetainedIngressSettled,
-	v3PlaneAuthorSequenceBlocksEnabled,
-	v3PlaneIngressSettled,
 	speculateV3IngressVertex,
 	speculateV3SealedIngressVertex,
-	ROOM_APPLICATION_STATE_BYTES,
+	takeCreatorRecipientBoundaryIngressWake,
+	V3_LOCAL_POLICY_REFUSAL_DETAIL,
+	V3_SETTLEMENT_DRAIN_TURN_ROWS,
 	V3_SETTLEMENT_OWN_WINDOW_EPOCHS,
 	type V3AdmittedVertexSink,
-	type V3CreatorSupersededVertex,
+	v3AdoptionIngressHeld,
 	type V3ApplicationProjectionOrder,
+	type V3ApplicationProjectionOrderCursor,
+	type V3ApplicationStateBound,
+	type V3ApplicationStateBoundSeed,
+	type V3CreatorSupersededVertex,
 	type V3DeliveryGap,
+	v3InstalledSettlementAdmittedThrough,
 	type V3LiveDescriptor,
 	type V3LocalSettlementFloor,
 	type V3LocalSettlementPolicy,
-	type V3ApplicationStateBound,
-	type V3ApplicationStateBoundSeed,
 	type V3OperationAdmissionPolicy,
+	v3PlaneAuthorSequenceBlocksEnabled,
 	type V3PlaneHandle,
+	v3PlaneIngressSettled,
 	type V3RetainedHashPage,
 	type V3RetainedHashQuery,
+	type V3RetainedSummary,
+	v3RetainedSummaryHeld,
 	type V3SettlementSourceSelectionApproval,
 	type V3SettlementSourceSelectionRequest,
+	type V3SourceAbandonment,
+	type V3SourceAbandonmentRequest,
 	type V3TerminalMigrationSource,
-	V3_SETTLEMENT_DRAIN_TURN_ROWS,
-	V3_LOCAL_POLICY_REFUSAL_DETAIL,
+	type V3UnresolvedAcceptedWork,
 	withV3TerminalMigrationTargetFloor,
-	bindV3IngressCapacityRefusalListener,
-	bindV3IngressCopyRefusalObserver,
-	releaseV3AdoptionIngressHold,
-	takeCreatorRecipientBoundaryIngressWake,
-	v3AdoptionIngressHeld,
 } from "@ts-drp/node/v3-live";
 import {
 	type AdmittedReceivedVertexView,
@@ -236,8 +236,8 @@ import { type DRPNetworkNode, type Message, MessageType, V3Envelope } from "@ts-
 
 import { beginForegroundWork, createWorkCheckpoint, yieldToHost } from "./internal/cooperative-work.js";
 import {
-	CREATOR_MAINTENANCE_PROOF_MAX_BYTES,
 	createCreatorClosedRollbackProofAccounting,
+	CREATOR_MAINTENANCE_PROOF_MAX_BYTES,
 	type CreatorLocalSessionWithdrawal,
 } from "./internal/creator-closed-rollback-data.js";
 import { pauseCreatorSuccessorRetainedReads } from "./internal/creator-successor-live.js";
@@ -248,9 +248,9 @@ import type {
 	CreatorOrdinaryFinishingWindowLimits,
 } from "./internal/runtime-reclamation.js";
 import {
+	type RecoveryPoolAutoMaintenanceOptions,
 	resolveRecoveryPoolAutoMaintenanceOptions,
 	startRecoveryPoolAutoScheduler,
-	type RecoveryPoolAutoMaintenanceOptions,
 } from "./internal/recovery-pool-auto.js";
 import { type InterruptedCloseRetry, startInterruptedCloseRetry } from "./internal/interrupted-close-retry.js";
 import { createLullPassScheduler } from "./internal/lull-passes.js";
@@ -278,9 +278,9 @@ export type {
 import { noteRoomOrderWork, roomOrderTailFaults } from "./internal/room-order-work.js";
 import {
 	captureV3RoomStorageHost,
-	type V3RoomStorageHost,
 	type V3RoomLocalSessionLease,
 	type V3RoomLocalSessionSelector,
+	type V3RoomStorageHost,
 } from "./v3-room-host.js";
 
 const CREATOR_INVITE_KEYS = Object.freeze([
@@ -9424,7 +9424,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (fresh.length === 0) return plan;
 		const index = records.findIndex((record) => record.sourceEpoch === closed);
 		if (index >= 0) {
-			const record = records[index]!;
+			const record = records[index];
 			records[index] = Object.freeze({
 				...record,
 				sources: Object.freeze([...record.sources, ...fresh].sort((left, right) => left - right)),
@@ -10163,7 +10163,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			for (const { entry, moves } of candidates) {
 				const newer = moves.map(() => judged.newer[index++]);
 				if (newer.every((by) => by !== undefined))
-					declined.set(settlementEntryKey(entry), Object.freeze({ entry, by: newer[newer.length - 1]! }));
+					declined.set(settlementEntryKey(entry), Object.freeze({ entry, by: newer[newer.length - 1] }));
 			}
 			if (declined.size === 0) return plan;
 			// The declined chains' reissue origins leave with them (the move is settled; no record takes them).
@@ -10381,9 +10381,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				await checkpoint();
 				assertSessionOpen();
 				const chunk = selected.slice(from, from + V3_SETTLEMENT_DRAIN_TURN_ROWS);
-				const decisions = await chunk[0]!.source.prepareReplacements(chunk.map((row) => row.source));
+				const decisions = await chunk[0].source.prepareReplacements(chunk.map((row) => row.source));
 				if (decisions.length !== chunk.length) throw new TypeError("replacement preparation batch changed");
-				chunk.forEach((row, index) => preparedRows.push(Object.freeze({ ...row, prepared: decisions[index]! })));
+				chunk.forEach((row, index) => preparedRows.push(Object.freeze({ ...row, prepared: decisions[index] })));
 			}
 			const refusals = new Map<string, NonNullable<(typeof preparedRows)[number]["prepared"]["transformRefusal"]>>();
 			for (const { entry, prepared } of preparedRows) {
@@ -10559,7 +10559,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			const signRegisteredVertexDigest = async (
 				value: Uint8Array,
 				request: Parameters<SignRegisteredVertexDigest>[1]
-			) => {
+			): Promise<Uint8Array<ArrayBufferLike>> => {
 				const signature = await input.signRegisteredVertexDigest(value, request);
 				signed = true;
 				return signature;
@@ -13127,7 +13127,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			if (authority !== null && heldCreatorAnchor?.authority !== authority) {
 				let anchor: Readonly<{ preimage: Uint8Array; signature: Uint8Array }> | undefined;
 				try {
-					const head = await inspectHead(aheStores[0]!, objectIdResult.value);
+					const head = await inspectHead(aheStores[0], objectIdResult.value);
 					const record = decodeCanonical(
 						head.candidates.find(({ ref }) => ref.digest === head.trustRef.digest)?.bytes ?? new Uint8Array()
 					) as Record<string, unknown>;
@@ -14034,7 +14034,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				activeHandle === undefined && redirectedSession === undefined ? undefined : (session.authority()?.epoch ?? 0),
 			open: () => !closed && terminalFailure === undefined,
 			// An epoch the scheduled lull settled needs no idle lull.
-			...(scheduledLulls === undefined ? {} : { settled: (epoch: number) => scheduledLulls.settled(epoch) }),
+			...(scheduledLulls === undefined ? {} : { settled: (epoch: number): boolean => scheduledLulls.settled(epoch) }),
 			maintain: () => session.maintainRecoveryPool(),
 			now: () => performance.now(),
 			setTimer: (callback, milliseconds) => {

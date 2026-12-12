@@ -3,6 +3,7 @@ import type { DurableIssuanceStore } from "@ts-drp/issuance-store";
 import type { DurableLiveJournalStore } from "@ts-drp/live-journal";
 import type { AheDurableStore, PresentHead } from "@ts-drp/storage";
 import type { SnapshotRecoveryStore, SnapshotVerificationReceipt } from "@ts-drp/storage/snapshot-transfer";
+
 import type { BindCreatorLiveCloseInput } from "../creator-close.js";
 import type { CreatorRollbackFloorReader } from "./creator-closed-rollback-data.js";
 import type { CreatorSuccessorGenerationMaterial } from "./creator-successor-live.js";

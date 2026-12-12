@@ -1,25 +1,25 @@
 import { compareBytes } from "@ts-drp/canonical";
 import {
 	copyCreatorCloseEvidenceRecord,
-	mintCreatorCloseEvidenceStore,
 	type CreatorCloseEvidencePhase,
 	type CreatorCloseEvidenceRecord,
 	type CreatorCloseEvidenceStore,
+	mintCreatorCloseEvidenceStore,
 } from "@ts-drp/seal/internal/creator-close-intent";
 import {
 	copyStoredCreatorCloseEvidenceRecord,
 	copyStoredPeerSealEvidence,
 	evidenceSafeRevision,
+	type PeerSealEvidence,
 	sameStoredCreatorCloseEvidenceRecord,
 	sameStoredPeerSealEvidence,
 	storedCreatorEvidenceQcRound,
 	storedPeerSealEvidenceFromRow,
 	storedPeerSealIdentity,
-	type PeerSealEvidence,
 } from "@ts-drp/seal/internal/storage-port";
 
-import { acquireSqliteSigningLease, type NodeSigningStoreOptions } from "./internal/signing-lease.js";
 import type { LocalSessionLifetime } from "./internal/local-session-lifetime.js";
+import { acquireSqliteSigningLease, type NodeSigningStoreOptions } from "./internal/signing-lease.js";
 import {
 	readSqliteSigningFrontier,
 	readSqliteSigningImage,

@@ -9,21 +9,14 @@ import {
 	applySettlementPlanEffects,
 	assertDurableIssueBatchEffects,
 	assertDurableIssueScope,
-	captureDurableIssueBatchInput,
-	copyAndValidateDurableIssueBatch,
-	durableIssueBatchFirstSequence,
-	durableIssueBatchMatchesIntents,
-	durableLineageAfterBatch,
-	type DurableBuildAndSignBatch,
-	type DurableIssueBatchInput,
-	type DurableIssueBatchSignContext,
-	type DurableUnsignedBatchIntent,
 	assertSettlementPlanProgressTransition,
+	captureDurableIssueBatchInput,
 	captureSettlementPlanWriteInput,
 	classifyDurableIssuanceTerminalSuppression,
 	cloneDurableIssueCommit,
 	cloneSettlementPlan,
 	compareDurableIssuanceCompoundKeys,
+	copyAndValidateDurableIssueBatch,
 	copyAndValidateDurableIssueCommit,
 	copyDurableIssuanceBytes,
 	copyDurableIssueScope,
@@ -33,27 +26,34 @@ import {
 	DEFAULT_DURABLE_ISSUANCE_PAGE_LIMIT,
 	detachIssuanceVerifiedValue,
 	type DurableBuildAndSign,
+	type DurableBuildAndSignBatch,
 	DurableIssuanceContractError,
 	DurableIssuanceInvalidArgumentError,
 	type DurableIssuanceNativeOutboxRecord,
 	type DurableIssuanceOutboxRecord,
 	type DurableIssuanceStore,
 	DurableIssuanceUnknownOutcomeError,
+	durableIssueBatchFirstSequence,
+	type DurableIssueBatchInput,
+	durableIssueBatchMatchesIntents,
+	type DurableIssueBatchSignContext,
 	type DurableIssueCommit,
 	type DurableIssuedRecord,
 	type DurableIssueScope,
 	type DurableLineage,
+	durableLineageAfterBatch,
 	type DurableOutboxPageInput,
 	type DurableOutboxPublicationTransitionInput,
 	durablePreimageMatchesScopeAndSequence,
+	type DurableUnsignedBatchIntent,
 	isClosedDurableIssuanceRecord,
-	isValidDurableAuthorSequence,
-	isValidDurableScopeField,
 	IssuanceVerifiedOnceBytes,
 	IssuanceVerifiedOnceText,
+	isValidDurableAuthorSequence,
+	isValidDurableScopeField,
 	MAXIMUM_DURABLE_ISSUANCE_PAGE_LIMIT,
-	type SettlementPlan,
 	settlementEntrySourceRoom,
+	type SettlementPlan,
 	settlementPlanHasExactEffectLink,
 	settlementReplacementLastLogicalTime,
 } from "@ts-drp/issuance-store";
@@ -63,17 +63,17 @@ import {
 	assertIssuanceRetirementPlanAllowed,
 	assertIssuanceRetirementPreparationRows,
 	assertIssuanceRetirementPruningAllowed,
+	assertSettlementExpiryPublicationExclusive,
 	bindDurableIssuancePruningMaintenance,
 	bindDurableIssuanceSequenceBlocks,
 	captureDurableIssuancePruningInput,
 	captureDurableIssuanceRecoveryCensusInput,
 	captureIssuanceNativeSignContext,
-	captureIssuanceRetirementPreparation,
-	captureReserveBlockInput,
-	issuanceSettlementReplacementReserveCharge,
 	captureIssuanceNativeSignInput,
 	captureIssuancePendingUnsignedIntent,
 	captureIssuanceRetirementObject,
+	captureIssuanceRetirementPreparation,
+	captureReserveBlockInput,
 	createDurableIssuancePruningReceipt,
 	createDurableIssuancePruningState,
 	createDurableIssuanceRecordPrunedError,
@@ -81,22 +81,22 @@ import {
 	decodeDurableIssuancePreimage,
 	decodeIssuanceRetirementControl,
 	durableIssuanceAddressIsPruned,
-	durableIssuanceLineageConsumed,
-	durableIssuanceLineagesEqual,
 	type DurableIssuanceAdoptIssuedInput,
 	type DurableIssuanceAdoptIssuedResult,
 	type DurableIssuanceFlushIssuedInput,
 	type DurableIssuanceGapAndReserveInput,
 	type DurableIssuanceGapAndReserveResult,
 	type DurableIssuanceGapRange,
+	durableIssuanceLineageConsumed,
+	durableIssuanceLineagesEqual,
 	type DurableIssuancePendingUnsignedIntent,
 	type DurableIssuancePruningReceipt,
 	type DurableIssuancePruningState,
 	DurableIssuanceRecordPrunedError,
 	type DurableIssuanceRecoveryCensus,
 	type DurableIssuanceRecoveryCensusCarryLimits,
-	type DurableIssuanceRecoveryCensusInput,
 	type DurableIssuanceRecoveryCensusCurrentProbe,
+	type DurableIssuanceRecoveryCensusInput,
 	type DurableIssuanceRecoveryCensusReader,
 	type DurableIssuanceReserveBlockInput,
 	type DurableIssuanceReservedBlock,
@@ -108,15 +108,7 @@ import {
 	encodeIssuanceRetirementControl,
 	findCoveringGapRange,
 	ISSUANCE_RETIREMENT_LIMITS,
-	SEQUENCE_BLOCK_DEFAULT_MAX_ROW_BYTES,
-	SEQUENCE_BLOCK_DEFAULT_SIZE,
-	SEQUENCE_BLOCK_GAP_ROW_CHARGE_BYTES,
-	SEQUENCE_BLOCK_MAX_ROW_BYTES,
-	SEQUENCE_BLOCK_MAX_SIZE,
-	SEQUENCE_BLOCK_MAX_UNSAVED_ROWS,
-	SEQUENCE_BLOCK_MIN_MAX_ROW_BYTES,
-	SEQUENCE_BLOCK_ROW_OVERHEAD_BYTES,
-	sequenceBlockCapacityChargeBytes,
+	issuancePendingIntents,
 	issuanceRetirementAllows,
 	issuanceRetirementBytesEqual,
 	issuanceRetirementCommitRows,
@@ -126,19 +118,27 @@ import {
 	issuanceRetirementImageBound,
 	issuanceRetirementPreparationWithPlanRewrite,
 	issuanceRetirementRefusal,
+	type IssuanceRetirementRowFact,
 	issuanceRetirementRowFact,
 	issuanceRetirementRowFactsByRow,
-	type IssuanceRetirementRowFact,
-	issuanceRetirementTransitionRows,
+	type IssuanceRetirementRows,
 	issuanceRetirementTransitionPlanBefore,
+	issuanceRetirementTransitionRows,
+	issuanceSettlementReplacementReserveCharge,
 	issuanceUnsignedBatchPostimageCharge,
+	issuanceUnsignedOwnMaterialByteLength,
 	issuanceUnsignedPostimageCharge,
 	issuanceUnsignedPostimageWidths,
-	issuancePendingIntents,
-	issuanceUnsignedOwnMaterialByteLength,
 	joinIssuanceNativeSign,
-	type IssuanceRetirementRows,
-	assertSettlementExpiryPublicationExclusive,
+	SEQUENCE_BLOCK_DEFAULT_MAX_ROW_BYTES,
+	SEQUENCE_BLOCK_DEFAULT_SIZE,
+	SEQUENCE_BLOCK_GAP_ROW_CHARGE_BYTES,
+	SEQUENCE_BLOCK_MAX_ROW_BYTES,
+	SEQUENCE_BLOCK_MAX_SIZE,
+	SEQUENCE_BLOCK_MAX_UNSAVED_ROWS,
+	SEQUENCE_BLOCK_MIN_MAX_ROW_BYTES,
+	SEQUENCE_BLOCK_ROW_OVERHEAD_BYTES,
+	sequenceBlockCapacityChargeBytes,
 	settlementEntryIsAuthenticatedExpiry,
 	settlementPlanPermitsAuthenticatedPruning,
 	withIssuanceRetirementRowFacts,
@@ -172,9 +172,9 @@ import {
 	isNodeRoomConnection,
 	isNodeRoomOwnerLockHeldInProcess,
 	type NodeRoomIssuanceCoordinatorParticipant,
-	type NodeRoomSingleCommitIssuanceInput,
 	NodeRoomOwnerReadReservation,
 	type NodeRoomRetirementSession,
+	type NodeRoomSingleCommitIssuanceInput,
 	openNodeRoomOwnerDatabase,
 	registerNodeRoomIssuanceParticipant,
 	unregisterNodeRoomIssuanceParticipant,
@@ -880,7 +880,7 @@ function samePlainCensusValue(left: unknown, right: unknown, depth = 0): boolean
 	const rightKeys = Object.keys(rightRecord);
 	if (leftKeys.length !== rightKeys.length) return canonicalValuesEqual(left, right);
 	for (let index = 0; index < leftKeys.length; index++) {
-		const key = leftKeys[index]!;
+		const key = leftKeys[index];
 		if (typeof key !== "string" || key !== rightKeys[index]) return canonicalValuesEqual(left, right);
 		const ld = Reflect.getOwnPropertyDescriptor(left, key);
 		if (ld === undefined || !ld.enumerable || !Object.hasOwn(ld, "value")) return canonicalValuesEqual(left, right);
@@ -3602,8 +3602,8 @@ class NodeIssuanceImplementation {
 						"INSERT INTO retirement_plan_before(object_id,record) VALUES(?,?) ON CONFLICT(object_id) DO UPDATE SET record=excluded.record"
 					).run(objectId, planBefore);
 				for (let index = 0; index < rows.plans.length; index++) {
-					const before = rows.plans[index]!,
-						after = targetRows.plans[index]!;
+					const before = rows.plans[index],
+						after = targetRows.plans[index];
 					if (after === before) continue;
 					const written = configuredStatement(
 						this.#database,
@@ -4168,7 +4168,7 @@ class NodeIssuanceImplementation {
 		}
 		if (input.settlementReplacementReserve !== undefined) {
 			const rows = retirementRows(database, detached.objectId, ISSUANCE_RETIREMENT_LIMITS);
-			const first = validated[0]!;
+			const first = validated[0];
 			issuanceSettlementReplacementReserveCharge(
 				rows,
 				detached,
@@ -4269,7 +4269,7 @@ class NodeIssuanceImplementation {
 		const newIssuedThrough = sbLineage.issuedThrough + validated.length;
 		if (active !== undefined && this.#activeBlocks.get(key) === active) {
 			if (active.cursor < newIssuedThrough) active.cursor = newIssuedThrough;
-			while (active.unsaved.length > 0 && active.unsaved[0]!.authorSequence < newIssuedThrough) {
+			while (active.unsaved.length > 0 && active.unsaved[0].authorSequence < newIssuedThrough) {
 				active.unsaved.shift();
 			}
 			if (newIssuedThrough >= active.to) {
@@ -5863,7 +5863,7 @@ class NodeIssuanceImplementation {
 				if (plan === undefined) throw this.#latchCorruption("stored settlement plan is malformed");
 				if ((plan?.revision ?? null) !== expectedPlanRevision)
 					throw failure("ISSUANCE_RETRY_REQUIRED", "settlement plan revision changed");
-				const withEffects = capturedIntents[0]!.planEffect !== undefined;
+				const withEffects = capturedIntents[0].planEffect !== undefined;
 				if (withEffects && plan === null)
 					throw issuanceRetirementRefusal("native batch settlement plan is unavailable");
 				const control: DurableIssuanceRetirementControl = priorControl ?? {
@@ -5880,11 +5880,11 @@ class NodeIssuanceImplementation {
 					{
 						kind: "v3-issuance-pending-unsigned-1",
 						incarnation: control.incarnation,
-						authorSequence: head!.authorSequence,
-						canonicalPreimageBytes: head!.canonicalPreimageBytes,
-						digest: head!.digest,
+						authorSequence: head.authorSequence,
+						canonicalPreimageBytes: head.canonicalPreimageBytes,
+						digest: head.digest,
 						phase: "entered",
-						...(withEffects ? { planEffect: head!.planEffect, exactCanonicalPlanBytes: encodeCanonical(plan) } : {}),
+						...(withEffects ? { planEffect: head.planEffect, exactCanonicalPlanBytes: encodeCanonical(plan) } : {}),
 						...(following.length === 0 ? {} : { followingIntents: following }),
 					},
 					scope
@@ -5985,7 +5985,7 @@ class NodeIssuanceImplementation {
 						this.#assertAvailable();
 						// The caller may stop the batch before a later signature: the signed prefix commits alone.
 						if (index > 0 && proceed !== undefined && proceed(index) !== true) break;
-						const digest = capturedIntents[index]!.digest;
+						const digest = capturedIntents[index].digest;
 						const signature = await (this.session
 							? this.session.withOwnedOperationSigning(digest, () => sign(index))
 							: sign(index));
@@ -6141,7 +6141,7 @@ class NodeIssuanceImplementation {
 			if ((plan?.revision ?? null) !== expectedPlanRevision)
 				throw failure("ISSUANCE_RETRY_REQUIRED", "settlement plan revision changed");
 			let dmlChanges = 0;
-			if (candidates[0]!.planEffect !== undefined) {
+			if (candidates[0].planEffect !== undefined) {
 				if (plan === null) throw failure("ISSUANCE_RETRY_REQUIRED", "settlement plan is absent");
 				if (
 					marker !== undefined &&
@@ -6912,7 +6912,7 @@ class NodeIssuanceImplementation {
 				if (input.commits === undefined) {
 					active.unsaved.splice(0, validated.length);
 				} else {
-					while (active.unsaved.length > 0 && active.unsaved[0]!.authorSequence < newIssuedThrough) {
+					while (active.unsaved.length > 0 && active.unsaved[0].authorSequence < newIssuedThrough) {
 						active.unsaved.shift();
 					}
 				}
@@ -8035,8 +8035,8 @@ export async function acquireNodeRoomIssuanceRetirement(
 							"INSERT INTO retirement_plan_before(object_id,record) VALUES(?,?) ON CONFLICT(object_id) DO UPDATE SET record=excluded.record"
 						).run(objectId, planBefore);
 					for (let index = 0; index < liveRows.plans.length; index++) {
-						const before = liveRows.plans[index]!;
-						const after = targetRows.plans[index]!;
+						const before = liveRows.plans[index];
+						const after = targetRows.plans[index];
 						if (after === before) continue;
 						const written = configuredStatement(
 							writer,
@@ -8173,7 +8173,7 @@ export function nodeRoomIssuanceRetentionSection(roomFilename: string, store?: u
 			});
 			const rewrites = Object.freeze(
 				rows.plans.flatMap((before, index) => {
-					const after = targetRows.plans[index]!;
+					const after = targetRows.plans[index];
 					if (after === before) return [];
 					const key = [objectId, after.scope.author];
 					const value = planValue(after);

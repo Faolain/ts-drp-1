@@ -391,7 +391,7 @@ async function measuredPage(
 	const all = StatementSync.prototype.all;
 	const sql = new WeakMap<StatementSync, string>();
 	const materialized: { sql: string; rows: number }[] = [];
-	DatabaseSync.prototype.prepare = function (query: string) {
+	DatabaseSync.prototype.prepare = function (query: string): StatementSync {
 		const value = prepare.call(this, query);
 		sql.set(value, query);
 		return value;
@@ -676,7 +676,7 @@ describe("bounded replay pages", () => {
 					{
 						phase,
 						occurrence: 1,
-						callback: () => {
+						callback: (): void => {
 							const foreign = allowOutOfBandWrites(new DatabaseSync(`${filename}.drp-live-journal-v1.sqlite`));
 							try {
 								foreign.exec("UPDATE accepted_entries SET vertex_digest='malformed' WHERE journal_sequence=7");
@@ -1858,7 +1858,7 @@ describe("D.93.34 p4-b Node strict live-journal RED", () => {
 			history: { version: number; row: number | null; adds: string[]; removes: string[]; reason: string }[];
 		};
 		// Append-only: the earlier entries' bytes are frozen here (a rewrite of history fails); a new version appends.
-		const entryDigest = (entry: unknown) => createHash("sha256").update(JSON.stringify(entry)).digest("hex");
+		const entryDigest = (entry: unknown): string => createHash("sha256").update(JSON.stringify(entry)).digest("hex");
 		expect(pin.history.slice(0, 2).map(entryDigest)).toEqual([
 			"004bd67911a22d0cccee376320bde60e3eea88541a4d2cee870f81dc856114aa",
 			"ddd8babbef6aafecfa06430c16300b3eb056367bb8b1fd476f2f8c8aa655a52a",
@@ -1866,7 +1866,7 @@ describe("D.93.34 p4-b Node strict live-journal RED", () => {
 		expect(pin.history.map((entry) => entry.version)).toEqual(pin.history.map((_, index) => index + 1));
 		expect(pin.version).toBe(pin.history.length);
 		// Version 1 is exactly this test's original list (before the pin was versioned).
-		expect(pin.history[0]!.adds).toEqual([
+		expect(pin.history[0].adds).toEqual([
 			".",
 			"./issuance",
 			"./issuance-maintenance",

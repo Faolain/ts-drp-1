@@ -18,7 +18,6 @@ import {
 	copyDurableIssuanceBytes,
 	copyDurableIssueScope,
 	copySettlementPlan,
-	settlementSourceContextsForEntries,
 	copySettlementPlanEffect,
 	createDurableIssuanceFailure,
 	DurableIssuanceInvalidArgumentError,
@@ -30,6 +29,7 @@ import {
 	settlementEntryNamesOwnRow,
 	settlementEntrySourceRoom,
 	settlementReplacementLastLogicalTimeFromPreimage,
+	settlementSourceContextsForEntries,
 } from "./contract.js";
 import { potentialEntryCharge } from "./potential-entry-width.js";
 import { durablePreimageHeader } from "./preimage-header.js";
@@ -43,8 +43,8 @@ import {
 	SETTLEMENT_HAND_BACK_LIMITS,
 	SETTLEMENT_MEMBER_FRONTIER_MAX_BYTES,
 	SETTLEMENT_REPLACEMENT_DIGEST_LIMITS,
-	type SettlementEntryHandBackReason,
 	SETTLEMENT_SOURCE_AUTHORITY_LIMITS,
+	type SettlementEntryHandBackReason,
 	type SettlementPlan,
 } from "./types.js";
 import {
@@ -593,7 +593,7 @@ export function issuanceSourceCustodyPlanResourceForSizing(
 		geometry.maxContextByteLength + geometry.maxCompletionByteLength > geometry.maxNativeReadByteLength
 	)
 		throw invalid();
-	const bytesWidth = (length: number) => 1 + unsignedVaruintWidth(length) + length;
+	const bytesWidth = (length: number): number => 1 + unsignedVaruintWidth(length) + length;
 	const digest = bytesWidth(32),
 		integer = canonicalWidth(Number.MAX_SAFE_INTEGER);
 	const leaf = Object.freeze({ items: 1, maxDepth: 0 });
@@ -681,7 +681,7 @@ export function issuanceSourceCustodyPlanResourceForSizing(
 			(entry.disposition === "rebase" || entry.disposition === "transform")
 	);
 	const fixedExtraContexts = replacedSourceReceipts + (completedWithoutContext ? 1 : 0);
-	const contextWidth = (length: number) =>
+	const contextWidth = (length: number): number =>
 		unsignedRecordWidth({}, { digest, exactCanonicalContextBytes: bytesWidth(length) });
 	const existingContextBytes = contexts.reduce(
 		(sum, context) => sum + context.exactCanonicalContextBytes.byteLength,
@@ -2634,7 +2634,10 @@ function issuanceOrdinaryWidthsBody(
 				? [...planShapes.slice(0, -1), resource]
 				: rows.plans.map((row) => (row === ownPlan ? resource : unsignedCanonicalShape(row)));
 	}
-	const rowsShape = (lineages: readonly IssuanceUnsignedCanonicalShape[], successor: boolean) =>
+	const rowsShape = (
+		lineages: readonly IssuanceUnsignedCanonicalShape[],
+		successor: boolean
+	): IssuanceUnsignedCanonicalShape =>
 		unsignedRecordShape(
 			{},
 			{
@@ -3874,7 +3877,8 @@ export function issuanceRetirementControlKind(
 	completed: unknown
 ): DurableIssuanceRetirementControlKind {
 	const preparation = typeof active === "object" && active !== null ? Reflect.get(active, "preparation") : undefined;
-	const floored = (value: unknown) => typeof value === "object" && value !== null && Object.hasOwn(value, "floorEpoch");
+	const floored = (value: unknown): boolean =>
+		typeof value === "object" && value !== null && Object.hasOwn(value, "floorEpoch");
 	return floored(preparation) || floored(completed)
 		? "v3-issuance-retirement-control-2"
 		: "v3-issuance-retirement-control-1";
@@ -4104,7 +4108,7 @@ export function issuanceRetirementRowFactsByRow(
 	if (all.length !== facts.length) return into;
 	for (let index = 0; index < all.length; index++) {
 		const row = all[index];
-		if (typeof row === "object" && row !== null) into.set(row, facts[index]!);
+		if (typeof row === "object" && row !== null) into.set(row, facts[index]);
 	}
 	return into;
 }
@@ -4191,7 +4195,7 @@ function issuanceRetirementImageBytes(
 		width = 1 + unsignedVaruintWidth(ISSUANCE_RETIREMENT_ROW_KEYS.length);
 	for (const key of ISSUANCE_RETIREMENT_ROW_KEYS) {
 		offsets.set(key, offset);
-		const count = record[key]!.length;
+		const count = record[key].length;
 		offset += count;
 		width += canonicalKeyWidth(key) + 1 + unsignedVaruintWidth(count);
 	}
@@ -4212,12 +4216,12 @@ function issuanceRetirementImageBytes(
 	for (const { key, bytes } of ISSUANCE_RETIREMENT_IMAGE_KEYS) {
 		output.set(bytes, at);
 		at += bytes.byteLength;
-		const count = record[key]!.length,
+		const count = record[key].length,
 			first = offsets.get(key)!;
 		output[at++] = 0x07;
 		varuint(count);
 		for (let index = first; index < first + count; index++) {
-			const rowBytes = facts[index]!.bytes!;
+			const rowBytes = facts[index].bytes!;
 			output.set(rowBytes, at);
 			at += rowBytes.byteLength;
 		}
@@ -4858,7 +4862,7 @@ export function issuanceRetirementPreparationWithPlanRewrite(
 	const target = issuanceRetirementTargetRows(control, plain, rows);
 	const plans = rows.plans
 		.flatMap((before, index) => {
-			const after = target.plans[index]!;
+			const after = target.plans[index];
 			return after === before ? [] : [{ before: retirementPlanBytes(before), after: retirementPlanBytes(after) }];
 		})
 		.sort((left, right) => {
@@ -5057,19 +5061,20 @@ export function reconstructIssuanceRetirementSourceRows(
 			? rewrite.plans.map((change) => ({
 					author: verifiedRetirementPlan(change.after).plan.scope.author,
 					before: change.before,
-					matches: (bytes: Uint8Array) => issuanceRetirementBytesEqual(bytes, change.after),
+					matches: (bytes: Uint8Array): boolean => issuanceRetirementBytesEqual(bytes, change.after),
 				}))
 			: openIssuanceRetirementPlanBefore(planBefore, control.objectId, p).map((before, index) => ({
-					author: rewrite.plans[index]!.author,
+					author: rewrite.plans[index].author,
 					before,
-					matches: (bytes: Uint8Array) => issuanceRetirementPlanDigest(bytes) === rewrite.plans[index]!.afterDigest,
+					matches: (bytes: Uint8Array): boolean =>
+						issuanceRetirementPlanDigest(bytes) === rewrite.plans[index].afterDigest,
 				}));
 	for (const change of changes) {
 		const before = retirementPlanFromBytes(change.before);
 		const index = plans.findIndex(
 			(plan) => plan.scope.objectId === control.objectId && plan.scope.author === change.author
 		);
-		if (index < 0 || !change.matches(retirementPlanBytes(plans[index]!)))
+		if (index < 0 || !change.matches(retirementPlanBytes(plans[index])))
 			throw issuanceRetirementRefusal("issuance retirement rewrite plan changed");
 		plans[index] = before;
 	}

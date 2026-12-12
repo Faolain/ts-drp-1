@@ -747,7 +747,7 @@ export function openCertifiedSuccessorTrust(
 			return failure(validatedRotation.reason);
 		}
 		const verifierAuthority = openSealAuthority({
-			signerPublicKey: signers[0]!.publicKeyBytes,
+			signerPublicKey: signers[0].publicKeyBytes,
 			trust: input.currentTrust,
 		});
 		if (!verifierAuthority.ok) return failure("COMMIT_QC_REJECTED");

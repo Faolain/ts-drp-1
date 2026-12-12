@@ -3,9 +3,6 @@ import {
 	applySettlementPlanEffects,
 	assertSettlementPlanProgressTransition,
 	captureDurableIssueBatchInput,
-	copyAndValidateDurableIssueBatch,
-	durableIssueBatchFirstSequence,
-	durableLineageAfterBatch,
 	captureSettlementPlanWriteInput,
 	cloneDurableIssueCommit as cloneCommit,
 	copyDurableIssueScope as cloneScope,
@@ -14,8 +11,11 @@ import {
 	compareDurableIssuanceCompoundKeys as compareCompoundKey,
 	type DurableIssuanceCompoundKey as CompoundKey,
 	copyAndValidateDurableIssueCommit as copyAndValidateCommit,
+	copyAndValidateDurableIssueBatch,
 	copyDurableIssuanceBytes as copyBytes,
 	copySettlementPlan,
+	durableIssueBatchFirstSequence,
+	durableLineageAfterBatch,
 	createDurableIssuanceFailure as failure,
 	DurableIssuanceInvalidArgumentError as InvalidArgumentFailure,
 	type DurableIssuanceContractError as IssuanceFailure,
@@ -28,6 +28,7 @@ import {
 	isValidDurableScopeField as validScopeField,
 } from "./contract.js";
 import {
+	assertSettlementExpiryPublicationExclusive,
 	bindDurableIssuancePruningMaintenance,
 	captureDurableIssuancePruningInput,
 	createDurableIssuancePruningReceipt,
@@ -40,16 +41,15 @@ import {
 	type DurableIssuancePruningMaintenance,
 	type DurableIssuancePruningReceipt,
 	type DurableIssuancePruningState,
-	assertSettlementExpiryPublicationExclusive,
 	settlementPlanPermitsAuthenticatedPruning,
 } from "./maintenance.js";
 import { DEFAULT_DURABLE_ISSUANCE_PAGE_LIMIT, MAXIMUM_DURABLE_ISSUANCE_PAGE_LIMIT } from "./types.js";
 import type {
 	DurableBuildAndSign,
 	DurableBuildAndSignBatch,
-	DurableIssueBatchInput,
 	DurableIssuanceOutboxRecord,
 	DurableIssuanceStore,
+	DurableIssueBatchInput,
 	DurableIssueCommit,
 	DurableIssueScope,
 	DurableLineage,

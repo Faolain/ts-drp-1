@@ -1,4 +1,5 @@
 import { compareBytes, hashDomain } from "@ts-drp/canonical";
+
 import { BINARY_ACL_V4_MAX_MEMBERS, type BinaryAclV4, lookupBinaryAclV4Index } from "./binary-acl-v4.js";
 import type {
 	CreatorAuthorIssuanceFrontier,
@@ -94,7 +95,7 @@ export type DecodeCompactFrontiersResult =
 
 function bytesToHex(bytes: Uint8Array, offset = 0, length = bytes.byteLength - offset): string {
 	let out = "";
-	for (let i = 0; i < length; i++) out += HEX_TABLE[bytes[offset + i]!]!;
+	for (let i = 0; i < length; i++) out += HEX_TABLE[bytes[offset + i]];
 	return out;
 }
 
@@ -166,7 +167,7 @@ function readVarUintStrict(bytes: Uint8Array, offset: number): { value: number; 
 	let pos = offset;
 	for (let i = 0; i < 8; i++) {
 		if (pos >= bytes.byteLength) return undefined;
-		const b = bytes[pos++]!;
+		const b = bytes[pos++];
 		if (i > 0 && b === 0) return undefined;
 		const next = result + (b & 0x7f) * multiplier;
 		if (!Number.isSafeInteger(next)) return undefined;
@@ -183,7 +184,7 @@ function readBigVarUintStrict(bytes: Uint8Array, offset: number): { value: bigin
 	let pos = offset;
 	for (let i = 0; i < 9; i++) {
 		if (pos >= bytes.byteLength) return undefined;
-		const b = bytes[pos++]!;
+		const b = bytes[pos++];
 		if (i > 0 && b === 0) return undefined;
 		result |= BigInt(b & 0x7f) << shift;
 		if (result > BI_MAX_SAFE_PLUS_ONE) return undefined;
@@ -321,7 +322,7 @@ export function encodeCompactFrontiers(
 	// Deterministic ascending order by ACL index (identical to canonical author ascending order).
 	entries.sort((a, b) => a.aclIndex - b.aclIndex);
 	for (let i = 1; i < entries.length; i++) {
-		if (entries[i - 1]!.aclIndex === entries[i]!.aclIndex) {
+		if (entries[i - 1].aclIndex === entries[i].aclIndex) {
 			throw new TypeError("compact frontiers contain duplicate author entry");
 		}
 	}
@@ -329,7 +330,7 @@ export function encodeCompactFrontiers(
 	const bitmapBytes = Math.ceil(acl.memberCount / 8);
 	let sparseDeltaBytes = 0;
 	for (let i = 0; i < entries.length; i++) {
-		const delta = i === 0 ? entries[0]!.aclIndex : entries[i]!.aclIndex - entries[i - 1]!.aclIndex - 1;
+		const delta = i === 0 ? entries[0].aclIndex : entries[i].aclIndex - entries[i - 1].aclIndex - 1;
 		sparseDeltaBytes += varUintByteLength(delta);
 	}
 	const useDense = mode === "dense" || (mode === "auto" && entries.length > 0 && bitmapBytes < sparseDeltaBytes);
@@ -339,23 +340,23 @@ export function encodeCompactFrontiers(
 		(useDense ? FLAG_DENSE_BITMASK_MODE : 0) |
 		(anyAdmissionEpoch ? FLAG_HAS_ADMISSION_EPOCHS : 0);
 	const out: number[] = [COMPACT_FRONTIERS_V4_MAGIC_0, COMPACT_FRONTIERS_V4_MAGIC_1, flags];
-	for (let i = 0; i < 32; i++) out.push(aclDigestBytes[i]!);
+	for (let i = 0; i < 32; i++) out.push(aclDigestBytes[i]);
 	writeVarUint(out, acl.epoch);
 	writeVarUint(out, entries.length);
 
 	if (useDense) {
 		const bitmap = new Uint8Array(bitmapBytes);
 		for (const entry of entries) {
-			bitmap[entry.aclIndex >>> 3]! |= 1 << (entry.aclIndex & 7);
+			bitmap[entry.aclIndex >>> 3] |= 1 << (entry.aclIndex & 7);
 		}
-		for (let i = 0; i < bitmap.byteLength; i++) out.push(bitmap[i]!);
+		for (let i = 0; i < bitmap.byteLength; i++) out.push(bitmap[i]);
 		for (const entry of entries) {
 			if (anyAdmissionEpoch) writeVarUint(out, entry.admissionEpoch!);
 			writeBigVarUint(out, entry.seq === null ? BI_ZERO : BigInt(entry.seq) + BI_ONE);
 			if (anyHeadDigest) {
 				if (entry.headDigestBytes !== null) {
 					out.push(0x01);
-					for (let k = 0; k < 32; k++) out.push(entry.headDigestBytes[k]!);
+					for (let k = 0; k < 32; k++) out.push(entry.headDigestBytes[k]);
 				} else {
 					out.push(0x00);
 				}
@@ -363,15 +364,15 @@ export function encodeCompactFrontiers(
 		}
 	} else {
 		for (let i = 0; i < entries.length; i++) {
-			const entry = entries[i]!;
-			const delta = i === 0 ? entry.aclIndex : entry.aclIndex - entries[i - 1]!.aclIndex - 1;
+			const entry = entries[i];
+			const delta = i === 0 ? entry.aclIndex : entry.aclIndex - entries[i - 1].aclIndex - 1;
 			writeVarUint(out, delta);
 			if (anyAdmissionEpoch) writeVarUint(out, entry.admissionEpoch!);
 			writeBigVarUint(out, entry.seq === null ? BI_ZERO : BigInt(entry.seq) + BI_ONE);
 			if (anyHeadDigest) {
 				if (entry.headDigestBytes !== null) {
 					out.push(0x01);
-					for (let k = 0; k < 32; k++) out.push(entry.headDigestBytes[k]!);
+					for (let k = 0; k < 32; k++) out.push(entry.headDigestBytes[k]);
 				} else {
 					out.push(0x00);
 				}
@@ -444,7 +445,7 @@ export function decodeCompactFrontiers(
 	if (raw[0] !== COMPACT_FRONTIERS_V4_MAGIC_0 || raw[1] !== COMPACT_FRONTIERS_V4_MAGIC_1) {
 		return Object.freeze({ ok: false, reason: "invalid-magic" });
 	}
-	const flags = raw[2]!;
+	const flags = raw[2];
 	if ((flags & FLAG_RESERVED_MASK) !== 0) {
 		return Object.freeze({ ok: false, reason: "invalid-flags" });
 	}
@@ -483,7 +484,7 @@ export function decodeCompactFrontiers(
 			return Object.freeze({ ok: false, reason: "truncated" });
 		}
 		for (let b = 0; b < bitmapBytes; b++) {
-			const byteVal = raw[pos + b]!;
+			const byteVal = raw[pos + b];
 			for (let bit = 0; bit < 8; bit++) {
 				if ((byteVal & (1 << bit)) !== 0) {
 					const idx = b * 8 + bit;
@@ -508,7 +509,7 @@ export function decodeCompactFrontiers(
 	for (let i = 0; i < entryCount; i++) {
 		let aclIndex: number;
 		if (denseBitmaskMode) {
-			aclIndex = indices[i]!;
+			aclIndex = indices[i];
 		} else {
 			const deltaRes = readVarUintStrict(raw, pos);
 			if (deltaRes === undefined) return Object.freeze({ ok: false, reason: "invalid-varint" });
@@ -536,7 +537,7 @@ export function decodeCompactFrontiers(
 		let headDigest: string | null = null;
 		if (hasHeadDigests) {
 			if (pos >= raw.byteLength) return Object.freeze({ ok: false, reason: "truncated" });
-			const present = raw[pos++]!;
+			const present = raw[pos++];
 			if (present === 0x01) {
 				if (pos + 32 > raw.byteLength) return Object.freeze({ ok: false, reason: "truncated" });
 				headDigest = bytesToHex(raw, pos, 32);

@@ -107,7 +107,7 @@ class FakePeerConnection extends EventTarget {
 		this.remoteDescription = description;
 		const match = /a=pc:(pc-\d+)/u.exec(description.sdp ?? "");
 		if (match !== null) {
-			const remote = FakePeerConnection.registry.get(match[1]!);
+			const remote = FakePeerConnection.registry.get(match[1]);
 			if (remote !== undefined) {
 				this.#peer = remote;
 				remote.#peer = this;
@@ -283,10 +283,10 @@ describe("configurable unreliable WebRTC maxLinks (Track 7b)", () => {
 		expect(await centerRoute.send(allPeerIds.slice(0, 8), Uint8Array.of(7, 8))).toBe(true);
 		await tick();
 		for (let i = 0; i < 8; i++) {
-			expect(remotes[i]!.received).toEqual([Uint8Array.of(7, 8)]);
+			expect(remotes[i].received).toEqual([Uint8Array.of(7, 8)]);
 		}
-		expect(remotes[8]!.received).toEqual([]);
-		expect(remotes[9]!.received).toEqual([]);
+		expect(remotes[8].received).toEqual([]);
+		expect(remotes[9].received).toEqual([]);
 
 		center.owner.close();
 		for (const { remote } of remotes) remote.owner.close();
@@ -326,7 +326,7 @@ describe("configurable unreliable WebRTC maxLinks (Track 7b)", () => {
 		expect(await centerRoute.send(sixteenPeers, broadcastPayload)).toBe(true);
 		await tick();
 		for (let i = 0; i < 16; i++) {
-			expect(remotes[i]!.received).toEqual([{ bytes: broadcastPayload, sender: "peer-00" }]);
+			expect(remotes[i].received).toEqual([{ bytes: broadcastPayload, sender: "peer-00" }]);
 		}
 
 		// Every one of the 16 remote peers delivers a unique frame back to center without starvation.
@@ -346,7 +346,7 @@ describe("configurable unreliable WebRTC maxLinks (Track 7b)", () => {
 				Uint8Array.of(1)
 			)
 		).toBe(false);
-		expect(await centerRoute.send([remotes[16]!.peerId], Uint8Array.of(1))).toBe(false);
+		expect(await centerRoute.send([remotes[16].peerId], Uint8Array.of(1))).toBe(false);
 		expect(center.peerConnections.filter((pc) => pc.connectionState !== "closed")).toHaveLength(16);
 
 		// Inbound signaling from a 17th peer (lower peerId attempting to initiate) is also refused at maxLinks=16.

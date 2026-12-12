@@ -22,9 +22,10 @@ function outcome(run: () => number): Outcome {
 		return { ok: false, message: (error as Error).message, name: (error as Error).name };
 	}
 }
-const original = (rows: unknown) =>
+const original = (rows: unknown): Outcome =>
 	outcome(() => issuanceRetirementImage(rows as IssuanceRetirementRows, objectId).logicalBytes);
-const bound = (rows: unknown) => outcome(() => issuanceRetirementImageBound(rows as IssuanceRetirementRows, objectId));
+const bound = (rows: unknown): Outcome =>
+	outcome(() => issuanceRetirementImageBound(rows as IssuanceRetirementRows, objectId));
 function same(rows: unknown): Outcome {
 	const expected = original(rows);
 	expect(bound(rows)).toEqual(expected);
@@ -111,29 +112,29 @@ describe("issuanceRetirementImageBound throws iff issuanceRetirementImage throws
 	it("agrees on every refusal before the image bound, with the same message at the same check", () => {
 		const base = () => rows({ authors: [{ held: 3, pruned: 1 }], plan: true }) as unknown as Record<string, any[]>;
 		const cases: ((value: Record<string, any[]>) => void)[] = [
-			(value) => {
+			(value): void => {
 				value.issued[0] = { ...value.issued[0], objectId: "other-room" };
 			},
-			(value) => {
+			(value): void => {
 				value.outbox.pop();
 			},
-			(value) => {
+			(value): void => {
 				value.issued[1] = { ...value.issued[1], digest: new Uint8Array(32).fill(9) };
 			},
-			(value) => {
+			(value): void => {
 				value.lineages[0] = { ...value.lineages[0], next: 9 };
 			},
-			(value) => {
+			(value): void => {
 				value.plans[0] = { ...value.plans[0], scope: { objectId, author: "nobody" } };
 			},
-			(value) => {
+			(value): void => {
 				value.issued.push(undefined);
 			},
-			(value) => {
+			(value): void => {
 				value.lineages = Array.from({ length: ISSUANCE_RETIREMENT_LIMITS.maxRows + 1 }, () => value.lineages[0]);
 			},
 			// A deep row that also fails classification: the classification message comes first.
-			(value) => {
+			(value): void => {
 				value.lineages[0] = { ...value.lineages[0], next: 9, extra: nested(15) };
 			},
 		];
@@ -163,7 +164,7 @@ describe("issuanceRetirementImageBound throws iff issuanceRetirementImage throws
 			value.lineages[0] = { ...value.lineages[0], pad: "x".repeat(length) };
 			return value;
 		};
-		const width = (length: number) =>
+		const width = (length: number): number =>
 			encodeCanonical(padded(length), { maxBytes: 2 * max, maxDepth: 64, maxItems: 1 << 20 }).byteLength;
 		let length = max - width(0);
 		for (let step = 0; step < 8 && width(length) !== max; step++) length += max - width(length);

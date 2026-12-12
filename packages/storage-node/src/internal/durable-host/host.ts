@@ -585,7 +585,8 @@ class DurableHost {
 					);
 					return;
 				}
-				const describe = (id: number | undefined) => `#${id} ${(id === undefined ? "" : debugStacks.get(id)) ?? ""}`;
+				const describe = (id: number | undefined): string =>
+					`#${id} ${(id === undefined ? "" : debugStacks.get(id)) ?? ""}`;
 				console.error(
 					`${message.overlap === true ? "DURABLE-OVERLAP acquisition during an open hold" : "durable writer queue"}: ${message.waiting.map(describe).join("\n---\n")}\n=== behind hold ${describe(message.holder)}`
 				);
@@ -595,7 +596,7 @@ class DurableHost {
 		});
 		this.worker.on("error", (error: unknown) => this.die(error instanceof Error ? error.message : "worker error"));
 		this.worker.on("exit", (code: number) => this.die(`worker exited (${code})`));
-		this.dying = (reason) => refuse(new DurableHostUnknownOutcomeError(reason));
+		this.dying = (reason): void => refuse(new DurableHostUnknownOutcomeError(reason));
 		this.post({ t: "hello", s: this.session, v: DURABLE_HOST_PROTOCOL });
 		if (testControls && sqlListener !== undefined) this.observe(true);
 	}

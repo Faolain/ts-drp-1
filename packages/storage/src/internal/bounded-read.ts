@@ -249,7 +249,7 @@ export class BoundedReadNativeFacts {
 		this.#generations.set(
 			value.generation.generationId,
 			Object.freeze({
-				generation: freezeGenerations([value.generation])[0]!,
+				generation: freezeGenerations([value.generation])[0],
 				record: value.record.slice(),
 			})
 		);
@@ -860,13 +860,13 @@ function retirementImageDigest(
 	const promotionKey = promotions.join(","),
 		presentKey = present.join(",");
 	for (let index = 0; index < imageDigests.length; index++) {
-		const entry = imageDigests[index]!;
+		const entry = imageDigests[index];
 		if (
 			entry.promotions === promotionKey &&
 			entry.present === presentKey &&
 			entry.records.length === records.length &&
 			sameBytes(entry.head, head) &&
-			entry.records.every((record, i) => sameBytes(record, records[i]!))
+			entry.records.every((record, i) => sameBytes(record, records[i]))
 		) {
 			if (index !== 0) {
 				imageDigests.splice(index, 1);

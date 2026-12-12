@@ -1,11 +1,12 @@
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { describe, expect, it } from "vitest";
+
 import {
+	captureIssuanceNativeSignContext,
 	ISSUANCE_RETIREMENT_LIMITS,
+	type IssuanceRetirementRows,
 	issuanceSettlementReplacementReserveCharge,
 	issuanceSettlementReserveForecast,
-	captureIssuanceNativeSignContext,
-	type IssuanceRetirementRows,
 } from "../src/retirement.js";
 
 // fix/maintenance-image-capacity: a settlement-profile Writer's own move is admitted only if one
@@ -82,7 +83,7 @@ function settled(
 	epoch: number,
 	operationBytes: number
 ): IssuanceRetirementRows {
-	let next = rows.lineages[0]!.next;
+	let next = rows.lineages[0].next;
 	const fencePreimage = encodeCanonical({
 		anchor: digestHex(epoch + 2),
 		author: scope.author,
@@ -132,7 +133,7 @@ function settled(
 					sourceSequence: source.authorSequence,
 					sourceDigest: source.digest,
 					disposition: "rebase" as const,
-					replacementSequence: replacements[index]!.authorSequence,
+					replacementSequence: replacements[index].authorSequence,
 				})),
 			},
 		],
@@ -295,12 +296,12 @@ describe("settlement replacement reserve", () => {
 			let admitted = 0;
 			for (; ; admitted++) {
 				const rows = rowsWith(admitted);
-				const next = futureRows[admitted]!;
+				const next = futureRows[admitted];
 				try {
 					issuanceSettlementReplacementReserveCharge(
 						rows,
 						scope,
-						{ authorSequence: rows.lineages[0]!.next, canonicalPreimageBytes: next, digest: digestOf(next) },
+						{ authorSequence: rows.lineages[0].next, canonicalPreimageBytes: next, digest: digestOf(next) },
 						{ maxDependencies: MAX_DEPENDENCIES }
 					);
 				} catch (error) {

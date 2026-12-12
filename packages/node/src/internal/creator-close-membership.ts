@@ -1,11 +1,12 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { buildMerkleTree, inclusionProof, verifyInclusion, type CloseSetHistoryCommitment } from "@ts-drp/compaction";
+import { buildMerkleTree, type CloseSetHistoryCommitment, inclusionProof, verifyInclusion } from "@ts-drp/compaction";
 import {
 	type DurableLiveJournalStore,
 	encodeJournalRetirementControl,
 	LIVE_JOURNAL_RETIREMENT_LIMITS,
 	type LiveJournalScope,
 } from "@ts-drp/live-journal";
+
 import { openReceivedCloseMembership, RECEIVED_CLOSE_MEMBERSHIP_KIND } from "./creator-received-close-membership.js";
 
 export const CREATOR_CLOSE_MEMBERSHIP_KIND = "creator-close-membership-1" as const;

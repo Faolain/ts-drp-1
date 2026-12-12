@@ -62,7 +62,7 @@ async function populatedStore(issues: number): Promise<{ store: DurableIssuanceS
 			entries: [0, 1].map((sequence) => ({
 				sourceContextDigest: context.digest,
 				sourceSequence: sequence,
-				sourceDigest: commits[sequence]!.envelope.digest,
+				sourceDigest: commits[sequence].envelope.digest,
 				disposition: "rebase" as const,
 				replacementSequence: sequence + 2,
 			})),
@@ -81,7 +81,7 @@ const census = (store: DurableIssuanceStore) =>
 const freshImage = (rows: Awaited<ReturnType<typeof census>>["rows"]) => ({
 	...issuanceRetirementImage(rows, scope.objectId),
 });
-const sameAsFresh = (value: Awaited<ReturnType<typeof census>>) =>
+const sameAsFresh = (value: Awaited<ReturnType<typeof census>>): void =>
 	expect({ ...value.image }).toEqual(freshImage(value.rows));
 
 it("a repeated census read of an unchanged store encodes no row", async () => {

@@ -26,14 +26,14 @@ const PREIMAGE_CAPACITY_META_KEYS = Object.freeze([
 ] as const);
 const PREIMAGE_CAPACITY_OP_SLICE_KEYS = Object.freeze(["operation"] as const);
 import {
-	canonicalRecordResourceForSizing,
-	canonicalPrimitiveResourceForSizing,
-	canonicalBytesResourceForSizing,
 	canonicalArrayResourceForSizing,
 	canonicalArrayResourcesForSizing,
+	canonicalBytesResourceForSizing,
 	canonicalCarrierResourceForSizing,
-	canonicalValueResourceForSizing,
+	canonicalPrimitiveResourceForSizing,
+	canonicalRecordResourceForSizing,
 	type CanonicalResourceFootprint,
+	canonicalValueResourceForSizing,
 } from "@ts-drp/canonical/resource";
 import {
 	creatorCutFields,
@@ -41,23 +41,23 @@ import {
 	creatorSuccessorTrustFields,
 } from "@ts-drp/protocol-v3/creator-close";
 import {
-	creatorIssuanceRetirementFields,
 	CREATOR_ISSUANCE_RETIREMENT_MAX_RECORD_BYTES,
+	creatorIssuanceRetirementFields,
 } from "@ts-drp/protocol-v3/creator-issuance-retirement";
 import {
-	creatorAuthorIssuanceFrontierFields,
-	creatorAuthorSettlementFields,
 	CREATOR_AUTHOR_ISSUANCE_FRONTIERS_MAX_RECORD_BYTES,
 	CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES,
+	creatorAuthorIssuanceFrontierFields,
+	creatorAuthorSettlementFields,
 } from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
 import { creatorSnapshotManifestFields } from "@ts-drp/protocol-v3/snapshot-transfer";
 import {
-	creatorQ1SealQcFields,
-	creatorQ1SealVoteFields,
 	creatorCloseSigningPhaseFields,
 	creatorCloseSigningQcSummaryFields,
-	creatorCloseSigningVotePreimageFields,
 	creatorCloseSigningStoredCarrierFields,
+	creatorCloseSigningVotePreimageFields,
+	creatorQ1SealQcFields,
+	creatorQ1SealVoteFields,
 } from "@ts-drp/seal/creator";
 import { creatorPristineSigningSourceMatchesForSizing } from "@ts-drp/seal/creator";
 import { blueprintSnapshotPayloadFields } from "@ts-drp/compaction/blueprint-snapshot";
@@ -66,62 +66,62 @@ import { creatorCloseHistoryFields } from "./creator-close-history.js";
 import { creatorCloseMembershipFields } from "./creator-close-membership.js";
 import { applySettlementPlanEffect, type DurableIssueCommit } from "@ts-drp/issuance-store";
 import {
-	type DurableIssuanceRetirementControlRead,
+	closeIssuanceRetirementProtectedRecords,
 	type DurableIssuanceRetirementControl,
-	type IssuanceRetirementRows,
-	issuanceUnsignedPostimageWidths,
-	issuanceUnsignedContinuationWidths,
+	type DurableIssuanceRetirementControlRead,
+	encodeIssuanceRetirementControl,
+	ISSUANCE_RETIREMENT_LIMITS,
 	issuanceOrdinaryFinishingCapacityWidths,
 	issuanceRetirementControlFields,
 	issuanceRetirementFloor,
-	closeIssuanceRetirementProtectedRecords,
 	issuanceRetirementImage,
-	issuanceRetirementPreparationWithPlanRewrite,
 	issuanceRetirementPlanRewriteResourceForSizing,
+	issuanceRetirementPreparationWithPlanRewrite,
+	type IssuanceRetirementRows,
+	issuanceUnsignedContinuationWidths,
+	issuanceUnsignedPostimageWidths,
 	reconstructIssuanceRetirementSourceRows,
-	encodeIssuanceRetirementControl,
-	ISSUANCE_RETIREMENT_LIMITS,
 } from "@ts-drp/issuance-store/maintenance";
 import type {
 	DurableLiveJournalStore,
 	InstallLiveJournalGenesisInput,
 	LiveJournalAcceptedRow,
-	LiveJournalRetirementControlRead,
 	LiveJournalRetirementControl,
+	LiveJournalRetirementControlRead,
 	LiveJournalRetirementDrainPlan,
-	LiveJournalRetirementLocalPrefix,
-	LiveJournalRetirementImageObservation,
 	LiveJournalRetirementImageCurrentProbe,
+	LiveJournalRetirementImageObservation,
 	LiveJournalRetirementImageReader,
+	LiveJournalRetirementLocalPrefix,
 	LiveJournalScope,
 	LiveJournalSnapshotToken,
 } from "@ts-drp/live-journal";
 import {
-	captureLiveJournalSignedAnchorReadObservation,
-	advanceJournalRetirementMutationControl,
 	acknowledgeJournalRetirementDrainControl,
+	advanceJournalRetirementMutationControl,
+	captureLiveJournalSignedAnchorReadObservation,
 	createJournalRetirementControlCodec,
-	journalMutationShedWitnessBytes,
-	journalRetirementMutationShedScopes,
-	journalRetirementOwedSizingControl,
-	journalRetirementOwedSizingMargin,
 	encodeJournalRetirementControl,
 	encodeJournalRetirementNativeCarriers,
-	LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES,
-	journalRetirementNativeProgressFields,
-	journalRetirementControlFields,
 	journalFutureAppendPostimageWidths,
+	journalMutationShedWitnessBytes,
+	type JournalOrdinaryFinishingCapacityProjection,
 	journalOrdinaryFinishingCapacityWidths,
 	journalOrdinarySchemaFinishingCapacityWidths,
-	prepareJournalOrdinaryFinishingCapacityProjection,
-	type JournalOrdinaryFinishingCapacityProjection,
-	journalRetirementFrameDigest,
-	journalRetirementDrainItemCount,
 	journalRetirementAllows,
+	journalRetirementControlFields,
+	journalRetirementDrainItemCount,
+	journalRetirementFrameDigest,
+	journalRetirementMutationShedScopes,
+	journalRetirementNativeProgressFields,
+	journalRetirementOwedSizingControl,
+	journalRetirementOwedSizingMargin,
 	journalRetirementShedRows,
-	LIVE_JOURNAL_RETIREMENT_LIMITS,
-	LIVE_JOURNAL_RETIREMENT_BATCH_ROWS,
 	LIVE_JOURNAL_FAILURE_KINDS,
+	LIVE_JOURNAL_RETIREMENT_BATCH_ROWS,
+	LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES,
+	LIVE_JOURNAL_RETIREMENT_LIMITS,
+	prepareJournalOrdinaryFinishingCapacityProjection,
 } from "@ts-drp/live-journal";
 import { type CurrentAnchorTrust, openCurrentAnchorTrust } from "@ts-drp/protocol-v3";
 import { resolveSealRecoveryTrust } from "@ts-drp/protocol-v3/seal";
@@ -141,10 +141,10 @@ import { resolveCreatorIssuanceRetirement } from "@ts-drp/protocol-v3/creator-is
 import { frontierFor } from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
 import {
 	captureCreatorSnapshotRecoveryRoles,
-	capturePromotionRecord,
+	captureForwardPromotion,
 	capturePromotionArray,
 	capturePromotionBytes,
-	captureForwardPromotion,
+	capturePromotionRecord,
 	type CreatorSnapshotRecoveryRoles,
 	type PromotionControlRef,
 	type PromotionSource,
@@ -154,11 +154,11 @@ import {
 	digestReceivedVertexPreimage,
 	ed25519NeedsAsyncWebCryptoPrewarm,
 	type Ed25519PrewarmTuple,
-	readCreatorSettlementSourceAnchor,
+	openAuthorFenceOperation,
 	openCreatorSettlementSourceTrust,
 	prewarmEd25519VerifyBatch,
+	readCreatorSettlementSourceAnchor,
 	resolveCreatorSettlementAuthor,
-	openAuthorFenceOperation,
 	verifyReceivedVertex,
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 import registry from "@ts-drp/protocol-v3/registry/registry-v1.json" with { type: "json" };
@@ -176,30 +176,24 @@ import {
 import {
 	compareSigningSummaryRetirementEntries,
 	isSigningSummaryRetirementPlan,
+	resolveCapturedSigningRetirementDataImage,
 	SIGNING_DETAIL_RETIREMENT_BATCH_ROWS,
 	type SigningEvidenceRetirementEntry,
 	type SigningEvidenceRetirementPlan,
 	type SigningRetirementControl,
 	signingRetirementDataDigest,
-	resolveCapturedSigningRetirementDataImage,
+	signingRetirementDrainFields,
 	signingRetirementFrameDigest,
 	signingRetirementMetadataFields,
-	signingRetirementDrainFields,
-	signingRetirementStorageMetaRow,
 	type SigningRetirementObservation,
 	type SigningRetirementPreparation,
+	signingRetirementStorageMetaRow,
 	type SigningSummaryRetirementEntry,
 	type SigningSummaryRetirementPlan,
 	type SigningSummaryRetirementSource,
 } from "@ts-drp/seal/internal/storage-port";
 import {
 	AHE_BOUNDED_READ_LIMITS,
-	LOCAL_WORKLOAD_CAPACITY,
-	aheRetirementGenerationIdentity,
-	type AheRetirementGenerationSource,
-	type AheRetirementFutureMaterial,
-	captureAheRetirementGenerationSource,
-	captureAheRetirementControl,
 	type AheBoundedActiveRead,
 	type AheBoundedRecoveryRoleRead,
 	type AheBoundedRecoveryRoleStore,
@@ -208,41 +202,47 @@ import {
 	type AheRetirementControl,
 	type AheRetirementControlRead,
 	type AheRetirementDomain,
+	type AheRetirementFutureMaterial,
+	aheRetirementGenerationIdentity,
+	type AheRetirementGenerationSource,
 	type AheRetirementPreparation,
+	boundCompletedFields,
+	boundCompletionPayload,
+	boundPreparedFields,
+	captureAheRetirementControl,
+	captureAheRetirementGenerationSource,
+	decodeHeadRecordV1,
 	digestBlob,
 	digestClosure,
-	decodeHeadRecordV1,
 	encodeAheRetirementControl,
 	encodeGenerationRecordV1,
 	encodeHeadRecordV1,
-	boundPreparedFields,
-	boundCompletedFields,
-	boundCompletionPayload,
-	nominatedFutureControlFields,
 	type GenerationRecord,
 	type GenerationRef,
+	LOCAL_WORKLOAD_CAPACITY,
 	type NativeReadReservation,
+	nominatedFutureControlFields,
 	parseStorageObjectId,
 	type PresentHead,
 	type StorageRejectionReason,
 } from "@ts-drp/storage";
 import {
 	captureRoomHeadRetirementPlan,
-	validateRoomHeadRetirementObservation,
-	roomHeadStateFields,
-	roomHeadImageFields,
-	roomHeadRetirementControlFields,
-	type RoomHeadRetirementBinding,
-	type RoomHeadRetirementObservation,
 	ROOM_RETENTION_LIMITS,
-	roomRetentionControlDigest,
-	roomRetentionRefusalOf,
-	roomRetentionSourceDigest,
+	roomHeadImageFields,
+	type RoomHeadRetirementBinding,
+	roomHeadRetirementControlFields,
+	type RoomHeadRetirementObservation,
+	roomHeadStateFields,
 	type RoomRetentionApplied,
+	roomRetentionControlDigest,
 	type RoomRetentionControls,
 	type RoomRetentionPlanned,
+	roomRetentionRefusalOf,
 	type RoomRetentionSelection,
+	roomRetentionSourceDigest,
 	type RoomRetentionTransactionLimits,
+	validateRoomHeadRetirementObservation,
 } from "@ts-drp/storage/room-head";
 import {
 	AHE_RECLAMATION_LOCAL_ONLY_POLICY_DIGEST,
@@ -267,10 +267,10 @@ import {
 import {
 	applyClosedEpochRetirementIntent,
 	captureClosedEpochRetirementMetadataDomain,
-	planClosedEpochRoleCleanup,
-	createClosedEpochRetirementMetadataParticipant,
-	type ClosedEpochRetirementParticipant,
 	type ClosedEpochRetirementMetadataRead,
+	type ClosedEpochRetirementParticipant,
+	createClosedEpochRetirementMetadataParticipant,
+	planClosedEpochRoleCleanup,
 	validateClosedEpochRetirementMetadataDomain,
 } from "./closed-epoch-cleanup.js";
 import { backgroundCheckpoint, createWorkCheckpoint, yieldToHost } from "./cooperative-work.js";
@@ -302,60 +302,60 @@ import {
 } from "./creator-snapshot-data.js";
 import {
 	createCreatorSnapshotRecoveryEvidenceJob,
+	type CreatorNativeCheckpointAbsenceBasis,
+	type CreatorNativeCheckpointRecoveryRoles,
 	type CreatorTransitionClosure,
 	exactCreatorTransitionOccurrence,
 	inspectCreatorAdoptionCandidateLineage,
-	inspectCreatorTransitionAdvance,
 	inspectCreatorCheckpointTransition,
+	inspectCreatorTransitionAdvance,
 	installCreatorRecoveryRoleRetiredReadback,
 	openCreatorCheckpointAttachment,
 	openCreatorCheckpointPoint,
-	resolveCreatorCheckpointPoint,
-	reconstructCreatorReattachmentCheckpoint,
-	type VerifiedCreatorCheckpointPoint,
-	resolveCreatorCheckpointAttachment,
-	type VerifiedCreatorCheckpointAttachment,
-	prepareCreatorTransitionAdvanceRecheck,
 	openCreatorForwardPromotion,
+	openCreatorOrdinaryHistoricalSnapshotSource,
 	openCreatorSnapshotRecoveryRoleReadback,
 	openCreatorSnapshotRecoveryRoleReadbackSliced,
 	openCreatorSnapshotRecoverySourceTrust,
-	openCreatorOrdinaryHistoricalSnapshotSource,
 	openCreatorTransitionClosedCutEvidence,
 	openCreatorTransitionSettlement,
+	prepareCreatorTransitionAdvanceRecheck,
+	reconstructCreatorReattachmentCheckpoint,
+	resolveCreatorCheckpointAttachment,
+	resolveCreatorCheckpointPoint,
 	resolveCreatorForwardPromotion,
-	resolveCreatorSnapshotRecoveryRoleTransfer,
 	resolveCreatorNativeCheckpointRecoveryTransfer,
-	type CreatorNativeCheckpointRecoveryRoles,
-	type CreatorNativeCheckpointAbsenceBasis,
+	resolveCreatorSnapshotRecoveryRoleTransfer,
 	uniqueCreatorTransitionCandidate,
+	type VerifiedCreatorCheckpointAttachment,
+	type VerifiedCreatorCheckpointPoint,
 	type VerifiedCreatorForwardPromotion,
 	type VerifiedCreatorSnapshotRecoveryRoleTransfer,
 } from "./creator-transition-advance.js";
 import {
-	type CreatorSnapshotRecoveryCloseDependencyRead,
+	captureCreatorOrdinaryIssuanceRuntimeApplicationControls,
+	captureCreatorOrdinaryIssuanceRuntimeSourceIdentity,
 	creatorApplicationControlOperationForSizing,
 	creatorAuthenticatedEpochVertexFields,
-	type CreatorSnapshotRecoveryCloseHold,
-	resolveCreatorPostAdoptionCensusSizing,
-	resolveCreatorReceivedAppendSizing,
-	resolveCreatorSnapshotRecoveryCloseHold,
-	captureCreatorOrdinaryIssuanceRuntimeSourceIdentity,
-	captureCreatorOrdinaryIssuanceRuntimeApplicationControls,
-	resolveCreatorOrdinaryIssuanceRuntimeHold,
-	type CreatorOrdinaryIssuanceRuntimeHold,
-	type CreatorOrdinaryIssuanceRuntimeLifetime,
-	type CreatorOrdinaryIssuanceCurrentDimensions,
-	type CreatorOrdinaryPreparedCapacityDimensions,
+	type CreatorIssuanceRetirementOwner,
+	type CreatorOrdinaryApplicationControlCapture,
 	type CreatorOrdinaryApplicationControlFact,
 	type CreatorOrdinaryApplicationResourceBoundInput,
 	type CreatorOrdinaryApplicationResourceBoundReader,
 	type CreatorOrdinaryApplicationResourceProjection,
 	type CreatorOrdinaryFinishingWindowLimits,
-	type CreatorOrdinaryApplicationControlCapture,
-	type CreatorIssuanceRetirementOwner,
+	type CreatorOrdinaryIssuanceCurrentDimensions,
+	type CreatorOrdinaryIssuanceRuntimeHold,
+	type CreatorOrdinaryIssuanceRuntimeLifetime,
+	type CreatorOrdinaryPreparedCapacityDimensions,
 	type CreatorSettledLocalSource,
 	type CreatorSettledLocalSourceRead,
+	type CreatorSnapshotRecoveryCloseDependencyRead,
+	type CreatorSnapshotRecoveryCloseHold,
+	resolveCreatorOrdinaryIssuanceRuntimeHold,
+	resolveCreatorPostAdoptionCensusSizing,
+	resolveCreatorReceivedAppendSizing,
+	resolveCreatorSnapshotRecoveryCloseHold,
 } from "./runtime-reclamation.js";
 import { v3RoomRetentionOpener, v3RoomRetirementOpener, type V3RoomRetirementSession } from "./room-retirement.js";
 import {
@@ -372,9 +372,9 @@ import type { CreatorOrdinaryRuntimeCapacityWidthInput, creatorOrdinaryRuntimeCa
 import { openCreatorCloseMembership } from "./creator-close-membership.js";
 import {
 	openReceivedCloseMembership,
-	verifyReceivedClosedJournalAuthority,
 	type ReceivedClosedJournalAuthority,
 	type ReceivedClosedJournalAuthorityRead,
+	verifyReceivedClosedJournalAuthority,
 } from "./creator-received-close-membership.js";
 
 export type VerifiedCreatorClosedRollbackData = Readonly<Record<never, never>>;
@@ -858,7 +858,7 @@ export function createCreatorClosedRollbackProofAccounting(
 				if (ordinaryJournalCaptureBound) throw new TypeError("ordinary native journal source already captured");
 				ordinaryJournalCaptureBound = true;
 				ordinaryJournalCapture = value;
-				return () => {
+				return (): void => {
 					ordinaryJournalCapture = undefined;
 				};
 			},
@@ -1813,7 +1813,7 @@ function readPreparedSourceEnvelope(
 	}
 	if (candidates.length === 0) return Object.freeze({ ok: true, kind: "missing" });
 	requireLaw(candidates.length === 1, "anchor-unavailable");
-	const row = candidates[0]!,
+	const row = candidates[0],
 		sql = Object.hasOwn(row, "object_id");
 	const captured = captureLiveJournalSignedAnchorReadObservation(request, {
 		scope: {
@@ -1884,7 +1884,7 @@ async function readHeldSourceEnvelope(
 				: [];
 		});
 		requireLaw(candidates.length === 1, "anchor-unavailable");
-		const raw = candidates[0]!,
+		const raw = candidates[0],
 			sql = Object.hasOwn(raw, "object_id");
 		const envelope = {
 			objectId: request.scope.objectId,
@@ -2037,8 +2037,8 @@ async function acquireSharedAheJournalIssuance(
 		return { ahe, journal, issuance };
 	} catch (primary) {
 		const extraReleases = [
-			...(ahe === undefined ? [] : [() => ahe.release()]),
-			...(journal === undefined ? [] : [() => journal.release()]),
+			...(ahe === undefined ? [] : [(): Promise<void> => ahe.release()]),
+			...(journal === undefined ? [] : [(): Promise<void> => journal.release()]),
 		];
 		if (extraReleases.length !== 0) {
 			try {
@@ -2936,7 +2936,7 @@ async function acquireRecoveryRoleCertificate(
 	const release = (): Promise<void> => {
 		if (releaseTask !== undefined) return releaseTask;
 		released = true;
-		releaseTask = (async () => {
+		releaseTask = (async (): Promise<void> => {
 			await Promise.allSettled([...pendingChecks]);
 			await joinSourceReleases([
 				releaseClassified,
@@ -4756,7 +4756,7 @@ async function readTarget(
 				data,
 				Object.freeze({
 					qualify: (): Promise<void> =>
-						(qualification ??= (async () => {
+						(qualification ??= (async (): Promise<void> => {
 							requireLaw(!revoked, "snapshot-unavailable");
 							const actual: HeldTarget[] = [];
 							let transferred = false;
@@ -5062,7 +5062,7 @@ async function authenticate(
 				pin,
 				pinRecord,
 				accounting,
-				{ owner: "ahe", role: "current", objectId: input.objectId, generationId: rows[0]!.generationId },
+				{ owner: "ahe", role: "current", objectId: input.objectId, generationId: rows[0].generationId },
 				parsing
 			);
 			const point = role.checkpoint === undefined ? undefined : resolveCreatorCheckpointAttachment(role.checkpoint);
@@ -5085,7 +5085,7 @@ async function authenticate(
 				);
 			cuts.push(current.summary);
 			if (held !== undefined)
-				requireLaw(chargeSnapshotTarget(accounting, held[held.length - 1]!), "proof-budget-exceeded");
+				requireLaw(chargeSnapshotTarget(accounting, held[held.length - 1]), "proof-budget-exceeded");
 			for (const rollback of rows.slice(1)) {
 				const closure = view(reader, reader.generations.indexOf(rollback));
 				const carrier = readUnique(closure, "drp-anchor-trust-state"),
@@ -5097,7 +5097,7 @@ async function authenticate(
 						? [rollback]
 						: reconstructCreatorReattachmentCheckpoint(closure) !== undefined
 							? rollbackIndex === 1 && rows[2] !== undefined
-								? [rollback, rows[2]!]
+								? [rollback, rows[2]]
 								: [rollback]
 							: selectedRoleRows(
 									reader,
@@ -5122,7 +5122,7 @@ async function authenticate(
 				requireLaw(prior.target !== undefined);
 				cuts.push((await readTarget(input, prior.target, held, parsing, accounting)).summary);
 				if (held !== undefined)
-					requireLaw(chargeSnapshotTarget(accounting, held[held.length - 1]!), "proof-budget-exceeded");
+					requireLaw(chargeSnapshotTarget(accounting, held[held.length - 1]), "proof-budget-exceeded");
 			}
 			const dependencies =
 				closeHold === undefined
@@ -5264,7 +5264,7 @@ async function authenticate(
 								successorTrust: currentTrust,
 								currentGenerationId: predecessorGeneration.generationId,
 								...(received
-									? { installedGenerationId: rows[0]!.generationId }
+									? { installedGenerationId: rows[0].generationId }
 									: { proposedGenerationId: proposedGeneration.generationId }),
 								exactCanonicalGenesisAnchorPreimageBytes:
 									pinRecord.exactCanonicalCurrentAnchorPreimageBytes as Uint8Array,
@@ -6024,7 +6024,7 @@ function creatorOrdinaryPreparedJournalCurrent(
 		const rows = present.canonicalRows;
 		if (pending === undefined) {
 			const old = seed.canonicalRows;
-			return rows.length === old.length && rows.every((raw, index) => compareBytes(raw, old[index]!) === 0)
+			return rows.length === old.length && rows.every((raw, index) => compareBytes(raw, old[index]) === 0)
 				? seed
 				: undefined;
 		}
@@ -6039,9 +6039,9 @@ function creatorOrdinaryPreparedJournalCurrent(
 		const changed: { bytes: Uint8Array; index: number }[] = [];
 		for (let index = 0; index < rows.length; index++) {
 			if (prior === seed.currentHeaderIndex) prior++;
-			if (prior < old.length && compareBytes(rows[index]!, old[prior]!) === 0) prior++;
+			if (prior < old.length && compareBytes(rows[index], old[prior]) === 0) prior++;
 			else {
-				changed.push({ bytes: rows[index]!, index });
+				changed.push({ bytes: rows[index], index });
 				if (changed.length > 2) return undefined;
 			}
 		}
@@ -6149,7 +6149,7 @@ function createCreatorOrdinaryFinishingMaterialIndex(
 	uses: readonly CreatorProofMaterialUse[]
 ): CreatorOrdinaryFinishingMaterialIndex {
 	if (material.length !== uses.length) throw new TypeError("ordinary finishing material annotation mismatch");
-	const initial = material.map((bytes, index) => Object.freeze({ bytes, ...uses[index]! }));
+	const initial = material.map((bytes, index) => Object.freeze({ bytes, ...uses[index] }));
 	const create = (
 		rows: readonly (CreatorProofMaterialUse & Readonly<{ bytes: Uint8Array }>)[]
 	): CreatorOrdinaryFinishingMaterialIndex =>
@@ -6212,7 +6212,7 @@ function createCreatorOrdinaryFinishingMaterialIndex(
 								nativeReaderRefs: Object.freeze([]),
 							})
 						);
-					else if (!next[index]!.protected) next[index] = Object.freeze({ ...next[index]!, protected: true });
+					else if (!next[index].protected) next[index] = Object.freeze({ ...next[index], protected: true });
 				}
 				return create(Object.freeze(next));
 			},
@@ -7104,11 +7104,11 @@ function creatorOrdinaryApplicationResourceMaterialForSizing(
 			if (
 				matches.length === 0 ||
 				matches.some(
-					(row) => compareBytes(row.exactCanonicalEpochVertexBytes, matches[0]!.exactCanonicalEpochVertexBytes) !== 0
+					(row) => compareBytes(row.exactCanonicalEpochVertexBytes, matches[0].exactCanonicalEpochVertexBytes) !== 0
 				)
 			)
 				throw new TypeError("ordinary source-linked APP effect is unavailable");
-			return record(matches[0]!.exactCanonicalEpochVertexBytes).operation;
+			return record(matches[0].exactCanonicalEpochVertexBytes).operation;
 		};
 		const excluded = (bytes: Uint8Array): boolean =>
 			controls.some(
@@ -7225,8 +7225,8 @@ function creatorOrdinaryApplicationResourceMaterialForSizing(
 				if (
 					matches.length === 1 &&
 					retained !== undefined &&
-					(compareBytes(matches[0]!.canonicalPreimageBytes, retained.exactCanonicalPreimageBytes) !== 0 ||
-						compareBytes(matches[0]!.signature, retained.detachedSignature) !== 0)
+					(compareBytes(matches[0].canonicalPreimageBytes, retained.exactCanonicalPreimageBytes) !== 0 ||
+						compareBytes(matches[0].signature, retained.detachedSignature) !== 0)
 				)
 					return undefined;
 				const original = readVertex(preimage);
@@ -7391,9 +7391,9 @@ function deriveCreatorOrdinaryApplicationResourceForSizing(
 			})
 		)
 			return undefined;
-		const byteLength = fields.byteLength!.value as number,
-			items = fields.items!.value as number,
-			maxDepth = fields.maxDepth!.value as number;
+		const byteLength = fields.byteLength.value as number,
+			items = fields.items.value as number,
+			maxDepth = fields.maxDepth.value as number;
 		return byteLength >= 1 &&
 			byteLength <= facts.current.blueprint.maxApplicationStateBytes &&
 			items >= 1 &&
@@ -7737,7 +7737,7 @@ async function captureCreatorOrdinaryClosedJournalApplicationRows(
 			return [{ trust, material, anchor }];
 		});
 		if (anchors.length === 0) continue; // Unsupported original context remains inconclusive.
-		const original = anchors[0]!;
+		const original = anchors[0];
 		requireLaw(
 			anchors.every(
 				(value) =>
@@ -7909,7 +7909,7 @@ function creatorOrdinaryClosedJournalApplicationRowForSizing(
 			compareBytes(row.exactCanonicalNativeFrameBytes, exactNativeFrameBytes) === 0
 	);
 	if (matches.length !== 1) return undefined;
-	const original = matches[0]!;
+	const original = matches[0];
 	if (
 		!closedRetirementEqual(frame[1], [
 			original.scope.objectId,
@@ -8027,7 +8027,7 @@ function creatorOrdinaryReadinessJournalGeometryIsCompleteForSizing(
 			const retained = closed.filter(
 				(value) => value.vertexDigest === digest && compareBytes(value.exactCanonicalNativeFrameBytes, raw) === 0
 			);
-			if (retained.length > 1 || (retained.length === 1 && retained[0]!.sourceKind !== kind)) return false;
+			if (retained.length > 1 || (retained.length === 1 && retained[0].sourceKind !== kind)) return false;
 			if (kind === "received") {
 				const preimage = row.exactCanonicalPreimageBytes ?? row.received_preimage;
 				if (!(preimage instanceof Uint8Array)) return false;
@@ -8044,11 +8044,11 @@ function creatorOrdinaryReadinessJournalGeometryIsCompleteForSizing(
 				if (
 					matches.length === 1 &&
 					retained.length === 1 &&
-					(compareBytes(matches[0]!.canonicalPreimageBytes, retained[0]!.exactCanonicalPreimageBytes) !== 0 ||
-						compareBytes(matches[0]!.signature, retained[0]!.detachedSignature) !== 0)
+					(compareBytes(matches[0].canonicalPreimageBytes, retained[0].exactCanonicalPreimageBytes) !== 0 ||
+						compareBytes(matches[0].signature, retained[0].detachedSignature) !== 0)
 				)
 					return false;
-				include(matches[0]?.canonicalPreimageBytes ?? retained[0]!.exactCanonicalPreimageBytes, digest, retained[0]);
+				include(matches[0]?.canonicalPreimageBytes ?? retained[0].exactCanonicalPreimageBytes, digest, retained[0]);
 			} else return false;
 		}
 		return true;
@@ -8431,11 +8431,11 @@ export async function captureCreatorOrdinaryIssuanceProofSource(
 				);
 				if (
 					plans.length !== 1 ||
-					plans[0]!.fenceSequence !== null ||
+					plans[0].fenceSequence !== null ||
 					lineages.length !== 1 ||
-					lineages[0]!.next !== authorSequence ||
-					lineages[0]!.exhausted ||
-					lineages[0]!.pendingUnsigned !== undefined ||
+					lineages[0].next !== authorSequence ||
+					lineages[0].exhausted ||
+					lineages[0].pendingUnsigned !== undefined ||
 					native.rows.issued.some(
 						(row) =>
 							row.objectId === frame.input.objectId && row.author === author && row.authorSequence === authorSequence
@@ -8483,7 +8483,7 @@ export async function captureCreatorOrdinaryIssuanceProofSource(
 			// from its already-detached corpus rather than copying the same bytes again.
 			// Native/snapshot/OBS annotations remain unchanged in the complete use vector.
 			const knownProtectedMaterial = Object.freeze(
-				knownMaterial.filter((_, index) => knownMaterialUses[index]!.protected)
+				knownMaterial.filter((_, index) => knownMaterialUses[index].protected)
 			);
 			const journalObservation = closedWarmSourceBytes(
 				creatorIssuanceMaintenanceObservationCarriers({
@@ -9094,7 +9094,7 @@ export async function prepareCreatorOrdinaryIssuanceProofSourceReadiness(
 			readinessRebased: true as const,
 			knownMaterial,
 			knownMaterialUses,
-			knownProtectedMaterial: Object.freeze(knownMaterial.filter((_, index) => knownMaterialUses[index]!.protected)),
+			knownProtectedMaterial: Object.freeze(knownMaterial.filter((_, index) => knownMaterialUses[index].protected)),
 			...(replaceableJournalBytes === undefined
 				? {}
 				: {
@@ -9247,7 +9247,7 @@ async function prepareCreatorOrdinarySourceReadinessForSizing(
 		if (
 			keys.length !== methods.length ||
 			!methods.every(
-				(key) => fields[key] !== undefined && "value" in fields[key]! && typeof fields[key]!.value === "function"
+				(key) => fields[key] !== undefined && "value" in fields[key] && typeof fields[key].value === "function"
 			)
 		)
 			return;
@@ -9321,7 +9321,7 @@ async function prepareCreatorOrdinarySourceReadinessForSizing(
 				entry.key[2] === currentScope.anchorDigest
 		);
 		if (currentHeaderIndex < 0) return;
-		const headerRow = correspondence.nativeFrames[currentHeaderIndex]!.row;
+		const headerRow = correspondence.nativeFrames[currentHeaderIndex].row;
 		const parametersBytes = headerRow.exactCanonicalParametersCarrierBytes ?? headerRow.exact_parameters_carrier;
 		if (!(parametersBytes instanceof Uint8Array)) return;
 		journal = Object.freeze({
@@ -9398,7 +9398,8 @@ async function prepareCreatorOrdinarySourceReadinessForSizing(
 	)
 		return;
 	const limits = { maxBytes: CREATOR_MAINTENANCE_PROOF_MAX_BYTES, maxItems: 65_536, maxDepth: 128 };
-	const resource = (value: unknown) => canonicalValueResourceForSizing(value, 128, limits, "exact");
+	const resource = (value: unknown): CanonicalResourceFootprint =>
+		canonicalValueResourceForSizing(value, 128, limits, "exact");
 	// Widest revision, and (G22) the owed list at its bound, never the observed one.
 	const control =
 		originalJournal.control === null
@@ -9781,7 +9782,7 @@ function creatorOrdinaryJournalObservationCorresponds(
 		if (before === undefined || after === undefined) return undefined;
 		// These keys are already canonical, privately decoded arrays. Comparing
 		// their primitive context fields needs no second canonical round trip.
-		const isCurrent = (key: readonly unknown[]) =>
+		const isCurrent = (key: readonly unknown[]): boolean =>
 			key[0] === current.objectId && key[1] === current.epoch && key[2] === current.anchorDigest;
 		let currentHeaders = 0,
 			currentNext = 0;
@@ -9966,17 +9967,17 @@ function creatorOrdinaryMandatoryFencePlansCorrespond(
 		const addedOutbox = present.outbox.filter((row) => sameAuthor(row) && row.authorSequence === fence.authorSequence);
 		if (
 			beforePlans.length !== 1 ||
-			beforePlans[0]!.fenceSequence !== null ||
+			beforePlans[0].fenceSequence !== null ||
 			beforeLineages.length !== 1 ||
-			beforeLineages[0]!.next !== fence.authorSequence ||
-			beforeLineages[0]!.exhausted ||
-			beforeLineages[0]!.pendingUnsigned !== undefined ||
+			beforeLineages[0].next !== fence.authorSequence ||
+			beforeLineages[0].exhausted ||
+			beforeLineages[0].pendingUnsigned !== undefined ||
 			added.length !== 1 ||
 			addedOutbox.length !== 1 ||
 			prior.issued.some((row) => sameAuthor(row) && row.authorSequence === fence.authorSequence) ||
-			compareBytes(added[0]!.canonicalPreimageBytes, fence.exactCanonicalPreimageBytes) !== 0 ||
-			compareBytes(addedOutbox[0]!.digest, added[0]!.digest) !== 0 ||
-			(addedOutbox[0]!.publishState !== "pending" && addedOutbox[0]!.publishState !== "published")
+			compareBytes(added[0].canonicalPreimageBytes, fence.exactCanonicalPreimageBytes) !== 0 ||
+			compareBytes(addedOutbox[0].digest, added[0].digest) !== 0 ||
+			(addedOutbox[0].publishState !== "pending" && addedOutbox[0].publishState !== "published")
 		)
 			return false;
 		const expectedPlans = prior.plans.map((plan) =>
@@ -10236,10 +10237,10 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(
 				frames.delete(frame.reader);
 			}
 			await joinSourceReleases([
-				() => runtime.release(),
-				...owned.map((child) => () => child.release()),
-				...(signing === undefined ? [] : [() => signing!.release()]),
-				...(reader === undefined ? [] : [() => reader!.release()]),
+				(): Promise<void> => runtime.release(),
+				...owned.map((child) => (): Promise<void> => child.release()),
+				...(signing === undefined ? [] : [(): Promise<void> => signing!.release()]),
+				...(reader === undefined ? [] : [(): Promise<void> => reader!.release()]),
 			]);
 		});
 		return releaseTask;
@@ -10371,7 +10372,7 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(
 					)(objectId.value)
 				),
 			]);
-			return { acquired, actual, image: image[0]! };
+			return { acquired, actual, image: image[0] };
 		});
 		const readJournal = Reflect.get(input.liveJournalStore, "readRetirementImage") as LiveJournalRetirementImageReader;
 		const journalSource = sourceRead(async () => {
@@ -10616,7 +10617,7 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(
 		): Uint8Array | undefined => {
 			let deferredRuntimeCensusObservation: Uint8Array | undefined;
 			for (const [index, bytes] of seed.knownMaterial.entries()) {
-				const use = seed.knownMaterialUses[index]!;
+				const use = seed.knownMaterialUses[index];
 				const census = seed.runtimeCensusObservation,
 					replaceableIssuance = seed.replaceableIssuanceObservation;
 				// Do not pay then refund an old lifetime's encoding. Defer ONLY its
@@ -10897,26 +10898,26 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(
 		const checkPointsBefore = async (): Promise<void> => {
 			checkAbort(input.signal);
 			requireLaw(!released && capturedFrame.alive && runtime.readSourceIdentity() === seed.identity, "chain-invalid");
-			await joinIndependentNativeChecks(owned.map((child) => () => child.check()));
+			await joinIndependentNativeChecks(owned.map((child) => (): Promise<void> => child.check()));
 			// All eligibility checks must succeed before actual point reads start.
 			checkAbort(input.signal);
 			requireLaw(!released && capturedFrame.alive && runtime.readSourceIdentity() === seed.identity, "chain-invalid");
 			// AHE currency/head share their held image; snapshot status is a
 			// separate nonmutating owner read, not inventory or scope acquisition.
 			await joinIndependentNativeChecks([
-				async () => {
+				async (): Promise<void> => {
 					const currency =
 						"checkCurrent" in capturedReader
 							? await capturedReader.checkCurrent()
 							: await capturedReader.checkCurrency();
 					requireLaw(currency.ok, "ahe-rejected");
 				},
-				async () => {
+				async (): Promise<void> => {
 					// Genuine facade methods remain required after facade close.
 					const head = await input.store.readHead(objectId.value);
 					requireLaw(head.ok && closedRetirementEqual(head.value, seed.head), "ahe-rejected");
 				},
-				async () => {
+				async (): Promise<void> => {
 					requireLaw(
 						snapshotOwnerReadable(input, await snapshotCall(() => input.readiness({ signal: input.signal }))),
 						"snapshot-not-ready"
@@ -10990,7 +10991,7 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(
 				// Complete delivery adds the snapshot image and whole inventory as the
 				// first (and first-judged) after-points, exactly where they were awaited.
 				await checkPointsAfter([
-					async () =>
+					async (): Promise<void> =>
 						requireLaw(
 							closedRetirementEqual(
 								await bindMethod<
@@ -11003,7 +11004,7 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(
 							),
 							"snapshot-not-ready"
 						),
-					async () => {
+					async (): Promise<void> => {
 						const freshInventory = await snapshotCall(() =>
 							bindMethod<
 								NonNullable<SnapshotRecoveryStore<SnapshotVerificationReceipt>["captureRecoveryRoleInventory"]>
@@ -11208,9 +11209,9 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(
 				endTask = Promise.resolve().then(async () => {
 					if (beginTask !== undefined) await beginTask;
 					await joinSourceReleases([
-						() => runtime.release(),
-						...owned.map((child) => () => child.release()),
-						() => signing!.release(),
+						(): Promise<void> => runtime.release(),
+						...owned.map((child) => (): Promise<void> => child.release()),
+						(): Promise<void> => signing!.release(),
 					]);
 				});
 				return endTask;
@@ -11531,15 +11532,17 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 				frames.delete(frame.reader);
 			}
 			await joinSourceReleases([
-				...(frame?.signingDependencies === undefined ? [] : [() => frame!.signingDependencies!.release()]),
-				...(frame?.closeDependencies === undefined ? [] : [() => frame!.closeDependencies!.release()]),
-				...(facts?.forward?.held ?? []).map((target) => () => releaseHeldTarget(target)),
-				...(facts?.forward?.installed ?? []).map((proof) => () => proof.release()),
-				...(facts?.forward?.certificates ?? []).map((proof) => () => proof.release()),
-				...(frame === undefined ? [] : [() => frame!.reader.release()]),
-				...(frame?.headerHold === undefined ? [] : [() => frame!.headerHold!.release()]),
-				() => lifetime.release(),
-				...reservations.map((view) => () => view.release()),
+				...(frame?.signingDependencies === undefined
+					? []
+					: [(): Promise<void> => frame!.signingDependencies!.release()]),
+				...(frame?.closeDependencies === undefined ? [] : [(): Promise<void> => frame!.closeDependencies!.release()]),
+				...(facts?.forward?.held ?? []).map((target) => (): Promise<void> => releaseHeldTarget(target)),
+				...(facts?.forward?.installed ?? []).map((proof) => (): Promise<void> => proof.release()),
+				...(facts?.forward?.certificates ?? []).map((proof) => (): Promise<void> => proof.release()),
+				...(frame === undefined ? [] : [(): Promise<void> => frame!.reader.release()]),
+				...(frame?.headerHold === undefined ? [] : [(): Promise<void> => frame!.headerHold!.release()]),
+				(): Promise<void> => lifetime.release(),
+				...reservations.map((view) => (): Promise<void> => view.release()),
 			]);
 		});
 		return releaseTask;
@@ -11660,7 +11663,7 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 			}).map(closedObservationCarrierBytes))
 				requireLaw(bytes !== undefined && chargeProofObservation(accounting, bytes), "proof-budget-exceeded");
 			for (const reservation of reservations) await reservation.check();
-			await joinSourceReleases(reservations.map((reservation) => () => reservation.release()));
+			await joinSourceReleases(reservations.map((reservation) => (): Promise<void> => reservation.release()));
 			reservations.length = 0;
 			issuer = undefined;
 			terminalFloor = undefined;
@@ -11685,7 +11688,7 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 									censusBytes: Uint8Array;
 									signingRows: readonly Uint8Array[];
 								}>
-							) => {
+							): Promise<void> => {
 								const images = original,
 									forward = prepared.facts.forward;
 								requireLaw(
@@ -12015,8 +12018,10 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 					await capturedFrame.closeDependencies!.release();
 					capturedFrame.closeDependencies = undefined;
 					await joinSourceReleases([
-						...(capturedFrame.headerHold === undefined ? [] : [() => capturedFrame.headerHold!.release()]),
-						...(journalHeaderHold === undefined ? [] : [() => journalHeaderHold!.release()]),
+						...(capturedFrame.headerHold === undefined
+							? []
+							: [(): Promise<void> => capturedFrame.headerHold!.release()]),
+						...(journalHeaderHold === undefined ? [] : [(): Promise<void> => journalHeaderHold!.release()]),
 					]);
 					requireLaw(!released && capturedFrame.alive, "snapshot-unavailable");
 					writeStarted = true;
@@ -12044,11 +12049,13 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 				endTask = Promise.resolve().then(async () => {
 					if (beginTask !== undefined) await beginTask;
 					await joinSourceReleases([
-						...(capturedFrame.headerHold === undefined ? [] : [() => capturedFrame.headerHold!.release()]),
+						...(capturedFrame.headerHold === undefined
+							? []
+							: [(): Promise<void> => capturedFrame.headerHold!.release()]),
 						...(capturedFrame.signingDependencies === undefined
 							? []
-							: [() => capturedFrame.signingDependencies!.release()]),
-						...reservations.map((view) => () => view.release()),
+							: [(): Promise<void> => capturedFrame.signingDependencies!.release()]),
+						...reservations.map((view) => (): Promise<void> => view.release()),
 					]);
 				});
 				return endTask;
@@ -13119,7 +13126,7 @@ async function acquireClosedData(
 				signingTrusts,
 				nativePreparation?.prepare === undefined
 					? undefined
-					: async ({ rows }: Readonly<{ rows: readonly Uint8Array[] }>) => {
+					: async ({ rows }: Readonly<{ rows: readonly Uint8Array[] }>): Promise<void> => {
 							for (const bytes of rows)
 								requireLaw(chargeProofObservation(work.accounting, bytes), "proof-budget-exceeded");
 							const preparing = proofWorks.get(reader!);
@@ -14265,11 +14272,11 @@ async function authenticateExcludedHistoricalGenerations(
 		if (
 			item.n === 0 &&
 			item.closure.candidates.length === 1 &&
-			compareBytes(item.closure.candidates[0]!.bytes, input.exactCanonicalPinnedGenesisTrustStateRecordBytes) === 0
+			compareBytes(item.closure.candidates[0].bytes, input.exactCanonicalPinnedGenesisTrustStateRecordBytes) === 0
 		) {
 			// The initial trust-only native publication is not a usable live
 			// projection. Its complete single-reference closure is the genuine pin.
-			requireLaw(frame.accounting.charge(item.closure.candidates[0]!.bytes), "proof-budget-exceeded");
+			requireLaw(frame.accounting.charge(item.closure.candidates[0].bytes), "proof-budget-exceeded");
 			continue;
 		}
 		if (item.n === 0) {
@@ -15243,7 +15250,7 @@ export function closedJournalHeaderAuthenticates(
 					closedRetirementEqual(frame[1], [scope.objectId, scope.epoch, scope.anchorDigest])
 			) as unknown[][];
 		if (headers.length !== 1) return false;
-		const header = headers[0]![2] as Record<string, unknown>;
+		const header = headers[0][2] as Record<string, unknown>;
 		const carrier = header.closed_membership_bytes ?? header.closedMembershipBytes;
 		const preimage = header.exact_anchor_preimage ?? header.exactCanonicalAnchorPreimageBytes;
 		const signature = header.detached_anchor_signature ?? header.detachedAnchorSignature;
@@ -15341,7 +15348,7 @@ function closedJournalFrameAt(frames: readonly Uint8Array[], scope: LiveJournalS
 		);
 	});
 	requireLaw(matches.length === 1, "chain-invalid");
-	return journalRetirementFrameDigest(matches[0]!);
+	return journalRetirementFrameDigest(matches[0]);
 }
 
 /**
@@ -15471,13 +15478,13 @@ async function prepareClosedJournalMembershipPrefix(
 					({ frame }) => Array.isArray(frame) && frame[0] === "scopes" && inScope(frame[1]) && frame[1].length === 3
 				);
 	requireLaw(headers.length === 1, "chain-invalid");
-	const header = (headers[0]!.frame as unknown[])[2] as Record<string, unknown>;
+	const header = (headers[0].frame as unknown[])[2] as Record<string, unknown>;
 	const carrier = header.closed_membership_bytes ?? header.closedMembershipBytes;
 	if (carrier === undefined) return undefined;
 	requireLaw(carrier instanceof Uint8Array, "chain-invalid");
 	const authorities = input.authorities.filter((authority) => closedRetirementEqual(authority.scope, input.scope));
 	if (authorities.length === 0) return undefined;
-	const authority = authorities[0]!;
+	const authority = authorities[0];
 	requireLaw(
 		authorities.every(
 			(value) =>
@@ -15502,7 +15509,7 @@ async function prepareClosedJournalMembershipPrefix(
 	// values escape until the original final currentness check also joins.
 	requireLaw(
 		input.image.canonicalRows.length === captured.length &&
-			captured.every((row, index) => compareBytes(row.bytes, input.image.canonicalRows[index]!) === 0),
+			captured.every((row, index) => compareBytes(row.bytes, input.image.canonicalRows[index]) === 0),
 		"chain-invalid"
 	);
 	requireLaw(membership !== undefined && closedRetirementEqual(membership.scope, input.scope), "chain-invalid");
@@ -15583,7 +15590,7 @@ async function prepareClosedJournalMembershipPrefix(
 			await checkSource?.();
 			requireLaw(
 				input.image.canonicalRows.length === captured.length &&
-					captured.every((row, index) => compareBytes(row.bytes, input.image.canonicalRows[index]!) === 0),
+					captured.every((row, index) => compareBytes(row.bytes, input.image.canonicalRows[index]) === 0),
 				"chain-invalid"
 			);
 			if (outside === undefined) return undefined;
@@ -15633,7 +15640,7 @@ async function prepareClosedJournalMembershipPrefix(
 			await checkSource?.();
 			requireLaw(
 				input.image.canonicalRows.length === captured.length &&
-					captured.every((row, index) => compareBytes(row.bytes, input.image.canonicalRows[index]!) === 0),
+					captured.every((row, index) => compareBytes(row.bytes, input.image.canonicalRows[index]) === 0),
 				"chain-invalid"
 			);
 		}
@@ -16177,7 +16184,7 @@ async function prepareClosedJournalDetails(
 					frame[0] === "scopes" &&
 					closedRetirementEqual(frame[1], [scope.objectId, scope.epoch, scope.anchorDigest])
 			) as unknown[][];
-			const header = headers.length === 1 ? (headers[0]![2] as Record<string, unknown>) : undefined;
+			const header = headers.length === 1 ? (headers[0][2] as Record<string, unknown>) : undefined;
 			const carrier = header?.closed_membership_bytes ?? header?.closedMembershipBytes;
 			const preimage = header?.exact_anchor_preimage ?? header?.exactCanonicalAnchorPreimageBytes;
 			const signature = header?.detached_anchor_signature ?? header?.detachedAnchorSignature;
@@ -16209,7 +16216,7 @@ async function prepareClosedJournalDetails(
 			...(held === undefined
 				? {}
 				: {
-						installedThroughEpoch: () =>
+						installedThroughEpoch: (): number | undefined =>
 							input.floor.pending === null && input.floor.stable.objectId === input.objectId
 								? input.floor.stable.epoch
 								: undefined,
@@ -16249,7 +16256,7 @@ async function prepareClosedJournalDetails(
 			continue;
 		}
 		if (restored.length !== 0) {
-			const prefix = restored[0]!;
+			const prefix = restored[0];
 			requireLaw(
 				restored.length === 1 &&
 					prefix.rows.length > 0 &&
@@ -17984,7 +17991,7 @@ function checkClosedSigningSummaryImage(
 	requireLaw(closedRetirementEqual(residual(data), residual(original)), "floor-stale");
 	const cursor = same && state != null ? state.cursor : 0;
 	for (const [index, entry] of input.source.entries.entries()) {
-		const address = selected[index]!;
+		const address = selected[index];
 		const row = data.get(address.key);
 		const match = row !== undefined && compareBytes(row.address, address.address) === 0 ? row.bytes : undefined;
 		requireLaw(
@@ -18394,7 +18401,7 @@ function maintenanceCanonicalWidth(
 	primitiveWidth?: (node: unknown) => number,
 	foldKey: unknown = primitiveWidth ?? maintenanceCanonicalWidth
 ): number {
-	const leafWidth = primitiveWidth ?? ((node: unknown) => closedRetirementWidth(node));
+	const leafWidth = primitiveWidth ?? ((node: unknown): number => closedRetirementWidth(node));
 	const composition: MaintenanceFoldComposition | undefined = maintenanceCanonicalWidth.composition;
 	let compositionMemo = composition?.memos.get(foldKey);
 	if (composition !== undefined && compositionMemo === undefined)
@@ -18799,7 +18806,7 @@ export function createCreatorNoneResourceProgramCompiler() {
 	const constants = new Map<number, CreatorNoneResourceNumber>();
 	const interned = new Map<string, CreatorNoneResourceNumber>();
 	let edges = 0;
-	const checked = (value: number) => {
+	const checked = (value: number): number => {
 		if (!Number.isSafeInteger(value) || value < 0 || value > CREATOR_MAINTENANCE_PROOF_MAX_BYTES)
 			throw new TypeError("ORDINARY_NONE_PROGRAM_ARITHMETIC_INVALID");
 		return value;
@@ -18888,7 +18895,7 @@ export function createCreatorNoneResourceProgramCompiler() {
 		let key = kind === "sum" ? "s" : "m";
 		if (kind === "sum") {
 			for (let i = 0; i < len; i++) {
-				const term = number(children[i]!);
+				const term = number(children[i]);
 				nodeIds[i] = term.node;
 				key += i === 0 ? `${term.node}` : `,${term.node}`;
 				if (term.value > CREATOR_MAINTENANCE_PROOF_MAX_BYTES - value) {
@@ -18901,7 +18908,7 @@ export function createCreatorNoneResourceProgramCompiler() {
 			}
 		} else {
 			for (let i = 0; i < len; i++) {
-				const term = number(children[i]!);
+				const term = number(children[i]);
 				nodeIds[i] = term.node;
 				key += i === 0 ? `${term.node}` : `,${term.node}`;
 				if (term.value > value) value = term.value;
@@ -18982,7 +18989,7 @@ export function createCreatorNoneResourceProgramCompiler() {
 		parameters.set(key, term);
 		return term;
 	};
-	const limit = (term: CreatorNoneResourceNumber, maximum: number, minimum = 0) => {
+	const limit = (term: CreatorNoneResourceNumber, maximum: number, minimum = 0): void => {
 		number(term);
 		if (
 			!Number.isSafeInteger(maximum) ||
@@ -18999,7 +19006,7 @@ export function createCreatorNoneResourceProgramCompiler() {
 			constraintIndices.set(term.node, constraints.length);
 			constraints.push({ node: term.node, maximum, minimum });
 		} else {
-			const old = constraints[index]!;
+			const old = constraints[index];
 			old.maximum = Math.min(old.maximum, maximum);
 			old.minimum = Math.max(old.minimum, minimum);
 		}
@@ -19017,7 +19024,7 @@ export function createCreatorNoneResourceProgramCompiler() {
 			maxItems: 65_536,
 			maxDepth: 128,
 		}
-	) => {
+	): CanonicalResourceFootprint => {
 		if (
 			actual.byteLength !== refs.byteLength.value ||
 			actual.items !== refs.items.value ||
@@ -19039,7 +19046,7 @@ export function createCreatorNoneResourceProgramCompiler() {
 			maxDepth: 128,
 		}
 	) => {
-		const primitive = (value: null | boolean | number | string) => {
+		const primitive = (value: null | boolean | number | string): CanonicalResourceFootprint => {
 			const actual = canonicalPrimitiveResourceForSizing(value, limits);
 			return resource(actual, constantResource(actual), limits);
 		};
@@ -19078,7 +19085,7 @@ export function createCreatorNoneResourceProgramCompiler() {
 				byteTerms[0] = 1 + maintenanceVarUintWidth(count);
 				itemTerms[0] = 1 + 2 * count;
 				for (let i = 0; i < count; i++) {
-					const k = keys[i]!;
+					const k = keys[i];
 					const keyRef = primitiveReferences(k);
 					const raw = fields[k];
 					const valRef =
@@ -19202,13 +19209,13 @@ export function createCreatorNoneResourceProgramCompiler() {
 				Object.getOwnPropertySymbols(value).length !== 0 ||
 				Object.keys(descriptors).length !== 3 ||
 				!["byteLength", "items", "maxDepth"].every(
-					(field) => descriptors[field]?.enumerable === true && Object.hasOwn(descriptors[field]!, "value")
+					(field) => descriptors[field]?.enumerable === true && Object.hasOwn(descriptors[field], "value")
 				)
 			)
 				throw new TypeError("ORDINARY_NONE_PROGRAM_INPUT_SHAPE_INVALID");
-			const byteLength: unknown = descriptors.byteLength!.value,
-				items: unknown = descriptors.items!.value,
-				maxDepth: unknown = descriptors.maxDepth!.value;
+			const byteLength: unknown = descriptors.byteLength.value,
+				items: unknown = descriptors.items.value,
+				maxDepth: unknown = descriptors.maxDepth.value;
 			if (typeof byteLength !== "number" || typeof items !== "number" || typeof maxDepth !== "number")
 				throw new TypeError("ORDINARY_NONE_PROGRAM_INPUT_SHAPE_INVALID");
 			const captured = Object.freeze({ byteLength, items, maxDepth });
@@ -19231,7 +19238,7 @@ export function createCreatorNoneResourceProgramCompiler() {
 		output: (key: string): CreatorNoneResourceNumber => {
 			const index = outputs[key];
 			if (index === undefined) throw new TypeError("ORDINARY_NONE_PROGRAM_OUTPUT_MISSING");
-			return nodeNumbers[index]!;
+			return nodeNumbers[index];
 		},
 		checkpoint: () => nodes.length - 1,
 		captureParameters: (): readonly (readonly [string, number])[] =>
@@ -19264,13 +19271,13 @@ export function evaluateCreatorNoneResourceProgramForSizing(
 			return undefined;
 		const values: number[] = [];
 		let edges = 0;
-		const ref = (index: number) => {
+		const ref = (index: number): number => {
 			if (!Number.isSafeInteger(index) || index < 0 || index >= values.length)
 				throw new TypeError("ORDINARY_NONE_PROGRAM_REFERENCE_INVALID");
-			return values[index]!;
+			return values[index];
 		};
 		for (let index = 0; index <= throughNode; index++) {
-			const node = program.nodes[index]!;
+			const node = program.nodes[index];
 			const additionalEdges =
 				node.kind === "sum" || node.kind === "maximum"
 					? node.children.length
@@ -19418,24 +19425,30 @@ export function readCreatorPlacementFinishingArtifactCapacityForSizing(
 		const backend = compilation?.compiler.backend(limits);
 		const record =
 			backend?.record ??
-			((fields: Readonly<Record<string, unknown>>) => creatorCanonicalRecordCapacityForSizing(fields));
+			((fields: Readonly<Record<string, unknown>>): CanonicalResourceFootprint =>
+				creatorCanonicalRecordCapacityForSizing(fields));
 		const primitive =
 			backend?.primitive ??
-			((value: null | boolean | number | string) => canonicalPrimitiveResourceForSizing(value, limits));
-		const bytes = (length: number | CreatorNoneResourceNumber) =>
+			((value: null | boolean | number | string): CanonicalResourceFootprint =>
+				canonicalPrimitiveResourceForSizing(value, limits));
+		const bytes = (length: number | CreatorNoneResourceNumber): CanonicalResourceFootprint =>
 			compilation === undefined
 				? canonicalBytesResourceForSizing(typeof length === "number" ? length : length.value, limits)
 				: backend!.bytes(length);
-		const array = (count: number | CreatorNoneResourceNumber, child: CanonicalResourceFootprint) =>
+		const array = (
+			count: number | CreatorNoneResourceNumber,
+			child: CanonicalResourceFootprint
+		): CanonicalResourceFootprint =>
 			compilation === undefined
 				? canonicalArrayResourceForSizing(typeof count === "number" ? count : count.value, child, limits)
 				: backend!.array(count, child);
 		const tuple =
 			backend?.tuple ??
-			((children: readonly CanonicalResourceFootprint[]) => canonicalArrayResourcesForSizing(children, limits));
+			((children: readonly CanonicalResourceFootprint[]): CanonicalResourceFootprint =>
+				canonicalArrayResourcesForSizing(children, limits));
 		const width = (child: CanonicalResourceFootprint) =>
 			compilation?.compiler.references(child).byteLength ?? child.byteLength;
-		const constrain = (child: CanonicalResourceFootprint, maximum: number) =>
+		const constrain = (child: CanonicalResourceFootprint, maximum: number): void =>
 			compilation?.compiler.limit(compilation.compiler.references(child).byteLength, maximum, 1);
 		// STRING64/128 and BYTES64/128 have identical tag/count/payload resource
 		// costs. No digest/signature value or byte identity is invented here.
@@ -19528,7 +19541,7 @@ export function readCreatorPlacementFinishingArtifactCapacityForSizing(
 		});
 		const anchor = record(anchorFields);
 		const vote = record(creatorQ1SealVoteFields({ signature: signatureHex, signerId, voteDigest: digest }));
-		const qc = (phase: "prepare" | "commit") =>
+		const qc = (phase: "prepare" | "commit"): CanonicalResourceFootprint =>
 			record(
 				creatorQ1SealQcFields(
 					{ epoch: integer, objectId, phase, proposalDigest: digest, proposalHash: digest, round: integer },
@@ -19697,21 +19710,23 @@ export function readCreatorPlacementSigningCapacityForSizing(
 		const backend = compilation?.compiler.backend(limits);
 		const record =
 			backend?.record ??
-			((fields: Readonly<Record<string, unknown>>) =>
+			((fields: Readonly<Record<string, unknown>>): CanonicalResourceFootprint =>
 				canonicalRecordResourceForSizing(
 					fields as Readonly<Record<string, CanonicalResourceFootprint | null | boolean | number | string>>,
 					limits
 				));
-		const bytes = (length: number | CreatorNoneResourceNumber) =>
+		const bytes = (length: number | CreatorNoneResourceNumber): CanonicalResourceFootprint =>
 			compilation === undefined
 				? canonicalBytesResourceForSizing(typeof length === "number" ? length : length.value, limits)
 				: backend!.bytes(length);
 		const primitive =
 			backend?.primitive ??
-			((value: null | boolean | number | string) => canonicalPrimitiveResourceForSizing(value, limits));
+			((value: null | boolean | number | string): CanonicalResourceFootprint =>
+				canonicalPrimitiveResourceForSizing(value, limits));
 		const tuple =
 			backend?.tuple ??
-			((children: readonly CanonicalResourceFootprint[]) => canonicalArrayResourcesForSizing(children, limits));
+			((children: readonly CanonicalResourceFootprint[]): CanonicalResourceFootprint =>
+				canonicalArrayResourcesForSizing(children, limits));
 		const width = (child: CanonicalResourceFootprint) =>
 			compilation?.compiler.references(child).byteLength ?? child.byteLength;
 		const digest = bytes(64),
@@ -19724,8 +19739,8 @@ export function readCreatorPlacementSigningCapacityForSizing(
 				known: Readonly<Record<string, unknown>>;
 				unknown: Readonly<Record<string, CanonicalResourceFootprint>>;
 			}>
-		) => record({ ...fields.known, ...fields.unknown });
-		const summary = (phase: "prepare" | "commit", qc: CanonicalResourceFootprint) =>
+		): CanonicalResourceFootprint => record({ ...fields.known, ...fields.unknown });
+		const summary = (phase: "prepare" | "commit", qc: CanonicalResourceFootprint): CanonicalResourceFootprint =>
 			merged(
 				creatorCloseSigningQcSummaryFields({
 					phase,
@@ -19735,7 +19750,7 @@ export function readCreatorPlacementSigningCapacityForSizing(
 					exactCanonicalQcBytes: bytes(width(qc)),
 				})
 			);
-		const carrier = (phase: "prepare" | "commit") => {
+		const carrier = (phase: "prepare" | "commit"): CanonicalResourceFootprint => {
 			const vote = merged(
 				creatorCloseSigningVotePreimageFields({ scope, phase, valueDigest: digest, proposalHash: digest })
 			);
@@ -19829,7 +19844,7 @@ export function readCreatorPlacementSigningCapacityForSizing(
 				frames.map((row) => row.frame.byteLength),
 				"static-signing-all-occurrences"
 			),
-			finalPhaseBytes: correlatedPhases[correlatedPhases.length - 1]!.byteLength,
+			finalPhaseBytes: correlatedPhases[correlatedPhases.length - 1].byteLength,
 		});
 	} catch {
 		return undefined;
@@ -19925,7 +19940,7 @@ export function readCreatorOrdinaryNoneGenerationCapacityForSizing(
 		// The new current scope is a fresh birth at input.epoch. Never manufacture
 		// its unknown anchor/manifest or a role capability. Every compared binding
 		// must instead be an exact historical scope, hence cannot alias that birth.
-		const historical = (scope: SnapshotQuarantineScopeKey) =>
+		const historical = (scope: SnapshotQuarantineScopeKey): boolean =>
 			scope.objectId === input.objectId &&
 			Number.isSafeInteger(scope.epoch) &&
 			scope.epoch >= 0 &&
@@ -19971,7 +19986,7 @@ export function readCreatorOrdinaryNoneGenerationCapacityForSizing(
 			certificates: correspondence.certificates,
 			snapshotRetiringScopes: maintenance.snapshotScopesRetiring.map((pair) => pair.scope),
 			futureRequiredScopes,
-			existingCandidates: [...excluded, roots[1]!],
+			existingCandidates: [...excluded, roots[1]],
 		});
 		if (remainingExcluded + 1 + conditional.length < afterBirthGenerationDrains) return undefined;
 		return Object.freeze({
@@ -20029,7 +20044,7 @@ export function readCreatorOrdinaryNoneSnapshotCapacityForSizing(
 			!closedRetirementEqual(input.latestClosedScope, pair.currentClose)
 		)
 			return undefined;
-		const historical = (scope: SnapshotQuarantineScopeKey) =>
+		const historical = (scope: SnapshotQuarantineScopeKey): boolean =>
 			scope.objectId === input.objectId &&
 			Number.isSafeInteger(scope.epoch) &&
 			scope.epoch >= 0 &&
@@ -20235,7 +20250,7 @@ export function captureCreatorOrdinaryFinishingWindowLimitsForSizing(
 			[result.maxAdditionalPreimageBytes, result.maxCanonicalPreimageByteLength],
 			[result.maxAdditionalEpochVertexBytes, result.maxCanonicalEpochVertexByteLength],
 		])
-			if (total! < 1 || total! > CREATOR_MAINTENANCE_PROOF_MAX_BYTES || total! > rows * leaf!) return undefined;
+			if (total < 1 || total > CREATOR_MAINTENANCE_PROOF_MAX_BYTES || total > rows * leaf) return undefined;
 		if (
 			result.maxAdditionalOperationBytes > result.maxAdditionalPreimageBytes ||
 			result.maxAdditionalOperationBytes > result.maxAdditionalEpochVertexBytes
@@ -20628,7 +20643,8 @@ function creatorOrdinaryJournalClassifierResultCapacityForSizing(
 	}>,
 	compiler?: ReturnType<typeof createCreatorNoneResourceProgramCompiler>
 ) {
-	const value = (number: number | CreatorNoneResourceNumber) => (typeof number === "number" ? number : number.value);
+	const value = (number: number | CreatorNoneResourceNumber): number =>
+		typeof number === "number" ? number : number.value;
 	const alternatives = input.groups.map((group) => {
 		const eligible = value(group.collectible),
 			local = value(group.localPossible);
@@ -20964,7 +20980,7 @@ function creatorOrdinaryFutureNativeResourceForSizing(
 	const unionRows = rowsOver(
 		facts.current.successorFenceCount === 0 ? ["ordinaryFinal"] : ["ordinaryFinal", "successorFinal"]
 	);
-	const bytes = (length: number) =>
+	const bytes = (length: number): number =>
 		canonicalBytesResourceForSizing(length, {
 			maxBytes: CREATOR_MAINTENANCE_PROOF_MAX_BYTES,
 			maxItems: 65_536,
@@ -21081,7 +21097,7 @@ function deriveCreatorOrdinarySourceResourceProgramForSizing(
 		const signingUnchanged =
 			preparedSigning !== undefined &&
 			preparedSigning.rows.length === capture.signingRows.length &&
-			preparedSigning.rows.every((raw, index) => compareBytes(raw, capture.signingRows[index]!) === 0);
+			preparedSigning.rows.every((raw, index) => compareBytes(raw, capture.signingRows[index]) === 0);
 		if (
 			!signingUnchanged &&
 			!creatorPristineSigningSourceMatchesForSizing({
@@ -21108,14 +21124,16 @@ function deriveCreatorOrdinarySourceResourceProgramForSizing(
 		const generationCount = basis.generationCount;
 		const limits = { maxBytes: CREATOR_MAINTENANCE_PROOF_MAX_BYTES, maxItems: 65_536, maxDepth: 128 },
 			parameters = new Map<string, number>();
-		const actual = (value: unknown) => canonicalValueResourceForSizing(value, 128, limits, "exact");
-		const primitive = (value: null | boolean | number | string) => canonicalPrimitiveResourceForSizing(value, limits);
-		const setResource = (key: string, value: CanonicalResourceFootprint) => {
+		const actual = (value: unknown): CanonicalResourceFootprint =>
+			canonicalValueResourceForSizing(value, 128, limits, "exact");
+		const primitive = (value: null | boolean | number | string): CanonicalResourceFootprint =>
+			canonicalPrimitiveResourceForSizing(value, limits);
+		const setResource = (key: string, value: CanonicalResourceFootprint): void => {
 			parameters.set(`${key}.bytes`, value.byteLength);
 			parameters.set(`${key}.items`, value.items);
 			parameters.set(`${key}.depth`, value.maxDepth);
 		};
-		const sum = (...values: readonly number[]) => maintenanceWidthSum(values, "none-program-current-input");
+		const sum = (...values: readonly number[]): number => maintenanceWidthSum(values, "none-program-current-input");
 		setResource("application", facts.applicationResource!.value);
 		setResource("author", primitive(runtime.issuanceScope.author));
 		parameters.set("graph.count", current.currentEpochVertexCount);
@@ -21148,8 +21166,8 @@ function deriveCreatorOrdinarySourceResourceProgramForSizing(
 		if (preparedJournal === undefined && headers.length !== 1) return undefined;
 		const parametersBytes =
 			preparedJournal?.parametersBytes ??
-			headers[0]!.row.exactCanonicalParametersCarrierBytes ??
-			headers[0]!.row.exact_parameters_carrier;
+			headers[0].row.exactCanonicalParametersCarrierBytes ??
+			headers[0].row.exact_parameters_carrier;
 		if (
 			!(parametersBytes instanceof Uint8Array) ||
 			Array.from(hashDomain("ts-drp/parameters/v3", parametersBytes), (byte) =>
@@ -21231,8 +21249,8 @@ function deriveCreatorOrdinarySourceResourceProgramForSizing(
 			evidenceCount: number,
 			summaryCount: number;
 		if (signingUnchanged) {
-			oldSigning = preparedSigning!.control as ReturnType<typeof closedSigningControl>;
-			for (const [key, value] of preparedSigning!.parameters) parameters.set(key, value);
+			oldSigning = preparedSigning.control as ReturnType<typeof closedSigningControl>;
+			for (const [key, value] of preparedSigning.parameters) parameters.set(key, value);
 			signingEpochCount = parameters.get("signing.epochs")!;
 			evidenceCount = parameters.get("signing.evidence")!;
 			summaryCount = parameters.get("signing.summary")!;
@@ -21410,8 +21428,8 @@ function deriveCreatorOrdinarySourceResourceProgramForSizing(
 			sum(ownerBook.projectByteLengths(knownCarriers).whole, ...unknownEncodedLengths) > proof.accounting.maxBytes
 		)
 			return undefined;
-		parameters.set("ordinary.nativeUnknown", unknownEncodedLengths[0]!);
-		parameters.set("ordinary.runtimeUnknown", unknownEncodedLengths[1]!);
+		parameters.set("ordinary.nativeUnknown", unknownEncodedLengths[0]);
+		parameters.set("ordinary.runtimeUnknown", unknownEncodedLengths[1]);
 		parameters.set("ordinary.signatureUnknown", received === undefined ? 64 : 0);
 		// The SAME owner's known union already contains every protected leaf.
 		// Distinct native/wrapped occurrences remain separate physical terms.
@@ -21545,7 +21563,7 @@ function prepareCreatorOrdinaryFinishingWindowForSizing(
 		)
 			return decline("window-limit-data");
 		const limits = Object.freeze(
-			Object.fromEntries(limitKeys.map((key) => [key, fields[key]!.value]))
+			Object.fromEntries(limitKeys.map((key) => [key, fields[key].value]))
 		) as CreatorOrdinaryFinishingWindowLimits;
 		const current = preparation.current,
 			runtime = current.runtime,
@@ -21556,10 +21574,11 @@ function prepareCreatorOrdinaryFinishingWindowForSizing(
 		const totalMaximum = localMaximum + receivedMaximum,
 			fence = current.successorFenceCount;
 		const resourceLimits = { maxBytes: CREATOR_MAINTENANCE_PROOF_MAX_BYTES, maxItems: 65_536, maxDepth: 128 };
-		const sum = (...parts: readonly number[]) => maintenanceWidthSum(parts, "ordinary-boundary-window");
-		const bytes = (length: number) => canonicalBytesResourceForSizing(length, resourceLimits).byteLength;
-		const payloads = (count: number, maximum: number, raw: number) => sum(raw, count * (bytes(maximum) - maximum));
-		const output = (values: ReadonlyMap<string, number>, key: string) => {
+		const sum = (...parts: readonly number[]): number => maintenanceWidthSum(parts, "ordinary-boundary-window");
+		const bytes = (length: number): number => canonicalBytesResourceForSizing(length, resourceLimits).byteLength;
+		const payloads = (count: number, maximum: number, raw: number): number =>
+			sum(raw, count * (bytes(maximum) - maximum));
+		const output = (values: ReadonlyMap<string, number>, key: string): number => {
 			const value = values.get(key);
 			if (value === undefined || !Number.isSafeInteger(value) || value < 0)
 				throw new TypeError(`window-program-output:${key}`);
@@ -21608,7 +21627,7 @@ function prepareCreatorOrdinaryFinishingWindowForSizing(
 			typeof preparation.nativeCapacity.runtimeWidths.project !== "function" ||
 			profile.preparedSigning === undefined ||
 			profile.preparedSigning.rows.length !== capture.signingRows.length ||
-			!profile.preparedSigning.rows.every((raw, index) => compareBytes(raw, capture.signingRows[index]!) === 0) ||
+			!profile.preparedSigning.rows.every((raw, index) => compareBytes(raw, capture.signingRows[index]) === 0) ||
 			!closedRetirementEqual(source.nativeIssuance, capture.nativeIssuance) ||
 			!Object.values(input.knownResourceTotals).every((value) => Number.isSafeInteger(value) && value >= 0)
 		)
@@ -21703,7 +21722,7 @@ function prepareCreatorOrdinaryFinishingWindowForSizing(
 					);
 		if (fence !== 0 && successorFencePreimage < sum(preimageContextBytes, 512))
 			return decline("window-fence-native-schema");
-		const aggregateRaw = (count: number, maximum: number, aggregate: number, contextBytes: number) =>
+		const aggregateRaw = (count: number, maximum: number, aggregate: number, contextBytes: number): number =>
 			Math.min(
 				aggregate,
 				count * maximum,
@@ -21758,7 +21777,7 @@ function prepareCreatorOrdinaryFinishingWindowForSizing(
 			);
 			const preimage = Math.max(limits.maxCanonicalPreimageByteLength, successorFencePreimage);
 			const parameters = new Map(profile.preparedParameters);
-			const setResource = (key: string, value: CanonicalResourceFootprint) => {
+			const setResource = (key: string, value: CanonicalResourceFootprint): void => {
 				parameters.set(`${key}.bytes`, value.byteLength);
 				parameters.set(`${key}.items`, value.items);
 				parameters.set(`${key}.depth`, value.maxDepth);
@@ -21809,7 +21828,7 @@ function prepareCreatorOrdinaryFinishingWindowForSizing(
 					issuerDescriptorGrowth: branch.localCount,
 				},
 			};
-			const runtimeWidths = preparation.nativeCapacity.runtimeWidths.project!({
+			const runtimeWidths = preparation.nativeCapacity.runtimeWidths.project({
 				...runtimeRequest,
 				...(branch.receivedCount === 0
 					? {}
@@ -21819,7 +21838,7 @@ function prepareCreatorOrdinaryFinishingWindowForSizing(
 			// drain on EVERY call, local or received. Future M retains its complete
 			// ingress allowance; do not combine it with current local signing in I.
 			const currentRuntime =
-				branch.receivedCount === 0 ? runtimeWidths : preparation.nativeCapacity.runtimeWidths.project!(runtimeRequest);
+				branch.receivedCount === 0 ? runtimeWidths : preparation.nativeCapacity.runtimeWidths.project(runtimeRequest);
 			const issuance = issuanceOrdinaryFinishingCapacityWidths({
 				rows,
 				scope: runtime.issuanceScope,
@@ -22057,7 +22076,7 @@ function prepareCreatorOrdinaryFinishingWindowForSizing(
 			for (let index = 0; index < 4; index++) {
 				const envelope = output(values, `envelope.${index}`);
 				if (envelope > CREATOR_MAINTENANCE_PROOF_MAX_BYTES) return decline(`${stage}:finishing-envelope-${index}`);
-				fullFutureProofEnvelopeByteLengths[index] = Math.max(fullFutureProofEnvelopeByteLengths[index]!, envelope);
+				fullFutureProofEnvelopeByteLengths[index] = Math.max(fullFutureProofEnvelopeByteLengths[index], envelope);
 			}
 		}
 		return Object.freeze({
@@ -22104,7 +22123,7 @@ function selectCreatorOrdinaryFinishingWindowForSizing(
 		// aggregate and leaf limit below; unused bytes do not confer row credit.
 		// Retaining the full byte allowance while shrinking rows would request a
 		// different, much denser workload rather than a smaller finishing window.
-		const offered = (ceiling: number) => Math.max(1, Math.floor((ceiling * rows) / declaredRows));
+		const offered = (ceiling: number): number => Math.max(1, Math.floor((ceiling * rows) / declaredRows));
 		const preimages = Math.min(
 			offered(declaration.maxAdditionalPreimageBytes),
 			rows * declaration.maxCanonicalPreimageByteLength
@@ -22251,14 +22270,14 @@ function creatorOrdinarySuffixCapacityForSizing(
 			return undefined;
 		const parameters = new Map(profile.preparedParameters),
 			limits = { maxBytes: CREATOR_MAINTENANCE_PROOF_MAX_BYTES, maxItems: 65_536, maxDepth: 128 };
-		const bytes = (length: number) => canonicalBytesResourceForSizing(length, limits).byteLength;
-		const sum = (...parts: readonly number[]) => maintenanceWidthSum(parts, "ordinary-whole-suffix");
-		const setResource = (key: string, value: CanonicalResourceFootprint) => {
+		const bytes = (length: number): number => canonicalBytesResourceForSizing(length, limits).byteLength;
+		const sum = (...parts: readonly number[]): number => maintenanceWidthSum(parts, "ordinary-whole-suffix");
+		const setResource = (key: string, value: CanonicalResourceFootprint): void => {
 			parameters.set(`${key}.bytes`, value.byteLength);
 			parameters.set(`${key}.items`, value.items);
 			parameters.set(`${key}.depth`, value.maxDepth);
 		};
-		const output = (values: ReadonlyMap<string, number>, name: string) => {
+		const output = (values: ReadonlyMap<string, number>, name: string): number => {
 			const value = values.get(name);
 			if (value === undefined) throw new TypeError("ordinary suffix program output missing");
 			return value;
@@ -22298,8 +22317,8 @@ function creatorOrdinarySuffixCapacityForSizing(
 		if (preparedJournal === undefined && header.length !== 1) return undefined;
 		const parameterBytes =
 			preparedJournal?.parametersBytes ??
-			header[0]!.row.exactCanonicalParametersCarrierBytes ??
-			header[0]!.row.exact_parameters_carrier;
+			header[0].row.exactCanonicalParametersCarrierBytes ??
+			header[0].row.exact_parameters_carrier;
 		if (!(parameterBytes instanceof Uint8Array)) return undefined;
 		const currentHeader = frames?.find(
 			(frame) => frame.frame[0] === "scopes" && JSON.stringify(frame.key) === key
@@ -22400,11 +22419,11 @@ function creatorOrdinarySuffixCapacityForSizing(
 		)
 			return undefined;
 		for (let index = 0; index < profile.journalScopeKeys.length; index++) {
-			const group = groups.get(profile.journalScopeKeys[index]!)!;
+			const group = groups.get(profile.journalScopeKeys[index])!;
 			parameters.set(`journal.group.${index}.count`, group.count);
 			parameters.set(
 				`journal.group.${index}.collectible`,
-				creatorOrdinaryJournalScopeCollectibleForSizing(source, profile.journalScopeKeys[index]!)
+				creatorOrdinaryJournalScopeCollectibleForSizing(source, profile.journalScopeKeys[index])
 			);
 			parameters.set(`journal.group.${index}.receivedCount`, group.receivedCount);
 			parameters.set(`journal.group.${index}.receivedPayloadSum`, group.receivedPayloadSum);
@@ -22502,7 +22521,7 @@ function creatorOrdinarySuffixCapacityForSizing(
 			return undefined; // The close's per-carrier encode cap.
 		const envelopes = Object.freeze(
 			[0, 1, 2, 3].map((index) =>
-				Math.max(actual.capacity.fullFutureProofEnvelopeByteLengths[index]!, output(values, `envelope.${index}`))
+				Math.max(actual.capacity.fullFutureProofEnvelopeByteLengths[index], output(values, `envelope.${index}`))
 			)
 		);
 		if (envelopes.some((value) => value > CREATOR_MAINTENANCE_PROOF_MAX_BYTES)) return undefined;
@@ -22580,7 +22599,7 @@ function deriveCreatorOrdinaryFinishingCapacityForSizing(
 			context.snapshotChunkBytes !== current.parameters.snapshotChunkBytes ||
 			cached.preparedSigning === undefined ||
 			capture.signingRows.length !== cached.preparedSigning.rows.length ||
-			capture.signingRows.some((raw, index) => compareBytes(raw, cached.preparedSigning!.rows[index]!) !== 0) ||
+			capture.signingRows.some((raw, index) => compareBytes(raw, cached.preparedSigning!.rows[index]) !== 0) ||
 			capture.nativeIssuance.rows.issued.length !==
 				source.nativeIssuance.rows.issued.length + readiness.geometry.localIssuedCount ||
 			capture.nativeIssuance.rows.outbox.length !==
@@ -22962,23 +22981,30 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 		yield;
 		const { beforeBirthGenerationDrains } = generationCapacity;
 		const limits = { maxBytes: CREATOR_MAINTENANCE_PROOF_MAX_BYTES, maxItems: 65_536, maxDepth: 128 };
-		const actual = (value: unknown) => canonicalValueResourceForSizing(value, 128, limits, "exact");
+		const actual = (value: unknown): CanonicalResourceFootprint =>
+			canonicalValueResourceForSizing(value, 128, limits, "exact");
 		const backend = compiler?.backend(limits);
 		const primitive =
 			backend?.primitive ??
-			((value: null | boolean | number | string) => canonicalPrimitiveResourceForSizing(value, limits));
-		const bytes = (length: number | CreatorNoneResourceNumber) =>
+			((value: null | boolean | number | string): CanonicalResourceFootprint =>
+				canonicalPrimitiveResourceForSizing(value, limits));
+		const bytes = (length: number | CreatorNoneResourceNumber): CanonicalResourceFootprint =>
 			backend?.bytes(length) ??
 			canonicalBytesResourceForSizing(typeof length === "number" ? length : length.value, limits);
 		const record =
 			backend?.record ??
-			((fields: Readonly<Record<string, unknown>>) => creatorCanonicalRecordCapacityForSizing(fields));
-		const array = (count: number | CreatorNoneResourceNumber, child: CanonicalResourceFootprint) =>
+			((fields: Readonly<Record<string, unknown>>): CanonicalResourceFootprint =>
+				creatorCanonicalRecordCapacityForSizing(fields));
+		const array = (
+			count: number | CreatorNoneResourceNumber,
+			child: CanonicalResourceFootprint
+		): CanonicalResourceFootprint =>
 			backend?.array(count, child) ??
 			canonicalArrayResourceForSizing(typeof count === "number" ? count : count.value, child, limits);
 		const tuple =
 			backend?.tuple ??
-			((children: readonly CanonicalResourceFootprint[]) => canonicalArrayResourcesForSizing(children, limits));
+			((children: readonly CanonicalResourceFootprint[]): CanonicalResourceFootprint =>
+				canonicalArrayResourcesForSizing(children, limits));
 		const maximum =
 			backend?.maximum ??
 			((...children: readonly CanonicalResourceFootprint[]): CanonicalResourceFootprint =>
@@ -22988,7 +23014,7 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 					maxDepth: Math.max(...children.map((child) => child.maxDepth)),
 				}));
 		const inputNumber = (key: string, value: number) => compiler?.inputNumber(key, value) ?? value;
-		const inputResource = (key: string, value: CanonicalResourceFootprint) =>
+		const inputResource = (key: string, value: CanonicalResourceFootprint): CanonicalResourceFootprint =>
 			compiler?.inputResource(key, value) ?? value;
 		const width = (value: CanonicalResourceFootprint) => compiler?.references(value).byteLength ?? value.byteLength;
 		const fields = (value: unknown): Readonly<Record<string, CanonicalResourceFootprint>> => {
@@ -23002,7 +23028,7 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 			}
 			return Object.freeze(result);
 		};
-		const sum = (...parts: readonly number[]) => maintenanceWidthSum(parts, "static-none-lifetime");
+		const sum = (...parts: readonly number[]): number => maintenanceWidthSum(parts, "static-none-lifetime");
 		const integer = primitive(Number.MAX_SAFE_INTEGER),
 			digest = bytes(64),
 			bytes32 = bytes(32),
@@ -23024,7 +23050,7 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 		);
 		if (currentHeaders.length !== 1) return undefined;
 		const parametersBytes =
-			currentHeaders[0]!.row.exactCanonicalParametersCarrierBytes ?? currentHeaders[0]!.row.exact_parameters_carrier;
+			currentHeaders[0].row.exactCanonicalParametersCarrierBytes ?? currentHeaders[0].row.exact_parameters_carrier;
 		if (
 			!(parametersBytes instanceof Uint8Array) ||
 			lowerHex(hashDomain("ts-drp/parameters/v3", parametersBytes)) !== anchor.parametersDigest
@@ -23209,7 +23235,7 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 		)
 			return undefined;
 		const inventoryScopes = inventory.scopes;
-		const snapshotKey = (value: unknown) => {
+		const snapshotKey = (value: unknown): string => {
 			if (!isRecord(value) || !isRecord(value.scope) || typeof value.incarnation !== "string")
 				throw new TypeError("ORDINARY_NONE_SNAPSHOT_IDENTITY_INVALID");
 			return JSON.stringify([
@@ -23554,14 +23580,14 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 					? nil
 					: isRecord(control)
 						? actual(control.completed)
-						: (() => {
+						: ((): never => {
 								throw new TypeError("ORDINARY_NONE_NATIVE_CONTROL_INVALID");
 							})();
 			return index === 3 ? inputResource("signing.completed", value) : value;
 		});
 		const oldSigningDrain = inputResource("signing.drain", oldSigning == null ? nil : actual(oldSigning.drain ?? null));
-		const cleanCompleted = (index: number, prep: CanonicalResourceFootprint) => {
-			const { drain: _drain, ...base } = baseFields[index]!;
+		const cleanCompleted = (index: number, prep: CanonicalResourceFootprint): CanonicalResourceFootprint => {
+			const { drain: _drain, ...base } = baseFields[index];
 			return record({
 				...base,
 				revision: integer,
@@ -23594,7 +23620,7 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 			authorSequence: integer,
 			nativeFrameDigest: digest,
 		});
-		const descriptor = (length: number | CreatorNoneResourceNumber) =>
+		const descriptor = (length: number | CreatorNoneResourceNumber): CanonicalResourceFootprint =>
 			record({
 				journalSequence: integer,
 				vertexDigest: digest,
@@ -23619,7 +23645,7 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 		);
 		const descriptorPageCounts = groupEntries.map(([, group], index) => {
 			const count = inputNumber(`journal.group.${index}.pageCount`, group.pageCount),
-				eligible = descriptorEligibility[index]!;
+				eligible = descriptorEligibility[index];
 			return compiler === undefined ? Number(count) * Number(eligible) : compiler.product(count, eligible);
 		});
 		// Validate/retain ALL physical rows independently. A NEW native drain is
@@ -23627,8 +23653,11 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 		// protected prefixes too. Do not put impossible prefixes back into its
 		// observation wrapper. This positive subset is common to CURRENT and the
 		// ordinary FUTURE finishing horizon; absent proof keeps every group.
-		const descriptorRows = (index: number, eligible: number | CreatorNoneResourceNumber) => {
-			const group = groupEntries[index]![1];
+		const descriptorRows = (
+			index: number,
+			eligible: number | CreatorNoneResourceNumber
+		): CanonicalResourceFootprint => {
+			const group = groupEntries[index][1];
 			const include = typeof eligible === "number" ? eligible : eligible.value;
 			const original =
 				include === 0
@@ -23641,7 +23670,7 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 						]);
 			if (compiler === undefined) return original;
 			compiler.limit(compiler.number(eligible), 1);
-			const count = compiler.product(descriptorCounts[index]!, eligible);
+			const count = compiler.product(descriptorCounts[index], eligible);
 			const receivedCount = compiler.product(
 				inputNumber(`journal.group.${index}.receivedCount`, group.receivedFrameByteLengths.length),
 				eligible
@@ -23681,7 +23710,7 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 				compiler.references(descriptorTemplate).maxDepth
 			);
 		};
-		const groupRows = groupEntries.map((_, index) => descriptorRows(index, descriptorEligibility[index]!));
+		const groupRows = groupEntries.map((_, index) => descriptorRows(index, descriptorEligibility[index]));
 		const successorDescriptorCount = inputNumber("journal.successor.count", current.successorFenceCount);
 		// The stage turn sits after the descriptor statements (localDescriptor .. successorDescriptorCount),
 		// which the classifier page geometry test runs on their own as one straight-line block.
@@ -23724,7 +23753,8 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 		const journalHeaderPlan = record({ ...journalPlanFields, prefixes: tuple([]) });
 		const footprintPlan = {
 			record,
-			array: (items: readonly unknown[]) => tuple(items as readonly CanonicalResourceFootprint[]),
+			array: (items: readonly unknown[]): CanonicalResourceFootprint =>
+				tuple(items as readonly CanonicalResourceFootprint[]),
 		};
 		// The journal observation carrier's copy of this plan: prefixes and retired headers by digest (the same owner as
 		// every carrier; journalPlan above stays the separately charged native plan carrier).
@@ -23772,13 +23802,13 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 			journalRetirementControlFields({
 				version2: true,
 				objectId: runtime.objectId,
-				incarnation: baseFields[1]!.incarnation,
+				incarnation: baseFields[1].incarnation,
 				revision: integer,
 				sequence: integer,
 				active: nil,
 				completed: participantPreps[1],
 				drain: record({ plan: observedJournalPlan, cursor: integer, batches: integer, residualImageDigest: digest }),
-				owedScopes: baseFields[1]!.owedScopes,
+				owedScopes: baseFields[1].owedScopes,
 			})
 		);
 		// NEW plan projection is not permission to shrink an OLD/resumed plan.
@@ -23794,13 +23824,13 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 		);
 		yield;
 		const participantBounds = participantPreps.map((prep, index) => {
-			const base = baseFields[index]!;
+			const base = baseFields[index];
 			return record({
 				...base,
 				revision: integer,
 				sequence: integer,
 				active: record({ sequence: integer, preparation: prep, ...(index === 3 ? { sourceImageDigest: digest } : {}) }),
-				completed: maximum(oldCompleted[index]!, prep),
+				completed: maximum(oldCompleted[index], prep),
 				...(index === 3 ? { drain: maximum(oldSigningDrain, signingDrain) } : {}),
 			});
 		});
@@ -23949,7 +23979,7 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 		compiler?.limit(compiler.references(unionCensus).byteLength, AHE_BOUNDED_READ_LIMITS.maxUnionBytes, 1);
 		// Successor reserved/entered phases hold PENDING successor rows; currentClose
 		// and successorFinal hold FINAL rows (the exact composer's post-adoption census).
-		const phaseCensus = (phase: string) =>
+		const phaseCensus = (phase: string): CanonicalResourceFootprint =>
 			phase === "successorReserved" || phase === "successorEntered" ? census : unionCensus;
 		const runtimeEnvelopeTerms = ["currentClose", "successorReserved", "successorEntered", "successorFinal"].map(
 			(key) => {
@@ -23979,7 +24009,7 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 		// FINAL-row census. Successor reserved/entered censuses (pending rows) are
 		// charged in their own successor job lifetimes below, as the exact composer
 		// charges them in its separate successor job envelopes.
-		const finalRuntimeTerms = [runtimeEnvelopeTerms[0]!, runtimeEnvelopeTerms[3]!];
+		const finalRuntimeTerms = [runtimeEnvelopeTerms[0], runtimeEnvelopeTerms[3]];
 		const runtimeEnvelopeTerm =
 			compiler?.maximum(...finalRuntimeTerms) ??
 			Math.max(...finalRuntimeTerms.map((value) => (typeof value === "number" ? value : value.value)));
@@ -24106,12 +24136,12 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 				[aheObservation, AHE_BOUNDED_READ_LIMITS.maxUnionBytes, 65_536, 128],
 				[floorImage, 16_384, 128, 8],
 				[
-					participantBounds[0]!,
+					participantBounds[0],
 					snapshotRetirementContract.controlLimits.maxBytes,
 					snapshotRetirementContract.controlLimits.maxItems,
 					snapshotRetirementContract.controlLimits.maxDepth,
 				],
-				[participantBounds[2]!, ISSUANCE_RETIREMENT_LIMITS.maxBytes, ISSUANCE_RETIREMENT_LIMITS.maxRows * 16 + 64, 12],
+				[participantBounds[2], ISSUANCE_RETIREMENT_LIMITS.maxBytes, ISSUANCE_RETIREMENT_LIMITS.maxRows * 16 + 64, 12],
 				[snapshotWrapper, snapshotRetirementContract.maxImageBytes, 65_536, 128],
 				[journalWrapper, CLOSED_RETIREMENT_BYTES.maxBytes, 65_536, 128],
 				[nativeRows, CREATOR_MAINTENANCE_PROOF_MAX_BYTES, 65_536, 16],
@@ -24131,12 +24161,12 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 			floorImage.byteLength > 16_384 ||
 			floorImage.items > 128 ||
 			floorImage.maxDepth > 8 ||
-			participantBounds[0]!.byteLength > snapshotRetirementContract.controlLimits.maxBytes ||
-			participantBounds[0]!.items > snapshotRetirementContract.controlLimits.maxItems ||
-			participantBounds[0]!.maxDepth > snapshotRetirementContract.controlLimits.maxDepth ||
-			participantBounds[2]!.byteLength > ISSUANCE_RETIREMENT_LIMITS.maxBytes ||
-			participantBounds[2]!.items > ISSUANCE_RETIREMENT_LIMITS.maxRows * 16 + 64 ||
-			participantBounds[2]!.maxDepth > 12 ||
+			participantBounds[0].byteLength > snapshotRetirementContract.controlLimits.maxBytes ||
+			participantBounds[0].items > snapshotRetirementContract.controlLimits.maxItems ||
+			participantBounds[0].maxDepth > snapshotRetirementContract.controlLimits.maxDepth ||
+			participantBounds[2].byteLength > ISSUANCE_RETIREMENT_LIMITS.maxBytes ||
+			participantBounds[2].items > ISSUANCE_RETIREMENT_LIMITS.maxRows * 16 + 64 ||
+			participantBounds[2].maxDepth > 12 ||
 			snapshotWrapper.byteLength > snapshotRetirementContract.maxImageBytes ||
 			journalWrapper.byteLength > CLOSED_RETIREMENT_BYTES.maxBytes ||
 			nativeRows.items > 65_536 ||
@@ -24251,7 +24281,7 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 					localPossible:
 						index === groupEntries.length
 							? 1
-							: inputNumber(`journal.group.${index}.localPossible`, Number(groupEntries[index]![1].localPossible)),
+							: inputNumber(`journal.group.${index}.localPossible`, Number(groupEntries[index][1].localPossible)),
 				})),
 			},
 			compiler
@@ -24309,14 +24339,14 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 			serialAhePrepared.byteLength,
 			serialAheCompleted.byteLength,
 			sourceAndDecision,
-			participantPreps[2]!.byteLength
+			participantPreps[2].byteLength
 		);
 		const generationMetadataEpisode = sum(
 			metadataControlBytes,
 			record({ preparation: generationPreparation, generations: partition }).byteLength,
 			4 * aheControl.byteLength,
 			generationSourceAndDecision,
-			participantPreps[2]!.byteLength
+			participantPreps[2].byteLength
 		);
 		const signingBatches = 1 + Math.ceil(Math.max(evidenceCount, summaryCount) / SIGNING_DETAIL_RETIREMENT_BATCH_ROWS);
 		const journalBatches = 1 + Math.ceil((journal.rowCount + headerDrain.count) / LIVE_JOURNAL_RETIREMENT_BATCH_ROWS);
@@ -24332,7 +24362,7 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 			signingPlan.byteLength,
 			signingControlFrame.byteLength,
 			aheFrame.byteLength,
-			signingBatches * sum(participantBounds[3]!.byteLength, signingControlFrame.byteLength),
+			signingBatches * sum(participantBounds[3].byteLength, signingControlFrame.byteLength),
 			headerOnlyDrain,
 			evidenceEntries.byteLength,
 			summarySource.byteLength
@@ -24362,7 +24392,7 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 		const knownCarriers = Object.freeze(
 			input.knownCarriers.length === 0
 				? [parametersBytes.slice()]
-				: [input.knownCarriers[0]!, parametersBytes.slice(), ...input.knownCarriers.slice(1)]
+				: [input.knownCarriers[0], parametersBytes.slice(), ...input.knownCarriers.slice(1)]
 		);
 		const unknownEncodedLengths = Object.freeze([
 			!received ? Math.max(issuance.ordinaryPending.nativeCensusBytes, issuance.ordinaryFinal.nativeCensusBytes) : 0,
@@ -24442,7 +24472,7 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 			current.successorFenceCount === 0
 				? []
 				: [1, 2].map((index) => {
-						const censusWidth = runtimeEnvelopeTerms[index]!;
+						const censusWidth = runtimeEnvelopeTerms[index];
 						return sum(
 							...creatorSuccessorJobProofEnvelopePartsForSizing({
 								base: lifetimeBase("successorJob"),
@@ -24522,7 +24552,7 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 				width(serialAhePrepared),
 				width(serialAheCompleted),
 				sourceDecisionTerm,
-				width(participantPreps[2]!)
+				width(participantPreps[2])
 			);
 			const generationMetadataTerm = compiler.sum(
 				metadataControlTerm,
@@ -24530,7 +24560,7 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 				compiler.product(4, width(aheControl)),
 				width(generationSourceCarrier),
 				width(generationDecisionCarrier),
-				width(participantPreps[2]!)
+				width(participantPreps[2])
 			);
 			const signingBatchTerm = compiler.sum(
 				1,
@@ -24554,7 +24584,7 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 				width(signingPlan),
 				width(signingControlFrame),
 				width(aheFrame),
-				compiler.product(signingBatchTerm, compiler.sum(width(participantBounds[3]!), width(signingControlFrame))),
+				compiler.product(signingBatchTerm, compiler.sum(width(participantBounds[3]), width(signingControlFrame))),
 				headerOnlyDrainTerm,
 				width(evidenceEntries),
 				width(summarySource)
@@ -24578,8 +24608,8 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 				width(application),
 				parametersBytes.byteLength
 			);
-			const unknownNativeTerm = inputNumber("ordinary.nativeUnknown", unknownEncodedLengths[0]!),
-				unknownRuntimeTerm = inputNumber("ordinary.runtimeUnknown", unknownEncodedLengths[1]!);
+			const unknownNativeTerm = inputNumber("ordinary.nativeUnknown", unknownEncodedLengths[0]),
+				unknownRuntimeTerm = inputNumber("ordinary.runtimeUnknown", unknownEncodedLengths[1]);
 			const baseTerm = compiler.sum(
 				inputNumber("book.wholeCurrentRaw", allCurrentRaw),
 				newMaterialTerm,
@@ -24616,7 +24646,7 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 								...creatorSuccessorJobProofEnvelopePartsForSizing<number | CreatorNoneResourceNumber>({
 									base: lifetimeBaseTerm("successorJob"),
 									unsignedPreimage: inputNumber("settlement.fencePreimage", fencePreimage),
-									census: runtimeEnvelopeTerms[index]!,
+									census: runtimeEnvelopeTerms[index],
 									observations: successorObservations.map(width),
 									signingData: [inputNumber("signing.rawBytes", sum(...signingData.map((raw) => raw.byteLength)))],
 									finalSigning: compiler.output("signing.finalPhaseBytes"),
@@ -24704,14 +24734,14 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 					snapshotChunkBytes: current.parameters.snapshotChunkBytes,
 				}),
 				journalScopeKeys: Object.freeze(groupEntries.map(([key]) => key)),
-				signingControlKeys: Object.freeze(Object.keys(baseFields[3]!)),
+				signingControlKeys: Object.freeze(Object.keys(baseFields[3])),
 				signingControlWasNull: oldSigning == null,
 			});
 		}
 
 		if (envelopes.some((value) => value > CREATOR_MAINTENANCE_PROOF_MAX_BYTES)) return undefined;
 		if (sealedProgram !== undefined)
-			commit = () => {
+			commit = (): void => {
 				const previous = source.capacity.template as CreatorFinishingSourcePrograms | undefined;
 				source.capacity.template = Object.freeze({
 					...(previous?.kind === "creator-finishing-source-programs-1" ? previous : {}),
@@ -25049,11 +25079,11 @@ export function createCreatorFinishingWidthCompiler() {
 	const listHash = (kind: "sum" | "maximum", children: readonly number[]): number => {
 		let hash = kind === "sum" ? 0x2545f491 : 0x6b43a9b5;
 		for (let index = 0; index < children.length; index++)
-			hash = Math.imul(hash ^ children[index]!, 0x9e3779b1) ^ (hash >>> 15);
+			hash = Math.imul(hash ^ children[index], 0x9e3779b1) ^ (hash >>> 15);
 		return hash;
 	};
 	const sameList = (index: number, kind: "sum" | "maximum", children: readonly number[]): boolean => {
-		const node = nodes[index]!;
+		const node = nodes[index];
 		if (node.kind !== kind || node.children.length !== children.length) return false;
 		for (let position = 0; position < children.length; position++)
 			if (node.children[position] !== children[position]) return false;
@@ -25153,20 +25183,20 @@ export function createCreatorFinishingWidthCompiler() {
 	const constant = (value: number): number => append({ kind: "constant", value }, value);
 	const combine = (kind: "sum" | "maximum", children: readonly number[]): number => {
 		if (children.length === 0) return constant(0);
-		if (children.length === 1) return children[0]!;
+		if (children.length === 1) return children[0];
 		const unique = kind === "maximum" ? [...new Set(children)] : children;
 		return append(
 			{ kind, children: Object.freeze([...unique]) },
 			kind === "sum"
-				? maintenanceWidthSum(unique.map((index) => values[index]!))
-				: Math.max(...unique.map((index) => values[index]!))
+				? maintenanceWidthSum(unique.map((index) => values[index]))
+				: Math.max(...unique.map((index) => values[index]))
 		);
 	};
 	const lookup = (value: number): number => {
 		return alternatives.get(value)?.root ?? constant(value);
 	};
 	const register = (value: number, expression: number): number => {
-		if (values[expression]! < value) throw new TypeError("ORDINARY_FINISHING_TEMPLATE_WIDTH_DRIFT");
+		if (values[expression] < value) throw new TypeError("ORDINARY_FINISHING_TEMPLATE_WIDTH_DRIFT");
 		const previous = alternatives.get(value);
 		if (previous === undefined) alternatives.set(value, { root: expression, represented: new Set([expression]) });
 		else if (!previous.represented.has(expression)) {
@@ -25188,11 +25218,11 @@ export function createCreatorFinishingWidthCompiler() {
 		return expression;
 	};
 	const bytes = (child: number): number =>
-		append({ kind: "bytes", child }, 1 + maintenanceVarUintWidth(values[child]!) + values[child]!);
+		append({ kind: "bytes", child }, 1 + maintenanceVarUintWidth(values[child]) + values[child]);
 	const arrayCount = (child: number): number =>
-		append({ kind: "array-count", child }, 1 + maintenanceVarUintWidth(values[child]!));
+		append({ kind: "array-count", child }, 1 + maintenanceVarUintWidth(values[child]));
 	const product = (left: number, right: number): number =>
-		append({ kind: "product", left, right }, values[left]! * values[right]!);
+		append({ kind: "product", left, right }, values[left] * values[right]);
 	const counter = (node: Readonly<Record<string, unknown>>): void => {
 		if (typeof node.kind !== "string") return;
 		for (const field of ["revision", "sequence"] as const) {
@@ -25282,8 +25312,8 @@ export function createCreatorFinishingWidthCompiler() {
 		},
 		encodedBytes: (length: number): MaintenanceWidthAtom => {
 			const expression = bytes(lookup(length));
-			register(values[expression]!, expression);
-			return maintenanceEncodedWidth(values[expression]!);
+			register(values[expression], expression);
+			return maintenanceEncodedWidth(values[expression]);
 		},
 		sum: (widths: readonly number[], owner?: string): number => {
 			const width = maintenanceWidthSum(widths, owner),
@@ -25297,7 +25327,7 @@ export function createCreatorFinishingWidthCompiler() {
 			if (values[compiled.width] < actual) throw new TypeError("ORDINARY_FINISHING_TEMPLATE_FIELD_DRIFT");
 			shapes.push(Object.freeze({ items: compiled.items, depth: compiled.depth }));
 			// A repeated complete child may deliberately dominate the cold array.
-			return register(values[compiled.width]!, compiled.width);
+			return register(values[compiled.width], compiled.width);
 		},
 		runtimeShape: (runtime: Readonly<{ items: number; maxDepth: number }>, native: unknown): void => {
 			const child = tree(native);
@@ -25375,7 +25405,7 @@ export function evaluateCreatorFinishingWidthProgramForSizing(
 		const reference = (index: number): number => {
 			if (!Number.isSafeInteger(index) || index < 0 || index >= values.length)
 				throw new TypeError("ORDINARY_FINISHING_PROGRAM_REFERENCE_INVALID");
-			return values[index]!;
+			return values[index];
 		};
 		for (const node of program.nodes) {
 			let value: number;
@@ -26411,9 +26441,9 @@ export function readCreatorFinishingLiveTrustStateCarrierForSizing(
 		const head = reader.head;
 		if (head.kind !== "present") return undefined;
 		const current = reader.generations.filter((row) => row.generationId === head.generationId);
-		if (current.length !== 1 || current[0]!.state !== "Adopted" || !sameRoleHead(roleHead(current[0]!), head))
+		if (current.length !== 1 || current[0].state !== "Adopted" || !sameRoleHead(roleHead(current[0]), head))
 			return undefined;
-		return unique(view(reader, reader.generations.indexOf(current[0]!)), "drp-anchor-trust-state", epoch).bytes;
+		return unique(view(reader, reader.generations.indexOf(current[0])), "drp-anchor-trust-state", epoch).bytes;
 	} catch {
 		return undefined;
 	}
@@ -26517,8 +26547,8 @@ export async function captureCreatorOrdinaryFinishingCapacityTemplate(
 			input.proof.blobs.some(
 				(blob, index) =>
 					seed.blobs[index] === undefined ||
-					!closedRetirementEqual(blob.ref, seed.blobs[index]!.ref) ||
-					compareBytes(blob.bytes, seed.blobs[index]!.bytes) !== 0
+					!closedRetirementEqual(blob.ref, seed.blobs[index].ref) ||
+					compareBytes(blob.bytes, seed.blobs[index].bytes) !== 0
 			) ||
 			!creatorFinishingFixedSourceShape(capture.journal, seed.currentTrust, seed.objectId)
 		)
@@ -26560,12 +26590,12 @@ export async function captureCreatorOrdinaryFinishingCapacityTemplate(
 				blobReferenceContext:
 					seed !== undefined &&
 					input.proof.blobs.every(
-						(blob, index) => seed.blobs[index] !== undefined && closedRetirementEqual(blob.ref, seed.blobs[index]!.ref)
+						(blob, index) => seed.blobs[index] !== undefined && closedRetirementEqual(blob.ref, seed.blobs[index].ref)
 					),
 				blobByteContext:
 					seed !== undefined &&
 					input.proof.blobs.every(
-						(blob, index) => seed.blobs[index] !== undefined && compareBytes(blob.bytes, seed.blobs[index]!.bytes) === 0
+						(blob, index) => seed.blobs[index] !== undefined && compareBytes(blob.bytes, seed.blobs[index].bytes) === 0
 					),
 				fixedJournalShape:
 					capture !== undefined &&
@@ -27130,7 +27160,7 @@ export function evaluateCreatorOrdinaryFinishingCapacityTemplate(
 						? seed.knownMaterial[selector.index]
 						: seed.generations[selector.index] === undefined
 							? undefined
-							: encodeGenerationRecordV1({ ...seed.generations[selector.index]!, state: "Superseded" });
+							: encodeGenerationRecordV1({ ...seed.generations[selector.index], state: "Superseded" });
 			if (bytes === undefined) return undefined;
 			// Source DATA also backs the private finishing material index. A sizing
 			// result is caller-visible: never export that owner's mutable byte leaf.
@@ -27403,7 +27433,7 @@ function widenProspectiveMaintenanceCapacityControls(
 			a: Readonly<Record<string, unknown>>,
 			b: Readonly<Record<string, unknown>>,
 			fields: readonly string[]
-		) =>
+		): boolean =>
 			sameMaintenanceCapacityData(
 				Object.fromEntries(Object.entries(a).filter(([key]) => !fields.includes(key))),
 				Object.fromEntries(Object.entries(b).filter(([key]) => !fields.includes(key)))
@@ -28390,23 +28420,20 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 					(row) =>
 						row.length === 1 &&
 						row[0] !== undefined &&
-						currentRows.some((actual) => closedRetirementEqual(actual, row[0]!.generation))
+						currentRows.some((actual) => closedRetirementEqual(actual, row[0].generation))
 				) &&
 				previous.length === 1 &&
 				previous[0] !== undefined &&
 				currentCutRecord !== undefined &&
-				currentCutRecord.previousAnchor === futureRoles.previousClose!.anchor &&
-				currentCutRecord.snapshotManifestDigest === futureRoles.previousClose!.manifestDigest &&
+				currentCutRecord.previousAnchor === futureRoles.previousClose.anchor &&
+				currentCutRecord.snapshotManifestDigest === futureRoles.previousClose.manifestDigest &&
 				currentCutRecord.forwardPromotion !== undefined &&
 				closedRetirementEqual(
 					captureForwardPromotion(currentCutRecord.forwardPromotion)?.source,
 					installedIdentity.source
 				)
 			) {
-				const required = new Set([
-					current.generationId,
-					...futureSources.map((row) => row[0]!.generation.generationId),
-				]);
+				const required = new Set([current.generationId, ...futureSources.map((row) => row[0].generation.generationId)]);
 				independentInstalledFutureCandidates = Object.freeze(
 					installed.supportGenerations.filter((row) => !required.has(row.generationId))
 				);
@@ -29575,7 +29602,7 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 		const finalIssuanceControl = {
 			...participantOriginals[2],
 			revision:
-				Number(participantOriginals[2]!.revision) +
+				Number(participantOriginals[2].revision) +
 				(precloseControls === undefined ? remainingIssuanceTransitions : -(currentPublicationDelta ?? 0)) +
 				postAdoptionCensus.nativeControlRevisionDelta,
 		};
@@ -29708,14 +29735,14 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 				? Number(aheSeed.revision)
 				: index === 4
 					? floorOriginal.revision
-					: Number(participantOriginals[index === 5 ? 3 : index - 1]!.revision),
+					: Number(participantOriginals[index === 5 ? 3 : index - 1].revision),
 			bytes32,
 			bytes32,
 			index === 4
 				? 0
 				: index === 0
 					? Number(aheSeed.sequence)
-					: Number(participantOriginals[index === 5 ? 3 : index - 1]!.sequence),
+					: Number(participantOriginals[index === 5 ? 3 : index - 1].sequence),
 		]);
 		const sourceAnchorDigest = summary.cuts.find((row) => row.epoch === sourceEpoch)?.closedAnchorDigest;
 		if (sourceAnchorDigest === undefined)
@@ -30334,7 +30361,7 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 					// including the bounded before/after plan carrier, before native writes.
 					add(branchPreparations[2]);
 					for (let index = 0; index < maintenanceParticipants.length; index++) {
-						const old = maintenanceParticipants[index]!;
+						const old = maintenanceParticipants[index];
 						const p = branchPreparations[index];
 						if (!Number.isSafeInteger(Number(old.revision) + 2) || !Number.isSafeInteger(Number(old.sequence) + 1))
 							throw new TypeError("MAINTENANCE_PARTICIPANT_EXHAUSTED");
@@ -30412,13 +30439,13 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 							? Number(aheOriginal.revision)
 							: index === 4
 								? maintenanceFloor.revision
-								: Number(maintenanceParticipants[index === 5 ? 3 : index - 1]!.revision),
+								: Number(maintenanceParticipants[index === 5 ? 3 : index - 1].revision),
 						...domain.slice(4, 6),
 						index === 0
 							? Number(aheOriginal.sequence)
 							: index === 4
 								? 0
-								: Number(maintenanceParticipants[index === 5 ? 3 : index - 1]!.sequence),
+								: Number(maintenanceParticipants[index === 5 ? 3 : index - 1].sequence),
 					]);
 				// Actual pending/replay exclusions can retain every original native epoch.
 				// Bound the complete encoded array field, not an asserted all-protected
@@ -30447,7 +30474,7 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 				): number[] => {
 					// This is a new operation-local proof ledger. Retain the complete
 					// physical immutable carrier here, regardless of an earlier episode.
-					const journalNativeCarriers = journalNativeCarrierFields(maintenanceParticipants[1]!);
+					const journalNativeCarriers = journalNativeCarrierFields(maintenanceParticipants[1]);
 					reservedJournalPlan = journalNativeCarriers.length === 2 ? journalNativeCarriers[1] : undefined;
 					const signingControl = maintenanceParticipants[3];
 					if (signingControl === undefined) throw new TypeError("prospective signing source control is unavailable");
@@ -30571,7 +30598,7 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 						// per batch. Separate-store absence is smaller; neither gives authority.
 						unknown.push(signingAheStorageMetaWidth(aheOriginal));
 					}
-					let signingCompleted = maintenanceParticipants[3]!;
+					let signingCompleted = maintenanceParticipants[3];
 					const evidencePlan = freezeMaintenanceSizing({
 						baseControl: signingCompleted,
 						entries: evidenceEntries,
@@ -30602,7 +30629,7 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 					const journalCount = journalPrefixCount + headerDrainWidths.count;
 					let reconstructedJournalControlWidth = 0;
 					if (journalCount !== 0) {
-						const completed = maintenanceParticipants[1]!;
+						const completed = maintenanceParticipants[1];
 						reconstructedJournalControlWidth = maintenanceCanonicalWidth(completed);
 						const plan = freezeMaintenanceSizing({
 							baseControl: completed,
@@ -31775,7 +31802,7 @@ function closedIssuanceProtectedRecordsForRetirement(
 				);
 				if (epoch > floor) return false;
 				const digest = Array.from(row.digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
-				const hasHole = (p: NonNullable<DurableIssuanceRetirementControl["completed"]>) =>
+				const hasHole = (p: NonNullable<DurableIssuanceRetirementControl["completed"]>): boolean =>
 					p.protectedRecords.some(
 						(hole) => hole.author === row.author && hole.authorSequence === row.authorSequence && hole.digest === digest
 					);
@@ -31880,7 +31907,7 @@ function closedInstallationSigningData(
 	const distinct = new Map<string, Readonly<{ bytes: Uint8Array; address: Uint8Array }>>();
 	const metadata: { index: number; frame: unknown[] }[] = [];
 	for (const selected of image.frames) {
-		const bytes = rows[selected.index]!;
+		const bytes = rows[selected.index];
 		if (selected.store === "storageMeta")
 			metadata.push({ index: selected.index, frame: decodeCanonical(bytes) as unknown[] });
 		const address = image.readCanonicalAddress(selected.index);
@@ -32139,9 +32166,9 @@ async function installClosedRetirementSource(
 	const restoredIssuanceRows = exactRewriteTarget
 		? reconstructIssuanceRetirementSourceRows(
 				issuanceControl!,
-				priorRewrite!,
+				priorRewrite,
 				native.rows,
-				priorRewrite!.planRewrite!.kind === "v3-issuance-retirement-plan-rewrite-2"
+				priorRewrite.planRewrite!.kind === "v3-issuance-retirement-plan-rewrite-2"
 					? ((await source.acquireIssuance.readPlanBefore?.()) ?? null)
 					: null
 			)
@@ -32727,7 +32754,7 @@ async function installClosedRetirementSource(
 					? room.evidenceIn(inRoom)
 					: source.signingOwners.acquireEvidence())
 			);
-			const read = reads[0]!;
+			const read = reads[0];
 			requireLaw(accounting.charge(closedRetirementBytes(read.control)), "proof-budget-exceeded");
 			requireLaw(
 				reads.every(
@@ -32830,9 +32857,9 @@ async function installClosedRetirementSource(
 					throw new Refusal(failure("floor-stale", "ahe", "RETIREMENT_SIGNING_PREPARED_SOURCE_DRIFT"));
 			}
 			for (const held of reads) await held.check();
-			await reads[1]!.release();
+			await reads[1].release();
 			return Object.freeze({
-				control: sameDrain ? state!.plan.baseControl : read.control,
+				control: sameDrain ? state.plan.baseControl : read.control,
 				imageDigest: signingDataDigest,
 				prepareFence: async () => {
 					const result = await read.prepareFence(signingPreparation);
@@ -33349,17 +33376,17 @@ async function releaseInheritedObservation(observation: VerifiedCreatorClosedRol
 		frames.delete(frame.reader);
 	}
 	await joinSourceReleases([
-		...(frame?.signingDependencies === undefined ? [] : [() => frame.signingDependencies!.release()]),
-		...(frame?.closeDependencies === undefined ? [] : [() => frame.closeDependencies!.release()]),
-		...forward.held.map((row) => () => releaseHeldTarget(row)),
+		...(frame?.signingDependencies === undefined ? [] : [(): Promise<void> => frame.signingDependencies!.release()]),
+		...(frame?.closeDependencies === undefined ? [] : [(): Promise<void> => frame.closeDependencies!.release()]),
+		...forward.held.map((row) => (): Promise<void> => releaseHeldTarget(row)),
 		...[
 			...forward.installed,
 			...(forward.pending?.installed ?? []),
 			...forward.certificates,
 			...(forward.pending?.certificates ?? []),
-		].map((proof) => () => proof.release()),
-		() => forward.reader.release(),
-		...(frame?.headerHold === undefined ? [] : [() => frame.headerHold!.release()]),
+		].map((proof) => (): Promise<void> => proof.release()),
+		(): Promise<void> => forward.reader.release(),
+		...(frame?.headerHold === undefined ? [] : [(): Promise<void> => frame.headerHold!.release()]),
 	]);
 }
 
@@ -33619,10 +33646,10 @@ async function reconcileInheritedSnapshotRecoveryRoles(
 		}
 		try {
 			await joinSourceReleases([
-				...(preliminary === undefined ? [] : [() => releaseInheritedObservation(preliminary!)]),
-				...(observation === undefined ? [] : [() => releaseInheritedObservation(observation!)]),
-				...(lifetime === undefined ? [] : [() => lifetime!.release()]),
-				...reservations.map((reservation) => () => reservation.release()),
+				...(preliminary === undefined ? [] : [(): Promise<void> => releaseInheritedObservation(preliminary)]),
+				...(observation === undefined ? [] : [(): Promise<void> => releaseInheritedObservation(observation)]),
+				...(lifetime === undefined ? [] : [(): Promise<void> => lifetime.release()]),
+				...reservations.map((reservation) => (): Promise<void> => reservation.release()),
 			]);
 		} catch (releaseError) {
 			primary =
@@ -33870,7 +33897,9 @@ function roomRetentionGenerationUnits(
 ): Readonly<{ units: readonly AheRetirementGenerationSource[]; shortfall: boolean }> {
 	const limit = AHE_BOUNDED_READ_LIMITS.maxObjectGenerations - 2;
 	const units: AheRetirementGenerationSource[] = [];
-	const capture = (plan: Omit<AheRetirementGenerationSource, "resumeBasisDigest"> | AheRetirementGenerationSource) =>
+	const capture = (
+		plan: Omit<AheRetirementGenerationSource, "resumeBasisDigest"> | AheRetirementGenerationSource
+	): AheRetirementGenerationSource =>
 		captureAheRetirementGenerationSource({
 			...plan,
 			resumeBasisDigest: closedRetirementDigest(
@@ -34176,7 +34205,7 @@ function roomRetentionSurvivorTracker(
 		decisions: readonly Readonly<{ selection: Pick<RoomRetentionSelection, "journal"> }>[];
 	}>
 ) {
-	const key = (scope: Readonly<{ objectId: string; epoch: number; anchorDigest: string }>) =>
+	const key = (scope: Readonly<{ objectId: string; epoch: number; anchorDigest: string }>): string =>
 		JSON.stringify([scope.objectId, scope.epoch, scope.anchorDigest]);
 	const rewritten = plan.decisions.flatMap((decision) =>
 		decision.selection.journal.prefixes.map((prefix) => prefix.scope)
@@ -34547,7 +34576,7 @@ function buildRoomRetentionPassPlan(
 			cut.epoch + 1 === current.epoch
 	);
 	requireLaw(cuts.length === 1 && floor.pending === null, "chain-invalid");
-	const through = cuts[0]!.epoch;
+	const through = cuts[0].epoch;
 	// A resumed existing-path drain owns this boundary.
 	if (source.reconstructed) return Object.freeze({ declined: "reconstructed" });
 	const censusFacts = record(source.census);
@@ -35773,7 +35802,7 @@ async function planRoomRetentionFromLedger(
 		// The steady shape this planner decides; any other boundary is stage 1's.
 		if (forward.pending !== undefined || forward.installed.length !== 0 || forward.certificates.length !== 1)
 			decline("shape");
-		const certificate = forward.certificates[0]!;
+		const certificate = forward.certificates[0];
 		// The creator's genuine trust is the authenticated current trust (stage 1's check).
 		const expected = context.currentTrust;
 		if (expected !== undefined)
@@ -36287,7 +36316,7 @@ async function planRoomRetentionFromLedger(
 					: {
 							readClosedJournalAuthority: (
 								value: Omit<ReceivedClosedJournalAuthorityRead, "exactCanonicalPinnedGenesisTrustStateRecordBytes">
-							) =>
+							): ReceivedClosedJournalAuthority | undefined =>
 								lifetime.readClosedJournalAuthority!({
 									...value,
 									exactCanonicalPinnedGenesisTrustStateRecordBytes:
@@ -36882,8 +36911,8 @@ async function reconcileSnapshotRecoveryRoles(
 				});
 				await checkNativeReservations();
 				await joinSourceReleases([
-					...nativeReservations.map((reservation) => () => reservation.release()),
-					...(ownedHeaderHold === undefined ? [] : [() => ownedHeaderHold!.release()]),
+					...nativeReservations.map((reservation) => (): Promise<void> => reservation.release()),
+					...(ownedHeaderHold === undefined ? [] : [(): Promise<void> => ownedHeaderHold!.release()]),
 				]);
 				nativeReservations.length = 0;
 				originalHeaderHold = undefined;
@@ -37732,7 +37761,7 @@ async function reconcileSnapshotRecoveryRoles(
 			originalJournalP.throughEpoch === summary.floor.epoch - 1 &&
 			coordinatorP.sourceProofDigest === journal.value.drainSource.control.completed?.sourceProofDigest;
 		if (journalReconstructed) {
-			const restored = journal.value.drainSource!;
+			const restored = journal.value.drainSource;
 			journalProof = Object.freeze({
 				control: restored.control,
 				exactCanonicalControlCarriers: Object.freeze(closedJournalReconstructedControlCarriers(restored.control)),
@@ -37984,12 +38013,12 @@ async function reconcileSnapshotRecoveryRoles(
 			await journalClassificationInput.check();
 			checkJournalClassificationAvailable();
 			await joinSourceReleases([
-				...(closeUnionMaterial === undefined ? [] : [() => closeUnionMaterial!.release()]),
-				...(held === undefined || held === closeUnionMaterial ? [] : [() => held!.release()]),
-				...(retiredSourceProof === undefined ? [] : [() => retiredSourceProof!.release()]),
-				...(snapshotExclusion === undefined ? [] : [() => snapshotExclusion!.release()]),
-				...nativeReservations.map((reservation) => () => reservation.release()),
-				...(ownedHeaderHold === undefined ? [] : [() => ownedHeaderHold!.release()]),
+				...(closeUnionMaterial === undefined ? [] : [(): Promise<void> => closeUnionMaterial!.release()]),
+				...(held === undefined || held === closeUnionMaterial ? [] : [(): Promise<void> => held!.release()]),
+				...(retiredSourceProof === undefined ? [] : [(): Promise<void> => retiredSourceProof!.release()]),
+				...(snapshotExclusion === undefined ? [] : [(): Promise<void> => snapshotExclusion!.release()]),
+				...nativeReservations.map((reservation) => (): Promise<void> => reservation.release()),
+				...(ownedHeaderHold === undefined ? [] : [(): Promise<void> => ownedHeaderHold!.release()]),
 			]);
 			nativeReservations.length = 0;
 			originalHeaderHold = undefined;
@@ -38934,7 +38963,7 @@ async function prepareSpeculativeSnapshotRecoveryRoles(
 			originalJournalP.throughEpoch === summary.floor.epoch - 1 &&
 			coordinatorP.sourceProofDigest === journal.drainSource.control.completed?.sourceProofDigest;
 		if (journalReconstructed) {
-			const restored = journal.drainSource!;
+			const restored = journal.drainSource;
 			journalProof = Object.freeze({
 				control: restored.control,
 				exactCanonicalControlCarriers: Object.freeze(closedJournalReconstructedControlCarriers(restored.control)),
@@ -39086,7 +39115,7 @@ async function prepareSpeculativeSnapshotRecoveryRoles(
 				...(lifetime.readClosedJournalAuthority === undefined
 					? {}
 					: {
-							readClosedJournalAuthority: (arg) =>
+							readClosedJournalAuthority: (arg): ReceivedClosedJournalAuthority | undefined =>
 								lifetime.readClosedJournalAuthority!({
 									...arg,
 									exactCanonicalPinnedGenesisTrustStateRecordBytes:
@@ -39580,7 +39609,7 @@ async function commitSpeculativeSnapshotRecoveryRoles(
 				for (const read of signingReads) await read.check();
 				if (
 					freshSigningRows.length !== witnesses.signingPhysicalRows.length ||
-					!freshSigningRows.every((bytes, index) => compareBytes(bytes, witnesses.signingPhysicalRows[index]!) === 0)
+					!freshSigningRows.every((bytes, index) => compareBytes(bytes, witnesses.signingPhysicalRows[index]) === 0)
 				)
 					abortReason = "signing-drift";
 			} finally {
@@ -39623,7 +39652,7 @@ async function commitSpeculativeSnapshotRecoveryRoles(
 							...(lifetime.readClosedJournalAuthority === undefined
 								? {}
 								: {
-										readClosedJournalAuthority: (arg) =>
+										readClosedJournalAuthority: (arg): ReceivedClosedJournalAuthority | undefined =>
 											lifetime.readClosedJournalAuthority!({
 												...arg,
 												exactCanonicalPinnedGenesisTrustStateRecordBytes:

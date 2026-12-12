@@ -185,7 +185,7 @@ export function deriveOwnAppendBatch(
 			const acceptedFrame = capture.append("accepted_entries", acceptedRow, acceptedKey);
 			if (acceptedFrame === undefined) return undefined;
 			if (insertedEntries.length > 0) {
-				const prev = insertedEntries[insertedEntries.length - 1]!;
+				const prev = insertedEntries[insertedEntries.length - 1];
 				const ord = compareKeys(prev.key, acceptedKey);
 				if (ord === undefined || ord >= 0) return undefined;
 			}
@@ -222,7 +222,7 @@ export function deriveOwnAppendBatch(
 			continue;
 		}
 		while (nextInsert < insertedEntries.length) {
-			const pending = insertedEntries[nextInsert]!;
+			const pending = insertedEntries[nextInsert];
 			const order = compareKeys(key, pending.key);
 			if (order === undefined || order === 0) return undefined;
 			if (order > 0) {
@@ -234,7 +234,7 @@ export function deriveOwnAppendBatch(
 	}
 	if (written.some((other) => !other.used)) return undefined;
 	while (nextInsert < insertedEntries.length) {
-		const pending = insertedEntries[nextInsert]!;
+		const pending = insertedEntries[nextInsert];
 		push(pending.row, pending.frame, pending.key);
 		nextInsert += 1;
 	}

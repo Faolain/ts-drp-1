@@ -1,15 +1,16 @@
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { describe, expect, it } from "vitest";
+
+import type { SettlementPlan } from "../src/contract.js";
 import {
 	assertIssuanceRetirementPreparationRows,
 	closeIssuanceRetirementProtectedRecords,
+	type DurableIssuanceRetirementControl,
 	issuanceRetirementCommitRows,
 	issuanceRetirementFenceIsReleasable,
 	issuanceRetirementPreparationWithPlanRewrite,
-	type DurableIssuanceRetirementControl,
 	type IssuanceRetirementRows,
 } from "../src/retirement.js";
-import type { SettlementPlan } from "../src/contract.js";
 
 // Releasing a removed author's retained FENCE (FENCE-DESIGN.md candidate A; model
 // formal/removed-author-fence-release.qnt). The T9 shape: seq 0 join, seq 1 the
@@ -27,7 +28,8 @@ const control: DurableIssuanceRetirementControl = {
 	completed: null,
 };
 const labels = { decisionDigest: "a".repeat(64), sourceProofDigest: "b".repeat(64), throughEpoch: 3 };
-const bytes = (seed: number, length: number) => Uint8Array.from({ length }, (_, index) => (seed + index) % 256);
+const bytes = (seed: number, length: number): Uint8Array<ArrayBuffer> =>
+	Uint8Array.from({ length }, (_, index) => (seed + index) % 256);
 const FENCE = (sequence: number) => ({ action: "$drp.author-fence.v1", fenceSequence: sequence, version: 1 });
 const context = (marker: string) => {
 	const exactCanonicalContextBytes = encodeCanonical({ marker });
@@ -73,14 +75,14 @@ function image(
 	];
 	const fence: Entry = {
 		sourceSequence: 1,
-		sourceDigest: issued[1]!.digest,
+		sourceDigest: issued[1].digest,
 		sourceContextDigest: sourceContext.digest,
 		disposition: "expire",
 		replacementSequence: null,
 	};
 	const abandoned: Entry = {
 		sourceSequence: 2,
-		sourceDigest: issued[2]!.digest,
+		sourceDigest: issued[2].digest,
 		sourceContextDigest: sourceContext.digest,
 		sourceResolutionDigest: resolution.digest,
 		disposition: "expire",
@@ -118,9 +120,9 @@ function image(
 const hole = (rows: IssuanceRetirementRows, sequence: number) => ({
 	author: scope.author,
 	authorSequence: sequence,
-	digest: Buffer.from(rows.issued[sequence]!.digest).toString("hex"),
+	digest: Buffer.from(rows.issued[sequence].digest).toString("hex"),
 });
-const held = (rows: IssuanceRetirementRows, selected: number[] = []) =>
+const held = (rows: IssuanceRetirementRows, selected: number[] = []): number[] =>
 	closeIssuanceRetirementProtectedRecords({
 		control,
 		rows,
@@ -131,7 +133,7 @@ const held = (rows: IssuanceRetirementRows, selected: number[] = []) =>
 describe("removed author's retained FENCE release", () => {
 	it("releases the fence once nothing below it is unresolved and the plan has no current fence", () => {
 		const rows = image();
-		expect(issuanceRetirementFenceIsReleasable(rows, rows.issued[1]!)).toBe(true);
+		expect(issuanceRetirementFenceIsReleasable(rows, rows.issued[1])).toBe(true);
 		expect(held(rows)).toEqual([]);
 		const p = issuanceRetirementPreparationWithPlanRewrite(control, { ...labels, protectedRecords: [] }, rows);
 		expect(() => assertIssuanceRetirementPreparationRows(control, p, rows)).not.toThrow();
@@ -139,21 +141,21 @@ describe("removed author's retained FENCE release", () => {
 		// R4: the durable lineage never moves. The entry stays as custody while the
 		// row is physically present; only its protection leaves.
 		expect(target.lineages).toEqual(rows.lineages);
-		expect(target.plans[0]!.entries.map((entry) => entry.sourceSequence)).toEqual([1, 2]);
+		expect(target.plans[0].entries.map((entry) => entry.sourceSequence)).toEqual([1, 2]);
 	});
 
 	it("R1: the plan's current fence stays protected", () => {
 		const rows = image();
 		const fenced = {
 			...rows,
-			plans: [{ ...rows.plans[0]!, fenceSequence: 1, entries: rows.plans[0]!.entries.slice(1) }],
+			plans: [{ ...rows.plans[0], fenceSequence: 1, entries: rows.plans[0].entries.slice(1) }],
 		};
 		expect(held(fenced)).toEqual([1]);
 	});
 
 	it("R2: unresolved work keeps the fence below it", () => {
 		const rows = image({ abandoned: { disposition: "manual-review", sourceResolutionDigest: undefined } });
-		expect(issuanceRetirementFenceIsReleasable(rows, rows.issued[1]!)).toBe(false);
+		expect(issuanceRetirementFenceIsReleasable(rows, rows.issued[1])).toBe(false);
 		expect(held(rows)).toEqual([1, 2]);
 	});
 
@@ -168,17 +170,17 @@ describe("removed author's retained FENCE release", () => {
 		const rows: IssuanceRetirementRows = {
 			...base,
 			issued,
-			lineages: [{ ...base.lineages[0]!, next: 4 }],
-			outbox: [...base.outbox, { ...scope, authorSequence: 3, digest: issued[3]!.digest, publishState: "pending" }],
+			lineages: [{ ...base.lineages[0], next: 4 }],
+			outbox: [...base.outbox, { ...scope, authorSequence: 3, digest: issued[3].digest, publishState: "pending" }],
 		};
-		expect(issuanceRetirementFenceIsReleasable(rows, rows.issued[1]!)).toBe(false);
+		expect(issuanceRetirementFenceIsReleasable(rows, rows.issued[1])).toBe(false);
 		expect(held(rows)).toEqual([1]);
 	});
 
 	it("only the author's own self-fence no-op is a retained fence", () => {
 		for (const fenceOperation of [{ action: "message" }, FENCE(0), { ...FENCE(1), version: 2 }]) {
 			const rows = image({ fenceOperation });
-			expect(issuanceRetirementFenceIsReleasable(rows, rows.issued[1]!)).toBe(false);
+			expect(issuanceRetirementFenceIsReleasable(rows, rows.issued[1])).toBe(false);
 			expect(held(rows)).toEqual([1]);
 		}
 	});
@@ -190,7 +192,7 @@ describe("removed author's retained FENCE release", () => {
 		const p = issuanceRetirementPreparationWithPlanRewrite(control, { ...labels, protectedRecords: [] }, recent);
 		expect(p.protectedRecords).toEqual([]);
 		expect(
-			issuanceRetirementCommitRows(control, p, recent).plans[0]!.entries.map((entry) => entry.sourceSequence)
+			issuanceRetirementCommitRows(control, p, recent).plans[0].entries.map((entry) => entry.sourceSequence)
 		).toEqual([1, 2]);
 	});
 
@@ -220,16 +222,16 @@ describe("removed author's retained FENCE release", () => {
 		const rows: IssuanceRetirementRows = {
 			...base,
 			issued,
-			lineages: [{ ...base.lineages[0]!, next: 4 }],
-			outbox: [...base.outbox, { ...scope, authorSequence: 3, digest: issued[3]!.digest, publishState: "published" }],
+			lineages: [{ ...base.lineages[0], next: 4 }],
+			outbox: [...base.outbox, { ...scope, authorSequence: 3, digest: issued[3].digest, publishState: "published" }],
 			plans: [
 				{
-					...base.plans[0]!,
+					...base.plans[0],
 					entries: [
-						...base.plans[0]!.entries,
+						...base.plans[0].entries,
 						{
 							sourceSequence: 3,
-							sourceDigest: issued[3]!.digest,
+							sourceDigest: issued[3].digest,
 							sourceContextDigest: sourceContext.digest,
 							disposition: "expire",
 							replacementSequence: null,
@@ -261,7 +263,7 @@ describe("a Writer's released FENCE stays released", () => {
 		const base: IssuanceRetirementRows = {
 			...target,
 			issued,
-			lineages: [{ ...target.lineages[0]!, next: 5 }],
+			lineages: [{ ...target.lineages[0], next: 5 }],
 			outbox: [
 				...target.outbox,
 				...issued.slice(-2).map((value) => ({
@@ -274,14 +276,18 @@ describe("a Writer's released FENCE stays released", () => {
 		};
 		return { completed, base, issued };
 	}
-	const closeAt = (completed: DurableIssuanceRetirementControl, rows: IssuanceRetirementRows, throughEpoch: number) =>
+	const closeAt = (
+		completed: DurableIssuanceRetirementControl,
+		rows: IssuanceRetirementRows,
+		throughEpoch: number
+	): number[] =>
 		closeIssuanceRetirementProtectedRecords({ control: completed, rows, throughEpoch, protectedRecords: [] }).map(
 			(value) => value.authorSequence
 		);
 
 	it("a new current fence protects itself, not the released one", () => {
 		const { completed, base } = released();
-		const rows: IssuanceRetirementRows = { ...base, plans: [{ ...base.plans[0]!, fenceSequence: 3 }] };
+		const rows: IssuanceRetirementRows = { ...base, plans: [{ ...base.plans[0], fenceSequence: 3 }] };
 		expect(closeAt(completed, rows, 5)).toEqual([3]);
 	});
 
@@ -291,20 +297,20 @@ describe("a Writer's released FENCE stays released", () => {
 			...base,
 			plans: [
 				{
-					...base.plans[0]!,
+					...base.plans[0],
 					fenceSequence: null,
 					entries: [
-						...base.plans[0]!.entries,
+						...base.plans[0].entries,
 						{
 							sourceSequence: 3,
-							sourceDigest: issued[3]!.digest,
+							sourceDigest: issued[3].digest,
 							sourceContextDigest: sourceContext.digest,
 							disposition: "expire",
 							replacementSequence: null,
 						},
 						{
 							sourceSequence: 4,
-							sourceDigest: issued[4]!.digest,
+							sourceDigest: issued[4].digest,
 							sourceContextDigest: sourceContext.digest,
 							disposition: "manual-review",
 							replacementSequence: null,
@@ -326,7 +332,7 @@ describe("a Writer's released FENCE stays released", () => {
 describe("a completed entry whose source already retired stays custody", () => {
 	const entry2 = (rows: IssuanceRetirementRows): Entry => ({
 		sourceSequence: 2,
-		sourceDigest: rows.issued[2]!.digest,
+		sourceDigest: rows.issued[2].digest,
 		disposition: "rebase",
 		replacementSequence: 3,
 	});
@@ -348,7 +354,7 @@ describe("a completed entry whose source already retired stays custody", () => {
 			})),
 			plans: [{ scope, revision: 4, fenceSequence: 1, entries: [], sourceContexts: [] }],
 		};
-		const fenced: IssuanceRetirementRows = { ...base, plans: [{ ...base.plans[0]!, entries: [entry2(base)] }] };
+		const fenced: IssuanceRetirementRows = { ...base, plans: [{ ...base.plans[0], entries: [entry2(base)] }] };
 		const p = issuanceRetirementPreparationWithPlanRewrite(
 			control,
 			{
@@ -374,7 +380,7 @@ describe("a completed entry whose source already retired stays custody", () => {
 		const { completed, target } = retiredUnderFence();
 		const fenceEntry: Entry = {
 			sourceSequence: 1,
-			sourceDigest: target.issued[1]!.digest,
+			sourceDigest: target.issued[1].digest,
 			sourceContextDigest: sourceContext.digest,
 			disposition: "expire",
 			replacementSequence: null,
@@ -383,9 +389,9 @@ describe("a completed entry whose source already retired stays custody", () => {
 			...target,
 			plans: [
 				{
-					...target.plans[0]!,
+					...target.plans[0],
 					fenceSequence: null,
-					entries: [fenceEntry, ...target.plans[0]!.entries],
+					entries: [fenceEntry, ...target.plans[0].entries],
 					sourceContexts: [sourceContext],
 				},
 			],
@@ -404,9 +410,7 @@ describe("a completed entry whose source already retired stays custody", () => {
 		const { completed, target } = retiredUnderFence();
 		const lost: IssuanceRetirementRows = {
 			...target,
-			plans: [
-				{ ...target.plans[0]!, fenceSequence: null, entries: [{ ...entry2(target), replacementSequence: null }] },
-			],
+			plans: [{ ...target.plans[0], fenceSequence: null, entries: [{ ...entry2(target), replacementSequence: null }] }],
 		};
 		expect(() =>
 			closeIssuanceRetirementProtectedRecords({ control: completed, rows: lost, throughEpoch: 5, protectedRecords: [] })

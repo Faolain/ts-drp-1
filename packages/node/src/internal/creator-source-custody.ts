@@ -1,9 +1,9 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { canonicalWidth } from "@ts-drp/canonical/exact";
 import {
-	canonicalRecordResourceForSizing,
-	canonicalBytesResourceForSizing,
 	canonicalArrayResourceForSizing,
+	canonicalBytesResourceForSizing,
+	canonicalRecordResourceForSizing,
 	type CanonicalResourceFootprint,
 } from "@ts-drp/canonical/resource";
 import { isClosedDurableIssuanceRecord, type SettlementSourceContext } from "@ts-drp/issuance-store";
@@ -15,18 +15,18 @@ import {
 	readCreatorSettlementSourceAnchor,
 	readCreatorSettlementSourceConstants,
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
-import { openCanonicalLatchedAclSnapshot, type LatchedAclSnapshot } from "@ts-drp/protocol-v3/latched-acl";
+import { type LatchedAclSnapshot, openCanonicalLatchedAclSnapshot } from "@ts-drp/protocol-v3/latched-acl";
 import {
-	openCreatorSuccessorTrust,
-	openCreatorForwardPromotionSuccessorTrust,
 	creatorSuccessorAnchorFields,
 	creatorSuccessorTrustFields,
+	openCreatorForwardPromotionSuccessorTrust,
+	openCreatorSuccessorTrust,
 } from "@ts-drp/protocol-v3/creator-close";
 import {
+	captureCreatorCloseMembershipSubset,
 	creatorCloseMembershipSubsetFields,
 	creatorCloseMembershipSubsetMemberFields,
 	openCreatorCloseMembership,
-	captureCreatorCloseMembershipSubset,
 	openCreatorCloseMembershipSubset,
 } from "./creator-close-membership.js";
 import {
@@ -45,11 +45,11 @@ import {
 } from "@ts-drp/protocol-v3/room-parameters";
 import {
 	creatorReplacedSourceFields,
+	type CreatorReplacedSourceReceipt,
 	creatorSourceExpiryFields,
+	type CreatorSourceExpiryReceipt,
 	verifyCreatorReplacedSourceReceipt,
 	verifyCreatorSourceExpiryReceipt,
-	type CreatorReplacedSourceReceipt,
-	type CreatorSourceExpiryReceipt,
 } from "@ts-drp/protocol-v3/internal/creator-source-expiry";
 
 const KIND = "creator-settlement-source-context-1";
@@ -154,8 +154,8 @@ export function creatorSourceCustodyGeometryForSizing(
 	if (!acl.ok) throw new TypeError("creator source sizing ACL is not authenticated");
 	if (!Number.isSafeInteger(maxEpochVertices) || maxEpochVertices < 1)
 		throw new TypeError("creator source sizing parameters are unavailable");
-	const bytes = (length: number) => canonicalBytesResourceForSizing(length, sizingLimits);
-	const record = (fields: Readonly<Record<string, unknown>>) =>
+	const bytes = (length: number): CanonicalResourceFootprint => canonicalBytesResourceForSizing(length, sizingLimits);
+	const record = (fields: Readonly<Record<string, unknown>>): CanonicalResourceFootprint =>
 		canonicalRecordResourceForSizing(
 			fields as Readonly<Record<string, CanonicalResourceFootprint | null | boolean | number | string>>,
 			sizingLimits

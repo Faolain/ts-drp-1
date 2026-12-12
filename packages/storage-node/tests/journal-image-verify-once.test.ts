@@ -53,7 +53,7 @@ vi.mock("@ts-drp/canonical", async (importOriginal) => {
 	const original = await importOriginal<typeof import("@ts-drp/canonical")>();
 	return {
 		...original,
-		hashDomain: (...args: Parameters<typeof original.hashDomain>) => {
+		hashDomain: (...args: Parameters<typeof original.hashDomain>): Uint8Array<ArrayBufferLike> => {
 			if (args[0] === "ts-drp/live-journal-retirement-image/v1") work.imageHash++;
 			return original.hashDomain(...args);
 		},

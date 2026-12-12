@@ -1,9 +1,10 @@
 import { compareBytes, encodeCanonical } from "@ts-drp/canonical";
-import type { DatabaseSync } from "node:sqlite";
 import { resolve } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+
 import {
-	resolveNodeDisposableSessionAccount,
 	type NodeDisposableSessionAccountLease,
+	resolveNodeDisposableSessionAccount,
 } from "./disposable-session-account.js";
 import { configuredStatement } from "./sqlite-statement-cache.js";
 

@@ -151,7 +151,7 @@ describe("local WebRTC ICE configuration owner", () => {
 			new Proxy(
 				{},
 				{
-					ownKeys: () => {
+					ownKeys: (): never => {
 						throw new Error("private-secret");
 					},
 				}

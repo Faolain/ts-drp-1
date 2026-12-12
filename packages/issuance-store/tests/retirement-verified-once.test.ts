@@ -6,14 +6,14 @@ import {
 	clearIssuanceRetirementVerifiedOnce,
 	closeIssuanceRetirementProtectedRecords,
 	decodeIssuanceRetirementControl,
+	type DurableIssuanceRetirementControl,
 	encodeIssuanceRetirementControl,
 	issuanceRetirementBytesEqual,
+	issuanceRetirementCommitRows,
 	issuanceRetirementPreparationWithPlanRewrite,
+	type IssuanceRetirementRows,
 	issuanceRetirementVerificationCounts,
 	reconstructIssuanceRetirementSourceRows,
-	issuanceRetirementCommitRows,
-	type DurableIssuanceRetirementControl,
-	type IssuanceRetirementRows,
 } from "../src/retirement.js";
 import { d109bCommit } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
 
@@ -62,7 +62,7 @@ function rows(): IssuanceRetirementRows {
 				entries: [0, 1, 2].map((sequence) => ({
 					sourceContextDigest: context.digest,
 					sourceSequence: sequence,
-					sourceDigest: commits[sequence]!.envelope.digest,
+					sourceDigest: commits[sequence].envelope.digest,
 					disposition: "rebase" as const,
 					replacementSequence: sequence + 1,
 				})),
@@ -88,7 +88,7 @@ function completedControl(revision: number): DurableIssuanceRetirementControl {
 	return captureIssuanceRetirementControl({ ...born, revision, sequence: 1, active: null, completed });
 }
 
-const planBytes = (control: DurableIssuanceRetirementControl) => control.completed!.planRewrite!.plans[0]!;
+const planBytes = (control: DurableIssuanceRetirementControl) => control.completed!.planRewrite!.plans[0];
 
 beforeEach(() => clearIssuanceRetirementVerifiedOnce());
 
@@ -139,7 +139,7 @@ describe("retirement control verify-once soundness", () => {
 		expect(decodeIssuanceRetirementControl(bytes).revision).toBe(2);
 		// Same length, one byte different: an invalid incarnation character.
 		const incarnation = new TextEncoder().encode("c".repeat(64));
-		const at = (() => {
+		const at = ((): number => {
 			for (let index = 0; index + incarnation.length <= bytes.length; index++)
 				if (incarnation.every((byte, offset) => bytes[index + offset] === byte)) return index;
 			throw new Error("incarnation not found");
@@ -150,13 +150,13 @@ describe("retirement control verify-once soundness", () => {
 		expect(() => decodeIssuanceRetirementControl(corrupt)).toThrow();
 		// Same length, one embedded plan byte different (inside the retained context).
 		const plan = planBytes(completedControl(2)).before;
-		const planAt = (() => {
+		const planAt = ((): number => {
 			for (let index = 0; index + 64 <= bytes.length; index++)
 				if (plan.subarray(1000, 1064).every((byte, offset) => bytes[index + offset] === byte)) return index;
 			throw new Error("plan not found");
 		})();
 		const plansDiffer = new Uint8Array(bytes);
-		plansDiffer[planAt] = (plansDiffer[planAt]! + 1) % 256;
+		plansDiffer[planAt] = (plansDiffer[planAt] + 1) % 256;
 		expect(() => decodeIssuanceRetirementControl(plansDiffer)).toThrow();
 		// Decodes and captures, but is not the exact canonical encoding.
 		const extended = new Uint8Array(bytes.length + 1);
@@ -216,8 +216,8 @@ describe("retirement control verify-once soundness", () => {
 		const target = issuanceRetirementCommitRows(born, p, source);
 		const first = reconstructIssuanceRetirementSourceRows(control, p, target);
 		expect(first).toEqual(source);
-		(first.plans[0]!.sourceContexts![0]!.exactCanonicalContextBytes as Uint8Array).fill(0);
-		(first.plans[0]!.entries as unknown[]).length = 0;
+		(first.plans[0].sourceContexts![0].exactCanonicalContextBytes as Uint8Array).fill(0);
+		(first.plans[0].entries as unknown[]).length = 0;
 		expect(reconstructIssuanceRetirementSourceRows(control, p, target)).toEqual(source);
 	});
 });

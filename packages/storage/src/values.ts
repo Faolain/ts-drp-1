@@ -1,7 +1,6 @@
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 
 import { ExactBytesMemo } from "./internal/exact-bytes-memo.js";
-
 import {
 	copyClosure,
 	hasSharedBacking,
@@ -35,7 +34,7 @@ const HEX_BYTES = Array.from({ length: 256 }, (_, byte) => byte.toString(16).pad
 // iterator; a table lookup avoids a closure call and array join per byte.
 function hex(bytes: Uint8Array): string {
 	let text = "";
-	for (let index = 0; index < bytes.length; index++) text += HEX_BYTES[bytes[index]!]!;
+	for (let index = 0; index < bytes.length; index++) text += HEX_BYTES[bytes[index]];
 	return text;
 }
 

@@ -1,8 +1,8 @@
 import {
-	captureSigningRequestScope,
 	type CapturedSigningRequest,
-	type SigningRequestScope,
+	captureSigningRequestScope,
 	type SigningNativeAdmissionFactory,
+	type SigningRequestScope,
 } from "./seal-signing-request.js";
 
 export interface CertifiedSealAuthorityMaterial {

@@ -159,7 +159,7 @@ describe("Node exact-held recovery census producer", () => {
 			const reader = durableIssuancePruningMaintenanceForStore(store)!.readBoundedRecoveryCensus!;
 			expect(Object.isFrozen(reader)).toBe(true);
 			lease = await acquireLease();
-			DatabaseSync.prototype.prepare = function (sql: string) {
+			DatabaseSync.prototype.prepare = function (sql: string): StatementSync {
 				if (/FROM (lineages|issued_records|issuance_outbox|settlement_plans)\b/.test(sql)) rowReads++;
 				if (sql === "SELECT name FROM sqlite_schema LIMIT 1") nativeChecks++;
 				return original.call(this, sql);
@@ -260,7 +260,7 @@ describe("Node exact-held recovery census producer", () => {
 				)
 			).toBeUndefined();
 			expect(getters).toBe(0);
-			observation.rows.issued[0]!.signature[0] ^= 1;
+			observation.rows.issued[0].signature[0] ^= 1;
 			expect(capture.call(reader, input, observation)).toBeUndefined();
 			const fresh = await reader(input),
 				probe = capture.call(reader, input, fresh)!;
@@ -2416,7 +2416,7 @@ describe("R8 native unsigned phase codec widths", () => {
 					armed = false;
 				}
 			};
-			const ack = async () => {
+			const ack = async (): Promise<void> => {
 				for (const row of await store.readOutboxPage({ scope: currencyScope })) {
 					if (row.publishState !== "pending") continue;
 					await store.compareAndMarkOutboxPublished({
@@ -2462,7 +2462,7 @@ describe("R8 native unsigned phase codec widths", () => {
 			const forecast = issuanceUnsignedContinuationWidths(
 				before.rows,
 				currencyScope,
-				intents[0]!,
+				intents[0],
 				before.control ?? null,
 				intents.slice(1).map((intent, index) => ({ intent, ...(index === 1 ? { initializeProgress } : {}) }))
 			);

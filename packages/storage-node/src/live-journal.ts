@@ -1,53 +1,55 @@
 import {
 	advanceJournalRetirementMutationControl,
-	journalRetirementMutationShedScopes,
 	type AppendAcceptedLocalBatchInput,
 	type AppendAcceptedLocalBatchResult,
 	type AppendAcceptedVertexInput,
 	type AppendAcceptedVertexResult,
+	captureJournalClosedMembershipInput,
+	captureJournalClosedMembershipObservation,
+	captureJournalClosedMembershipReadInput,
 	captureJournalRetirementControl,
 	captureJournalRetirementObject,
-	captureJournalClosedMembershipInput,
-	captureJournalClosedMembershipReadInput,
-	captureJournalClosedMembershipObservation,
-	type LiveJournalClosedMembershipReadResult,
-	journalClosedMembershipCanExtend,
 	captureLiveJournalAnchorReadObservation,
 	captureLiveJournalHistoricalAnchorImportInput,
 	captureLiveJournalInput,
-	validateLiveJournalSnapshot,
 	captureLiveJournalSignedAnchorReadInput,
 	captureLiveJournalSignedAnchorReadObservation,
-	captureSourceBoundJournalAppendInput,
 	captureLocalBatchJournalAppendInput,
+	captureSourceBoundJournalAppendInput,
 	classifyLiveJournalBatchAppendObservation,
 	classifyLiveJournalMutationObservation,
 	createJournalRetirementControlCodec,
 	createJournalRetirementControlRead,
+	createJournalRetirementDrainSourceMemo,
 	createJournalRetirementImageCapture,
 	createLiveJournalSnapshotValidation,
 	decideLiveJournalDuplicate,
 	decodeJournalRetirementControl,
 	decodeJournalRetirementNativeCarriers,
-	encodeJournalRetirementNativeCarriers,
 	deriveLiveJournalSnapshot,
 	deriveLiveJournalSnapshotReadiness,
 	type DurableLiveJournalStore,
 	encodeJournalRetirementControl,
+	encodeJournalRetirementNativeCarriers,
 	type InstallLiveJournalGenesisInput,
 	type InstallLiveJournalGenesisResult,
+	journalClosedMembershipCanExtend,
+	journalResidualImageDebug,
 	journalRetirementAllows,
 	journalRetirementCanonicalRow,
+	type JournalRetirementDrainItem,
+	journalRetirementDrainItemCount,
 	type JournalRetirementDrainRow,
 	journalRetirementFrameDigest,
-	journalRetirementDrainItemCount,
 	journalRetirementImageCountsFit,
 	journalRetirementMutationAllows,
+	journalRetirementMutationShedScopes,
 	LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES,
 	LIVE_JOURNAL_RETIREMENT_LIMITS,
 	type LiveJournalAcceptedRow,
 	type LiveJournalAnchorReadInput,
 	type LiveJournalAnchorReadResult,
+	type LiveJournalClosedMembershipReadResult,
 	type LiveJournalFailureKind,
 	type LiveJournalHistoricalAnchorImportInput,
 	type LiveJournalHistoricalAnchorImportResult,
@@ -59,8 +61,8 @@ import {
 	type LiveJournalRetirementControlRead,
 	type LiveJournalRetirementDrainSource,
 	type LiveJournalRetirementImage,
-	type LiveJournalRetirementImageObservation,
 	type LiveJournalRetirementImageCurrentProbe,
+	type LiveJournalRetirementImageObservation,
 	type LiveJournalRetirementImageReader,
 	type LiveJournalRetirementResult,
 	type LiveJournalScope,
@@ -68,9 +70,7 @@ import {
 	type LiveJournalSignedAnchorReadResult,
 	type LiveJournalSnapshotToken,
 	reconstructJournalRetirementDrainSource,
-	createJournalRetirementDrainSourceMemo,
-	type JournalRetirementDrainItem,
-	journalResidualImageDebug,
+	validateLiveJournalSnapshot,
 } from "@ts-drp/live-journal";
 import { compareBytes } from "@ts-drp/canonical";
 import { canonicalValuesEqual } from "@ts-drp/canonical/exact";
@@ -97,14 +97,14 @@ import { iterateSqliteRows } from "./internal/sqlite-iterator.js";
 import {
 	beginJournalTransaction,
 	journalConnectionCurrency,
+	journalImageCurrency,
 	type JournalImageCurrency,
 	type JournalImageEntry,
-	journalImageCurrency,
-	JournalRetirementImageMemo,
+	type JournalImageRowKey,
 	journalImageRowKey,
 	journalImageRowMatches,
-	type JournalImageRowKey,
 	journalRetirementImageMemo,
+	JournalRetirementImageMemo,
 } from "./internal/journal-image-memo.js";
 import { sqliteFilename } from "./internal/sqlite-filename.js";
 import {
@@ -117,17 +117,17 @@ import {
 export { journalResidualImageCounts, type JournalResidualImageCounts } from "./internal/journal-residual-image.js";
 import {
 	enforceNativeLocalSessionFile,
-	nativeLocalSessionSchemaRows,
 	type LocalSessionLifetime,
+	nativeLocalSessionSchemaRows,
 } from "./internal/local-session-lifetime.js";
 import type { NodeNativeReadPort } from "./index.js";
 import {
 	acquireNodeRoomOwnerWriteLock,
 	isNodeRoomConnection,
 	type NodeRoomJournalCoordinatorParticipant,
-	type NodeRoomSingleCommitJournalInput,
 	NodeRoomOwnerReadReservation,
 	type NodeRoomRetirementSession,
+	type NodeRoomSingleCommitJournalInput,
 	openNodeRoomOwnerDatabase,
 	registerNodeRoomJournalParticipant,
 	unregisterNodeRoomJournalParticipant,
@@ -817,7 +817,7 @@ function deriveOwnAppendBatchEntry(
 	}
 	const derived =
 		acceptedRows.length === 1
-			? deriveOwnAppend(verified, scope, scopeRows, acceptedRows[0]!)
+			? deriveOwnAppend(verified, scope, scopeRows, acceptedRows[0])
 			: deriveOwnAppendBatch(verified, scope, scopeRows, acceptedRows);
 	if (derived === undefined) return undefined;
 	if (ownWriteImageDebug()) {
@@ -1418,7 +1418,7 @@ function readReplaySnapshotReadonly(
 			return !stable
 				? UNSTABLE_VERSION
 				: page === undefined
-					? { kind: "ready", token: basis!.token }
+					? { kind: "ready", token: basis.token }
 					: { kind: "page", rows };
 		return {
 			kind: "complete",
@@ -2276,7 +2276,7 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 				}
 				const shedSeen = new Set<string>();
 				for (let index = 0; rejected === undefined && index < candidates.length; index++) {
-					const candidate = candidates[index]!;
+					const candidate = candidates[index];
 					const retirement = admitJournalMutation(database, selected);
 					const journalSequence = scope.nextJournalSequence + index;
 					database.exec(
@@ -3065,7 +3065,7 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 				exactCanonicalControlCarriers: Object.freeze(
 					control === null
 						? []
-						: (() => {
+						: ((): Uint8Array<ArrayBufferLike>[] => {
 								const bytes = retirementCodec.encode(control);
 								return [bytes.controlBytes, ...(bytes.planBytes === undefined ? [] : [bytes.planBytes])];
 							})()
@@ -3145,9 +3145,9 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 						(!sameNativeControl(carriers.controlBytes, basis.controlBytes!) ||
 							!sameNativeControl(carriers.planBytes ?? null, basis.planBytes ?? null))) ||
 					observation.exactCanonicalControlCarriers.length !== expected.length ||
-					observation.exactCanonicalControlCarriers.some((bytes, i) => compareBytes(bytes, expected[i]!) !== 0) ||
+					observation.exactCanonicalControlCarriers.some((bytes, i) => compareBytes(bytes, expected[i]) !== 0) ||
 					observation.canonicalRows.length !== basis.frames.length ||
-					observation.canonicalRows.some((bytes, i) => compareBytes(bytes, basis.frames[i]!) !== 0) ||
+					observation.canonicalRows.some((bytes, i) => compareBytes(bytes, basis.frames[i]) !== 0) ||
 					!canonicalValuesEqual(observation.image, basis.image)
 				)
 					return undefined;
@@ -3170,7 +3170,7 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 			} catch {
 				return undefined;
 			}
-			return createCurrentProbe(basis.token, retirementLeaseToken!);
+			return createCurrentProbe(basis.token, retirementLeaseToken);
 		},
 	});
 	Object.freeze(readRetirementImage);
@@ -3679,7 +3679,7 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 				const shedScopes: LiveJournalScope[] = [];
 				const shedSeen = new Set<string>();
 				for (let index = 0; index < candidates.length; index++) {
-					const candidate = candidates[index]!;
+					const candidate = candidates[index];
 					const retirement = admitJournalMutation(coordDb, selected);
 					const journalSequence = scope.nextJournalSequence + index;
 					coordDb.exec(
@@ -4220,10 +4220,10 @@ const nodeJournalRetentionSection: NodeRoomRetentionSection = Object.freeze<Node
 						writeBook.write({ kind: "delete", owner: "journal", store: row.store });
 						const k = row.key as readonly (string | number)[];
 						if (row.store === "accepted_entries") {
-							if (Number(delEntry.run(k[0]!, k[1]!, k[2]!, k[3]!).changes) !== 1)
+							if (Number(delEntry.run(k[0], k[1], k[2], k[3]).changes) !== 1)
 								return journalRetentionCorrupt("entry-delete-count");
 						} else if (row.store === "scopes") {
-							if (Number(delScope.run(k[0]!, k[1]!, k[2]!).changes) !== 1)
+							if (Number(delScope.run(k[0], k[1], k[2]).changes) !== 1)
 								return journalRetentionCorrupt("scope-delete-count");
 						}
 					}
@@ -4234,7 +4234,7 @@ const nodeJournalRetentionSection: NodeRoomRetentionSection = Object.freeze<Node
 					for (const row of rewrites) {
 						writeBook.write({ kind: "rewrite", owner: "journal", store: row.store });
 						const k = row.key as readonly (string | number)[];
-						stripStmt.run(k[0]!, k[1]!, k[2]!);
+						stripStmt.run(k[0], k[1], k[2]);
 					}
 					for (const header of acknowledged) {
 						writeBook.write({ kind: "rewrite", owner: "journal", store: "scopes" });

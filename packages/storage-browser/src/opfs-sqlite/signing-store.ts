@@ -13,17 +13,20 @@ import {
 	consumeSealRoundChangeIntent,
 	consumeSealSoloBatchIntent,
 	consumeSealVoteIntent,
+	copyStoredSealCarrier as copiedCarrier,
+	copyStoredPendingVoteRow as copiedPendingRow,
 	copyStoredCreatorCloseEvidenceRecord,
 	copyStoredPeerSealEvidence,
-	copyStoredPendingVoteRow as copiedPendingRow,
-	copyStoredSealCarrier as copiedCarrier,
 	createSigningStorageCodec,
 	evidenceSafeRevision,
+	storedSealExactBytes as exactBytes,
 	mintSealStorePort,
 	type PeerSealEvidence,
 	type PendingVoteRow,
+	storedSealPlainRecord as plainRecord,
 	releaseCapturedSigningRetirementDataImage,
 	resolveSealVoterEnrollment,
+	storedSealSafeNonnegative as safeNonnegative,
 	sameStoredCreatorCloseEvidenceRecord,
 	sameStoredPeerSealEvidence,
 	type SealDetailRetirementResult,
@@ -44,10 +47,7 @@ import {
 	storedCreatorEvidenceQcRound,
 	storedPeerSealEvidenceFromRow,
 	storedPeerSealIdentity,
-	storedSealExactBytes as exactBytes,
-	storedSealPlainRecord as plainRecord,
 	storedSealQcContainsVote,
-	storedSealSafeNonnegative as safeNonnegative,
 	storedSealVoteKey as voteKey,
 } from "@ts-drp/seal/internal/storage-port";
 import { AHE_BOUNDED_READ_LIMITS as LIMITS } from "@ts-drp/storage";
@@ -101,8 +101,8 @@ export function resolveOpfsRoomSigningSession(
 
 function compareKeys(a: OpfsSigningKey, b: OpfsSigningKey): number {
 	for (let i = 0; i < a.length; i++) {
-		const left = a[i]!;
-		const right = b[i]!;
+		const left = a[i];
+		const right = b[i];
 		if (left === right) continue;
 		return left < right ? -1 : 1;
 	}
@@ -340,10 +340,10 @@ export async function prepareOpfsSigningRetentionSection(
 				byAddress.set(frame.addressKey, frame.index);
 				continue;
 			}
-			const decoded = decodeCanonical(bytes[frame.index]!, IMAGE_LIMITS) as unknown[];
+			const decoded = decodeCanonical(bytes[frame.index], IMAGE_LIMITS) as unknown[];
 			if (decoded[1] === controlKey) {
-				base = roomRetentionRowDigest(bytes[frame.index]!);
-				controlFrame = bytes[frame.index]!;
+				base = roomRetentionRowDigest(bytes[frame.index]);
+				controlFrame = bytes[frame.index];
 			}
 		}
 		if (base === undefined || controlFrame === undefined) {
@@ -365,13 +365,13 @@ export async function prepareOpfsSigningRetentionSection(
 			named.add(id);
 			const index = byAddress.get(id);
 			if (index === undefined) retentionStale("signing:row-missing");
-			const frame = bytes[index!]!;
+			const frame = bytes[index];
 			if (signingRetirementFrameDigest(frame) !== frameDigest) retentionStale("signing:row-changed");
 			const row = (decodeCanonical(frame, IMAGE_LIMITS) as unknown[])[2];
 			if (!codec.plainRecord(row) || row.objectId !== objectId || row.epoch !== key[1]) {
 				throw new RoomRetentionRefusal("RETENTION_CORRUPT", "signing:row");
 			}
-			removed.add(index!);
+			removed.add(index);
 			deletes.push(
 				Object.freeze({ store: storeName, key: Object.freeze([...key]), digest: roomRetentionRowDigest(frame) })
 			);
@@ -493,14 +493,14 @@ export async function prepareOpfsSigningRetentionSection(
 					if (cause instanceof RoomRetentionRefusal) throw cause;
 					retentionStale("signing:transition");
 				}
-				const width = canonicalWidth(["storageMeta", row!.key, row!], codec.controlLimits);
+				const width = canonicalWidth(["storageMeta", row.key, row], codec.controlLimits);
 				if (logicalBytes - controlBytes - removedBytes + width > LIMITS.maxUnionBytes) {
 					throw new RoomRetentionRefusal("RETENTION_CAPACITY", "signing:union");
 				}
 				return Object.freeze({
-					value: row!,
-					digest: retentionValueDigest("storageMeta", row!.key, row!),
-					control: roomRetentionControlDigest(encodeCanonical(["storageMeta", row!.key, row!], codec.controlLimits)),
+					value: row,
+					digest: retentionValueDigest("storageMeta", row.key, row),
+					control: roomRetentionControlDigest(encodeCanonical(["storageMeta", row.key, row], codec.controlLimits)),
 				});
 			},
 			write: async (target: RoomRetentionTarget, writeBook: RoomRetentionProofBook): Promise<void> => {
@@ -773,7 +773,7 @@ export async function acquireOpfsSigningRetirementObservation(
 				const nextCursor =
 					kind === "begin" ? 0 : Math.min(cursor + SIGNING_DETAIL_RETIREMENT_BATCH_ROWS, plan.entries.length);
 				for (let idx = cursor; idx < nextCursor; idx++) {
-					const entry = plan.entries[idx]!;
+					const entry = plan.entries[idx];
 					const storeName: OpfsSigningTable = "store" in entry ? (entry.store as OpfsSigningTable) : "sealEvidence";
 					deleteSigningRow(db, storeName, entry.key as unknown as OpfsSigningKey);
 					removed.add(Array.from(encodeCanonical([storeName, entry.key], IMAGE_LIMITS)).join(","));
@@ -1957,7 +1957,9 @@ export async function openOpfsBrowserRoomSealSigningStore(options: Readonly<{ da
 			});
 		};
 
-		const servePeerEvidence = async (input: Readonly<{ objectId: string; signerId: string; epoch?: number }>) => {
+		const servePeerEvidence = async (
+			input: Readonly<{ objectId: string; signerId: string; epoch?: number }>
+		): Promise<PeerSealEvidence | null> => {
 			assertOpen();
 			const epoch = input.epoch ?? 0;
 			return session.runReadSync((db) => {

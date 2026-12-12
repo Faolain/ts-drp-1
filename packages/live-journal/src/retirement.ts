@@ -9,20 +9,20 @@ import {
 import { canonicalValuesEqual, canonicalWidth, decodeCanonicalExactness } from "@ts-drp/canonical/exact";
 import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
 import {
-	canonicalPrimitiveResourceForSizing,
-	canonicalBytesResourceForSizing,
 	canonicalArrayResourcesForSizing,
+	canonicalBytesResourceForSizing,
+	canonicalPrimitiveResourceForSizing,
 	canonicalRecordResourceForSizing,
 	type CanonicalResourceFootprint,
 } from "@ts-drp/canonical/resource";
-import { createCanonicalEncodingCapture, type CanonicalEncodingCaptureValue } from "@ts-drp/canonical/encoding-capture";
+import { type CanonicalEncodingCaptureValue, createCanonicalEncodingCapture } from "@ts-drp/canonical/encoding-capture";
 
 import { LIVE_JOURNAL_RETIREMENT_LIMITS } from "./limits.js";
 import { captureLiveJournalInput, captureLiveJournalUnsignedSuccessorInput } from "./contract.js";
 import type {
-	LiveJournalFailureKind,
 	LiveJournalClosedMembershipReadInput,
 	LiveJournalClosedMembershipReadResult,
+	LiveJournalFailureKind,
 	LiveJournalRetirementControl,
 	LiveJournalRetirementControlRead,
 	LiveJournalRetirementDrainPlan,
@@ -1102,19 +1102,19 @@ function unchangedCapturedPlanLeaves(
 	const a = exposed.drain!.plan,
 		b = own.drain.plan;
 	for (let p = 0; p < b.prefixes.length; p++)
-		for (let r = 0; r < b.prefixes[p]!.rows.length; r++)
+		for (let r = 0; r < b.prefixes[p].rows.length; r++)
 			if (
 				!same(
-					a.prefixes[p]!.rows[r]!.exactCanonicalNativeFrameBytes,
-					b.prefixes[p]!.rows[r]!.exactCanonicalNativeFrameBytes
+					a.prefixes[p].rows[r].exactCanonicalNativeFrameBytes,
+					b.prefixes[p].rows[r].exactCanonicalNativeFrameBytes
 				)
 			)
 				return false;
 	for (let h = 0; h < (b.retiredEmptyHeaders?.length ?? 0); h++)
 		if (
 			!same(
-				a.retiredEmptyHeaders![h]!.exactCanonicalNativeFrameBytes,
-				b.retiredEmptyHeaders![h]!.exactCanonicalNativeFrameBytes
+				a.retiredEmptyHeaders![h].exactCanonicalNativeFrameBytes,
+				b.retiredEmptyHeaders![h].exactCanonicalNativeFrameBytes
 			)
 		)
 			return false;
@@ -1166,7 +1166,7 @@ const verifiedJournalControls: { readonly bytes: Uint8Array; readonly control: L
 let verifiedJournalControlBytes = 0;
 function knownJournalControl(bytes: Uint8Array): LiveJournalRetirementControl | undefined {
 	search: for (let index = verifiedJournalControls.length - 1; index >= 0; index--) {
-		const entry = verifiedJournalControls[index]!;
+		const entry = verifiedJournalControls[index];
 		if (entry.bytes.length !== bytes.length) continue;
 		for (let at = 0; at < bytes.length; at++) if (entry.bytes[at] !== bytes[at]) continue search;
 		if (index !== verifiedJournalControls.length - 1)
@@ -1777,8 +1777,8 @@ function futureWidths(
 	const missing = missingSignatures.reduce((n, width) => n + width, 0),
 		missingDigest = missingDigests.reduce((n, width) => n + width, 0);
 	const missingAt = (index: number): number =>
-		signatureIndices.reduce((n, at, k) => n + (at === index ? missingSignatures[k]! : 0), 0) +
-		digestIndices.reduce((n, at, k) => n + (at === index ? missingDigests[k]! : 0), 0);
+		signatureIndices.reduce((n, at, k) => n + (at === index ? missingSignatures[k] : 0), 0) +
+		digestIndices.reduce((n, at, k) => n + (at === index ? missingDigests[k] : 0), 0);
 	const measured = (frame: FutureWidthFrame) => {
 		let value = measurements?.frames.get(frame);
 		if (value === undefined) {
@@ -1809,7 +1809,7 @@ function futureWidths(
 	});
 	let rowCharge = 0;
 	for (let index = 0; index < frames.length; index++) {
-		const frame = frames[index]!,
+		const frame = frames[index],
 			value = measured(frame);
 		value.charged ??= journalRetirementRowCharge(frame.row);
 		rowCharge += value.charged + missingAt(index);
@@ -2865,9 +2865,11 @@ function journalOrdinarySchemaCapacityFromGeometry(
 	if (futureDescriptor !== undefined && (!("value" in futureDescriptor) || !futureDescriptor.enumerable))
 		throw new TypeError("malformed-input");
 	const limits = { maxBytes: limit, maxItems: 65_536, maxDepth: 32 };
-	const leaf = (value: null | boolean | number | string) => canonicalPrimitiveResourceForSizing(value, limits);
-	const bytes = (length: number) => canonicalBytesResourceForSizing(length, limits);
-	const tuple = (children: readonly CanonicalResourceFootprint[]) => canonicalArrayResourcesForSizing(children, limits);
+	const leaf = (value: null | boolean | number | string): CanonicalResourceFootprint =>
+		canonicalPrimitiveResourceForSizing(value, limits);
+	const bytes = (length: number): CanonicalResourceFootprint => canonicalBytesResourceForSizing(length, limits);
+	const tuple = (children: readonly CanonicalResourceFootprint[]): CanonicalResourceFootprint =>
+		canonicalArrayResourcesForSizing(children, limits);
 	const digest = bytes(64),
 		epoch = leaf(Number.MAX_SAFE_INTEGER);
 	const unsigned = journalUnsignedSuccessorHeaderFields({
@@ -3011,7 +3013,7 @@ export function prepareJournalOrdinaryFinishingCapacityProjection(
 	const key = JSON.stringify([selected.objectId, selected.epoch, selected.anchorDigest]);
 	const headers = frames.filter((frame) => frame.table === "scopes" && JSON.stringify(frame.key) === key);
 	if (headers.length !== 1) throw new TypeError("not-installed");
-	const header = headers[0]!,
+	const header = headers[0],
 		sql = Object.hasOwn(header.row as object, "object_id");
 	const table = sql ? "accepted_entries" : "acceptedEntries",
 		ordinalKey = sql ? "next_journal_sequence" : "nextJournalSequence";
@@ -3088,7 +3090,8 @@ export function prepareJournalOrdinaryFinishingCapacityProjection(
 		nativeImageBytes: actual.nativeImageBytes,
 	});
 	const resourceLimits = { maxBytes: LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes, maxItems: 65_536, maxDepth: 32 };
-	const primitive = (value: string | number) => canonicalPrimitiveResourceForSizing(value, resourceLimits);
+	const primitive = (value: string | number): CanonicalResourceFootprint =>
+		canonicalPrimitiveResourceForSizing(value, resourceLimits);
 	const headerDescriptors = frames
 		.filter((frame) => frame.table === "scopes" && frame.key[1] !== 0)
 		.map((frame) => {
@@ -3301,7 +3304,7 @@ function createJournalOrdinaryProjectionCell(
 			futureWidths(frames, undefined, undefined, measurements);
 			const nextHeader = measurements.frames.get(header)!,
 				added = measurements.frames.get(entry)!;
-			const bytes = (length: number) => 1 + varUintWidth(length) + length;
+			const bytes = (length: number): number => 1 + varUintWidth(length) + length;
 			const rowCount = physical.rowCount + 1,
 				total = physical.scopeCount + physical.rowCount;
 			const next: JournalPhysicalWidths = Object.freeze({
@@ -3850,7 +3853,7 @@ export class JournalRetirementDrainSourceMemo {
 		const used = new Uint8Array(residual.length);
 		for (const bytes of frames) {
 			const bucket = buckets.get(fnv1a(bytes));
-			const match = bucket?.find((index) => used[index] === 0 && sameFrameBytes(residual[index]!.bytes, bytes));
+			const match = bucket?.find((index) => used[index] === 0 && sameFrameBytes(residual[index].bytes, bytes));
 			if (match === undefined) return undefined;
 			used[match] = 1;
 		}

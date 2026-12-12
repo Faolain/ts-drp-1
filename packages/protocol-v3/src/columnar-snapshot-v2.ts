@@ -1,9 +1,10 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+
 import { type BinaryAclV4, binaryAclV4ToLatchedAclV3, decodeBinaryAclV4, encodeBinaryAclV4 } from "./binary-acl-v4.js";
 import {
 	type CompactFrontierEntryInput,
-	type DecodedCompactFrontiers,
 	decodeCompactFrontiers,
+	type DecodedCompactFrontiers,
 	encodeCompactFrontiers,
 } from "./compact-frontiers.js";
 import type {
@@ -107,19 +108,19 @@ function buildHuffmanTable(lengths: Int32Array, numSymbols: number): HuffmanTabl
 	const maxBits = 15;
 	const counts = new Int32Array(maxBits + 1);
 	for (let i = 0; i < numSymbols; i++) {
-		const len = lengths[i]!;
+		const len = lengths[i];
 		if (len < 0 || len > maxBits) throw new RangeError("invalid RFC 1951 Huffman code length");
-		if (len > 0) counts[len]!++;
+		if (len > 0) counts[len]++;
 	}
 	let left = 1;
 	for (let bits = 1; bits <= maxBits; bits++) {
 		left <<= 1;
-		left -= counts[bits]!;
+		left -= counts[bits];
 		if (left < 0) throw new TypeError("oversubscribed RFC 1951 Huffman tree");
 	}
 	if (left > 0 && numSymbols > 1) {
 		let totalCodes = 0;
-		for (let b = 1; b <= maxBits; b++) totalCodes += counts[b]!;
+		for (let b = 1; b <= maxBits; b++) totalCodes += counts[b];
 		if (totalCodes > 1 || (totalCodes === 1 && left !== (1 << maxBits) - (1 << (maxBits - 1)))) {
 			if (!(totalCodes === 1 && counts[1] === 1)) {
 				throw new TypeError("incomplete RFC 1951 Huffman tree");
@@ -130,17 +131,17 @@ function buildHuffmanTable(lengths: Int32Array, numSymbols: number): HuffmanTabl
 	let sum = 0;
 	for (let bits = 1; bits <= maxBits; bits++) {
 		offsets[bits] = sum;
-		sum += counts[bits]!;
+		sum += counts[bits];
 	}
 	const symbols = new Int32Array(sum);
 	for (let sym = 0; sym < numSymbols; sym++) {
-		const len = lengths[sym]!;
-		if (len > 0) symbols[offsets[len]!++] = sym;
+		const len = lengths[sym];
+		if (len > 0) symbols[offsets[len]++] = sym;
 	}
 	return { maxBits, counts, symbols };
 }
 
-const FIXED_LIT_TABLE: HuffmanTable = (() => {
+const FIXED_LIT_TABLE: HuffmanTable = ((): HuffmanTable => {
 	const lengths = new Int32Array(288);
 	for (let i = 0; i <= 143; i++) lengths[i] = 8;
 	for (let i = 144; i <= 255; i++) lengths[i] = 9;
@@ -149,7 +150,7 @@ const FIXED_LIT_TABLE: HuffmanTable = (() => {
 	return buildHuffmanTable(lengths, 288);
 })();
 
-const FIXED_DIST_TABLE: HuffmanTable = (() => {
+const FIXED_DIST_TABLE: HuffmanTable = ((): HuffmanTable => {
 	const lengths = new Int32Array(32);
 	lengths.fill(5);
 	return buildHuffmanTable(lengths, 32);
@@ -163,7 +164,7 @@ function reverseBits(code: number, len: number): number {
 
 const FIXED_LIT_CODES = new Uint16Array(288);
 const FIXED_LIT_BITS = new Uint8Array(288);
-(() => {
+((): void => {
 	for (let i = 0; i <= 143; i++) {
 		FIXED_LIT_CODES[i] = reverseBits(0x30 + i, 8);
 		FIXED_LIT_BITS[i] = 8;
@@ -183,7 +184,7 @@ const FIXED_LIT_BITS = new Uint8Array(288);
 })();
 
 const FIXED_DIST_CODES = new Uint8Array(30);
-(() => {
+((): void => {
 	for (let i = 0; i < 30; i++) FIXED_DIST_CODES[i] = reverseBits(i, 5);
 })();
 
@@ -253,7 +254,7 @@ export function deflateSnapshotRawDeterministic(input: Uint8Array): Uint8Array {
 	const prev = new Int32Array(winMask + 1).fill(-1);
 	const maxChain = 12;
 
-	const hash3 = (p: number): number => ((input[p]! << 10) ^ (input[p + 1]! << 5) ^ input[p + 2]!) & hashMask;
+	const hash3 = (p: number): number => ((input[p] << 10) ^ (input[p + 1] << 5) ^ input[p + 2]) & hashMask;
 
 	let pos = 0;
 	while (pos < len) {
@@ -261,7 +262,7 @@ export function deflateSnapshotRawDeterministic(input: Uint8Array): Uint8Array {
 		let bestDist = 0;
 		if (pos + 2 < len) {
 			const h = hash3(pos);
-			let candidate = head[h]!;
+			let candidate = head[h];
 			prev[pos & winMask] = candidate;
 			head[h] = pos;
 			const maxMatch = Math.min(258, len - pos);
@@ -283,7 +284,7 @@ export function deflateSnapshotRawDeterministic(input: Uint8Array): Uint8Array {
 						if (bestLen === maxMatch) break;
 					}
 				}
-				const nextCand = prev[candidate & winMask]!;
+				const nextCand = prev[candidate & winMask];
 				if (nextCand >= candidate) break;
 				candidate = nextCand;
 				chain++;
@@ -291,31 +292,31 @@ export function deflateSnapshotRawDeterministic(input: Uint8Array): Uint8Array {
 		}
 		if (bestLen >= 3) {
 			let lIdx = 0;
-			while (lIdx + 1 < LENGTH_BASE.length && LENGTH_BASE[lIdx + 1]! <= bestLen) lIdx++;
+			while (lIdx + 1 < LENGTH_BASE.length && LENGTH_BASE[lIdx + 1] <= bestLen) lIdx++;
 			const litSym = 257 + lIdx;
-			writeBits(FIXED_LIT_CODES[litSym]!, FIXED_LIT_BITS[litSym]!);
-			const lExtra = LENGTH_EXTRA[lIdx]!;
-			if (lExtra > 0) writeBits(bestLen - LENGTH_BASE[lIdx]!, lExtra);
+			writeBits(FIXED_LIT_CODES[litSym], FIXED_LIT_BITS[litSym]);
+			const lExtra = LENGTH_EXTRA[lIdx];
+			if (lExtra > 0) writeBits(bestLen - LENGTH_BASE[lIdx], lExtra);
 
 			let dIdx = 0;
-			while (dIdx + 1 < DIST_BASE.length && DIST_BASE[dIdx + 1]! <= bestDist) dIdx++;
-			writeBits(FIXED_DIST_CODES[dIdx]!, 5);
-			const dExtra = DIST_EXTRA[dIdx]!;
-			if (dExtra > 0) writeBits(bestDist - DIST_BASE[dIdx]!, dExtra);
+			while (dIdx + 1 < DIST_BASE.length && DIST_BASE[dIdx + 1] <= bestDist) dIdx++;
+			writeBits(FIXED_DIST_CODES[dIdx], 5);
+			const dExtra = DIST_EXTRA[dIdx];
+			if (dExtra > 0) writeBits(bestDist - DIST_BASE[dIdx], dExtra);
 
 			const end = pos + bestLen;
 			for (let k = pos + 1; k < end && k + 2 < len; k++) {
 				const hk = hash3(k);
-				prev[k & winMask] = head[hk]!;
+				prev[k & winMask] = head[hk];
 				head[hk] = k;
 			}
 			pos = end;
 		} else {
-			const lit = input[pos++]!;
-			writeBits(FIXED_LIT_CODES[lit]!, FIXED_LIT_BITS[lit]!);
+			const lit = input[pos++];
+			writeBits(FIXED_LIT_CODES[lit], FIXED_LIT_BITS[lit]);
 		}
 	}
-	writeBits(FIXED_LIT_CODES[256]!, FIXED_LIT_BITS[256]!);
+	writeBits(FIXED_LIT_CODES[256], FIXED_LIT_BITS[256]);
 	if (bitCount > 0) {
 		ensureOut(1);
 		out[outPos++] = bitBuf & 0xff;
@@ -340,7 +341,7 @@ export function inflateSnapshotRawBoundedPure(input: Uint8Array, maxDecompressed
 	const readBits = (n: number): number => {
 		while (bitCount < n) {
 			if (bytePos >= input.byteLength) throw new TypeError("truncated deflate-raw bitstream");
-			bitBuf |= input[bytePos++]! << bitCount;
+			bitBuf |= input[bytePos++] << bitCount;
 			bitCount += 8;
 		}
 		const val = bitBuf & ((1 << n) - 1);
@@ -355,8 +356,8 @@ export function inflateSnapshotRawBoundedPure(input: Uint8Array, maxDecompressed
 		let index = 0;
 		for (let len = 1; len <= table.maxBits; len++) {
 			code |= readBits(1);
-			const count = table.counts[len]!;
-			if (code - count < first) return table.symbols[index + (code - first)]!;
+			const count = table.counts[len];
+			if (code - count < first) return table.symbols[index + (code - first)];
 			index += count;
 			first = (first + count) << 1;
 			code <<= 1;
@@ -389,8 +390,8 @@ export function inflateSnapshotRawBoundedPure(input: Uint8Array, maxDecompressed
 			bitBuf = 0;
 			bitCount = 0;
 			if (bytePos + 4 > input.byteLength) throw new TypeError("truncated stored deflate block header");
-			const len = input[bytePos]! | (input[bytePos + 1]! << 8);
-			const nlen = input[bytePos + 2]! | (input[bytePos + 3]! << 8);
+			const len = input[bytePos] | (input[bytePos + 1] << 8);
+			const nlen = input[bytePos + 2] | (input[bytePos + 3] << 8);
 			bytePos += 4;
 			if ((len ^ nlen) !== 0xffff) throw new TypeError("corrupted stored deflate block length complement");
 			if (bytePos + len > input.byteLength) throw new TypeError("truncated stored deflate block body");
@@ -407,7 +408,7 @@ export function inflateSnapshotRawBoundedPure(input: Uint8Array, maxDecompressed
 				const hclen = readBits(4) + 4;
 				if (hlit > 286 || hdist > 30) throw new TypeError("invalid dynamic Huffman header counts");
 				const clLengths = new Int32Array(19);
-				for (let i = 0; i < hclen; i++) clLengths[CL_ORDER[i]!] = readBits(3);
+				for (let i = 0; i < hclen; i++) clLengths[CL_ORDER[i]] = readBits(3);
 				const clTable = buildHuffmanTable(clLengths, 19);
 				const totalCodes = hlit + hdist;
 				const lengths = new Int32Array(totalCodes);
@@ -419,7 +420,7 @@ export function inflateSnapshotRawBoundedPure(input: Uint8Array, maxDecompressed
 						if (idx === 0) throw new TypeError("invalid Huffman repeat without prior length");
 						const rep = readBits(2) + 3;
 						if (idx + rep > totalCodes) throw new TypeError("Huffman code length repeat overflow");
-						const prevLen = lengths[idx - 1]!;
+						const prevLen = lengths[idx - 1];
 						for (let r = 0; r < rep; r++) lengths[idx++] = prevLen;
 					} else if (sym === 17) {
 						const rep = readBits(3) + 3;
@@ -447,14 +448,14 @@ export function inflateSnapshotRawBoundedPure(input: Uint8Array, maxDecompressed
 				} else {
 					const lenIdx = sym - 257;
 					if (lenIdx < 0 || lenIdx >= LENGTH_BASE.length) throw new TypeError("invalid RFC 1951 length symbol");
-					const matchLen = LENGTH_BASE[lenIdx]! + (LENGTH_EXTRA[lenIdx]! > 0 ? readBits(LENGTH_EXTRA[lenIdx]!) : 0);
+					const matchLen = LENGTH_BASE[lenIdx] + (LENGTH_EXTRA[lenIdx] > 0 ? readBits(LENGTH_EXTRA[lenIdx]) : 0);
 					const distSym = decodeSymbol(distTable);
 					if (distSym < 0 || distSym >= DIST_BASE.length) throw new TypeError("invalid RFC 1951 distance symbol");
-					const dist = DIST_BASE[distSym]! + (DIST_EXTRA[distSym]! > 0 ? readBits(DIST_EXTRA[distSym]!) : 0);
+					const dist = DIST_BASE[distSym] + (DIST_EXTRA[distSym] > 0 ? readBits(DIST_EXTRA[distSym]) : 0);
 					if (dist > outPos) throw new TypeError("RFC 1951 back-reference exceeds output history");
 					ensureCapacity(outPos + matchLen);
 					let src = outPos - dist;
-					for (let k = 0; k < matchLen; k++) out[outPos++] = out[src++]!;
+					for (let k = 0; k < matchLen; k++) out[outPos++] = out[src++];
 				}
 			}
 		} else {
@@ -492,7 +493,7 @@ export function maxColumnarSnapshotV2CompressedBytes(maxDecompressedBytes: numbe
 
 function bytesToHex(bytes: Uint8Array, offset = 0, length = bytes.byteLength - offset): string {
 	let out = "";
-	for (let i = 0; i < length; i++) out += HEX_TABLE[bytes[offset + i]!]!;
+	for (let i = 0; i < length; i++) out += HEX_TABLE[bytes[offset + i]];
 	return out;
 }
 
@@ -633,7 +634,7 @@ class StrictBinaryReader {
 
 	readU8(): number {
 		if (this.#pos >= this.#bytes.byteLength) throw new RangeError("unexpected EOF reading u8");
-		return this.#bytes[this.#pos++]!;
+		return this.#bytes[this.#pos++];
 	}
 
 	readBytes(len: number): Uint8Array {
@@ -667,7 +668,7 @@ class StrictBinaryReader {
 		let multiplier = 1;
 		for (let i = 0; i < 8; i++) {
 			if (this.#pos >= this.#bytes.byteLength) throw new RangeError("unexpected EOF reading varUint");
-			const b = this.#bytes[this.#pos++]!;
+			const b = this.#bytes[this.#pos++];
 			if (i > 0 && b === 0) throw new TypeError("non-minimal varUint encoding");
 			const next = result + (b & 0x7f) * multiplier;
 			if (!Number.isSafeInteger(next)) throw new RangeError("varUint exceeds MAX_SAFE_INTEGER");
@@ -683,7 +684,7 @@ class StrictBinaryReader {
 		let shift = BI_ZERO;
 		for (let i = 0; i < 10; i++) {
 			if (this.#pos >= this.#bytes.byteLength) throw new RangeError("unexpected EOF reading zigzag");
-			const b = this.#bytes[this.#pos++]!;
+			const b = this.#bytes[this.#pos++];
 			if (i > 0 && b === 0) throw new TypeError("non-minimal zigzag encoding");
 			u |= BigInt(b & 0x7f) << shift;
 			if ((b & 0x80) === 0) {
@@ -951,7 +952,7 @@ function decodeColumnarValue(
 		case TAG_HEX32_REF: {
 			const idx = reader.readVarUint();
 			if (idx >= hex32Strings.length) throw new RangeError("out-of-bounds hex32 dictionary index");
-			return hex32Strings[idx]!;
+			return hex32Strings[idx];
 		}
 		case TAG_BYTES: {
 			const len = reader.readVarUint();
@@ -974,7 +975,7 @@ function decodeColumnarValue(
 			for (let i = 0; i < fieldCount; i++) {
 				const kIdx = reader.readVarUint();
 				if (kIdx >= keys.length) throw new RangeError("out-of-bounds key dictionary index");
-				const k = keys[kIdx]!;
+				const k = keys[kIdx];
 				if (prevKey !== null && compareCanonicalKey(prevKey, k) >= 0) {
 					throw new TypeError("non-canonical or duplicate object key order in columnar snapshot");
 				}
@@ -1005,7 +1006,7 @@ function decodeColumnarValue(
 			for (let c = 0; c < colCount; c++) {
 				const kIdx = reader.readVarUint();
 				if (kIdx >= keys.length) throw new RangeError("out-of-bounds columnar key index");
-				const k = keys[kIdx]!;
+				const k = keys[kIdx];
 				if (prevKey !== null && compareCanonicalKey(prevKey, k) >= 0) {
 					throw new TypeError("non-canonical or duplicate columnar key order");
 				}
@@ -1015,10 +1016,10 @@ function decodeColumnarValue(
 			const rows: Record<string, unknown>[] = new Array(rowCount);
 			for (let r = 0; r < rowCount; r++) rows[r] = {};
 			for (let c = 0; c < colCount; c++) {
-				const k = colKeys[c]!;
+				const k = colKeys[c];
 				for (let r = 0; r < rowCount; r++) {
 					const v = decodeColumnarValue(reader, keys, hex32Strings, depth + 2, budget);
-					Object.defineProperty(rows[r]!, k, { configurable: true, enumerable: true, value: v, writable: true });
+					Object.defineProperty(rows[r], k, { configurable: true, enumerable: true, value: v, writable: true });
 				}
 			}
 			return rows;
@@ -1194,15 +1195,15 @@ export function inspectColumnarSnapshotV2Header(
 			return Object.freeze({ ok: false, reason: "invalid-magic" });
 		}
 	}
-	const codecVersion = prefix[16]!;
+	const codecVersion = prefix[16];
 	if (codecVersion !== COLUMNAR_SNAPSHOT_V2_CODEC_VERSION) {
 		return Object.freeze({ ok: false, reason: "unsupported-version" });
 	}
-	const compressionCodec = prefix[17]!;
+	const compressionCodec = prefix[17];
 	if (compressionCodec !== COLUMNAR_SNAPSHOT_V2_COMPRESSION_DEFLATE_RAW) {
 		return Object.freeze({ ok: false, reason: "unsupported-compression" });
 	}
-	const flags = prefix[18]!;
+	const flags = prefix[18];
 	if ((flags & FLAG_RESERVED_MASK) !== 0) {
 		return Object.freeze({ ok: false, reason: "invalid-flags" });
 	}
@@ -1212,7 +1213,7 @@ export function inspectColumnarSnapshotV2Header(
 	let done = false;
 	for (let i = 0; i < 8; i++) {
 		if (pos >= prefix.byteLength) return Object.freeze({ ok: false, reason: "invalid-varint" });
-		const b = prefix[pos++]!;
+		const b = prefix[pos++];
 		if (i > 0 && b === 0) return Object.freeze({ ok: false, reason: "invalid-varint" });
 		const next = declared + (b & 0x7f) * mult;
 		if (!Number.isSafeInteger(next)) return Object.freeze({ ok: false, reason: "invalid-varint" });

@@ -1,55 +1,56 @@
 import { canonicalValuesEqual } from "@ts-drp/canonical/exact";
 import {
 	advanceJournalRetirementMutationControl,
-	journalRetirementMutationShedScopes,
-	captureJournalRetirementControl,
 	type AppendAcceptedLocalBatchInput,
 	type AppendAcceptedLocalBatchResult,
 	type AppendAcceptedVertexInput,
 	type AppendAcceptedVertexResult,
-	captureJournalRetirementObject,
 	captureJournalClosedMembershipInput,
-	captureJournalClosedMembershipReadInput,
 	captureJournalClosedMembershipObservation,
-	type LiveJournalClosedMembershipReadResult,
-	journalClosedMembershipCanExtend,
+	captureJournalClosedMembershipReadInput,
+	captureJournalRetirementControl,
+	captureJournalRetirementObject,
 	captureLiveJournalAnchorReadObservation,
 	captureLiveJournalHistoricalAnchorImportInput,
 	captureLiveJournalInput,
-	validateLiveJournalSnapshot,
-	captureSourceBoundJournalAppendInput,
-	captureLocalBatchJournalAppendInput,
-	classifyLiveJournalBatchAppendObservation,
 	captureLiveJournalSignedAnchorReadInput,
 	captureLiveJournalSignedAnchorReadObservation,
+	captureLocalBatchJournalAppendInput,
+	captureSourceBoundJournalAppendInput,
+	classifyLiveJournalBatchAppendObservation,
 	classifyLiveJournalMutationObservation,
 	createJournalRetirementControlCodec,
+	createJournalRetirementDrainSourceMemo,
 	createJournalRetirementImageCapture,
 	createLiveJournalSnapshotValidation,
 	decideLiveJournalDuplicate,
 	decodeJournalRetirementControl,
 	decodeJournalRetirementNativeCarriers,
-	encodeJournalRetirementNativeCarriers,
 	deriveLiveJournalSnapshot,
 	deriveLiveJournalSnapshotReadiness,
 	type DurableLiveJournalStore,
 	encodeJournalRetirementControl,
+	encodeJournalRetirementNativeCarriers,
 	type InstallLiveJournalGenesisInput,
 	type InstallLiveJournalGenesisResult,
+	journalClosedMembershipCanExtend,
 	journalRetirementAllows,
 	journalRetirementCanonicalRow,
-	type JournalRetirementDrainRow,
-	journalRetirementFrameDigest,
-	journalRetirementDrainItemCount,
 	type JournalRetirementDrainItem,
+	journalRetirementDrainItemCount,
+	type JournalRetirementDrainRow,
+	type JournalRetirementDrainSourceMemo,
+	journalRetirementFrameDigest,
 	journalRetirementImage,
 	journalRetirementImageCountsFit,
 	journalRetirementMutationAllows,
+	journalRetirementMutationShedScopes,
 	LIVE_JOURNAL_RETIREMENT_BATCH_ROWS,
 	LIVE_JOURNAL_RETIREMENT_LIMITS,
 	type LiveJournalAcceptedRow,
 	type LiveJournalAnchorReadInput,
 	type LiveJournalAnchorReadResult,
+	type LiveJournalClosedMembershipReadResult,
 	type LiveJournalFailureKind,
 	type LiveJournalHistoricalAnchorImportInput,
 	type LiveJournalHistoricalAnchorImportResult,
@@ -61,8 +62,8 @@ import {
 	type LiveJournalRetirementControlRead,
 	type LiveJournalRetirementDrainSource,
 	type LiveJournalRetirementImage,
-	type LiveJournalRetirementImageObservation,
 	type LiveJournalRetirementImageCurrentProbe,
+	type LiveJournalRetirementImageObservation,
 	type LiveJournalRetirementImageReader,
 	type LiveJournalRetirementResult,
 	type LiveJournalScope,
@@ -70,8 +71,7 @@ import {
 	type LiveJournalSignedAnchorReadResult,
 	type LiveJournalSnapshotToken,
 	reconstructJournalRetirementDrainSource,
-	createJournalRetirementDrainSourceMemo,
-	type JournalRetirementDrainSourceMemo,
+	validateLiveJournalSnapshot,
 } from "@ts-drp/live-journal";
 import { roomRetentionControlDigest, RoomRetentionRefusal } from "@ts-drp/storage/room-head";
 
@@ -96,12 +96,12 @@ import {
 import {
 	chargeRetentionRow,
 	RETENTION_ABSENT_BASE,
+	retentionStale,
+	retentionValueDigest,
 	type RoomRetentionDraftDelete,
 	type RoomRetentionDraftRewrite,
 	type RoomRetentionSection,
 	type RoomRetentionSectionDraft,
-	retentionStale,
-	retentionValueDigest,
 } from "./internal/room-retention.js";
 import { openBrowserRoomOwnerConnection, roomStoreName, roomStoreNames } from "./internal/schema-idb.js";
 
@@ -1648,7 +1648,7 @@ function appendLocalBatchWriter(
 			reject(error);
 			return;
 		}
-		const selected = candidates[0]!.scope;
+		const selected = candidates[0].scope;
 		let outcome: BatchWriterOutcome | undefined;
 		const rejectWriter = (kind: LiveJournalFailureKind): void => {
 			outcome = { rejected: kind };
@@ -1726,7 +1726,7 @@ function appendLocalBatchWriter(
 			let postControlValue = sourceImage.control;
 			for (let index = 0; index < candidates.length; index++) {
 				admitRetirementMutation(control, selected);
-				const raw = rawRow(candidates[index]!, scope.nextJournalSequence + index);
+				const raw = rawRow(candidates[index], scope.nextJournalSequence + index);
 				entries.add(raw);
 				stored.push(raw);
 				advanceRetirementControl(transaction, control);
@@ -2732,7 +2732,7 @@ function createJournalStoreOver(
 					exactCanonicalControlCarriers: Object.freeze(
 						captured.control === null
 							? []
-							: (() => {
+							: ((): Uint8Array<ArrayBufferLike>[] => {
 									const bytes = retirementCodec.encode(captured.control);
 									return [bytes.controlBytes, ...(bytes.planBytes === undefined ? [] : [bytes.planBytes])];
 								})()
@@ -2824,10 +2824,10 @@ function createJournalStoreOver(
 							!sameNullableBytes(carriers.planBytes ?? null, basis.planBytes ?? null))) ||
 					observation.exactCanonicalControlCarriers.length !== expectedCarriers.length ||
 					observation.exactCanonicalControlCarriers.some(
-						(bytes, index) => !sameBytes(bytes, expectedCarriers[index]!)
+						(bytes, index) => !sameBytes(bytes, expectedCarriers[index])
 					) ||
 					observation.canonicalRows.length !== basis.frames.length ||
-					observation.canonicalRows.some((bytes, index) => !sameBytes(bytes, basis.frames[index]!)) ||
+					observation.canonicalRows.some((bytes, index) => !sameBytes(bytes, basis.frames[index])) ||
 					!canonicalValuesEqual(observation.image, basis.image)
 				)
 					return undefined;

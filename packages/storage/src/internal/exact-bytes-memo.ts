@@ -111,7 +111,7 @@ function fingerprint(bytes: Uint8Array): string {
 	let h1 = 0x811c9dc5 ^ length,
 		h2 = 0x01000193 ^ Math.imul(length, 0x9e3779b1);
 	const mix = (index: number): void => {
-		const byte = bytes[index]!;
+		const byte = bytes[index];
 		h1 = Math.imul(h1 ^ byte, 0x01000193);
 		h2 = Math.imul(h2 ^ (byte + index), 0x85ebca6b) ^ (h2 >>> 13);
 	};

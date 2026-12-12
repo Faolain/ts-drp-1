@@ -2,10 +2,10 @@ import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical"
 import { canonicalWidth } from "@ts-drp/canonical/exact";
 import { backgroundCheckpoint } from "@ts-drp/node/cooperative-work";
 import {
-	createSigningStorageCodec,
 	captureSigningRetirementDataImage,
-	releaseCapturedSigningRetirementDataImage,
+	createSigningStorageCodec,
 	isSigningSummaryRetirementPlan,
+	releaseCapturedSigningRetirementDataImage,
 	SIGNING_DETAIL_RETIREMENT_BATCH_ROWS,
 	type SigningDependencyObservation,
 	type SigningEvidenceRetirementPlan,
@@ -1052,7 +1052,7 @@ export async function acquireNodeRoomSigningRetirement(
 						kind === "begin" ? 0 : Math.min(cursor + SIGNING_DETAIL_RETIREMENT_BATCH_ROWS, activePlan.entries.length);
 					const removed = new Set<string>();
 					for (let index = cursor; index < nextCursor; index++) {
-						const entry = activePlan.entries[index]!;
+						const entry = activePlan.entries[index];
 						const table = "store" in entry ? entry.store : "sealEvidence";
 						const keyBytes = encodeCanonical(entry.key, imageLimits);
 						const del = cachedStatement(writer, "DELETE FROM signing_rows WHERE family=? AND row_key=?").run(
@@ -1197,10 +1197,10 @@ export function nodeRoomSigningRetentionSection(roomFilename: string, store?: un
 						byAddress.set(frame.addressKey, frame.index);
 						continue;
 					}
-					const decoded = decodeCanonical(bytes[frame.index]!, imageLimits) as unknown[];
+					const decoded = decodeCanonical(bytes[frame.index], imageLimits) as unknown[];
 					if (decoded[1] === controlKey) {
-						base = roomRetentionRowDigest(bytes[frame.index]!);
-						controlFrame = bytes[frame.index]!;
+						base = roomRetentionRowDigest(bytes[frame.index]);
+						controlFrame = bytes[frame.index];
 					}
 				}
 				if (base === undefined || controlFrame === undefined) return signingRetentionCorrupt("control-frame");
@@ -1220,7 +1220,7 @@ export function nodeRoomSigningRetentionSection(roomFilename: string, store?: un
 					named.add(id);
 					const index = byAddress.get(id);
 					if (index === undefined) return retentionStale("signing:row-missing");
-					const frame = bytes[index]!;
+					const frame = bytes[index];
 					if (signingRetirementFrameDigest(frame) !== frameDigest) retentionStale("signing:row-changed");
 					const row = (decodeCanonical(frame, imageLimits) as unknown[])[2];
 					if (!codec.plainRecord(row) || row.objectId !== objectId || row.epoch !== key[1])

@@ -7,23 +7,23 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+	appendArchiveIndex,
 	ARCHIVE_AVAILABILITY_RECEIPT_DOMAIN,
 	ARCHIVE_AVAILABILITY_RECEIPT_PROFILE_ID,
 	type ArchiveAvailabilityPolicy,
 	type ArchiveAvailabilityReceiptPayload,
 	type ArchiveLimits,
-	ArchiveMirrorRepairController,
 	type ArchiveMirrorLocalStore,
 	type ArchiveMirrorRemotePeer,
+	ArchiveMirrorRepairController,
 	type ArchiveSegment,
 	type ArchiveSegmentBlob,
 	type ArchiveSettlementProfile,
+	buildMerkleTree,
 	type ClosedArchiveSourceRecord,
 	CompactMerkleAccumulator,
-	EMPTY_MERKLE_ROOT,
-	appendArchiveIndex,
-	buildMerkleTree,
 	deriveCloseSetHistoryCommitment,
+	EMPTY_MERKLE_ROOT,
 	generateArchiveMirrorKeyPair,
 	inclusionProof,
 	produceClosedEpochArchive,
@@ -166,7 +166,7 @@ async function buildArchiveFixture(epochCount = 2, recordsPerEpoch = 4): Promise
 				? {}
 				: {
 						previousLastEntry: {
-							exactCanonicalEntryBytes: allLeaves[allLeaves.length - 1]!,
+							exactCanonicalEntryBytes: allLeaves[allLeaves.length - 1],
 							proof: inclusionProof(prevTree, allLeaves.length - 1),
 						},
 					}),
@@ -513,7 +513,7 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 		};
 
 		// Local store: leaf 0 healthy, leaf 1 corrupt, leaf 2 missing, leaf 3 healthy.
-		const localStore = createInMemoryLocalStore([fixture.blobs[0]!, corruptBlob(fixture.blobs[1]!), fixture.blobs[3]!]);
+		const localStore = createInMemoryLocalStore([fixture.blobs[0], corruptBlob(fixture.blobs[1]), fixture.blobs[3]]);
 
 		const mirrors: readonly ArchiveMirrorRemotePeer[] = [
 			{
@@ -522,7 +522,7 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 				async probeManifest() {
 					return { availableLeafIndices: [0, 1, 2, 3], receipt: m1Receipt };
 				},
-				async fetchSegment({ leafIndex }) {
+				async fetchSegment({ leafIndex }): Promise<ArchiveSegmentBlob | undefined> {
 					const b = fixture.blobs[leafIndex];
 					if (b === undefined) return undefined;
 					// Serve corrupt payload for leaf 1 and leaf 2!
@@ -535,7 +535,7 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 				async probeManifest() {
 					return { availableLeafIndices: [0, 1, 2, 3], receipt: m2Receipt };
 				},
-				async fetchSegment({ leafIndex }) {
+				async fetchSegment({ leafIndex }): Promise<ArchiveSegmentBlob> {
 					return fixture.blobs[leafIndex];
 				},
 				async issueReceipt(req) {
@@ -564,7 +564,7 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 				async probeManifest() {
 					return { availableLeafIndices: [0, 1, 2, 3], receipt: m3ExpiredReceipt };
 				},
-				async fetchSegment() {
+				async fetchSegment(): Promise<undefined> {
 					return undefined;
 				},
 			},
@@ -610,7 +610,7 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 		expect(result.repairedLeaves).toEqual([1, 2]);
 		expect(result.failedLeaves).toEqual([]);
 		expect(result.refreshedReceipts).toHaveLength(1);
-		expect(result.refreshedReceipts[0]!.payload.mirrorPeerId).toBe("mirror-2");
+		expect(result.refreshedReceipts[0].payload.mirrorPeerId).toBe("mirror-2");
 
 		// Post-repair audit shows zero missing and zero corrupt local segments!
 		const postAudit = await controller.auditAvailability({
@@ -669,7 +669,7 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 
 		// Empty local store; allow concurrency=2 and byte budget enough for only 2 segments!
 		const localStore = createInMemoryLocalStore([]);
-		const twoSegmentBudget = fixture.blobs[0]!.byteLength + fixture.blobs[1]!.byteLength;
+		const twoSegmentBudget = fixture.blobs[0].byteLength + fixture.blobs[1].byteLength;
 		const controller = new ArchiveMirrorRepairController({
 			minReplicas: 1,
 			targetReplicas: 2,
@@ -723,7 +723,7 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 
 	it("verifyArchiveSegmentIntegrityFast fails closed on every single-bit flip in proof, entry, descriptor, chunk, or payload", async () => {
 		const fixture = await buildArchiveFixture(2, 4);
-		const validBlob = fixture.blobs[1]!;
+		const validBlob = fixture.blobs[1];
 		const baseInput = {
 			roomId: ROOM_ID,
 			archiveRootDigest: fixture.archiveRootDigest,
@@ -792,7 +792,7 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 		// 6. Single-bit flip in any chunk (first and last chunk, first and last byte)
 		const chunkKeys = [...validBlob.chunks.keys()];
 		expect(chunkKeys.length).toBeGreaterThanOrEqual(2);
-		for (const targetKey of [chunkKeys[0]!, chunkKeys[chunkKeys.length - 1]!]) {
+		for (const targetKey of [chunkKeys[0], chunkKeys[chunkKeys.length - 1]]) {
 			const originalChunk = validBlob.chunks.get(targetKey)!;
 			for (const pos of [0, originalChunk.byteLength - 1]) {
 				const tamperedChunks = new Map(validBlob.chunks);
@@ -808,7 +808,7 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 
 		// 7. Missing chunk and truncated / extended chunk
 		const missingChunkMap = new Map(validBlob.chunks);
-		missingChunkMap.delete(chunkKeys[0]!);
+		missingChunkMap.delete(chunkKeys[0]);
 		expect(
 			verifyArchiveSegmentIntegrityFast({
 				...baseInput,
@@ -817,7 +817,7 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 		).toBe(false);
 
 		const truncatedChunkMap = new Map(validBlob.chunks);
-		truncatedChunkMap.set(chunkKeys[0]!, validBlob.chunks.get(chunkKeys[0]!)!.slice(0, -1));
+		truncatedChunkMap.set(chunkKeys[0], validBlob.chunks.get(chunkKeys[0])!.slice(0, -1));
 		expect(
 			verifyArchiveSegmentIntegrityFast({
 				...baseInput,
@@ -826,10 +826,10 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 		).toBe(false);
 
 		const extendedChunkMap = new Map(validBlob.chunks);
-		const origFirst = validBlob.chunks.get(chunkKeys[0]!)!;
+		const origFirst = validBlob.chunks.get(chunkKeys[0])!;
 		const extended = new Uint8Array(origFirst.byteLength + 1);
 		extended.set(origFirst, 0);
-		extendedChunkMap.set(chunkKeys[0]!, extended);
+		extendedChunkMap.set(chunkKeys[0], extended);
 		expect(
 			verifyArchiveSegmentIntegrityFast({
 				...baseInput,
@@ -841,7 +841,7 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 		const partialBacking = new Uint8Array(origFirst.byteLength + 8);
 		partialBacking.set(origFirst, 4);
 		const partialViewChunks = new Map(validBlob.chunks);
-		partialViewChunks.set(chunkKeys[0]!, partialBacking.subarray(4, 4 + origFirst.byteLength));
+		partialViewChunks.set(chunkKeys[0], partialBacking.subarray(4, 4 + origFirst.byteLength));
 		expect(
 			verifyArchiveSegmentIntegrityFast({
 				...baseInput,
@@ -859,7 +859,7 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 		const resizableView = new Uint8Array(resizableBuffer);
 		resizableView.set(origFirst);
 		const resizableChunks = new Map(validBlob.chunks);
-		resizableChunks.set(chunkKeys[0]!, resizableView);
+		resizableChunks.set(chunkKeys[0], resizableView);
 		expect(
 			verifyArchiveSegmentIntegrityFast({
 				...baseInput,
@@ -1119,7 +1119,7 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 						receipt: m1Receipt,
 					};
 				},
-				async fetchSegment() {
+				async fetchSegment(): Promise<undefined> {
 					return undefined;
 				},
 			},
@@ -1132,7 +1132,7 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 						receipt: m2Receipt,
 					};
 				},
-				async fetchSegment() {
+				async fetchSegment(): Promise<undefined> {
 					return undefined;
 				},
 			},
@@ -1146,7 +1146,7 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 						receipt: m3Receipt,
 					};
 				},
-				async fetchSegment() {
+				async fetchSegment(): Promise<undefined> {
 					return undefined;
 				},
 			},

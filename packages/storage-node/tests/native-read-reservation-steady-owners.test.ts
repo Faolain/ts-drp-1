@@ -58,7 +58,7 @@ function countNative(): { closes(): number; prepares(): number; restore(): void 
 	const seen = new WeakSet<object>();
 	const originals = new Map<string, (...args: unknown[]) => unknown>();
 	for (const method of ["run", "get", "all", "iterate"]) {
-		const original = target[method]!;
+		const original = target[method];
 		originals.set(method, original);
 		target[method] = function (this: object, ...args: unknown[]) {
 			if (!seen.has(this)) {
@@ -71,7 +71,7 @@ function countNative(): { closes(): number; prepares(): number; restore(): void 
 	return {
 		closes: () => closes,
 		prepares: () => prepares,
-		restore: () => {
+		restore: (): void => {
 			DatabaseSync.prototype.close = close;
 			for (const [method, original] of originals) target[method] = original;
 		},
@@ -185,7 +185,7 @@ async function reservationConnection<T>(acquire: () => Promise<T>): Promise<{ he
 	try {
 		const held = await acquire();
 		expect(seen, "one BEGIN IMMEDIATE per acquisition").toHaveLength(1);
-		return { held, connection: seen[0]! };
+		return { held, connection: seen[0] };
 	} finally {
 		DatabaseSync.prototype.exec = exec;
 	}

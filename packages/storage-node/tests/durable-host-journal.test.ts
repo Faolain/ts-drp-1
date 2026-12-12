@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, writeFile, unlink } from "node:fs/promises";
+import { mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -15,8 +15,8 @@ import { anchorMaterial } from "../../../tests/fixtures/journal-anchor-read/mate
 import { createNodeDurableLiveJournalStore } from "../src/live-journal.js";
 import {
 	armDurableHostFault,
-	DurableHostUnknownOutcomeError,
 	durableHostStatistics,
+	DurableHostUnknownOutcomeError,
 	enableDurableHostTestControls,
 	openDurableJournalStore,
 	terminateDurableHost,
@@ -297,12 +297,12 @@ describe("route A: a proven hold's check() is answered on the JS thread", () => 
 						const pending: Promise<unknown>[] = [];
 						for (const op of ops) {
 							// Each answer at its call's index: completion order differs between the threads, answers must not.
-							const record = (label: string, run: () => Promise<unknown>) => {
-								const at = answers[side]!.push(`${label}:pending`) - 1;
+							const record = (label: string, run: () => Promise<unknown>): void => {
+								const at = answers[side].push(`${label}:pending`) - 1;
 								pending.push(
 									run().then(
-										() => (answers[side]![at] = `${label}:ok`),
-										(error: unknown) => (answers[side]![at] = `${label}:${(error as Error).message}`)
+										() => (answers[side][at] = `${label}:ok`),
+										(error: unknown) => (answers[side][at] = `${label}:${(error as Error).message}`)
 									)
 								);
 							};
@@ -465,13 +465,13 @@ describe("row 208: the closed-membership image read and its CAS record are one d
 							controlBytes: image.control === null ? null : encodeJournalRetirementControl(image.control),
 						},
 					});
-					results[index]!.push({ image: { ok: true }, recorded });
+					results[index].push({ image: { ok: true }, recorded });
 				} else {
 					const before = await durableHostStatistics();
-					results[index]!.push(await fused!.call(remote, { objectId: selector.objectId, ...input }));
+					results[index].push(await fused!.call(remote, { objectId: selector.objectId, ...input }));
 					expect((await durableHostStatistics()).calls - before.calls).toBe(1);
 				}
-				results[index]!.push(must(await store.readRetirementImage(selector)).image.imageDigest);
+				results[index].push(must(await store.readRetirementImage(selector)).image.imageDigest);
 			}
 		}
 		expect(results[1]).toEqual(results[0]);
@@ -832,7 +832,7 @@ describe("synchronous members answer as the store's own", () => {
 			expect(read.captureCurrentProbe?.call(read, held)).toBeUndefined();
 			expect(await probe!.checkCurrent()).toEqual({ ok: true, value: null });
 			const tampered = must(await read(selector));
-			tampered.canonicalRows[0]![0]! ^= 1;
+			tampered.canonicalRows[0][0] ^= 1;
 			expect(read.captureCurrentProbe?.call(read, tampered)).toBeUndefined();
 			const release = lease.release();
 			expect(await probe!.checkCurrent()).toEqual({ ok: false, kind: "retirement-released" });

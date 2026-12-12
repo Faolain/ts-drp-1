@@ -136,7 +136,7 @@ describe("Phase 2c-a Node SQLite strict store RED", () => {
 			"./snapshot-transfer",
 			"./v3-room-host",
 		];
-		expect([...pin.history[0]!.adds, "./maintenance"].sort()).toEqual(original);
+		expect([...pin.history[0].adds, "./maintenance"].sort()).toEqual(original);
 		expect({
 			engines: manifest.engines,
 			exportSubpaths: Object.keys(manifest.exports ?? {}),

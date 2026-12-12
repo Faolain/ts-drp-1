@@ -38,7 +38,7 @@ const VIEW_OVERRIDES = ["buffer", "byteLength", "byteOffset", "length"] as const
 function isPlainUint8Array(value: unknown): value is Uint8Array {
 	if (!(value instanceof Uint8Array) || Object.getPrototypeOf(value) !== intrinsicUint8ArrayPrototype) return false;
 	for (let i = 0; i < VIEW_OVERRIDES.length; i++) {
-		if (Object.hasOwn(value, VIEW_OVERRIDES[i]!)) return false;
+		if (Object.hasOwn(value, VIEW_OVERRIDES[i])) return false;
 	}
 	return true;
 }

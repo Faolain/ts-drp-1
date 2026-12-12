@@ -246,7 +246,7 @@ export function creatorCloseSigningPhaseFields<T>(
 		phase: string,
 		known: Readonly<Record<string, unknown>>,
 		unknown: Readonly<Record<string, T>> = {}
-	) => rows.push(Object.freeze({ store, phase, known: Object.freeze(known), unknown: Object.freeze(unknown) }));
+	): number => rows.push(Object.freeze({ store, phase, known: Object.freeze(known), unknown: Object.freeze(unknown) }));
 	const baseState = {
 		...scope,
 		anchor: input.anchor,
@@ -526,7 +526,7 @@ export function readCreatorCloseSigningFramesForSizing(
 		};
 		const prepareSummary = qcSummaryWidth("prepare", input.prepareQcByteLength);
 		const commitSummary = qcSummaryWidth("commit", input.commitQcByteLength);
-		const carrierWidth = (phase: "prepare" | "commit") => {
+		const carrierWidth = (phase: "prepare" | "commit"): number => {
 			const vote = creatorCloseSigningVotePreimageFields({ scope, phase, valueDigest, proposalHash: unknownHex64 });
 			const voteWidth = signingRecordWidth(vote.known, vote.unknown);
 			const carrier = creatorCloseSigningStoredCarrierFields({
@@ -1048,12 +1048,12 @@ async function acquireSigningDependencies(
 					(prior) =>
 						prior.incarnation === image.incarnation &&
 						prior.rows.length === image.rows.length &&
-						prior.rows.every((bytes, index) => compareBytes(bytes, image.rows[index]!) === 0)
+						prior.rows.every((bytes, index) => compareBytes(bytes, image.rows[index]) === 0)
 				)
 			)
 				continue;
 			const previous = sameContentContext
-				? previousContent!.images.filter((prior) => prior.incarnation === image.incarnation)
+				? previousContent.images.filter((prior) => prior.incarnation === image.incarnation)
 				: [];
 			const content: CreatorSigningRowContentFact[] = [];
 			const incarnation = image.incarnation;
@@ -1246,7 +1246,7 @@ async function acquireSigningDependencies(
 		held.push(await acquireVote({ objectId: current.objectId }));
 		held.push(await acquireEvidence({ objectId: current.objectId }));
 		for (const [index, observation] of held.entries()) {
-			const original = captured[index]!;
+			const original = captured[index];
 			const actual = observation.readExactCanonicalRows();
 			if (
 				!sameData(observation.control, original.control) ||
@@ -1254,7 +1254,7 @@ async function acquireSigningDependencies(
 				observation.imageDigest !== original.imageDigest ||
 				observation.logicalBytes !== original.logicalBytes ||
 				actual.length !== original.rows.length ||
-				!actual.every((bytes, row) => compareBytes(bytes, original.rows[row]!) === 0)
+				!actual.every((bytes, row) => compareBytes(bytes, original.rows[row]) === 0)
 			)
 				throw new TypeError("creator signing dependency capture is stale");
 		}

@@ -8,6 +8,7 @@ import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import {
+	type CanonicalLimits,
 	canonicalValuesEqual,
 	canonicalWidth,
 	compareBytes,
@@ -15,7 +16,6 @@ import {
 	encodeCanonical,
 	encodeCanonicalSized,
 	observeCanonicalCalls,
-	type CanonicalLimits,
 } from "../src/internal/codec.js";
 
 type Outcome = { ok: unknown } | { error: string; message: string };
@@ -169,7 +169,7 @@ describe("canonicalWidth: the encoder's length and refusals", () => {
 	});
 });
 
-const equalOutcome = (left: unknown, right: unknown, configured: Partial<CanonicalLimits>) =>
+const equalOutcome = (left: unknown, right: unknown, configured: Partial<CanonicalLimits>): Outcome =>
 	outcome(() => compareBytes(encodeCanonical(left, configured), encodeCanonical(right, configured)) === 0);
 
 describe("canonicalValuesEqual: byte equality of two encodings, with the encoder's refusals", () => {
@@ -205,7 +205,7 @@ describe("canonicalValuesEqual: byte equality of two encodings, with the encoder
 					Array.isArray(copy) && copy.length > 0
 						? copy.map((item, index) => (index === pick % copy.length ? [item] : item))
 						: copy !== null && typeof copy === "object" && !(copy instanceof Uint8Array) && Object.keys(copy).length > 0
-							? { ...copy, [Object.keys(copy)[pick % Object.keys(copy).length]!]: "changed" }
+							? { ...copy, [Object.keys(copy)[pick % Object.keys(copy).length]]: "changed" }
 							: [copy];
 				expect(outcome(() => canonicalValuesEqual(input, changed, configured))).toEqual(
 					equalOutcome(input, changed, configured)
@@ -275,9 +275,9 @@ describe("canonicalValuesEqual: byte equality of two encodings, with the encoder
 });
 
 describe("encodeCanonicalSized: the encoder's bytes and refusals in one exact buffer", () => {
-	const sized = (input: unknown, configured: Partial<CanonicalLimits>) =>
+	const sized = (input: unknown, configured: Partial<CanonicalLimits>): Outcome =>
 		outcome(() => Array.from(encodeCanonicalSized(input, configured)));
-	const reference = (input: unknown, configured: Partial<CanonicalLimits>) =>
+	const reference = (input: unknown, configured: Partial<CanonicalLimits>): Outcome =>
 		outcome(() => Array.from(encodeCanonical(input, configured)));
 	it("random values and limits", () => {
 		fc.assert(

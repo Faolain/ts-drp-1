@@ -201,7 +201,7 @@ class JournalWriterQueue {
 			const view = Object.freeze({
 				check: () => lease.check(),
 				release: (): Promise<void> =>
-					(released ??= (async () => {
+					(released ??= (async (): Promise<void> => {
 						try {
 							await lease.release();
 						} finally {
@@ -254,7 +254,7 @@ class JournalWriterQueue {
 	}
 
 	#pump(): void {
-		while (this.#waiting.length > 0 && this.#may(this.#waiting[0]!.hold)) {
+		while (this.#waiting.length > 0 && this.#may(this.#waiting[0].hold)) {
 			const next = this.#waiting.shift()!;
 			next.start();
 			if (next.hold) return;
@@ -398,7 +398,7 @@ function start(): void {
 				// A JS-thread callback cannot run here; the store refuses it as it refuses any bad input.
 				return entry === undefined
 					? {
-							fn: () => {
+							fn: (): never => {
 								throw new TypeError("DURABLE_REMOTE_CALLBACK_UNSUPPORTED");
 							},
 							fresh: true,
@@ -434,7 +434,7 @@ function start(): void {
 			return process.env.TS_DRP_DURABLE_DEBUG_WAITS === "2" ? "refuse" : "queue";
 		};
 	if (debugWaits)
-		JournalWriterQueue.onGranted = (id, waitedMs) =>
+		JournalWriterQueue.onGranted = (id, waitedMs): void =>
 			port.postMessage({
 				t: "stuck",
 				s: session,
@@ -492,8 +492,8 @@ function start(): void {
 		};
 		const database = DatabaseSync.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
 		const statement = StatementSync.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
-		const prepare = database.prepare!,
-			exec = database.exec!;
+		const prepare = database.prepare,
+			exec = database.exec;
 		database.prepare = function (this: object, ...args: unknown[]) {
 			const prepared = prepare.apply(this, args);
 			if (typeof prepared === "object" && prepared !== null) statements.set(prepared, this);
@@ -506,7 +506,7 @@ function start(): void {
 		};
 		const sqlOf = (self: object): string => String((self as { sourceSQL?: string }).sourceSQL ?? "");
 		for (const method of ["run", "get", "all"] as const) {
-			const original = statement[method]!;
+			const original = statement[method];
 			statement[method] = function (this: object, ...args: unknown[]) {
 				const rule = sqlFault;
 				if (
@@ -533,7 +533,7 @@ function start(): void {
 				return result;
 			};
 		}
-		const iterate = statement.iterate!;
+		const iterate = statement.iterate;
 		statement.iterate = function (this: object, ...args: unknown[]) {
 			const iterator = iterate.apply(this, args) as IterableIterator<unknown>;
 			const owner = statements.get(this),
@@ -574,7 +574,7 @@ function start(): void {
 			port.postMessage({ t: "commit", s: session } satisfies WorkerMessage);
 			while (Atomics.load(state, 1) !== sequence) Atomics.wait(state, 1, Atomics.load(state, 1));
 		};
-		DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
+		DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string): void {
 			const statement = typeof sql === "string" ? sql.trimStart().toUpperCase() : "";
 			if (statement.startsWith("COMMIT") && slowMs > 0) {
 				const until = performance.now() + slowMs;

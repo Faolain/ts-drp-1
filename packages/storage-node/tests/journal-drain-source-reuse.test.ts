@@ -39,7 +39,7 @@ function must<T>(result: Readonly<{ ok: false }> | Readonly<{ ok: true; value: T
 function mustOk(result: Readonly<{ ok: boolean }>): void {
 	if (!result.ok) throw new TypeError(`journal fixture failed: ${JSON.stringify(result)}`);
 }
-const digest = (value: unknown) =>
+const digest = (value: unknown): string =>
 	Buffer.from(hashDomain("ts-drp/test-drain-source/v1", encodeCanonical(value))).toString("hex");
 const ROWS = 70;
 
@@ -48,13 +48,13 @@ async function drainingJournal() {
 	const filename = join(directory, "journal.sqlite");
 	const store = open(filename);
 	const materials = Array.from({ length: 20 }, (_, epoch) => anchorMaterial(epoch));
-	const selector = { objectId: materials[0]!.scope.objectId };
-	mustOk(await store.installGenesis(materials[0]!.install));
+	const selector = { objectId: materials[0].scope.objectId };
+	mustOk(await store.installGenesis(materials[0].install));
 	for (const material of materials.slice(1)) mustOk(await store.installEpochAnchor(material.install));
 	for (let sequence = 0; sequence < ROWS; sequence++)
 		mustOk(
 			await store.appendAccepted({
-				scope: materials[1]!.scope,
+				scope: materials[1].scope,
 				sourceKind: "local-issued",
 				author: "creator",
 				authorSequence: sequence,
@@ -65,7 +65,7 @@ async function drainingJournal() {
 	must(
 		await prepare.prepareFence({
 			throughEpoch: 18,
-			protectedScopes: [materials[18]!.scope],
+			protectedScopes: [materials[18].scope],
 			decisionDigest: "e".repeat(64),
 			sourceProofDigest: "f".repeat(64),
 		})
@@ -93,15 +93,15 @@ async function drainingJournal() {
 	const headers = source.canonicalRows.flatMap((bytes) => {
 		const [table, key] = decodeCanonical(bytes) as [string, unknown[]];
 		return table === "scopes" && typeof key[1] === "number" && key[1] >= 2 && key[1] <= 17
-			? [{ scope: materials[key[1]]!.scope, exactCanonicalNativeFrameBytes: bytes }]
+			? [{ scope: materials[key[1]].scope, exactCanonicalNativeFrameBytes: bytes }]
 			: [];
 	});
 	const plan = {
 		baseControl: source.control,
 		sourceImage: source.image,
-		prefixes: [{ scope: materials[1]!.scope, highWatermark: ROWS, rows }],
+		prefixes: [{ scope: materials[1].scope, highWatermark: ROWS, rows }],
 		retiredEmptyHeaders: headers,
-		protectedHeaderScopes: [materials[0]!.scope, materials[18]!.scope, materials[19]!.scope],
+		protectedHeaderScopes: [materials[0].scope, materials[18].scope, materials[19].scope],
 	};
 	const begin = must(await store.acquireRetirementControl(selector));
 	must(await begin.beginDrain(plan));

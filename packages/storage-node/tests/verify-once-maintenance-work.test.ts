@@ -24,7 +24,7 @@ vi.mock("@ts-drp/canonical", async (importOriginal) => {
 	const original = await importOriginal<typeof import("@ts-drp/canonical")>();
 	return {
 		...original,
-		encodeCanonical: (...args: Parameters<typeof original.encodeCanonical>) => {
+		encodeCanonical: (...args: Parameters<typeof original.encodeCanonical>): Uint8Array<ArrayBufferLike> => {
 			work.encode++;
 			return original.encodeCanonical(...args);
 		},
@@ -32,7 +32,7 @@ vi.mock("@ts-drp/canonical", async (importOriginal) => {
 			work.decode++;
 			return original.decodeCanonical(...args);
 		},
-		hashDomain: (...args: Parameters<typeof original.hashDomain>) => {
+		hashDomain: (...args: Parameters<typeof original.hashDomain>): Uint8Array<ArrayBufferLike> => {
 			work.hash++;
 			return original.hashDomain(...args);
 		},
@@ -131,9 +131,9 @@ async function fixture() {
 		acquire: store.acquireRetirementControl.bind(store),
 		image: store.readRetirementImage.bind(store),
 		control: store.readRetirementControl.bind(store),
-		controlRow: () =>
+		controlRow: (): Uint8Array<ArrayBufferLike> =>
 			raw.prepare("SELECT record FROM retirement_controls WHERE object_id=?").get(objectId)?.record as Uint8Array,
-		async dispose() {
+		async dispose(): Promise<void> {
 			raw.close();
 			await store.close();
 			await rm(directory, { recursive: true, force: true });
@@ -191,7 +191,7 @@ describe("native AHE maintenance verifies each exact byte string once", () => {
 			expect(await view.prepare(f.preparation)).toEqual({ ok: false, reason: "READ_STALE_ROLE_VIEW" });
 			await view.release();
 			// An in-place blob corruption keeps its digest key but not its bytes.
-			const victim = f.blobs[4]!,
+			const victim = f.blobs[4],
 				corrupt = victim.bytes.slice();
 			corrupt[1000] ^= 1;
 			f.raw.prepare("UPDATE blobs SET bytes=? WHERE digest=?").run(corrupt, victim.digest);

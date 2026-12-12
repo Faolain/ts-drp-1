@@ -3,6 +3,7 @@ import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
+
 import { enforceNativeLocalSessionFile, type LocalSessionLifetime } from "./local-session-lifetime.js";
 import {
 	awaitNativeWriterFree,

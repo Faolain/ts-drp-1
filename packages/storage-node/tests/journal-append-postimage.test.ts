@@ -54,11 +54,11 @@ vi.mock("@ts-drp/canonical", async (importOriginal) => {
 	const original = await importOriginal<typeof import("@ts-drp/canonical")>();
 	return {
 		...original,
-		encodeCanonical: (...args: Parameters<typeof original.encodeCanonical>) => {
+		encodeCanonical: (...args: Parameters<typeof original.encodeCanonical>): Uint8Array<ArrayBufferLike> => {
 			work.encodes++;
 			return original.encodeCanonical(...args);
 		},
-		hashDomain: (...args: Parameters<typeof original.hashDomain>) => {
+		hashDomain: (...args: Parameters<typeof original.hashDomain>): Uint8Array<ArrayBufferLike> => {
 			if (args[0] === "ts-drp/live-journal-retirement-image/v1") work.imageHash++;
 			return original.hashDomain(...args);
 		},

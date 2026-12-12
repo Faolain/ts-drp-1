@@ -172,8 +172,8 @@ function inputTokens(
 function sameTokens(left: readonly Token[], right: readonly Token[]): boolean {
 	if (left.length !== right.length) return false;
 	for (let index = 0; index < left.length; index++) {
-		const a = left[index]!,
-			b = right[index]!;
+		const a = left[index],
+			b = right[index];
 		if (a.kind !== b.kind) return false;
 		switch (a.kind) {
 			case "bytes":
@@ -397,7 +397,7 @@ export function createCreatorAdoptionFenceAuthenticationReplay(
 					const bucket = byFn.get(fn);
 					if (bucket !== undefined) {
 						for (let index = 0; index < bucket.length; index++) {
-							const hit = bucket[index]!;
+							const hit = bucket[index];
 							if (sameTokens(hit.key, input.tokens)) return copyResult(hit.result, nominal) as R;
 						}
 					}
