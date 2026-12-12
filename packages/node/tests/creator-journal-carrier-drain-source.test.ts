@@ -1,8 +1,8 @@
-import { readFileSync } from "node:fs";
-
 import { encodeCanonical } from "@ts-drp/canonical";
+import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { expect, it } from "vitest";
+
 import { compileClosedJournalObservationOwner } from "./helpers/closed-journal-observation-owner.js";
 
 // A journal mid-drain is read with drainSource: the adapter's reconstruction of the pre-drain journal

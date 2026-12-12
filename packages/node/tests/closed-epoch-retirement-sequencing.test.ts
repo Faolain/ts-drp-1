@@ -1,23 +1,23 @@
+import { encodeCanonical } from "@ts-drp/canonical";
+import { ISSUANCE_RETIREMENT_LIMITS } from "@ts-drp/issuance-store/maintenance";
+import { LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES } from "@ts-drp/live-journal";
 import {
+	AHE_RETIREMENT_CONTROL_LIMITS,
 	type AheGenerationPartition,
 	type AheRetirementControl,
 	type AheRetirementControlRead,
 	type AheRetirementDomain,
 	type AheRetirementPreparation,
 	type StorageObjectId,
-	AHE_RETIREMENT_CONTROL_LIMITS,
 } from "@ts-drp/storage";
-import { encodeCanonical } from "@ts-drp/canonical";
-import { ISSUANCE_RETIREMENT_LIMITS } from "@ts-drp/issuance-store/maintenance";
-import { LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES } from "@ts-drp/live-journal";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 import {
-	type ClosedEpochRetirementParticipantRead,
 	applyClosedEpochRetirementIntent,
 	captureClosedEpochRetirementMetadataDomain,
+	type ClosedEpochRetirementParticipantRead,
 	validateClosedEpochRetirementMetadataDomain,
 } from "../src/internal/closed-epoch-cleanup.js";
 

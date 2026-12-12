@@ -64,7 +64,7 @@ function fixture() {
 	const input = {
 		objectId: "room",
 		signal: undefined,
-		snapshotProtection: async () => ({ kind: "held", protection }),
+		snapshotProtection: () => Promise.resolve({ kind: "held", protection }),
 		lookup: async () => {
 			events.push("native-lookup");
 			return { kind: "present", state: "verified", retention: {}, declaration: stored };
@@ -126,7 +126,7 @@ function fixture() {
 		snapshotRoleReadable: (): boolean => true,
 		decodeSnapshotManifest: () => ({ manifest: { totalBytes: payload.length }, chunks: [descriptor] }),
 		snapshotQuarantineContract: { limits: {} },
-		snapshotChunkDigest: (_index: number, bytes: Uint8Array) => {
+		snapshotChunkDigest: (_index: number, bytes: Uint8Array): "chunk" | "altered" => {
 			events.push("chunk-hash");
 			return bytes[0] === payload[0] ? "chunk" : "altered";
 		},
@@ -137,7 +137,7 @@ function fixture() {
 			if (!condition) throw new Refusal({ kind });
 		},
 		Refusal,
-		failure: (kind: string) => ({ kind }),
+		failure: (kind: string): { kind: string } => ({ kind }),
 	};
 	const js = ts.transpile(
 		[

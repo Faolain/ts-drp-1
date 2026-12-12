@@ -2,8 +2,8 @@ import * as grpc from "@grpc/grpc-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { V3RpcRoomRegistry } from "../src/rpc/v3-room-registry.js";
-import type { V3RoomProjectionAuthority } from "../src/v3-room.js";
 import { startV3RpcRoomServer, type V3RpcNetworkPort, type V3RpcRoomServer } from "../src/rpc/v3-service.js";
+import type { V3RoomProjectionAuthority } from "../src/v3-room.js";
 
 type RpcHandler = (
 	call: { request: unknown },

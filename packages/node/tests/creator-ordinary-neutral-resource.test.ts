@@ -1,11 +1,13 @@
-import { readFileSync } from "node:fs";
+import { openTrustedBlueprintCatalogBytes } from "@ts-drp/blueprint-catalog/bytes";
 import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { canonicalCarrierResourceForSizing } from "@ts-drp/canonical/resource";
 import { settlementProfileFor } from "@ts-drp/protocol-v3/settlement-profile";
-import { openTrustedBlueprintCatalogBytes } from "@ts-drp/blueprint-catalog/bytes";
-import { createZoneStateKernel } from "../../../examples/grid/src/zone-state.js";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
+
+import { expectPresent } from "./helpers/expect-present.js";
+import { createZoneStateKernel } from "../../../examples/grid/src/zone-state.js";
 import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // Actual original kernel and private numerical/delivery bodies, controlled
@@ -163,7 +165,9 @@ function fixture(control = true, version: "current" | "predecessor" = "current")
 		extraProjection: false,
 		onQuery: undefined as (() => void) | undefined,
 	};
-	const value = (bound: { byteLength: number; items: number; maxDepth: number } | undefined) =>
+	const value = (
+		bound: { byteLength: number; items: number; maxDepth: number } | undefined
+	): Readonly<{ byteLength: number; items: number; maxDepth: number }> | undefined =>
 		bound === undefined
 			? undefined
 			: Object.freeze({ byteLength: bound.byteLength, items: bound.items, maxDepth: bound.maxDepth });
@@ -189,7 +193,9 @@ function fixture(control = true, version: "current" | "predecessor" = "current")
 					},
 				};
 				if (!state.omitQuery)
-					result.quoteWithoutApplicationCandidate = () => {
+					result.quoteWithoutApplicationCandidate = ():
+						| Readonly<{ byteLength: number; items: number; maxDepth: number }>
+						| undefined => {
 						events.push("unchanged");
 						state.onQuery?.();
 						if (state.mutateInput) input.material.currentOperations.push({ action: "bad-mutation" });
@@ -225,7 +231,7 @@ function fixture(control = true, version: "current" | "predecessor" = "current")
 	const runtime = {
 		captureApplicationResourceCursor: () => (state.cursorAvailable ? {} : undefined),
 		readApplicationResourceDelta: (): never[] => [],
-		resolveCurrentDimensions: (current: unknown) => (state.current ? current : undefined),
+		resolveCurrentDimensions: (current: unknown): unknown => (state.current ? current : undefined),
 	};
 	const owner = {
 		source: sourceHandle,
@@ -633,7 +639,7 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 				catalogBytes: bytes(data.catalogBytes),
 				assets: Object.fromEntries(Object.entries(data.assets).map(([key, value]) => [key, bytes(value as string)])),
 			});
-			const blueprintDigest = catalog.blueprintDigests[0]!,
+			const blueprintDigest = catalog.blueprintDigests[0],
 				resolved = catalog.resolve(blueprintDigest);
 			const reader = execute<any>(
 				`${statements.map((value) => value.getText(zoneTree)).join("\n")}\nreturn resourceBoundReader;`,
@@ -674,10 +680,10 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 	it("uses the same current/predecessor complete-material theorem without accepting a raw fence", () => {
 		for (const version of ["current", "predecessor"] as const) {
 			const { kernel, state, seed } = kernelFixture(version),
-				projection = kernel.createPlacementGrowthProjection(seed)!;
+				projection = expectPresent(kernel.createPlacementGrowthProjection(seed));
 			expect(projection.quote(fence)).toBeUndefined();
 			expect(kernel.readPlacementGrowthBound({ ...seed, candidateOperation: fence })).toBeUndefined();
-			const resource = projection.quoteWithoutApplicationCandidate()!;
+			const resource = expectPresent(projection.quoteWithoutApplicationCandidate());
 			expect(resource.byteLength).toBeGreaterThanOrEqual(encodeCanonical(state).byteLength);
 			expect(projection.quote({ action: "causalJoin" })).toEqual(resource); // Existing codec/resource oracle only.
 			const operations = Array.from({ length: 128 }, (_, index) => ({
@@ -690,7 +696,7 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 			expect(projection.advance(operations)).toBe(true);
 			let actual = state;
 			for (const operation of operations) actual = kernel.apply(actual, operation, "a".repeat(64)).state;
-			const changed = projection.quoteWithoutApplicationCandidate()!;
+			const changed = expectPresent(projection.quoteWithoutApplicationCandidate());
 			expect(changed.blockCount).toBe(128);
 			expect(changed.byteLength).toBeGreaterThanOrEqual(encodeCanonical(actual).byteLength);
 			expect(projection.quote(fence)).toBeUndefined();

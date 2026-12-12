@@ -1,8 +1,9 @@
 import * as canonical from "@ts-drp/canonical";
 import { expect, it } from "vitest";
 
-import * as codec from "../../live-journal/src/retirement.js";
+import { expectPresent } from "./helpers/expect-present.js";
 import { anchorMaterial } from "../../../tests/fixtures/journal-anchor-read/material.js";
+import * as codec from "../../live-journal/src/retirement.js";
 
 // fix/maintenance-image-capacity, sdiag d4/d5 (bx_6ytwadfw, 5-Writer received-refusal case): an admission in epoch E
 // reserves the successor fence's horizon (fenceHorizon: the next successor's header and its first fence). After a
@@ -30,7 +31,7 @@ const digestOf = (scope: Scope, ordinal: number): string =>
 	Buffer.from(
 		canonical.hashDomain("ts-drp/journal-horizon-fixture/v1", canonical.encodeCanonical({ scope, ordinal }))
 	).toString("hex");
-const local = (scope: Scope, journalSequence: number, authorSequence: number) => ({
+const local = (scope: Scope, authorSequence: number) => ({
 	scope,
 	sourceKind: "local-issued" as const,
 	author,
@@ -80,7 +81,7 @@ it("the fence horizon reserved in epoch E covers the E+2 adoption fence after ep
 	// Epoch E's ordinary admission: its move, E's close membership, E+1's header and fence, and the fence horizon.
 	const reserved = codec.journalFutureAppendPostimageWidths(
 		journal,
-		local(e, rows, rows),
+		local(e, rows),
 		install(next),
 		{ author, authorSequence: rows + 1 },
 		[],
@@ -97,17 +98,17 @@ it("the fence horizon reserved in epoch E covers the E+2 adoption fence after ep
 	];
 	const chained = codec.journalFutureAppendPostimageWidths(
 		adopted,
-		local(n, 0, rows + 1),
+		local(n, rows + 1),
 		install(after),
 		{ author, authorSequence: rows + 2 },
 		[],
 		{ closedMembershipByteLength: membershipNext }
 	);
-	const horizon = reserved.fenceHorizon!;
+	const horizon = expectPresent(reserved.fenceHorizon);
 	// afterSuccessor: what the E+2 adoption fence's cold acquisition observes; afterSuccessorLocal adds its row.
 	for (const [bound, actual] of [
 		[horizon.afterSuccessor, chained.afterSuccessor],
-		[horizon.afterSuccessorLocal, chained.afterSuccessorLocal!],
+		[horizon.afterSuccessorLocal, expectPresent(chained.afterSuccessorLocal)],
 	] as const) {
 		const [boundRows, boundImage] = phaseBytes(bound),
 			[actualRows, actualImage] = phaseBytes(actual);
@@ -124,28 +125,19 @@ it("the horizon membership is sizing input of the fence horizon only", () => {
 		e = current.scope;
 	const journal = [frame("scopes", e, header(current, 0, 0))];
 	expect(() =>
-		codec.journalFutureAppendPostimageWidths(
-			journal,
-			local(e, 0, 0),
-			install(next),
-			{ author, authorSequence: 1 },
-			[],
-			{ successorClosedMembershipByteLength: 64 }
-		)
+		codec.journalFutureAppendPostimageWidths(journal, local(e, 0), install(next), { author, authorSequence: 1 }, [], {
+			successorClosedMembershipByteLength: 64,
+		})
 	).toThrow("malformed-input");
 	expect(() =>
-		codec.journalFutureAppendPostimageWidths(
-			journal,
-			local(e, 0, 0),
-			install(next),
-			{ author, authorSequence: 1 },
-			[],
-			{ fenceHorizon: true, successorClosedMembershipByteLength: -1 }
-		)
+		codec.journalFutureAppendPostimageWidths(journal, local(e, 0), install(next), { author, authorSequence: 1 }, [], {
+			fenceHorizon: true,
+			successorClosedMembershipByteLength: -1,
+		})
 	).toThrow("malformed-input");
 	const without = codec.journalFutureAppendPostimageWidths(
 		journal,
-		local(e, 0, 0),
+		local(e, 0),
 		install(next),
 		{ author, authorSequence: 1 },
 		[],
@@ -153,7 +145,7 @@ it("the horizon membership is sizing input of the fence horizon only", () => {
 	);
 	const withMembership = codec.journalFutureAppendPostimageWidths(
 		journal,
-		local(e, 0, 0),
+		local(e, 0),
 		install(next),
 		{ author, authorSequence: 1 },
 		[],
@@ -161,7 +153,7 @@ it("the horizon membership is sizing input of the fence horizon only", () => {
 	);
 	// Only the horizon phases grow; the admission's own phases are unchanged.
 	expect(withMembership.afterSuccessorLocal).toEqual(without.afterSuccessorLocal);
-	expect(withMembership.fenceHorizon!.afterSuccessor.canonicalRowsBytes).toBeGreaterThan(
-		without.fenceHorizon!.afterSuccessor.canonicalRowsBytes + 1_917
+	expect(expectPresent(withMembership.fenceHorizon).afterSuccessor.canonicalRowsBytes).toBeGreaterThan(
+		expectPresent(without.fenceHorizon).afterSuccessor.canonicalRowsBytes + 1_917
 	);
 });

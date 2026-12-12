@@ -1,8 +1,10 @@
-import { readFileSync } from "node:fs";
-import ts from "typescript";
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { journalRetirementFrameDigest } from "@ts-drp/live-journal";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
+
+import { expectPresent } from "./helpers/expect-present.js";
 
 // Journal retirement consumes one held completion reader: an own outside source must have
 // signed terminal coverage and locally completed immutable policy settlement. The reader's
@@ -33,7 +35,7 @@ const classifierCode = [
 const compareBytes = (a: Uint8Array, b: Uint8Array): number => Buffer.compare(Buffer.from(a), Buffer.from(b));
 const equal = (a: unknown, b: unknown): boolean => compareBytes(encodeCanonical(a), encodeCanonical(b)) === 0;
 const hexBytes = (value: string): Uint8Array =>
-	Uint8Array.from(value.match(/../gu)!, (pair) => Number.parseInt(pair, 16));
+	Uint8Array.from(expectPresent(value.match(/../gu)), (pair) => Number.parseInt(pair, 16));
 
 const objectId = "room";
 const scope = { objectId, epoch: 1, anchorDigest: "a1".repeat(32) };
@@ -119,7 +121,7 @@ interface Case {
 	outsideRow?: Uint8Array;
 	laterMembers?: readonly string[];
 	laterAuthority?: boolean;
-	read?: (request: Record<string, unknown>) => Promise<unknown>;
+	read?(request: Record<string, unknown>): Promise<unknown>;
 	reader?: false;
 	capture?: boolean;
 	installedThroughEpoch?: number;
@@ -171,14 +173,16 @@ async function classify(input: Case = {}) {
 			kinds: { vertex: { domain: "vertex" } },
 			domains: { vertex: "vertex" },
 		},
-		openCreatorCloseMembership: async ({ bytes }: { bytes: Uint8Array }) => {
+		openCreatorCloseMembership: async ({ bytes }: { bytes: Uint8Array }): Promise<Record<string, unknown>> => {
 			const opened = decodeCanonical(bytes) as Record<string, unknown>;
 			calls.push(`membership:${String((opened.scope as { epoch: number }).epoch)}`);
 			return opened;
 		},
 		openCanonicalLatchedAclSnapshot: () => ({ ok: true, snapshot: {} }),
-		authorizeLatchedEnvelopeAuthor: () => ({ ok: true, authorized: true }),
-		verifyReceivedVertex: (value: { receivedCanonicalPreimageBytes: Uint8Array }) => {
+		authorizeLatchedEnvelopeAuthor: (): { ok: boolean; authorized: boolean } => ({ ok: true, authorized: true }),
+		verifyReceivedVertex: (value: {
+			receivedCanonicalPreimageBytes: Uint8Array;
+		}): { accepted: boolean; digest?: undefined } | { accepted: boolean; digest: Uint8Array } => {
 			const digest = digestOf.get(Buffer.from(value.receivedCanonicalPreimageBytes).toString("hex"));
 			calls.push(`signature:${digest?.slice(0, 2) ?? "unknown"}`);
 			return digest === undefined ? { accepted: false } : { accepted: true, digest: hexBytes(digest) };
@@ -234,11 +238,9 @@ describe("journal Done: own outside rows with terminal coverage and local settle
 	it("retains when the owner cannot prove both terminal coverage and exact local settlement", async () => {
 		for (const input of [
 			{ reader: false as const },
-			{ read: async (): Promise<undefined> => undefined },
+			{ read: (): Promise<undefined> => Promise.resolve(undefined) },
 			{
-				read: async (): Promise<never> => {
-					throw new TypeError("close hold unavailable");
-				},
+				read: (): Promise<never> => Promise.reject(new TypeError("close hold unavailable")),
 			},
 		])
 			expect((await classify(input)).prefix).toBeUndefined();
@@ -246,7 +248,9 @@ describe("journal Done: own outside rows with terminal coverage and local settle
 
 	it("re-verifies the returned original bytes against the exact native digest and closed ACL", async () => {
 		await expect(
-			classify({ read: async () => ({ exactCanonicalPreimageBytes: memberPreimage, detachedSignature: signature }) })
+			classify({
+				read: () => Promise.resolve({ exactCanonicalPreimageBytes: memberPreimage, detachedSignature: signature }),
+			})
 		).rejects.toThrow("chain-invalid");
 		await expect(
 			classify({ read: async () => ({ exactCanonicalPreimageBytes: Uint8Array.of(1), detachedSignature: signature }) })
@@ -282,7 +286,7 @@ describe("journal Done: own outside rows with terminal coverage and local settle
 			classify({
 				outsideRow: outsideReceived,
 				members: [digests.creator, digests.outside],
-				read: async () => ({ exactCanonicalPreimageBytes: memberPreimage, detachedSignature: signature }),
+				read: () => Promise.resolve({ exactCanonicalPreimageBytes: memberPreimage, detachedSignature: signature }),
 			})
 		).rejects.toThrow("chain-invalid");
 	});

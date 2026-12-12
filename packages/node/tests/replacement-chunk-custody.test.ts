@@ -4,6 +4,7 @@ import fc from "fast-check";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
+
 import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // cand/int7-c3 settlement drain (perf/settlement-drain-amortise, step 2). A batched drain chunk
@@ -208,15 +209,15 @@ function chunkFixture(
 		`${checkedSet}\n${single}\n${chunkText}\n({ chunk: chunkReplacementSignContexts, single: ownedReplacementSignContext });`,
 		bindings
 	);
-	const chunk = () => owners.chunk(registration, inputs, custody, maintenance);
+	const chunk = (): Promise<readonly unknown[]> => owners.chunk(registration, inputs, custody, maintenance);
 	// The per-row path: each row's own census read and its own custody checks (the single issue's derivation).
-	const perRow = async () => {
+	const perRow = async (): Promise<unknown[]> => {
 		const contexts: unknown[] = [];
 		for (const input of inputs) contexts.push(await owners.single(registration, input));
 		return contexts;
 	};
 	// A shared census handed to the derivation directly, without the chunk's custody check after its read.
-	const uncheckedShared = async () => owners.single(registration, inputs[0], structuredClone(census));
+	const uncheckedShared = async (): Promise<unknown> => owners.single(registration, inputs[0], structuredClone(census));
 	return { state, census, sources, inputs, chunk, perRow, uncheckedShared };
 }
 

@@ -1,8 +1,10 @@
-import { readFileSync } from "node:fs";
 import { encodeCanonical } from "@ts-drp/canonical";
 import { copyCanonicalForAdmittedView } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
+
+import { expectPresent } from "./helpers/expect-present.js";
 import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // Controlled extraction of ORIGINAL private numerical owners. No signature,
@@ -135,8 +137,8 @@ function fixture(
 			},
 			Uint8ArrayConstructor: Uint8Array,
 			TypedArrayPrototype: typed,
-			TypedArrayByteLengthGetter: Object.getOwnPropertyDescriptor(typed, "byteLength")!.get,
-			TypedArrayBufferGetter: Object.getOwnPropertyDescriptor(typed, "buffer")!.get,
+			TypedArrayByteLengthGetter: expectPresent(Object.getOwnPropertyDescriptor(typed, "byteLength")).get,
+			TypedArrayBufferGetter: expectPresent(Object.getOwnPropertyDescriptor(typed, "buffer")).get,
 			FunctionHasInstance: Function.prototype[Symbol.hasInstance],
 			SharedArrayBufferConstructor: SharedArrayBuffer,
 			NumberIsSafeInteger: Number.isSafeInteger,
@@ -308,7 +310,7 @@ describe("existing ordinary prepared-capacity DATA owner", () => {
 			f.application
 		);
 		expect(prepared).toBeDefined();
-		return { f, current: () => f.functions.creatorOrdinaryPreparedGraphCurrent(f.registration, prepared) };
+		return { f, current: (): unknown => f.functions.creatorOrdinaryPreparedGraphCurrent(f.registration, prepared) };
 	}
 	it("resolves each author's key once per pass and afresh on every later pass", () => {
 		const { f, current } = sameAuthorTwice();
@@ -569,7 +571,7 @@ describe("same ordinary integrity owner with mutable plain DATA", () => {
 	it("falls back for changed detached-byte metadata and regains only the original descriptor facts", () => {
 		const owner = fixture(),
 			bytes = owner.functions.copyDetachedBytes(Uint8Array.of(1, 2)) as Uint8Array;
-		const original = Object.getOwnPropertyDescriptor(bytes, "byteLength")!,
+		const original = expectPresent(Object.getOwnPropertyDescriptor(bytes, "byteLength")),
 			f = guard({ bytes });
 		Object.defineProperty(bytes, "byteLength", { ...original, value: 1 });
 		expect(f.intact()).toBe(false);

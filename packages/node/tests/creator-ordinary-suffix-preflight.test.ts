@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import {
 	canonicalBytesResourceForSizing,
@@ -6,10 +5,13 @@ import {
 	canonicalRecordResourceForSizing,
 	canonicalValueResourceForSizing,
 } from "@ts-drp/canonical/resource";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
+import { describe, expect, it } from "vitest";
+
+import { expectPresent } from "./helpers/expect-present.js";
 import { prepareJournalOrdinaryFinishingCapacityProjection } from "../../live-journal/src/retirement.js";
 import { CREATOR_SETTLEMENT_RETAINED_FENCE_RESERVE } from "../src/internal/creator-source-custody.js";
-import { describe, expect, it } from "vitest";
 
 // Execute the actual suffix/accepted-update bodies. Nominal proof, current
 // currency and primitive width/evaluator laws are explicit controlled premises
@@ -37,7 +39,6 @@ const anchor = "a".repeat(64),
 	author = "b".repeat(64),
 	digest = "c".repeat(64),
 	scope = { objectId: "room", author };
-const nativeScope = { objectId: "room", epoch: 2, anchorDigest: anchor };
 const preimage = encodeCanonical({
 	kind: "drp-vertex",
 	protocolMajor: 3,
@@ -59,10 +60,9 @@ const derivative = encodeCanonical({
 	dependencies: [anchor],
 	operation: { action: "causalJoin" },
 });
-const limits = { maxBytes: 4194304, maxItems: 65536, maxDepth: 128 };
 function fixture() {
 	const owner = {
-		projectByteLengths: (known: readonly Uint8Array[]) => ({
+		projectByteLengths: (known: readonly Uint8Array[]): { whole: number } => ({
 			whole: 10000 + known.reduce((n, raw) => n + raw.byteLength, 0),
 		}),
 		captureKnownProtectedMaterial: (): Uint8Array<ArrayBuffer>[] => [preimage.slice()],
@@ -70,9 +70,9 @@ function fixture() {
 	const proof = { accounting: { maxBytes: 1310720, chargedBytes: 10000 } };
 	const proofMaterialOwners = new WeakMap([[proof.accounting, owner]]);
 	const index = {
-		project: () => ({ whole: 30000, protected: 20000 }),
-		projectAdmission: () => ({ whole: 20000, protected: 20000 }),
-		projectCurrentProtected: () => ({ whole: 20000, protected: 20000 }),
+		project: (): { whole: number; protected: number } => ({ whole: 30000, protected: 20000 }),
+		projectAdmission: (): { whole: number; protected: number } => ({ whole: 20000, protected: 20000 }),
+		projectCurrentProtected: (): { whole: number; protected: number } => ({ whole: 20000, protected: 20000 }),
 		appendAccepted: (_raw: readonly Uint8Array[]) => index,
 	};
 	const calls: any[] = [],
@@ -420,8 +420,9 @@ describe("same-proof first-genuine-join resource preflight", () => {
 		expect(f.calls.find((call) => call[0] === "journal")[1].maxAdditionalCurrentRows).toBe(4);
 		expect(f.calls.find((call) => call[0] === "issuer")[1].maxAdditionalCurrentIssued).toBe(4);
 		expect(f.calls.find((call) => call[0] === "runtime")[1].maxAdditionalCurrentJournalRows).toBe(4);
-		expect(f.evaluated.at(-1)!.get("witness.count")).toBe(5);
-		expect(f.evaluated.at(-1)!.get("graph.count")).toBe(5);
+		const evaluated = expectPresent(f.evaluated.at(-1));
+		expect(evaluated.get("witness.count")).toBe(5);
+		expect(evaluated.get("graph.count")).toBe(5);
 		expect(result.capacity.fullFutureProofEnvelopeByteLengths).toEqual([500000, 501000, 502000, 503000]);
 	});
 	it("uses the fresh heterogeneous accepted prefix and rectangularizes only the genuinely future suffix", () => {
@@ -503,21 +504,22 @@ describe("same-proof first-genuine-join resource preflight", () => {
 		expect(f.source.journal.canonicalRows).toHaveLength(2);
 		// One actual local + four future + successor fence, plus (974f78d0/3a28ab80)
 		// the one retained-fence reserve protection beyond that fence.
-		expect(f.evaluated.at(-1)!.get("issued.count")).toBe(7);
-		expect(f.evaluated.at(-1)!.get("witness.payloadSum")).toBe(
+		const evaluated = expectPresent(f.evaluated.at(-1));
+		expect(evaluated.get("issued.count")).toBe(7);
+		expect(evaluated.get("witness.payloadSum")).toBe(
 			state.baseWitnessPayloadBytes +
 				state.acceptedWitnessPayloadBytes +
 				4 * canonicalBytesResourceForSizing(2048).byteLength
 		);
-		expect(f.evaluated.at(-1)!.get("journal.group.0.receivedPayloadSum")).toBe(
+		expect(evaluated.get("journal.group.0.receivedPayloadSum")).toBe(
 			exactBefore
 				.slice(1)
 				.filter((raw: Uint8Array) => (decodeCanonical(raw) as any)[2].sourceKind === "received")
 				.reduce((sum: number, raw: Uint8Array) => sum + canonicalBytesResourceForSizing(raw.byteLength).byteLength, 0)
 		);
-		expect(f.evaluated.at(-1)!.get("journal.group.0.receivedCount")).toBe(3); // Existing received frames remain; this suffix is wholly owner-local.
-		expect(f.evaluated.at(-1)!.get("journal.group.0.count")).toBe(8); // Four actual rows plus every future local row.
-		expect(f.evaluated.at(-1)!.get("journal.group.0.pageCount")).toBe(0); // Actual mixed prefix, not the future maximum, excludes paging.
+		expect(evaluated.get("journal.group.0.receivedCount")).toBe(3); // Existing received frames remain; this suffix is wholly owner-local.
+		expect(evaluated.get("journal.group.0.count")).toBe(8); // Four actual rows plus every future local row.
+		expect(evaluated.get("journal.group.0.pageCount")).toBe(0); // Actual mixed prefix, not the future maximum, excludes paging.
 		expect(result.capacity.unknownEncodedLengths).toBe(f.result.capacity.unknownEncodedLengths);
 	});
 	it("retains the all-local paging branch and full suffix obligations without inventing received frames", () => {
@@ -538,14 +540,15 @@ describe("same-proof first-genuine-join resource preflight", () => {
 		f.source.journal.canonicalRows[1] = raw.slice();
 		const result = f.run();
 		expect(result).toBeDefined();
-		expect(f.evaluated.at(-1)!.get("journal.group.0.count")).toBe(5);
-		expect(f.evaluated.at(-1)!.get("journal.group.0.receivedCount")).toBe(0);
-		expect(f.evaluated.at(-1)!.get("journal.group.0.receivedPayloadSum")).toBe(0);
-		expect(f.evaluated.at(-1)!.get("journal.group.0.pageCount")).toBe(5);
-		expect(f.evaluated.at(-1)!.get("witness.count")).toBe(5);
+		const evaluated = expectPresent(f.evaluated.at(-1));
+		expect(evaluated.get("journal.group.0.count")).toBe(5);
+		expect(evaluated.get("journal.group.0.receivedCount")).toBe(0);
+		expect(evaluated.get("journal.group.0.receivedPayloadSum")).toBe(0);
+		expect(evaluated.get("journal.group.0.pageCount")).toBe(5);
+		expect(evaluated.get("witness.count")).toBe(5);
 		// Four local rows plus the separate successor fence, plus the one
 		// retained-fence reserve protection (974f78d0/3a28ab80).
-		expect(f.evaluated.at(-1)!.get("issued.count")).toBe(6);
+		expect(evaluated.get("issued.count")).toBe(6);
 		expect(result.capacity.unknownEncodedLengths).toBe(f.result.capacity.unknownEncodedLengths);
 		expect(f.proof.accounting.chargedBytes).toBe(10000);
 	});
@@ -687,7 +690,7 @@ describe("same-proof first-genuine-join resource preflight", () => {
 						[
 							f.proof.accounting,
 							{
-								projectByteLengths: (known: readonly Uint8Array[]) => ({
+								projectByteLengths: (known: readonly Uint8Array[]): { whole: number } => ({
 									whole: 10000 + known.reduce((n, raw) => n + raw.byteLength, 0),
 								}),
 							},
@@ -743,7 +746,7 @@ describe("same-proof first-genuine-join resource preflight", () => {
 		const tighter = make(observed);
 		expect(tighter.res).toBeDefined();
 		// Prospective ordinary.nativeUnknown still carries the full custody width.
-		expect(tighter.evaluated.at(-1)!.get("ordinary.nativeUnknown")).toBe(fullWithCustody);
+		expect(expectPresent(tighter.evaluated.at(-1)).get("ordinary.nativeUnknown")).toBe(fullWithCustody);
 		// If observed live rows actually equal fullWithCustody, projectedI exceeds 1.25 MiB and refuses.
 		expect(make(fullWithCustody).res).toBeUndefined();
 	});

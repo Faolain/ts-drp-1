@@ -1,26 +1,29 @@
-import { readFileSync } from "node:fs";
 import * as canonical from "@ts-drp/canonical";
+import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
+import * as canonicalExact from "@ts-drp/canonical/exact";
+import type { DurableIssueScope } from "@ts-drp/issuance-store";
+import { readFileSync } from "node:fs";
+import * as ts from "typescript";
+import { describe, expect, it } from "vitest";
+
+import { expectPresent } from "./helpers/expect-present.js";
+import * as canonicalKeyWidth from "../../issuance-store/src/canonical-key-width.js";
 import {
 	copySettlementPlan,
 	settlementReplacementLastLogicalTimeFromPreimage,
 } from "../../issuance-store/src/contract.js";
 import * as contract from "../../issuance-store/src/contract.js";
-import * as issuanceTypes from "../../issuance-store/src/types.js";
-import * as preimageHeader from "../../issuance-store/src/preimage-header.js";
-import * as verifiedOnce from "../../issuance-store/src/verified-once.js";
-import * as canonicalKeyWidth from "../../issuance-store/src/canonical-key-width.js";
 import * as potentialEntryWidth from "../../issuance-store/src/potential-entry-width.js";
-import * as settlementReserveWidth from "../../issuance-store/src/settlement-reserve-width.js";
+import * as preimageHeader from "../../issuance-store/src/preimage-header.js";
 import {
 	captureIssuanceNativeSignInput,
 	issuanceUnsignedSuccessorFenceRevisionDeltas,
 	issuanceUnsignedSuccessorFenceWidths,
 } from "../../issuance-store/src/retirement.js";
+import * as settlementReserveWidth from "../../issuance-store/src/settlement-reserve-width.js";
+import * as issuanceTypes from "../../issuance-store/src/types.js";
+import * as verifiedOnce from "../../issuance-store/src/verified-once.js";
 import { readCreatorOrdinaryPreimageCapacityForSizing } from "../src/internal/creator-closed-rollback-data.js";
-import * as ts from "typescript";
-import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
-import * as canonicalExact from "@ts-drp/canonical/exact";
-import { describe, expect, it } from "vitest";
 
 // Actual owner bodies, controlled lifetime/current-registration responses and
 // real original codec/plan primitives. These do not mint nominal native holds
@@ -68,7 +71,10 @@ const common = {
 	copySettlementPlan,
 	sameBytes: (a: Uint8Array, b: Uint8Array): boolean => compareBytes(a, b) === 0,
 };
-const shared = execute<{ frontier: Function; preview: Function }>(
+const shared = execute<{
+	frontier(input: Record<string, unknown>): readonly [string, number, number | null];
+	preview(input: Record<string, unknown>): { plan: { entries: readonly unknown[] }; checkPreview(): boolean };
+}>(
 	`${declaration("deriveCreatorAuthorSettlementFrontier")}
 	${declaration("previewCreatorOrdinarySuccessorSettlement")}
 	return {frontier: deriveCreatorAuthorSettlementFrontier, preview: previewCreatorOrdinarySuccessorSettlement};`,
@@ -181,7 +187,8 @@ function fixture(epoch = 0, received = false) {
 			currentJournalCapture: [],
 			creatorOrdinaryIssuanceSourceIdentity: () => sourceIdentity,
 			settlementProfileFor: (profile: string) => (profile === "creator-trusted-settlement-v1" ? "v1" : "none"),
-			sameScope: (a: any, b: any) => a.objectId === b.objectId && a.author === b.author,
+			sameScope: (a: DurableIssueScope, b: DurableIssueScope): boolean =>
+				a.objectId === b.objectId && a.author === b.author,
 			ordinaryPreviewAppendCandidate: (_owner: unknown, bytes: Uint8Array) =>
 				captureIssuanceNativeSignInput({
 					scope: { objectId: scope.objectId, author: received ? "e".repeat(64) : scope.author },
@@ -260,10 +267,13 @@ describe("same-owner V1 ordinary settlement scalar preparation", () => {
 		});
 		expect(encodeCanonical(shared.preview({ ...base, preview }).plan.entries)).toEqual(encodeCanonical(plan.entries));
 		for (const change of [
-			(value: any) => ({ ...value, revision: 127 }),
-			(value: any) => ({ ...value, entries: [] }),
-			(value: any) => ({ ...value, entries: [{ ...entry, sourceObjectId: "other-room" }] }),
-			(value: any) => ({ ...value, entries: [{ ...entry, disposition: "rebase" }] }),
+			(value: ReturnType<typeof preview>["plan"]) => ({ ...value, revision: 127 }),
+			(value: ReturnType<typeof preview>["plan"]) => ({ ...value, entries: [] }),
+			(value: ReturnType<typeof preview>["plan"]) => ({
+				...value,
+				entries: [{ ...entry, sourceObjectId: "other-room" }],
+			}),
+			(value: ReturnType<typeof preview>["plan"]) => ({ ...value, entries: [{ ...entry, disposition: "rebase" }] }),
 		])
 			expect(() =>
 				shared.preview({
@@ -397,7 +407,7 @@ describe("same-owner V1 ordinary settlement scalar preparation", () => {
 					dependencies: [anchor],
 					operation: { action: "placeBlock", title: "日本語😀" },
 				};
-				const bound = readCreatorOrdinaryPreimageCapacityForSizing(encodeCanonical(unsigned))!;
+				const bound = expectPresent(readCreatorOrdinaryPreimageCapacityForSizing(encodeCanonical(unsigned)));
 				const actual = execute<number>(factory, {
 					...common,
 					horizonSequence: sequence,

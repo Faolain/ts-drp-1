@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import {
-	CREATOR_CLOSE_AUTHENTICATION_REPLAY_LIMITS,
 	createCreatorCloseAuthenticationReplay,
+	CREATOR_CLOSE_AUTHENTICATION_REPLAY_LIMITS,
 } from "../src/internal/creator-close-authentication-replay.js";
 
 // Track 49 seal source reuse: the close-scoped authentication replay. A later acquisition of the same close
@@ -164,7 +164,7 @@ describe("creator close authentication replay", () => {
 		const third = replay.begin("recovery role transfer:5");
 		third.open("recovery-source-trust", opener.open, { trust, closure: new Rows() });
 		const accessor = {
-			get candidates() {
+			get candidates(): { ref: { digest: string; byteLength: number }; bytes: Uint8Array }[] {
 				return sourceRows(4).candidates;
 			},
 		};

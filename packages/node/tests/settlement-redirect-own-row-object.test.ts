@@ -1,8 +1,8 @@
-import { readFileSync } from "node:fs";
-import ts from "typescript";
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
 import { normalizeSettlementSourceAuthorities, settlementSourceContextsForEntries } from "@ts-drp/issuance-store";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 // cand/int7-c5 (93ee9e8ad) and ec7d04fbc, tests/app-rollover-delivery-grid-migrated-native.test.ts: the
@@ -87,8 +87,8 @@ async function merge(
 		settlementScope: scope,
 		// The redirected session keeps the source room's invite for its whole life.
 		sourceMaterial: Object.freeze({ room: SOURCE_ROOM }),
-		migrationInviteAuthority: (material: { room: string }) => ({ objectId: material.room }),
-		settlementDisposition: (displaced: { intents: readonly unknown[] }) =>
+		migrationInviteAuthority: (material: { room: string }): { objectId: string } => ({ objectId: material.room }),
+		settlementDisposition: (displaced: { intents: readonly unknown[] }): "rebase" | undefined =>
 			displaced.intents.length === 0 ? undefined : "rebase",
 		bytes: (value: Uint8Array): Uint8Array<ArrayBufferLike> => value,
 		sameBytes,
@@ -100,7 +100,10 @@ async function merge(
 		settlementSourceContextsForEntries,
 		normalizeSettlementSourceAuthorities,
 		issuanceStore: {
-			readIssued: async (_scope: unknown, sequence: number) => {
+			readIssued: async (
+				_scope: unknown,
+				sequence: number
+			): Promise<{ authorSequence: number; envelope: { canonicalPreimageBytes: Uint8Array } } | null> => {
 				const epoch = rows.get(sequence);
 				return epoch === undefined
 					? null

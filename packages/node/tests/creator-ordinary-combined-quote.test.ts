@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
 
@@ -96,7 +96,7 @@ function fixture() {
 		onCommit: undefined as (() => void) | undefined,
 		onCheck: undefined as ((count: number) => Promise<void>) | undefined,
 	};
-	const equal = (left: Uint8Array, right: Uint8Array) =>
+	const equal = (left: Uint8Array, right: Uint8Array): 0 | 1 =>
 		left.length === right.length && left.every((value, index) => value === right[index]) ? 0 : 1;
 	const originalOperationBytes = encodeCanonical({ action: "placeBlock" });
 	const runtime = {
@@ -119,7 +119,7 @@ function fixture() {
 			await state.onCheck?.(state.checks);
 		},
 	};
-	const callback = () => {
+	const callback = (): { byteLength: number; items: number; maxDepth: number } | undefined => {
 		events.push("callback");
 		state.onCallback?.();
 		if (state.callbackThrows) throw callbackFailure;

@@ -1,18 +1,20 @@
-import { readFileSync } from "node:fs";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
+import { describe, expect, it } from "vitest";
+
+import { expectPresent } from "./helpers/expect-present.js";
+import { d109bCommit } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
 import {
-	issuanceRetirementImage,
-	issuanceRetirementPreparationWithPlanRewrite,
+	type DurableIssuanceRetirementControl,
 	issuanceRetirementCommitRows,
 	issuanceRetirementControlKind,
+	issuanceRetirementImage,
+	issuanceRetirementPreparationWithPlanRewrite,
+	type IssuanceRetirementRows,
 	issuanceRetirementTransitionPlanBefore,
 	reconstructIssuanceRetirementSourceRows,
-	type IssuanceRetirementRows,
-	type DurableIssuanceRetirementControl,
 } from "../../issuance-store/src/retirement.js";
-import { d109bCommit } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
 
 // Execute the original source/label selection prefix with controlled authenticated
 // facts. This verifies recovery identity; it does not mint protocol authentication.
@@ -91,7 +93,7 @@ async function fixture(floorEpoch?: number) {
 				fenceSequence: 4,
 				entries: [0, 1, 2].map((sequence) => ({
 					sourceSequence: sequence,
-					sourceDigest: commits[sequence]!.envelope.digest,
+					sourceDigest: commits[sequence].envelope.digest,
 					disposition: "rebase",
 					replacementSequence: sequence + 1,
 				})),
@@ -184,14 +186,14 @@ describe.each([
 		const f = await fixture(floorEpoch);
 		// The rewrite drops the pruned sources' completed entries and keeps the held one (custody).
 		expect(f.target.plans[0].entries.map((entry) => entry.sourceSequence)).toEqual([2]);
-		expect(f.p.planRewrite!.sourceImageDigest).not.toBe(f.p.planRewrite!.targetImageDigest);
-		expect(f.p.planRewrite!.kind).toBe(
+		expect(expectPresent(f.p.planRewrite).sourceImageDigest).not.toBe(expectPresent(f.p.planRewrite).targetImageDigest);
+		expect(expectPresent(f.p.planRewrite).kind).toBe(
 			floorEpoch === undefined ? "v3-issuance-retirement-plan-rewrite-1" : "v3-issuance-retirement-plan-rewrite-2"
 		);
 		expect(await read(f.retry, f.cut)).toMatchObject({
 			labels: f.labels,
 			completedRewrite: f.p,
-			issuanceImage: { imageDigest: f.p.planRewrite!.sourceImageDigest },
+			issuanceImage: { imageDigest: expectPresent(f.p.planRewrite).sourceImageDigest },
 		});
 		expect(
 			(await read({ ...f.retry, aheControl: { active: { preparation: f.labels }, completed: null } }, f.cut)).labels
@@ -212,7 +214,7 @@ describe.each([
 			const fresh = { ...f.retry, ...change },
 				result = await read(fresh, f.cut);
 			expect(result.completedRewrite).toBeUndefined();
-			expect(result.issuanceImage.imageDigest).toBe(f.p.planRewrite!.targetImageDigest);
+			expect(result.issuanceImage.imageDigest).toBe(expectPresent(f.p.planRewrite).targetImageDigest);
 			expect(result.labels).toEqual((await read({ ...fresh, aheControl: null }, f.cut)).labels);
 			expect(result.labels).not.toEqual(f.labels);
 		}

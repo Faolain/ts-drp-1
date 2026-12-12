@@ -37,9 +37,7 @@ afterEach(() => {
 
 describe("observation carrier exact width accounting (G22)", () => {
 	it("measures exact canonical width with 0 encodes and enforces CLOSED_RETIREMENT_BYTES cap", () => {
-		const widthHelper = (rollbackData as Record<string, unknown>).closedObservationCarrierWidthForTest as
-			| ((value: unknown) => number | undefined)
-			| undefined;
+		const widthHelper = rollbackData.closedObservationCarrierWidthForTest;
 		expect(widthHelper, "closedObservationCarrierWidthForTest must exist").toBeTypeOf("function");
 
 		const rows = Array.from({ length: 25 }, (_, i) => makePreimageBytes(i));
@@ -54,7 +52,7 @@ describe("observation carrier exact width accounting (G22)", () => {
 		observeCanonicalCalls((kind) => {
 			if (kind === "encode") encodes++;
 		});
-		const measured = widthHelper!(carrier);
+		const measured = widthHelper(carrier);
 		observeCanonicalCalls(undefined);
 
 		expect(encodes, "exact width measurement must not call encodeCanonical").toBe(0);
@@ -66,20 +64,11 @@ describe("observation carrier exact width accounting (G22)", () => {
 			image: { imageDigest: "c".repeat(64) },
 			canonicalRows: [new Uint8Array(786_433)],
 		};
-		expect(widthHelper!(overCap)).toBeUndefined();
+		expect(widthHelper(overCap)).toBeUndefined();
 	});
 
 	it("chargeObservationWidth matches chargeObservation on budget boundary, totals, and projections", () => {
-		const chargeWidth = (rollbackData as Record<string, unknown>).chargeObservationWidthForTest as
-			| ((
-					accounting: rollbackData.CreatorClosedRollbackProofAccounting,
-					width: number
-			  ) => Readonly<{
-					ok: boolean;
-					totals: Readonly<{ knownBytes: number; protectedBytes: number; unknownEncodedBytes: number }>;
-					projected: Readonly<{ whole: number; protected: number }>;
-			  }>)
-			| undefined;
+		const chargeWidth = rollbackData.chargeObservationWidthForTest;
 		expect(chargeWidth, "chargeObservationWidthForTest must exist").toBeTypeOf("function");
 
 		const seedBlob = encodeCanonical({ kind: "blob", v: 1 });
@@ -94,7 +83,7 @@ describe("observation carrier exact width accounting (G22)", () => {
 			image: { rowCount: 3 },
 			canonicalRows: [makePreimageBytes(1), makePreimageBytes(2), makePreimageBytes(3)],
 		});
-		const res = chargeWidth!(widthBook, carrierBytes.byteLength);
+		const res = chargeWidth(widthBook, carrierBytes.byteLength);
 		expect(res.ok).toBe(true);
 
 		// Compare against a fresh book charging the actual bytes via charge() (or observation).
@@ -108,12 +97,12 @@ describe("observation carrier exact width accounting (G22)", () => {
 
 		// Exact budget boundary: charging (remaining + 1) must fail closed without changing chargedBytes.
 		const remaining = widthBook.maxBytes - widthBook.chargedBytes;
-		const over = chargeWidth!(widthBook, remaining + 1);
+		const over = chargeWidth(widthBook, remaining + 1);
 		expect(over.ok).toBe(false);
 		expect(widthBook.chargedBytes).toBe(seedBlob.byteLength + carrierBytes.byteLength);
 
 		// Charging exact remaining succeeds.
-		const exactFit = chargeWidth!(widthBook, remaining);
+		const exactFit = chargeWidth(widthBook, remaining);
 		expect(exactFit.ok).toBe(true);
 		expect(widthBook.chargedBytes).toBe(widthBook.maxBytes);
 		expect(exactBook.maxBytes).toBe(widthBook.maxBytes);
@@ -122,14 +111,10 @@ describe("observation carrier exact width accounting (G22)", () => {
 
 describe("exact-bytes preimage settlement-capacity memo (G5/G10/G11)", () => {
 	it("memoizes valid preimages by exact bytes, fails closed on mutation, and never caches malformed input", () => {
-		const readFacts = (v3Live as Record<string, unknown>).readOrdinarySettlementIssuedPreimageFactsForTest as
-			| ((bytes: Uint8Array) => unknown)
-			| undefined;
-		const clearMemo = (v3Live as Record<string, unknown>).clearOrdinarySettlementIssuedPreimageFactsForTest as
-			| (() => void)
-			| undefined;
+		const readFacts = v3Live.readOrdinarySettlementIssuedPreimageFactsForTest;
+		const clearMemo = v3Live.clearOrdinarySettlementIssuedPreimageFactsForTest;
 		expect(readFacts, "readOrdinarySettlementIssuedPreimageFactsForTest must exist").toBeTypeOf("function");
-		clearMemo?.();
+		clearMemo();
 
 		const validRows = Array.from({ length: 10 }, (_, i) =>
 			makePreimageBytes(
@@ -145,7 +130,7 @@ describe("exact-bytes preimage settlement-capacity memo (G5/G10/G11)", () => {
 		});
 
 		// First pass: 11 distinct valid preimages -> 11 decodes.
-		const first = [...validRows, withSettlementSource].map((bytes) => readFacts!(bytes) as Record<string, unknown>);
+		const first = [...validRows, withSettlementSource].map((bytes) => readFacts(bytes) as Record<string, unknown>);
 		expect(decodes).toBe(11);
 		expect(first[0]?.epoch).toBe(1);
 		expect(first[0]?.anchor).toBe(anchor);
@@ -156,7 +141,7 @@ describe("exact-bytes preimage settlement-capacity memo (G5/G10/G11)", () => {
 
 		// Second pass over identical bytes (even fresh copied Uint8Array instances): 0 decodes!
 		const second = [...validRows, withSettlementSource].map(
-			(bytes) => readFacts!(bytes.slice()) as Record<string, unknown>
+			(bytes) => readFacts(bytes.slice()) as Record<string, unknown>
 		);
 		expect(decodes, "repeat pass over unchanged bytes must hit exact-bytes memo (0 decodes)").toBe(11);
 		expect(second[5]?.operation).toEqual(first[5]?.operation);
@@ -164,37 +149,37 @@ describe("exact-bytes preimage settlement-capacity memo (G5/G10/G11)", () => {
 
 		// Mutate bytes in place on the original buffer: MUST miss cache and fail closed!
 		const mutable = validRows[0].slice();
-		expect((readFacts!(mutable) as Record<string, unknown>).epoch).toBe(1);
+		expect((readFacts(mutable) as Record<string, unknown>).epoch).toBe(1);
 		expect(decodes).toBe(11);
 		// Corrupt canonical bytes in place -> must throw CanonicalDecodingError, NOT return cached epoch=1!
 		mutable[0] = 0xff;
-		expect(() => readFacts!(mutable)).toThrow(CanonicalDecodingError);
+		expect(() => readFacts(mutable)).toThrow(CanonicalDecodingError);
 		expect(decodes).toBe(12);
 		// Repeat malformed call -> MUST still throw (never cached!).
-		expect(() => readFacts!(mutable)).toThrow(CanonicalDecodingError);
+		expect(() => readFacts(mutable)).toThrow(CanonicalDecodingError);
 		expect(decodes).toBe(13);
 
 		// Altered valid bytes (different epoch) -> MUST miss cache and return new epoch!
 		const alteredEpoch = makePreimageBytes(0, { epoch: 99 });
-		const alteredFacts = readFacts!(alteredEpoch) as Record<string, unknown>;
+		const alteredFacts = readFacts(alteredEpoch) as Record<string, unknown>;
 		expect(alteredFacts.epoch).toBe(99);
 		expect(decodes).toBe(14);
 
 		// Invalid-shape canonical record (negative epoch) -> MUST NOT be cached!
 		const invalidShape = makePreimageBytes(20, { epoch: -1 });
-		const inv1 = readFacts!(invalidShape) as Record<string, unknown>;
-		const inv2 = readFacts!(invalidShape) as Record<string, unknown>;
+		const inv1 = readFacts(invalidShape) as Record<string, unknown>;
+		const inv2 = readFacts(invalidShape) as Record<string, unknown>;
 		expect(inv1.epoch).toBe(-1);
 		expect(inv2.epoch).toBe(-1);
 		expect(decodes, "invalid-shape preimages must never be cached").toBe(16);
 
 		// Bounded eviction: inserting > 300 distinct valid preimages stays bounded and still returns exact facts.
 		for (let i = 100; i < 420; i++) {
-			const facts = readFacts!(makePreimageBytes(i, { epoch: i % 7 })) as Record<string, unknown>;
+			const facts = readFacts(makePreimageBytes(i, { epoch: i % 7 })) as Record<string, unknown>;
 			expect(facts.epoch).toBe(i % 7);
 		}
 		// Original row 0 was evicted -> re-reading still returns exact facts!
-		const reloaded = readFacts!(validRows[0]) as Record<string, unknown>;
+		const reloaded = readFacts(validRows[0]) as Record<string, unknown>;
 		expect(reloaded.epoch).toBe(1);
 	});
 });

@@ -1,6 +1,5 @@
-import { readFileSync } from "node:fs";
-
 import { encodeCanonical } from "@ts-drp/canonical";
+import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { expect, it } from "vitest";
 
@@ -64,7 +63,7 @@ it("an ordinary admission whose own phases fit but whose successor fence's horiz
 		finalJournalCapacity: undefined,
 		capacityDimensions: undefined,
 		// The carrier's control owner (C1: a drain plan rides by digest); these controls hold no drain.
-		closedJournalObservationControl: (control: unknown) => control,
+		closedJournalObservationControl: (control: unknown): unknown => control,
 		maintenanceEncodedWidth: (width: number): Uint8Array<ArrayBuffer> => new Uint8Array(width),
 		maintenanceCanonicalWidth: (value: unknown): number =>
 			encodeCanonical(value, { maxBytes: 4 * 1024 * 1024 }).byteLength,

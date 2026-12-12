@@ -1,13 +1,15 @@
 import "./helpers/yield-between-tests.js";
-import { readFileSync } from "node:fs";
 import * as canonical from "@ts-drp/canonical";
 import * as exact from "@ts-drp/canonical/exact";
 import * as resources from "@ts-drp/canonical/resource";
 import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
-import * as codec from "../../live-journal/src/retirement.js";
+
+import { expectPresent } from "./helpers/expect-present.js";
 import { anchorMaterial } from "../../../tests/fixtures/journal-anchor-read/material.js";
+import * as codec from "../../live-journal/src/retirement.js";
 
 // Actual private numerical bodies and original exact forecast oracle only.
 // Fixture signatures/rows confer no native currency, authentication or allowance.
@@ -80,7 +82,7 @@ function countedOwner() {
 	const calls = { decode: 0, canonicalFrame: 0, rowCharge: 0 };
 	const observed = {
 		...bindings,
-		decodeCanonical: (...args: Parameters<typeof canonical.decodeCanonical>) => {
+		decodeCanonical: (...args: Parameters<typeof canonical.decodeCanonical>): unknown => {
 			calls.decode++;
 			return canonical.decodeCanonical(...args);
 		},
@@ -108,7 +110,7 @@ function countedPreparedProjection() {
 	const calls = { decode: 0, canonicalFrame: 0, rowCharge: 0 };
 	const observed = {
 		...bindings,
-		decodeCanonical: (...args: Parameters<typeof canonical.decodeCanonical>) => {
+		decodeCanonical: (...args: Parameters<typeof canonical.decodeCanonical>): unknown => {
 			calls.decode++;
 			return canonical.decodeCanonical(...args);
 		},
@@ -307,9 +309,9 @@ function inspectCompleteFrames(bound: Capacity, frames: readonly Uint8Array[]): 
 			maxDepth: bound.canonicalRows.maxDepth,
 		})
 	).toEqual(frames);
-	const newHeader = decoded.find(
-		(value) => value[0] === "scopes" && (value[1] as unknown[])[1] !== (decoded[0][1] as unknown[])[1]
-	)!;
+	const newHeader = expectPresent(
+		decoded.find((value) => value[0] === "scopes" && (value[1] as unknown[])[1] !== (decoded[0][1] as unknown[])[1])
+	);
 	const rowResource = resources.canonicalValueResourceForSizing(
 		newHeader[2],
 		32,
@@ -595,7 +597,7 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 						...headerRow,
 						[sql ? "next_journal_sequence" : "nextJournalSequence"]: ordinal + 1,
 					});
-					const successor = f.finalFrames(false).at(-1)!;
+					const successor = expectPresent(f.finalFrames(false).at(-1));
 					const frames = [header, ...actualCanonicalRows.slice(1), ...entries, successor];
 					const decoded = frames.map((bytes) => canonical.decodeCanonical(bytes) as [string, unknown, unknown]);
 					const image = {
@@ -869,13 +871,13 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 						currentScope: f.current.scope,
 					}).snapshot
 				);
-				const old = prepared.snapshot.groups.find((group) => group.scope.epoch === 127)!;
+				const old = expectPresent(prepared.snapshot.groups.find((group) => group.scope.epoch === 127));
 				expect(old.count).toBe(3);
 				expect(old.receivedCount).toBe(0);
 				expect(old.pageable).toBe(true);
 			}
 			predecessors.forEach((cell, index) => expect(cell.snapshot.rowCount).toBe(129 + index));
-			expect(prepared.snapshot.groups.find((group) => group.scope.epoch === 128)!.receivedCount).toBe(3);
+			expect(expectPresent(prepared.snapshot.groups.find((group) => group.scope.epoch === 128)).receivedCount).toBe(3);
 		}
 	});
 	it("shares one fully validated PRE decode and footprint pass only within an unchanged invocation", () => {
@@ -1136,7 +1138,7 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 						[],
 						{ closedMembershipByteLength: 128 }
 					);
-					for (const point of [exact.afterLocal, exact.afterSuccessor, exact.afterSuccessorLocal!])
+					for (const point of [exact.afterLocal, exact.afterSuccessor, expectPresent(exact.afterSuccessorLocal)])
 						dominates(bound, point);
 					expect(bound.scopeCount).toBe(2);
 					expect(bound.rowCount).toBe(count + 2);
@@ -1145,7 +1147,11 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 						expect(bound[key]).toBeGreaterThan(none[key]);
 					const final = f.finalFrames(true);
 					inspectCompleteFrames(bound, final);
-					const fence = canonical.decodeCanonical(final.at(-1)!) as [string, unknown[], Record<string, unknown>];
+					const fence = canonical.decodeCanonical(expectPresent(final.at(-1))) as [
+						string,
+						unknown[],
+						Record<string, unknown>,
+					];
 					expect(fence[1]).toEqual([
 						f.successor.scope.objectId,
 						f.successor.scope.epoch,

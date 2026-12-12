@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import {
 	importWebCryptoEd25519PrivateKey,
@@ -11,7 +9,11 @@ import {
 	webCryptoEd25519SignSupported,
 	webCryptoEd25519VerifySupported,
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+
+import { expectPresent } from "./helpers/expect-present.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
 const DIFF_DIR = resolve(REPO_ROOT, "tests/fixtures/ed25519-differential");
@@ -81,7 +83,7 @@ describe("WebCrypto Ed25519 strict non-malleable parity (E1)", () => {
 			// Cross-verify: WebCrypto sign -> Noble strict verify + deterministic byte equality
 			const cryptoKey = await importWebCryptoEd25519PrivateKey(seed);
 			expect(cryptoKey).not.toBeNull();
-			const webCryptoSig = await signWithWebCryptoEd25519Key(cryptoKey!, digest);
+			const webCryptoSig = await signWithWebCryptoEd25519Key(expectPresent(cryptoKey), digest);
 			expect(webCryptoSig).toEqual(nobleSig);
 			expect(nobleStrict(webCryptoSig, digest, publicKey)).toBe(true);
 			const crossTraced = await verifyEd25519StrictAsyncTraced(webCryptoSig, digest, publicKey, {
@@ -280,25 +282,21 @@ describe("WebCrypto Ed25519 strict non-malleable parity (E1)", () => {
 		const faultyEngines: readonly (SubtleCrypto | null)[] = [
 			null,
 			{
-				importKey: async () => {
-					throw new Error("importKey exploded");
-				},
-				verify: async () => true,
+				importKey: () => Promise.reject(new Error("importKey exploded")),
+				verify: () => Promise.resolve(true),
 			} as unknown as SubtleCrypto,
 			{
 				importKey: async () => ({}) as CryptoKey,
-				verify: async () => {
-					throw new Error("verify exploded");
-				},
+				verify: () => Promise.reject(new Error("verify exploded")),
 			} as unknown as SubtleCrypto,
 			{
 				importKey: async () => ({}) as CryptoKey,
-				verify: async () => false,
+				verify: () => Promise.resolve(false),
 			} as unknown as SubtleCrypto,
 			// Broken engine that accepts everything — MUST fail RFC 8032 TEST 2 tampered check!
 			{
 				importKey: async () => ({}) as CryptoKey,
-				verify: async () => true,
+				verify: () => Promise.resolve(true),
 			} as unknown as SubtleCrypto,
 		];
 

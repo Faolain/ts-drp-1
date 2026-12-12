@@ -1,9 +1,11 @@
-import { readFileSync } from "node:fs";
 import { encodeCanonical } from "@ts-drp/canonical";
 import { AHE_BOUNDED_READ_LIMITS, parseStorageObjectId } from "@ts-drp/storage";
 import { snapshotQuarantineContract } from "@ts-drp/storage/snapshot-transfer";
+import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
+
+import { expectPresent } from "./helpers/expect-present.js";
 import {
 	canonicalCreatorDataRecord,
 	createCreatorCanonicalSyntaxReader,
@@ -75,16 +77,16 @@ function fixture() {
 			},
 		},
 		snapshotStore: {
-			lookupRecoveryDeclaration: async () => undefined,
-			acquireRecoveryRead: async () => undefined,
-			recoveryStatus: async () => "ready",
+			lookupRecoveryDeclaration: () => Promise.resolve(undefined),
+			acquireRecoveryRead: () => Promise.resolve(undefined),
+			recoveryStatus: () => Promise.resolve("ready"),
 		},
-		liveJournalStore: { readAnchorPreimage: async () => undefined },
+		liveJournalStore: { readAnchorPreimage: () => Promise.resolve(undefined) },
 	};
 	const bindings = {
 		snapshotQuarantineContract,
 		parseStorageObjectId,
-		abortedGetter: Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")!.get,
+		abortedGetter: expectPresent(Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")).get,
 		resolveSealRecoveryTrust: (current: unknown) => (current === trust ? trust : undefined),
 		createCreatorCanonicalSyntaxReader: () => {
 			syntaxFactories++;
@@ -164,7 +166,11 @@ function fixture() {
 		events,
 		calls,
 		create: (input = value, current: unknown = trust) => create(input, current),
-		counts: () => ({ syntaxFactories, evidenceFactories, syntaxRelease }),
+		counts: (): { syntaxFactories: number; evidenceFactories: number; syntaxRelease: number } => ({
+			syntaxFactories,
+			evidenceFactories,
+			syntaxRelease,
+		}),
 		block: () => {
 			before = deferred();
 			cleanup = deferred();
@@ -188,9 +194,7 @@ describe("finite creator recovery maintenance immutable ownership", () => {
 		f.pin.fill(255);
 		f.value.objectId = "foreign";
 		f.value.store = {};
-		f.value.roomHeadAuthority.read = async (): Promise<never> => {
-			throw Error("replaced floor method");
-		};
+		f.value.roomHeadAuthority.read = (): Promise<never> => Promise.reject(Error("replaced floor method"));
 		f.value.catalog.resolve = (): string => "replaced-catalog";
 		const hold1 = {},
 			hold2 = {},
@@ -219,7 +223,7 @@ describe("finite creator recovery maintenance immutable ownership", () => {
 		const owner = declaration("installClosedRetirementSource");
 		const selected = ["summarySelectionComplete", "suppressedJournalDrain", "needsFreshSummary"]
 			.map((name) => {
-				const statement = owner.body!.statements.find(
+				const statement = expectPresent(owner.body).statements.find(
 					(statement) =>
 						ts.isVariableStatement(statement) &&
 						statement.declarationList.declarations.some(

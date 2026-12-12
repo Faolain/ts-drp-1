@@ -1,6 +1,6 @@
+import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
-import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { describe, expect, it } from "vitest";
 
 // Track X, decision row 60 (R5b, owner's B2): a recipient's closed-membership carrier candidate

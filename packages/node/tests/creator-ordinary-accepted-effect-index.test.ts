@@ -1,7 +1,10 @@
-import { readFileSync } from "node:fs";
 import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+import type { DurableIssueScope } from "@ts-drp/issuance-store";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
+
+import { assertPresent, expectPresent } from "./helpers/expect-present.js";
 
 // Actual private numerical bodies under controlled nominal/native owners.
 // These tests do not claim signatures, native exclusion or source authority.
@@ -143,7 +146,12 @@ function acceptedNumericalFixture(withWindow = false) {
 		runtime: { graphVersion: 3, kind: "local-issuance", epochBytes: 0 },
 		blueprint: { baseStateDigest: "base-digest", exactCanonicalBaseStateBytes: baseState.slice() },
 	};
-	const machine = { snapshot: () => ({ stateDigest: "base-digest", exactCanonicalStateBytes: state.baseState }) },
+	const machine = {
+			snapshot: (): { stateDigest: string; exactCanonicalStateBytes: Uint8Array } => ({
+				stateDigest: "base-digest",
+				exactCanonicalStateBytes: state.baseState,
+			}),
+		},
 		machineIdentity = {};
 	const registration: { blueprintMachine: object; blueprintMachineIdentity: object } = {
 		blueprintMachine: machine,
@@ -283,7 +291,7 @@ describe("original accepted-close numerical effect index", () => {
 	it("meters a finishing window once at the original accepted-effect boundary and keeps uncertain effects protected", () => {
 		const f = acceptedNumericalFixture(true),
 			before = f.sourceFacts.capacity.readiness.window;
-		const update = f.capture(f.proof, f.preimage)!;
+		const update = expectPresent(f.capture(f.proof, f.preimage));
 		expect(f.sourceFacts.capacity.readiness.window).toBe(before);
 		expect(f.accepted).toEqual([]);
 		const signed = {
@@ -305,7 +313,7 @@ describe("original accepted-close numerical effect index", () => {
 		expect(f.accepted).toHaveLength(1);
 		const uncertain = acceptedNumericalFixture(true),
 			original = uncertain.sourceFacts.capacity.material;
-		uncertain.capture(uncertain.proof, uncertain.preimage)!(undefined as never);
+		expectPresent(uncertain.capture(uncertain.proof, uncertain.preimage))(undefined as never);
 		expect(uncertain.sourceFacts.capacity.readiness).toBeUndefined();
 		expect(uncertain.sourceFacts.capacity.material).toBe(original);
 		expect(uncertain.accepted).toEqual([]);
@@ -365,7 +373,7 @@ describe("original accepted-close numerical effect index", () => {
 			}
 		);
 		const baseline = api.createCreatorClosedRollbackProofAccounting([]),
-			baselineOwner = proofMaterialOwners.get(baseline)!;
+			baselineOwner = proofMaterialOwners.get(baseline);
 		const raw = encodeCanonical({ source: "old full signed PRE" }),
 			scoped = encodeCanonical({ source: "old native and snapshot bytes" }),
 			scope = { objectId: "room", epoch: 0, anchor: "a".repeat(64), manifestDigest: "b".repeat(64) },
@@ -386,7 +394,7 @@ describe("original accepted-close numerical effect index", () => {
 		let acceptedBytes = 0;
 		for (let ordinal = 0; ordinal < 2; ordinal++) {
 			const accounting = api.createCreatorClosedRollbackProofAccounting([]),
-				owner = proofMaterialOwners.get(accounting)!;
+				owner = proofMaterialOwners.get(accounting);
 			const page = encodeCanonical({
 					rows: Array.from({ length: ordinal + 1 }, (_, row) => ({ row, payload: new Uint8Array(256) })),
 				}),
@@ -490,15 +498,16 @@ describe("original accepted-close numerical effect index", () => {
 			exactCanonicalEpochVertexBytes: f.derivative.slice(),
 		};
 		f.dimensions.candidate.exactCanonicalEpochVertexBytes.fill(9);
-		f.owner.numerical.current!.unsignedBytes.fill(8);
-		update!(signed);
+		expectPresent(f.owner.numerical.current).unsignedBytes.fill(8);
+		assertPresent(update);
+		update(signed);
 		expect(f.accepted).toHaveLength(1);
 		expect(f.accepted[0]).toEqual([
 			signed.exactCanonicalPreimageBytes,
 			signed.detachedSignature,
 			signed.exactCanonicalEpochVertexBytes,
 		]);
-		update!(signed);
+		update(signed);
 		expect(f.accepted).toHaveLength(1);
 		expect(f.state.constructions).toBe(before);
 		expect(f.state.charges).toBe(0);
@@ -522,7 +531,7 @@ describe("original accepted-close numerical effect index", () => {
 			let bytes = f.preimage;
 			if (kind === "missing") f.owner.numerical.current = undefined;
 			if (kind === "candidate") bytes = Uint8Array.of(99);
-			if (kind === "captured-candidate") f.owner.numerical.current!.unsignedBytes.fill(7);
+			if (kind === "captured-candidate") expectPresent(f.owner.numerical.current).unsignedBytes.fill(7);
 			if (kind === "dimensions") f.dimensions.candidate.exactCanonicalEpochVertexBytes.fill(7);
 			if (kind === "revoked") f.state.active = false;
 			if (kind === "source-owner") f.state.sourceAvailable = false;
@@ -762,7 +771,8 @@ describe("original accepted-close numerical effect index", () => {
 			authenticateRecoveryVertex: () => verified,
 			lowerHexDigest: () => "digest",
 			isControlOperation: () => true,
-			sameScope: (a: any, b: any) => a.objectId === b.objectId && a.author === b.author,
+			sameScope: (a: DurableIssueScope, b: DurableIssueScope): boolean =>
+				a.objectId === b.objectId && a.author === b.author,
 			creatorOrdinaryNativeControlApplicationFactForSizing: () => (qualified ? {} : undefined),
 			facts: { check: () => {} },
 		});

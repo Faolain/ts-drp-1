@@ -1,25 +1,59 @@
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
-	canonicalPrimitiveResourceForSizing,
-	canonicalBytesResourceForSizing,
 	canonicalArrayResourceForSizing,
 	canonicalArrayResourcesForSizing,
-	canonicalRecordResourceForSizing,
+	canonicalBytesResourceForSizing,
 	canonicalCarrierResourceForSizing,
-	canonicalValueResourceForSizing,
+	canonicalPrimitiveResourceForSizing,
+	canonicalRecordResourceForSizing,
 	type CanonicalResourceFootprint,
+	canonicalValueResourceForSizing,
 } from "@ts-drp/canonical/resource";
+import { blueprintSnapshotPayloadFields } from "@ts-drp/compaction/blueprint-snapshot";
+import {
+	creatorAuthorIssuanceFrontierFields,
+	creatorAuthorSettlementFields,
+} from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
+import {
+	creatorCutFields,
+	creatorSuccessorAnchorFields,
+	creatorSuccessorTrustFields,
+} from "@ts-drp/protocol-v3/creator-close";
+import { creatorIssuanceRetirementFields } from "@ts-drp/protocol-v3/creator-issuance-retirement";
+import { creatorSnapshotManifestFields } from "@ts-drp/protocol-v3/snapshot-transfer";
+import {
+	creatorCloseSigningPhaseFields,
+	creatorCloseSigningQcSummaryFields,
+	creatorCloseSigningStoredCarrierFields,
+	creatorCloseSigningVotePreimageFields,
+	creatorPristineSigningSourceMatchesForSizing,
+	creatorQ1SealQcFields,
+	creatorQ1SealVoteFields,
+} from "@ts-drp/seal/creator";
 import {
 	digestBlob,
 	digestClosure,
+	type ExpectedHead,
+	type GenerationRecord,
 	parseGenerationId,
 	parseHeadRevision,
 	parseStorageObjectId,
-	type ExpectedHead,
-	type GenerationRecord,
 	type PresentHead,
 } from "@ts-drp/storage";
+import { snapshotRetirementContract } from "@ts-drp/storage/snapshot-transfer";
 import { describe, expect, it } from "vitest";
+
+import { anchorMaterial } from "../../../tests/fixtures/journal-anchor-read/material.js";
+import {
+	captureIssuanceRetirementControl,
+	encodeIssuanceRetirementControl,
+	issuanceOrdinaryFinishingCapacityWidths,
+	issuanceRetirementControlFields,
+	type IssuanceRetirementRows,
+	issuanceUnsignedContinuationWidths,
+	issuanceUnsignedPostimageWidths,
+} from "../../issuance-store/src/retirement.js";
+import { creatorCloseHistoryFields, encodeCreatorCloseHistory } from "../src/internal/creator-close-history.js";
 import {
 	createCreatorFinishingWidthCompiler,
 	createCreatorNoneResourceProgramCompiler,
@@ -35,50 +69,19 @@ import {
 	readCreatorOrdinaryNoneSnapshotCapacityForSizing,
 	type CreatorCanonicalCapacityForSizing,
 } from "../src/internal/creator-closed-rollback-data.js";
-import {
-	creatorCutFields,
-	creatorSuccessorAnchorFields,
-	creatorSuccessorTrustFields,
-} from "@ts-drp/protocol-v3/creator-close";
-import { creatorSnapshotManifestFields } from "@ts-drp/protocol-v3/snapshot-transfer";
-import { creatorIssuanceRetirementFields } from "@ts-drp/protocol-v3/creator-issuance-retirement";
-import {
-	creatorAuthorIssuanceFrontierFields,
-	creatorAuthorSettlementFields,
-} from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
-import {
-	creatorQ1SealQcFields,
-	creatorQ1SealVoteFields,
-	creatorCloseSigningPhaseFields,
-	creatorCloseSigningQcSummaryFields,
-	creatorCloseSigningVotePreimageFields,
-	creatorCloseSigningStoredCarrierFields,
-	creatorPristineSigningSourceMatchesForSizing,
-} from "@ts-drp/seal/creator";
-import { blueprintSnapshotPayloadFields } from "@ts-drp/compaction/blueprint-snapshot";
+
 import { creatorSuccessorProjectionFields } from "../src/internal/creator-snapshot-data.js";
-import { creatorCloseHistoryFields, encodeCreatorCloseHistory } from "../src/internal/creator-close-history.js";
 import {
-	issuanceOrdinaryFinishingCapacityWidths,
-	issuanceUnsignedContinuationWidths,
-	issuanceUnsignedPostimageWidths,
-	issuanceRetirementControlFields,
-	captureIssuanceRetirementControl,
-	encodeIssuanceRetirementControl,
-	type IssuanceRetirementRows,
-} from "../../issuance-store/src/retirement.js";
-import {
-	journalOrdinarySchemaFinishingCapacityWidths,
-	journalFutureAppendPostimageWidths,
-	journalRetirementCanonicalRow,
-	journalRetirementControlFields,
 	captureJournalRetirementControl,
 	encodeJournalRetirementControl,
+	journalFutureAppendPostimageWidths,
+	journalOrdinarySchemaFinishingCapacityWidths,
+	journalRetirementCanonicalRow,
+	journalRetirementControlFields,
 	journalRetirementNativeProgressFields,
 } from "../../live-journal/src/retirement.js";
 import { creatorCloseMembershipFields } from "../src/internal/creator-close-membership.js";
-import { anchorMaterial } from "../../../tests/fixtures/journal-anchor-read/material.js";
-import { snapshotRetirementContract } from "@ts-drp/storage/snapshot-transfer";
+import { assertPresent, expectPresent } from "./helpers/expect-present.js";
 
 describe("source finishing numerical field program (no proof authority)", () => {
 	it("reuses explicit NONE resource references across independent equal-valued count and PRE parameters", () => {
@@ -104,12 +107,13 @@ describe("source finishing numerical field program (no proof authority)", () => 
 					signature: new Uint8Array(64),
 				}));
 				const oracle = canonicalValueResourceForSizing(actual, 128, limits, "exact");
-				expect([result!.get("rows.bytes"), result!.get("rows.items"), result!.get("rows.depth")]).toEqual([
+				assertPresent(result);
+				expect([result.get("rows.bytes"), result.get("rows.items"), result.get("rows.depth")]).toEqual([
 					oracle.byteLength,
 					oracle.items,
 					oracle.maxDepth,
 				]);
-				expect(result!.get("rows.bytes")).toBe(encodeCanonical(actual).byteLength);
+				expect(result.get("rows.bytes")).toBe(encodeCanonical(actual).byteLength);
 			}
 		expect(evaluateCreatorNoneResourceProgramForSizing(programme, new Map([["count", 0]]))).toBeUndefined();
 		for (const bad of [Number.NaN, -1, 0.5, Number.MAX_SAFE_INTEGER])
@@ -201,7 +205,7 @@ describe("source finishing numerical field program (no proof authority)", () => 
 				const physicalBytes = encodeCanonical(Array.from({ length: 4 }, () => new Uint8Array(127))).byteLength,
 					protectedCost = encodeCanonical(Array.from({ length: 3 }, () => new Uint8Array(128))).byteLength,
 					commonBytes = baseBytes + priorUnknown;
-				expect([0, 1, 2, 3].map((index) => result!.get(`root.${index}`))).toEqual([
+				expect([0, 1, 2, 3].map((index) => expectPresent(result).get(`root.${index}`))).toEqual([
 					commonBytes + pageBytes,
 					commonBytes + physicalBytes,
 					commonBytes + protectedCost,
@@ -263,7 +267,7 @@ describe("source finishing numerical field program (no proof authority)", () => 
 				{ compiler }
 			);
 			expect(signing).toBeDefined();
-			expect(signing!.frames).toHaveLength(14);
+			expect(expectPresent(signing).frames).toHaveLength(14);
 			const programme = compiler.finish();
 			for (const length of [127, 128, 8_334]) {
 				const freshApp = resource({ blocks: [new Uint8Array(length)] }),
@@ -292,18 +296,20 @@ describe("source finishing numerical field program (no proof authority)", () => 
 					"history",
 					"projection",
 				] as const)
-					expect([result!.get(`${key}.bytes`), result!.get(`${key}.items`), result!.get(`${key}.depth`)]).toEqual([
-						exact[key].byteLength,
-						exact[key].items,
-						exact[key].maxDepth,
-					]);
+					expect([
+						expectPresent(result).get(`${key}.bytes`),
+						expectPresent(result).get(`${key}.items`),
+						expectPresent(result).get(`${key}.depth`),
+					]).toEqual([exact[key].byteLength, exact[key].items, exact[key].maxDepth]);
 				const exactSigning = readCreatorPlacementSigningCapacityForSizing({
 					objectId: input.objectId,
 					signerId,
 					storageIncarnation: "1".repeat(32),
 					...exact,
 				});
-				expect(result!.get("signing.allPhaseOccurrenceBytes")).toBe(exactSigning!.allPhaseOccurrenceBytes);
+				expect(expectPresent(result).get("signing.allPhaseOccurrenceBytes")).toBe(
+					expectPresent(exactSigning).allPhaseOccurrenceBytes
+				);
 			}
 		}
 	});
@@ -389,7 +395,7 @@ describe("source finishing numerical field program (no proof authority)", () => 
 		const objectId = "room",
 			digest = "a".repeat(64),
 			integer = Number.MAX_SAFE_INTEGER;
-		const scope = (epoch: number) => ({
+		const scope = (epoch: number): { objectId: string; epoch: number; anchor: string; manifestDigest: string } => ({
 			objectId,
 			epoch,
 			anchor: epoch.toString(16).repeat(64),
@@ -608,8 +614,8 @@ describe("source finishing numerical field program (no proof authority)", () => 
 			roles,
 			supportGenerations: [],
 			authenticatedSourceGenerations: [
-				{ scope: retiring, generation: generations[3]! },
-				{ scope: previousClose, generation: generations[4]! },
+				{ scope: retiring, generation: generations[3] },
+				{ scope: previousClose, generation: generations[4] },
 			],
 			retiredClassifiedSnapshotScopes: [],
 		};
@@ -619,9 +625,9 @@ describe("source finishing numerical field program (no proof authority)", () => 
 			generationReplayUnclassified: false,
 			authenticatedExcludedGenerations: [],
 			ordinaryCurrentNativeAdvance: {
-				currentGenerationId: generations[0]!.generationId,
-				companionGenerationId: generations[1]!.generationId,
-				predecessorGenerationId: generations[2]!.generationId,
+				currentGenerationId: generations[0].generationId,
+				companionGenerationId: generations[1].generationId,
+				predecessorGenerationId: generations[2].generationId,
 			},
 			ordinaryRecoverySourcePair: {
 				selection: "prior-transfer" as const,
@@ -690,19 +696,19 @@ describe("source finishing numerical field program (no proof authority)", () => 
 		).toBeUndefined();
 		const correspondence = maintenance.ordinaryRoleResourceCorrespondence;
 		const alternatives = [
-			{ ...certificate, supportGenerations: [generations[3]!] },
+			{ ...certificate, supportGenerations: [generations[3]] },
 			{
 				...certificate,
 				authenticatedSourceGenerations: [
 					...certificate.authenticatedSourceGenerations,
-					{ scope: previousClose, generation: generations[3]! },
+					{ scope: previousClose, generation: generations[3] },
 				],
 			},
 			{
 				...certificate,
 				authenticatedSourceGenerations: [
 					...certificate.authenticatedSourceGenerations,
-					{ scope: scope(4), generation: generations[3]! },
+					{ scope: scope(4), generation: generations[3] },
 				],
 			},
 			{
@@ -774,7 +780,7 @@ describe("source finishing numerical field program (no proof authority)", () => 
 			durableCommitQcCount: 0,
 		};
 		const frame = encodeCanonical(["signerState", [objectId, epoch, signerId], row]);
-		const matches = (actualRows: readonly Uint8Array[]) =>
+		const matches = (actualRows: readonly Uint8Array[]): boolean =>
 			creatorPristineSigningSourceMatchesForSizing({
 				objectId,
 				currentEpoch: epoch,
@@ -1171,7 +1177,7 @@ describe("source finishing numerical field program (no proof authority)", () => 
 					effectiveStateDigest: digest,
 				});
 				const vote = creatorQ1SealVoteFields({ signature: "0".repeat(128), signerId, voteDigest: digest });
-				const qc = (phase: "prepare" | "commit") =>
+				const qc = (phase: "prepare" | "commit"): Readonly<Record<string, unknown>> =>
 					creatorQ1SealQcFields(
 						{ epoch: integer, objectId, phase, proposalDigest: digest, proposalHash: digest, round: integer },
 						[vote]
@@ -1215,9 +1221,10 @@ describe("source finishing numerical field program (no proof authority)", () => 
 					history,
 					projection,
 				}))
-					expect(result![name as keyof NonNullable<typeof result>]).toEqual(capacity(value));
-				expect(result!.chunkCount).toBe(chunkCount);
-				expect(result!.chunkPayloadByteLengthsTotal).toBe(encodeCanonical(payload).byteLength);
+					expect(expectPresent(result)[name as keyof NonNullable<typeof result>]).toEqual(capacity(value));
+				assertPresent(result);
+				expect(result.chunkCount).toBe(chunkCount);
+				expect(result.chunkPayloadByteLengthsTotal).toBe(encodeCanonical(payload).byteLength);
 				const current = { currentAnchorDigest: digest, currentEpoch: integer, genesisAnchorDigest: digest, objectId },
 					successor = { currentAnchorDigest: digest, currentEpoch: integer },
 					commitQcRef = { byteLength: integer, digest };
@@ -1266,7 +1273,10 @@ describe("source finishing numerical field program (no proof authority)", () => 
 						...fields,
 						[profileId === "creator-trusted-v1" ? "detachedCreatorSignature" : "detachedAuthoritySignature"]: signature,
 					};
-					expect(result!.metadata[index]).toEqual({ unsigned: capacity(fields), signed: capacity(signed) });
+					expect(expectPresent(result).metadata[index]).toEqual({
+						unsigned: capacity(fields),
+						signed: capacity(signed),
+					});
 				}
 			}
 	});
@@ -1313,18 +1323,25 @@ describe("source finishing numerical field program (no proof authority)", () => 
 			).toBeUndefined();
 		for (const snapshotChunkBytes of [0, -1, Number.NaN, 0.5])
 			expect(readCreatorPlacementFinishingArtifactCapacityForSizing({ ...input, snapshotChunkBytes })).toBeUndefined();
-		const smallChunks = readCreatorPlacementFinishingArtifactCapacityForSizing({ ...input, snapshotChunkBytes: 128 })!;
+		const smallChunks = expectPresent(
+			readCreatorPlacementFinishingArtifactCapacityForSizing({ ...input, snapshotChunkBytes: 128 })
+		);
 		expect(smallChunks.chunkCount).toBe(Math.ceil(smallChunks.payload.byteLength / 128));
 		expect(smallChunks.manifest.byteLength).toBeGreaterThan(
-			readCreatorPlacementFinishingArtifactCapacityForSizing(input)!.manifest.byteLength
+			expectPresent(readCreatorPlacementFinishingArtifactCapacityForSizing(input)).manifest.byteLength
 		);
 		expect(
-			readCreatorPlacementFinishingArtifactCapacityForSizing({ ...input, snapshotChunkBytes: 262_144 })!.chunkCount
-		).toBe(readCreatorPlacementFinishingArtifactCapacityForSizing(input)!.chunkCount);
+			expectPresent(readCreatorPlacementFinishingArtifactCapacityForSizing({ ...input, snapshotChunkBytes: 262_144 }))
+				.chunkCount
+		).toBe(expectPresent(readCreatorPlacementFinishingArtifactCapacityForSizing(input)).chunkCount);
 		const direct = { byteLength: 3, items: 3, maxDepth: 1 },
 			opaque = { byteLength: 3, items: 1, maxDepth: 0 };
-		const directResult = readCreatorPlacementFinishingArtifactCapacityForSizing({ ...input, application: direct })!,
-			opaqueResult = readCreatorPlacementFinishingArtifactCapacityForSizing({ ...input, application: opaque })!;
+		const directResult = expectPresent(
+				readCreatorPlacementFinishingArtifactCapacityForSizing({ ...input, application: direct })
+			),
+			opaqueResult = expectPresent(
+				readCreatorPlacementFinishingArtifactCapacityForSizing({ ...input, application: opaque })
+			);
 		expect(directResult.payload.byteLength).toBe(opaqueResult.payload.byteLength);
 		expect(directResult.payload.items).toBe(opaqueResult.payload.items + 2);
 		expect(directResult.payload.maxDepth).toBe(opaqueResult.payload.maxDepth + 1);
@@ -1358,8 +1375,8 @@ describe("source finishing numerical field program (no proof authority)", () => 
 			const merged = (fields: {
 				known: Readonly<Record<string, unknown>>;
 				unknown: Readonly<Record<string, unknown>>;
-			}) => ({ ...fields.known, ...fields.unknown });
-			const summary = (phase: "prepare" | "commit", qc: Uint8Array) =>
+			}): { [x: string]: unknown } => ({ ...fields.known, ...fields.unknown });
+			const summary = (phase: "prepare" | "commit", qc: Uint8Array): { [x: string]: unknown } =>
 				merged(
 					creatorCloseSigningQcSummaryFields<unknown>({
 						phase,
@@ -1369,7 +1386,7 @@ describe("source finishing numerical field program (no proof authority)", () => 
 						exactCanonicalQcBytes: qc,
 					})
 				);
-			const carrier = (phase: "prepare" | "commit") =>
+			const carrier = (phase: "prepare" | "commit"): { [x: string]: unknown } =>
 				merged(
 					creatorCloseSigningStoredCarrierFields({
 						exactCanonicalPreimageBytes: encodeCanonical(
@@ -1394,15 +1411,17 @@ describe("source finishing numerical field program (no proof authority)", () => 
 				trustBytes: trust,
 			});
 			// These are encoded fields/fixtures, not signed bytes or prepared objects.
-			const result = readCreatorPlacementSigningCapacityForSizing({
-				objectId: scope.objectId,
-				signerId,
-				storageIncarnation: incarnation,
-				cut: { byteLength: cut.byteLength, items: 1, maxDepth: 0 },
-				prepareQc: { byteLength: prepare.byteLength, items: 1, maxDepth: 0 },
-				commitQc: { byteLength: commit.byteLength, items: 1, maxDepth: 0 },
-				trust: { byteLength: trust.byteLength, items: 1, maxDepth: 0 },
-			})!;
+			const result = expectPresent(
+				readCreatorPlacementSigningCapacityForSizing({
+					objectId: scope.objectId,
+					signerId,
+					storageIncarnation: incarnation,
+					cut: { byteLength: cut.byteLength, items: 1, maxDepth: 0 },
+					prepareQc: { byteLength: prepare.byteLength, items: 1, maxDepth: 0 },
+					commitQc: { byteLength: commit.byteLength, items: 1, maxDepth: 0 },
+					trust: { byteLength: trust.byteLength, items: 1, maxDepth: 0 },
+				})
+			);
 			expect(result.frames).toHaveLength(14);
 			for (const [index, row] of original.entries()) {
 				const value = merged(row),
@@ -1410,8 +1429,8 @@ describe("source finishing numerical field program (no proof authority)", () => 
 						row.store === "voteSlots" || row.store === "voteOutbox"
 							? [scope.objectId, epoch, 0, row.phase, signerId]
 							: [scope.objectId, epoch, signerId];
-				expect(result.frames[index]!.row).toEqual(footprint(value));
-				expect(result.frames[index]!.frame).toEqual(footprint([row.store, address, value]));
+				expect(result.frames[index].row).toEqual(footprint(value));
+				expect(result.frames[index].frame).toEqual(footprint([row.store, address, value]));
 			}
 			expect(result.correlatedPhases.map((phase) => phase.frames.length)).toEqual([1, 4, 4, 6, 6, 6]);
 			expect(result.allPhaseOccurrenceBytes).toBe(result.frames.reduce((sum, row) => sum + row.frame.byteLength, 0));
@@ -1936,10 +1955,11 @@ describe("source finishing numerical field program (no proof authority)", () => 
 		for (const length of [127, 128, 8_334, 16_384]) {
 			const result = evaluateCreatorFinishingWidthProgramForSizing(program, new Map([["payload", length]]));
 			expect(result).toBeDefined();
-			expect(result!.unknown).toBe(
+			assertPresent(result);
+			expect(result.unknown).toBe(
 				encodeCanonical({ payload: new Uint8Array(length), revision: Number.MAX_SAFE_INTEGER }).byteLength
 			);
-			expect(result!.envelopes).toEqual([result!.unknown]);
+			expect(result.envelopes).toEqual([result.unknown]);
 		}
 		// Retained program contains only numbers, parameter names and operations.
 		expect(JSON.parse(JSON.stringify(program))).toEqual(program);
@@ -1962,9 +1982,10 @@ describe("source finishing numerical field program (no proof authority)", () => 
 		const program = compiler.finish();
 		const before = evaluateCreatorFinishingWidthProgramForSizing(program, new Map([["rows", 127]]));
 		const after = evaluateCreatorFinishingWidthProgramForSizing(program, new Map([["rows", 128]]));
-		expect(before!.unknown).toBe(encodeCanonical(rows).byteLength);
-		expect(after!.unknown).toBe(encodeCanonical(Array.from({ length: 128 }, () => row)).byteLength);
-		expect(after!.unknown - before!.unknown).toBe(encodeCanonical(row).byteLength + 1);
+		assertPresent(before);
+		expect(before.unknown).toBe(encodeCanonical(rows).byteLength);
+		expect(expectPresent(after).unknown).toBe(encodeCanonical(Array.from({ length: 128 }, () => row)).byteLength);
+		expect(expectPresent(after).unknown - before.unknown).toBe(encodeCanonical(row).byteLength + 1);
 	});
 
 	it("enforces the combined runtime and direct native decoded-item limit", () => {
@@ -2024,7 +2045,7 @@ describe("source finishing numerical field program (no proof authority)", () => 
 					["second", second],
 				])
 			);
-			expect(result!.unknown).toBeGreaterThanOrEqual(
+			expect(expectPresent(result).unknown).toBeGreaterThanOrEqual(
 				encodeCanonical({ payload: new Uint8Array(Math.max(first, second)) }).byteLength
 			);
 		}
@@ -2076,16 +2097,19 @@ describe("source finishing numerical field program (no proof authority)", () => 
 			const evaluated = evaluateCreatorFinishingWidthProgramForSizing(program, parameters);
 			const originalFlatMaximum = Math.max(...Array.from(parameters.values()).slice(0, count));
 			expect(evaluated).toBeDefined();
-			expect(evaluated!.unknown).toBe(
+			assertPresent(evaluated);
+			expect(evaluated.unknown).toBe(
 				Math.max(constantFloor, encodeCanonical({ payload: new Uint8Array(originalFlatMaximum) }).byteLength)
 			);
-			expect(evaluated!.envelopes).toEqual([evaluated!.unknown]);
+			expect(evaluated.envelopes).toEqual([evaluated.unknown]);
 		}
 		const decreased = new Map<string, number>(
 			Array.from({ length: count }, (_, index) => [`alias.${index}`, 1] as const)
 		);
 		decreased.set("constant-alias", maximum);
-		expect(evaluateCreatorFinishingWidthProgramForSizing(program, decreased)!.unknown).toBe(constantFloor);
+		expect(expectPresent(evaluateCreatorFinishingWidthProgramForSizing(program, decreased)).unknown).toBe(
+			constantFloor
+		);
 	});
 
 	it("rejects native exhaustion, unsafe arithmetic and invalid forward references", () => {
@@ -2120,8 +2144,9 @@ describe("source finishing numerical field program (no proof authority)", () => 
 				["entered", 128],
 			])
 		);
-		expect(result!.unknown).toBeGreaterThanOrEqual(encodeCanonical({ payload: new Uint8Array(2_048) }).byteLength);
-		expect(Math.max(...result!.envelopes)).toBe(result!.unknown);
+		assertPresent(result);
+		expect(result.unknown).toBeGreaterThanOrEqual(encodeCanonical({ payload: new Uint8Array(2_048) }).byteLength);
+		expect(Math.max(...result.envelopes)).toBe(result.unknown);
 	});
 
 	it("preserves growing protected-record ARRAY markers through nested common and branch copies", () => {
@@ -2154,8 +2179,9 @@ describe("source finishing numerical field program (no proof authority)", () => 
 			);
 			expect(result).toBeDefined();
 			const fresh = { preparations: { issuance: { protectedRecords: Array.from({ length: count }, () => record) } } };
-			expect(result!.unknown).toBe(encodeCanonical(fresh).byteLength);
-			expect(result!.envelopes).toEqual([result!.unknown]);
+			assertPresent(result);
+			expect(result.unknown).toBe(encodeCanonical(fresh).byteLength);
+			expect(result.envelopes).toEqual([result.unknown]);
 		}
 		expect(protectedRecords).toHaveLength(127);
 	});

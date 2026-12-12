@@ -1,7 +1,9 @@
-import { readFileSync } from "node:fs";
 import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
+
+import { expectPresent } from "./helpers/expect-present.js";
 
 // Control-flow tests only: these extract private production arithmetic/delivery
 // seams. They do not construct nominal proofs, native grants or budget credit.
@@ -71,8 +73,8 @@ describe("ordinary dimension owner integrity without repeated serialization", ()
 				},
 				Uint8ArrayConstructor: Uint8Array,
 				TypedArrayPrototype: typed,
-				TypedArrayByteLengthGetter: Object.getOwnPropertyDescriptor(typed, "byteLength")!.get,
-				TypedArrayBufferGetter: Object.getOwnPropertyDescriptor(typed, "buffer")!.get,
+				TypedArrayByteLengthGetter: expectPresent(Object.getOwnPropertyDescriptor(typed, "byteLength")).get,
+				TypedArrayBufferGetter: expectPresent(Object.getOwnPropertyDescriptor(typed, "buffer")).get,
 				ReflectApply: Reflect.apply,
 				ObjectGetPrototypeOf: Object.getPrototypeOf,
 				ObjectGetOwnPropertyDescriptor: Object.getOwnPropertyDescriptor,
@@ -254,7 +256,7 @@ function guardFixture() {
 			events.push("signing:after", "runtime:after");
 			if (state.runtimeClosed || state.readPhaseRevoked) throw new Error("runtime-revoked");
 		},
-		readNativeIssuance: async () => {
+		readNativeIssuance: async (): Promise<{ rows: string }> => {
 			events.push("issuer:full");
 			return { rows: state.issuerCurrent ? "current" : "changed" };
 		},
@@ -264,25 +266,28 @@ function guardFixture() {
 		objectId: "room",
 		liveJournalStore: {},
 		store: {
-			readHead: async () => {
+			readHead: async (): Promise<{ ok: boolean; value: { generation: string } }> => {
 				events.push("head:facade");
 				await state.onHead?.();
 				if (state.facadeClosed) throw new Error("ahe-facade-closed");
 				return { ok: true, value: head };
 			},
 		},
-		readiness: async () => {
+		readiness: async (): Promise<{ ready: boolean }> => {
 			events.push("snapshot:readiness");
 			await state.onReadiness?.();
 			return { ready: state.ready };
 		},
 		snapshotStore: {
-			readRetirementAdmissionImage: async () => {
+			readRetirementAdmissionImage: async (): Promise<{ version: number }> => {
 				events.push("snapshot:image");
 				state.onImage?.();
 				return state.snapshot;
 			},
-			captureRecoveryRoleInventory: async () => {
+			captureRecoveryRoleInventory: async (): Promise<{
+				scopes: { scope: string }[];
+				owner: { incarnation: string };
+			}> => {
 				events.push("snapshot:inventory");
 				return state.inventory;
 			},
@@ -297,7 +302,7 @@ function guardFixture() {
 		seed: { identity, head, inventoryBytes: encodeCanonical(inventory) },
 		owned,
 		capturedReader: {
-			checkCurrent: async () => {
+			checkCurrent: async (): Promise<{ ok: boolean }> => {
 				events.push("ahe:currency");
 				await state.onCurrency?.();
 				return { ok: true };
@@ -305,9 +310,9 @@ function guardFixture() {
 		},
 		objectId: { value: "room" },
 		snapshotOwnerReadable: (_input: unknown, value: { ready: boolean }): boolean => value.ready,
-		snapshotCall: (read: () => Promise<unknown>) => read(),
+		snapshotCall: (read: () => Promise<unknown>): Promise<unknown> => read(),
 		bindMethod: (owner: Record<string, (...args: unknown[]) => unknown>, name: string) => owner[name].bind(owner),
-		readFloor: async () => {
+		readFloor: async (): Promise<{ stable: string }> => {
 			events.push("floor:current");
 			return state.floor;
 		},
@@ -400,7 +405,13 @@ function dimensionFixture() {
 			proofMaterialOwners: new WeakMap([
 				[
 					accounting,
-					{ captureKnownResourceTotals: () => ({ knownBytes: 7, protectedBytes: 3, unknownEncodedBytes: 3 }) },
+					{
+						captureKnownResourceTotals: (): {
+							knownBytes: number;
+							protectedBytes: number;
+							unknownEncodedBytes: number;
+						} => ({ knownBytes: 7, protectedBytes: 3, unknownEncodedBytes: 3 }),
+					},
 				],
 			]),
 			maintenanceTerminalCustody: {
@@ -457,7 +468,7 @@ function proofDataFixture() {
 		const signingRows = [Uint8Array.of(4)], snapshot = {bytes: Uint8Array.of(5)}, ahe = {value: {bytes: Uint8Array.of(6)}},
 			floorImage = {state: {bytes: Uint8Array.of(7)}};
 		const journalContextControlBytes = encodeJournalRetirementControl(journal.value.control);
-		const proof = ${initializer.initializer!.getText(tree)};
+		const proof = ${expectPresent(initializer.initializer).getText(tree)};
 		maintenanceTerminalCustody.set(proof, {kind: 'ordinary-proof', frame, runtime});
 		return {proof, seed, frames, ledgers, begin};`,
 		{
@@ -563,10 +574,16 @@ describe("ordinary source immutable numerical facts", () => {
 				(node) => ts.isVariableDeclaration(node) && node.name.getText(tree) === name
 			) as ts.VariableDeclaration[];
 			if (found.length !== 1) throw Error(`missing actual numerical fact:${owner}:${name}`);
-			return found[0].initializer!.getText(tree);
+			return expectPresent(found[0].initializer).getText(tree);
 		};
-		const primitive = (value: string) => ({ byteLength: encodeCanonical(value).byteLength, items: 1, maxDepth: 0 });
-		const maximum = (...values: { byteLength: number; items: number; maxDepth: number }[]) => ({
+		const primitive = (value: string): { byteLength: number; items: number; maxDepth: number } => ({
+			byteLength: encodeCanonical(value).byteLength,
+			items: 1,
+			maxDepth: 0,
+		});
+		const maximum = (
+			...values: { byteLength: number; items: number; maxDepth: number }[]
+		): { byteLength: number; items: number; maxDepth: number } => ({
 			byteLength: Math.max(...values.map((value) => value.byteLength)),
 			items: Math.max(...values.map((value) => value.items)),
 			maxDepth: Math.max(...values.map((value) => value.maxDepth)),
@@ -922,7 +939,7 @@ describe("original ordinary numerical delivery boundaries (no proof authority)",
 
 	it("cannot install the numerical template after failed complete currency or a stale delivery stamp", async () => {
 		const scalar = declaration("evaluateCreatorOrdinaryFinishingCapacityScalar");
-		const statements = scalar.body!.statements;
+		const statements = expectPresent(scalar.body).statements;
 		const start = statements.findIndex((node) =>
 			node.getText(tree).startsWith("if (derived === undefined || creatorOrdinaryIssuanceDimensionFacts")
 		);
@@ -999,7 +1016,11 @@ describe("original ordinary numerical delivery boundaries (no proof authority)",
 					advances++;
 					return true;
 				},
-				quote: () => ({ byteLength: 16, items: 4, maxDepth: 1 }),
+				quote: (): { byteLength: number; items: number; maxDepth: number } => ({
+					byteLength: 16,
+					items: 4,
+					maxDepth: 1,
+				}),
 			};
 			capacity.application = {
 				reader,

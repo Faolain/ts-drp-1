@@ -168,7 +168,7 @@ describe("current room targeted creator rendezvous", () => {
 		const operationSignal = bootstrap.signals[0];
 		if (operationSignal === undefined) throw new Error("targeted bootstrap signal was not captured");
 
-		closeRoom(fixture.node, id);
+		await closeRoom(fixture.node, id);
 		expect(operationSignal.aborted).toBe(true);
 		expect(fixture.node["_connectRendezvousControllers"].size).toBe(0);
 		bootstrap.releaseAll();
@@ -216,7 +216,7 @@ describe("current room targeted creator rendezvous", () => {
 
 		pending.push(connectRoom(fixture.node, id));
 		await vi.waitFor(() => expect(fixture.connect).toHaveBeenCalledTimes(1));
-		closeRoom(fixture.node, id);
+		await closeRoom(fixture.node, id);
 		finishFirstDial?.();
 		await flushMicrotasks();
 
@@ -471,8 +471,8 @@ function connectRoom(node: DRPNode, id: string): Promise<void> {
 	return node["_connectRoomCreator"](id);
 }
 
-function closeRoom(node: DRPNode, id: string): void {
+async function closeRoom(node: DRPNode, id: string): Promise<void> {
 	const rooms = currentRoomPorts.get(node);
-	rooms?.get(id)?.close();
+	await rooms?.get(id)?.close();
 	rooms?.delete(id);
 }

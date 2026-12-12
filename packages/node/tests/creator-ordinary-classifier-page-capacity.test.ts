@@ -1,16 +1,18 @@
-import { readFileSync } from "node:fs";
 import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import {
-	canonicalPrimitiveResourceForSizing,
-	canonicalBytesResourceForSizing,
-	canonicalRecordResourceForSizing,
 	canonicalArrayResourceForSizing,
 	canonicalArrayResourcesForSizing,
+	canonicalBytesResourceForSizing,
+	canonicalPrimitiveResourceForSizing,
+	canonicalRecordResourceForSizing,
 	canonicalValueResourceForSizing,
 } from "@ts-drp/canonical/resource";
-import { captureJournalRetirementDrainPlan } from "../../live-journal/src/retirement.js";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
+
+import { expectPresent } from "./helpers/expect-present.js";
+import { captureJournalRetirementDrainPlan } from "../../live-journal/src/retirement.js";
 
 // Actual original classifier loop/guard and shared scalar/program expressions.
 // These are resource/branch controls, not membership, signature or native grants.
@@ -375,7 +377,7 @@ describe("original all-local classifier page resource geometry", () => {
 				expect(current.physicalRows.byteLength).toBeGreaterThan(current.rows[0].byteLength);
 				expect(values?.get("group.0.bytes")).toBe(current.rows[0].byteLength);
 				expect(cold.groups.size).toBe(current.groups.size);
-				expect(current.groups.get(currentKey)!.count).toBe(130); // Raw geometry was not filtered.
+				expect(current.groups.get(currentKey).count).toBe(130); // Raw geometry was not filtered.
 			}
 		const invalid = frames(1, false).map((bytes) => {
 			const frame = decodeCanonical(bytes) as any[];
@@ -447,7 +449,7 @@ describe("original all-local classifier page resource geometry", () => {
 						expect(rows[0].exactCanonicalNativeFrameBytes).toEqual(raw[0]);
 						expect(rows[0].exactCanonicalNativeFrameBytes).not.toBe(raw[0]);
 					}
-					expect(result.groups.get(currentKey)!.pageCount).toBe(received ? 0 : count + 1);
+					expect(result.groups.get(currentKey).pageCount).toBe(received ? 0 : count + 1);
 				}
 	});
 	it("refreshes one compiled descriptor/page program when an all-local scope gains a received row", () => {
@@ -461,7 +463,7 @@ describe("original all-local classifier page resource geometry", () => {
 			for (const received of [false, true]) {
 				const raw = frames(129, sql, received),
 					current = descriptorGeometry(parsed(raw), received),
-					group = current.groups.get(currentKey)!;
+					group = current.groups.get(currentKey);
 				const input = parameters(current.groups);
 				input.set("count.0", group.pageCount);
 				input.set("successor", 1);
@@ -472,28 +474,35 @@ describe("original all-local classifier page resource geometry", () => {
 				expect(result?.get("pages")).toBe(geometry([group.pageCount, 1]).pages.reduce((a, b) => a + b, 0));
 				if (received) expect(group.receivedFrameByteLengths).toContain(raw[0].byteLength);
 			}
-		expect(cold.groups.get(currentKey)!.receivedFrameByteLengths).toEqual([]);
+		expect(cold.groups.get(currentKey).receivedFrameByteLengths).toEqual([]);
 	});
 	it("keeps future unknown-kind descriptor maximum AND all-local page alternatives without granting a prefix", () => {
 		for (const sql of [false, true]) {
 			const local = parsed(frames(127, sql)),
 				additional = { count: 4, frameByteLength: 9000, sourceKind: "either" };
-			const unknown = original.groups(local, currentKey, additional).get(currentKey)!;
+			const unknown = expectPresent(original.groups(local, currentKey, additional).get(currentKey));
 			expect(unknown.count).toBe(131);
 			expect(unknown.receivedFrameByteLengths).toEqual(Array(4).fill(9000));
 			expect(unknown.pageCount).toBe(131);
 			expect(unknown.localPossible).toBe(true);
-			const received = original.groups(local, currentKey, { ...additional, sourceKind: "received" }).get(currentKey)!;
+			const received = expectPresent(
+				original.groups(local, currentKey, { ...additional, sourceKind: "received" }).get(currentKey)
+			);
 			expect(received.receivedFrameByteLengths).toEqual(unknown.receivedFrameByteLengths);
 			expect(received.pageCount).toBe(0);
 			expect(received.localPossible).toBe(false);
-			const mixed = original.groups(parsed(frames(127, sql, true)), currentKey, additional).get(currentKey)!;
+			const mixed = expectPresent(
+				original.groups(parsed(frames(127, sql, true)), currentKey, additional).get(currentKey)
+			);
 			expect(mixed.pageCount).toBe(0);
 			expect(mixed.receivedFrameByteLengths).toHaveLength(5);
 			expect(mixed.localPossible).toBe(false);
 			expect(
-				original.groups(local, currentKey, { count: 0, frameByteLength: 9000, sourceKind: "received" }).get(currentKey)!
-					.pageCount
+				expectPresent(
+					original
+						.groups(local, currentKey, { count: 0, frameByteLength: 9000, sourceKind: "received" })
+						.get(currentKey)
+				).pageCount
 			).toBe(127);
 			const invalid = frames(1, sql).map((bytes) => {
 				const frame = decodeCanonical(bytes) as any[];
@@ -509,9 +518,11 @@ describe("original all-local classifier page resource geometry", () => {
 				for (const received of [false, true]) {
 					const header = encodeCanonical(["scopes", [scope.objectId, scope.epoch, scope.anchorDigest], {}]);
 					const actual = [header, ...frames(count, sql, received)],
-						physical = original
-							.groups(parsed(actual), currentKey, { count: 0, frameByteLength: 0, sourceKind: "local-issued" })
-							.get(currentKey)!;
+						physical = expectPresent(
+							original
+								.groups(parsed(actual), currentKey, { count: 0, frameByteLength: 0, sourceKind: "local-issued" })
+								.get(currentKey)
+						);
 					const projection = {
 						snapshot: {
 							groups: [
@@ -531,8 +542,8 @@ describe("original all-local classifier page resource geometry", () => {
 					for (const sourceKind of ["local-issued", "received", "either"])
 						for (const added of [0, 1, 4]) {
 							const additional = { count: added, frameByteLength: 9000, sourceKind },
-								raw = original.groups(parsed(actual), currentKey, additional).get(currentKey)!;
-							const prepared = original.prepared(projection, currentKey, additional).get(currentKey)!;
+								raw = expectPresent(original.groups(parsed(actual), currentKey, additional).get(currentKey));
+							const prepared = original.prepared(projection, currentKey, additional).get(currentKey);
 							expect(prepared).toEqual({
 								count: raw.count,
 								receivedCount: raw.receivedFrameByteLengths.length,

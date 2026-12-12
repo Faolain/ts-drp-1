@@ -1,9 +1,12 @@
 import "./helpers/yield-between-tests.js";
-import { readFileSync } from "node:fs";
 import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+import type { DurableIssueScope } from "@ts-drp/issuance-store";
 import { settlementProfileFor } from "@ts-drp/protocol-v3/settlement-profile";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
+
+import { expectPresent } from "./helpers/expect-present.js";
 import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // Execute the changed original bodies, with explicitly controlled authenticated
@@ -266,7 +269,7 @@ function captureFixture() {
 	};
 	const auth = (preimage: Uint8Array) => {
 		const pre = record(preimage),
-			owned = [source, target, second].find((value) => value.authorSequence === pre.authorSequence)!;
+			owned = expectPresent([source, target, second].find((value) => value.authorSequence === pre.authorSequence));
 		return {
 			digest: owned.vertexDigest,
 			author: pre.author,
@@ -331,7 +334,8 @@ function captureFixture() {
 				return state.local;
 			},
 			creatorOriginalIssuanceStore: () => store,
-			sameScope: (a: any, b: any) => a.objectId === b.objectId && a.author === b.author,
+			sameScope: (a: DurableIssueScope, b: DurableIssueScope): boolean =>
+				a.objectId === b.objectId && a.author === b.author,
 			outboxRowSnapshot: ({ commit }: any, scope: any) => (commit === null ? undefined : { ...commit.envelope, scope }),
 			classifyRebaseRow: (_registration: any, snapshot: any) =>
 				state.classify ? { row: snapshot, authenticated: auth(snapshot.canonicalPreimageBytes) } : undefined,
@@ -502,7 +506,7 @@ function completedFixture() {
 		])
 	);
 	const store = {
-		readSettlementPlan: async () => plan,
+		readSettlementPlan: () => Promise.resolve(plan),
 		readIssued: async (_scope: any, sequence: number) => {
 			state.reads.push(sequence);
 			if (state.fail) throw new Error("original-native-failure");
@@ -526,12 +530,14 @@ function completedFixture() {
 		issuanceScope: scope,
 		issuanceStore: store,
 	};
-	const sourceKeysNode = ts
-		.createSourceFile("original.ts", live, ts.ScriptTarget.Latest, true)
-		.statements.filter(ts.isVariableStatement)
-		.flatMap((value) => [...value.declarationList.declarations])
-		.find((value) => ts.isIdentifier(value.name) && value.name.text === "PORTABLE_SETTLEMENT_SOURCE_KEYS")!;
-	const sourceKeys = execute<readonly string[]>(`return ${sourceKeysNode.initializer!.getText()};`, {});
+	const sourceKeysNode = expectPresent(
+		ts
+			.createSourceFile("original.ts", live, ts.ScriptTarget.Latest, true)
+			.statements.filter(ts.isVariableStatement)
+			.flatMap((value) => [...value.declarationList.declarations])
+			.find((value) => ts.isIdentifier(value.name) && value.name.text === "PORTABLE_SETTLEMENT_SOURCE_KEYS")
+	);
+	const sourceKeys = execute<readonly string[]>(`return ${expectPresent(sourceKeysNode.initializer).getText()};`, {});
 	const api = execute<(registration: any, selected: any, plan: any, vertexFacts?: any, book?: any) => Promise<boolean>>(
 		`
 		${declaration(live, "verifyNestedNativeSource")}
@@ -541,7 +547,8 @@ function completedFixture() {
 			decodeCanonical,
 			sameBytes,
 			NumberIsSafeInteger: Number.isSafeInteger,
-			sameScope: (a: any, b: any) => a.objectId === b.objectId && a.author === b.author,
+			sameScope: (a: DurableIssueScope, b: DurableIssueScope): boolean =>
+				a.objectId === b.objectId && a.author === b.author,
 			AUTHOR_FENCE_ACTION: "$drp.author-fence.v1",
 			settlementSourceOperations: (_payload: any, operation: any) => [operation],
 			derivePolicySettlement: (policy: any, operations: any) => policy.derive(operations),
@@ -644,8 +651,10 @@ describe("original V1 producer completed-native gates", () => {
 			ts.forEachChild(node, collect);
 		};
 		collect(method);
-		const slots = loops.find((node) => node.expression.getText(tree) === "registration.closeAuthors")!.getText(tree);
-		const issued = loops.find((node) => node.expression.getText(tree) === "rows.issued")!.getText(tree);
+		const slots = expectPresent(
+			loops.find((node) => node.expression.getText(tree) === "registration.closeAuthors")
+		).getText(tree);
+		const issued = expectPresent(loops.find((node) => node.expression.getText(tree) === "rows.issued")).getText(tree);
 		const state = { terminal: true };
 		const api = execute<{
 			slots(registration: any, vertices: any, sourceLinkedApplicationCapture: any, scope: any): any;
@@ -664,7 +673,8 @@ describe("original V1 producer completed-native gates", () => {
 				prospectiveCensusRecord: (value: unknown) =>
 					value !== null && typeof value === "object" && !Array.isArray(value),
 				isDigestHex: (value: unknown) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value),
-				sameScope: (a: any, b: any) => a.objectId === b.objectId && a.author === b.author,
+				sameScope: (a: DurableIssueScope, b: DurableIssueScope): boolean =>
+					a.objectId === b.objectId && a.author === b.author,
 				settlementOwnRowClass: () => (state.terminal ? "terminal" : "unresolved"),
 				AUTHOR_FENCE_ACTION: "$drp.author-fence.v1",
 			}

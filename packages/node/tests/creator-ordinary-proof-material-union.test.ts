@@ -1,7 +1,9 @@
-import { readFileSync } from "node:fs";
 import { compareBytes, encodeCanonical } from "@ts-drp/canonical";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
+
+import { expectPresent } from "./helpers/expect-present.js";
 
 // Original private book and both actual numerical expressions. This is a
 // resource-union regression, not an authentication or native-currency fixture.
@@ -23,7 +25,7 @@ function execute<T>(body: string, bindings: Record<string, unknown>): T {
 const expressions: { scalar?: string; program?: string } = {};
 function visit(node: ts.Node): void {
 	if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === "allCurrentRaw")
-		expressions.scalar = node.initializer!.getText(tree);
+		expressions.scalar = expectPresent(node.initializer).getText(tree);
 	if (
 		ts.isCallExpression(node) &&
 		node.expression.getText(tree) === "parameters.set" &&
@@ -57,7 +59,7 @@ function fixture() {
 		}
 	);
 	const accounting = create([]),
-		owner = proofMaterialOwners.get(accounting)!;
+		owner = proofMaterialOwners.get(accounting);
 	return { accounting, owner };
 }
 describe("same-owner ordinary whole material union", () => {

@@ -1,9 +1,11 @@
-import { readFileSync } from "node:fs";
-import ts from "typescript";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import * as issuance from "@ts-drp/issuance-store";
 import { issuanceSettlementPlanStorageByteLength } from "@ts-drp/issuance-store/maintenance";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
+
+import { assertPresent, expectPresent } from "./helpers/expect-present.js";
 import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // cand/int7 at 5c0e1d465, tests/app-rollover-delivery-grid-migrated-native.test.ts: the redirected Writer
@@ -148,10 +150,10 @@ describe("settlement plan keys an entry by its row's room and sequence (redirect
 			sourceObjectId: SOURCE_ROOM,
 		});
 		expect(effect).toBeDefined();
-		const next = issuance.applySettlementPlanEffect(plan!, effect!, 7);
+		const next = issuance.applySettlementPlanEffect(expectPresent(plan), expectPresent(effect), 7);
 		expect(next?.entries.map((entry) => entry.replacementSequence)).toEqual([null, 7]);
 		const ownEffect = issuance.copySettlementPlanEffect({ kind: "replacement", sourceSequence: 2 });
-		const ownNext = issuance.applySettlementPlanEffect(plan!, ownEffect!, 8);
+		const ownNext = issuance.applySettlementPlanEffect(expectPresent(plan), expectPresent(ownEffect), 8);
 		expect(ownNext?.entries.map((entry) => entry.replacementSequence)).toEqual([8, null]);
 	});
 
@@ -164,9 +166,10 @@ describe("settlement plan keys an entry by its row's room and sequence (redirect
 			"2:expire",
 			`2:inherited@${SOURCE_ROOM}`,
 		]);
-		expect(plan!.entries[2].sourceDigest).toEqual(digest(0x42));
-		expect(plan!.entries[2].sourceContextDigest).toEqual(context.digest);
-		expect(plan!.entries[3].sourceDigest).toEqual(digest(0x12));
+		assertPresent(plan);
+		expect(plan.entries[2].sourceDigest).toEqual(digest(0x42));
+		expect(plan.entries[2].sourceContextDigest).toEqual(context.digest);
+		expect(plan.entries[3].sourceDigest).toEqual(digest(0x12));
 	});
 
 	it("the next install merges an own displaced row beside the inherited source row at its ordinal", async () => {
@@ -227,7 +230,7 @@ async function custody(): Promise<{ plan?: Plan; error?: unknown }> {
 		})
 	);
 	let stored: Plan = redirectedPlan();
-	const read = async () => ({ rows: { issued, outbox, plans: [stored], lineages: [] } });
+	const read = () => Promise.resolve({ rows: { issued, outbox, plans: [stored], lineages: [] } });
 	const store = {
 		transactWriteSettlementPlan: async (input: {
 			expectedRevision: number | null;
@@ -261,19 +264,24 @@ async function custody(): Promise<{ plan?: Plan; error?: unknown }> {
 	const targetTrust = { objectId: TARGET_ROOM, genesisAnchorDigest: "genesis", currentEpoch: 3, profileId: "profile" };
 	const contextFor = {
 		currentRegistration: (): boolean => true,
-		readCreatorSettlementSourceAnchor: () => ({ anchorPreimage: encodeCanonical({ aclDigest: "acl" }) }),
+		readCreatorSettlementSourceAnchor: (): { anchorPreimage: Uint8Array } => ({
+			anchorPreimage: encodeCanonical({ aclDigest: "acl" }),
+		}),
 		decodeCanonical,
 		encodeCanonical,
 		openCanonicalLatchedAclSnapshot: () => ({ ok: true, snapshot: {} }),
-		authorizeLatchedApplicationWrite: () => ({ ok: true, authorized: true }),
-		inspectCreatorClosedCutSuccessorBinding: () => ({ ok: false }),
+		authorizeLatchedApplicationWrite: (): { ok: boolean; authorized: boolean } => ({ ok: true, authorized: true }),
+		inspectCreatorClosedCutSuccessorBinding: (): { ok: boolean } => ({ ok: false }),
 		creatorOriginalIssuanceStore: () => store,
 		durableIssuancePruningMaintenanceForStore: () => ({ readBoundedRecoveryCensus: read }),
 		ISSUANCE_RETIREMENT_LIMITS: { maxRows: 4096 },
 		AHE_BOUNDED_READ_LIMITS: { maxUnionBytes: 1 << 24 },
 		sameScope: (left: typeof scope, right: typeof scope): boolean =>
 			left.author === right.author && left.objectId === right.objectId,
-		captureCreatorSourceContext: () => context,
+		captureCreatorSourceContext: (): Readonly<{
+			digest: Uint8Array;
+			exactCanonicalContextBytes: Uint8Array<ArrayBuffer>;
+		}> => context,
 		openCreatorSourceCustody: (): undefined => undefined,
 		captureCreatorSourceCompletion: (): never => {
 			throw Error("no completion in this receive");
@@ -304,7 +312,7 @@ async function custody(): Promise<{ plan?: Plan; error?: unknown }> {
 			};
 		},
 		validRebaseRow: (): boolean => true,
-		snapshotClosedRecord: (value: unknown) => value,
+		snapshotClosedRecord: (value: unknown): unknown => value,
 		AUTHOR_FENCE_ACTION: FENCE,
 		displacedSourceFor: (): undefined => undefined,
 		settlementSourceAuthorityRecordFor: (): undefined => undefined,
@@ -373,8 +381,8 @@ async function merge(
 		V3_SETTLEMENT_OWN_WINDOW_EPOCHS: 4,
 		settlementScope: scope,
 		sourceMaterial: Object.freeze({ room: SOURCE_ROOM }),
-		migrationInviteAuthority: (material: { room: string }) => ({ objectId: material.room }),
-		settlementDisposition: (displaced: { intents: readonly unknown[] }) =>
+		migrationInviteAuthority: (material: { room: string }): { objectId: string } => ({ objectId: material.room }),
+		settlementDisposition: (displaced: { intents: readonly unknown[] }): "rebase" | undefined =>
 			displaced.intents.length === 0 ? undefined : "rebase",
 		bytes: (value: Uint8Array): Uint8Array<ArrayBufferLike> => value,
 		sameBytes,
@@ -384,7 +392,10 @@ async function merge(
 		settlementSourceContextsForEntries: issuance.settlementSourceContextsForEntries,
 		normalizeSettlementSourceAuthorities: issuance.normalizeSettlementSourceAuthorities,
 		issuanceStore: {
-			readIssued: async (_scope: unknown, sequence: number) => {
+			readIssued: async (
+				_scope: unknown,
+				sequence: number
+			): Promise<{ authorSequence: number; envelope: { canonicalPreimageBytes: Uint8Array } } | null> => {
 				const epoch = rows.get(sequence);
 				return epoch === undefined
 					? null

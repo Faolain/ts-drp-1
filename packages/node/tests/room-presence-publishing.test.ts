@@ -82,7 +82,7 @@ describe("room presence rendezvous publishing", () => {
 
 		const cycle = await fixture.runCycle();
 		const roomRecord = cycle.find(({ record }) => record.namespace.startsWith(ROOM_NAMESPACE_PREFIX))?.record;
-		closeRoom(fixture.node, id);
+		await closeRoom(fixture.node, id);
 		await connecting;
 
 		expect(roomRecord, "a joining replica must advertise its subscribed room").toBeDefined();
@@ -135,7 +135,7 @@ describe("room presence rendezvous publishing", () => {
 		expect(cappedCycle.map(({ record }) => record.namespace)).toContain(roomNamespace(firstId));
 		expect(cappedCycle.map(({ record }) => record.namespace)).not.toContain(roomNamespace(waitingId));
 
-		closeRoom(fixture.node, firstId);
+		await closeRoom(fixture.node, firstId);
 		const backfilledCycle = await fixture.runCycle();
 
 		expect(backfilledCycle.map(({ record }) => record.namespace)).toContain(roomNamespace(waitingId));
@@ -186,7 +186,7 @@ describe("room presence rendezvous publishing", () => {
 
 		const retiredAtMs = Date.now();
 		const retirementStartIndex = fixture.registrations.length;
-		closeRoom(fixture.node, id);
+		await closeRoom(fixture.node, id);
 		await vi.waitFor(() =>
 			expect(
 				fixture.registrations
@@ -258,7 +258,7 @@ describe("room presence rendezvous publishing", () => {
 		if (firstRoom === undefined) throw new Error("first room registration was not captured");
 		expect(firstRoom).toMatchObject({ accepted: true });
 
-		closeRoom(fixture.node, id);
+		await closeRoom(fixture.node, id);
 		await new Promise((resolve) => setTimeout(resolve, 2));
 		openRoom(fixture.node, id);
 		const rejoinedCycle = await fixture.runCycle();
@@ -559,8 +559,8 @@ function openRoom(node: DRPNode, id: string): NodeRoomNetworkPort {
 	return port;
 }
 
-function closeRoom(node: DRPNode, id: string): void {
+async function closeRoom(node: DRPNode, id: string): Promise<void> {
 	const rooms = currentRoomPorts.get(node);
-	rooms?.get(id)?.close();
+	await rooms?.get(id)?.close();
 	rooms?.delete(id);
 }

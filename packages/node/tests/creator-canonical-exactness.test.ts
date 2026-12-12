@@ -1,7 +1,8 @@
+import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
-import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { describe, expect, it } from "vitest";
+
 import { decodeCanonicalWithExactness } from "../../protocol-v3/src/internal/canonical-exactness.js";
 import { canonicalCreatorDataRecord } from "../src/internal/creator-snapshot-data.js";
 

@@ -1,7 +1,9 @@
-import { readFileSync } from "node:fs";
 import { compareBytes, encodeCanonical } from "@ts-drp/canonical";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
+
+import { expectPresent } from "./helpers/expect-present.js";
 
 // Existing private-owner extraction: these are selection/byte-equality controls,
 // not native reservations, signature authority or admission acceptance.
@@ -16,7 +18,7 @@ function fixture() {
 	const equal = vi.fn(
 		(left: unknown, right: unknown) => compareBytes(encodeCanonical(left), encodeCanonical(right)) === 0
 	);
-	const code = ts.transpileModule(owner!.getText(tree), {
+	const code = ts.transpileModule(expectPresent(owner).getText(tree), {
 		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
 	}).outputText;
 	const corresponds = new Function(
