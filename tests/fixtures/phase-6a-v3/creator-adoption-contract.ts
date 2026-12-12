@@ -435,6 +435,9 @@ export interface GenuineCreatorAdoptionFixtureOptions {
 	readonly nativeAheFactory?: GenuineCreatorAdoptionFixtureModules["createSqliteAheDurableStore"];
 	/** Test-only producer seam; leaves original scope/receipt identity intact. */
 	createSnapshotStore?(): Promise<SnapshotQuarantineStore<SnapshotVerificationReceipt>>;
+	beforeCloseBinding?(
+		input: Pick<PreparedGenuineCreatorAdoptionFixture, "plane" | "signRegisteredVertexDigest">
+	): Promise<void>;
 	onCloseObservation?: Parameters<typeof bindCreatorLiveClose>[0]["onObservation"];
 	readonly applicationBatch?: boolean;
 	readonly authorizedPrivateKeySeedHexes?: readonly string[];
@@ -1436,6 +1439,10 @@ export async function prepareGenuineCreatorAdoptionFixture(
 	}
 	const snapshotStore = decoratedSnapshotStore(rawSnapshotStore, controls, (value) => {
 		declaration = value;
+	});
+	await options.beforeCloseBinding?.({
+		plane: activation.handle,
+		signRegisteredVertexDigest: fixture.signRegisteredVertexDigest,
 	});
 	const bound = await bindCreatorLiveClose({
 		evidenceStore: evidence.store,

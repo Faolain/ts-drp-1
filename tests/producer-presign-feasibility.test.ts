@@ -5,7 +5,10 @@ import { verifySnapshotStreamWithReceipt } from "@ts-drp/compaction/snapshot-qua
 import assert from "node:assert/strict";
 import { expect, it, vi } from "vitest";
 
-import { openGenuineCreatorAdoptionFixture } from "./fixtures/phase-6a-v3/creator-adoption-contract.js";
+import {
+	type PreparedGenuineCreatorAdoptionFixture,
+	openGenuineCreatorAdoptionFixture,
+} from "./fixtures/phase-6a-v3/creator-adoption-contract.js";
 import {
 	assertSignedIdentity,
 	assertTwoCheckpoints,
@@ -42,28 +45,34 @@ it("precondition: exported commitment spy intercepts the dynamically imported ge
 
 for (const adapter of ["SQLite/Node", "browser-adapter/fake-IndexedDB"] as const) {
 	it(`precondition: ${adapter} genuine queued issue delays staging; only its journal append precedes persistence and its content is folded`, async () => {
-		const fixture = await openProducerFixture({ adapter });
+		// Once bound, a new issue requires the room's promotion authority. Queue
+		// the genuine issue before binding, then close over that pending signature.
 		const hold = barrier();
-		let pendingClose: ReturnType<typeof fixture.prepared.handle.close> | undefined;
-		const issue = fixture.prepared.plane.issueLocal({
-			operations: [{ logicalTime: 3, operation: { action: "add", value: 7 } }],
-			signRegisteredVertexDigest: async (digest) => {
-				hold.enter();
-				await hold.released;
-				return fixture.prepared.signRegisteredVertexDigest(digest);
+		let issue!: ReturnType<PreparedGenuineCreatorAdoptionFixture["plane"]["issueLocal"]>;
+		const fixture = await openProducerFixture({
+			adapter,
+			async beforeCloseBinding({ plane, signRegisteredVertexDigest }) {
+				issue = plane.issueLocal({
+					operations: [{ logicalTime: 3, operation: { action: "add", value: 7 } }],
+					signRegisteredVertexDigest: async (digest, request) => {
+						hold.enter();
+						await hold.released;
+						return signRegisteredVertexDigest(digest, request);
+					},
+				});
+				await Promise.race([
+					hold.entered,
+					issue.then((result) => {
+						throw new Error("issue settled before signing hold " + JSON.stringify(result));
+					}),
+				]);
 			},
+		}).catch((error: unknown) => {
+			hold.release();
+			throw error;
 		});
-		let timer: ReturnType<typeof setTimeout> | undefined;
+		let pendingClose: ReturnType<typeof fixture.prepared.handle.close> | undefined;
 		try {
-			const entered = await Promise.race([
-				hold.entered.then(() => "entered"),
-				issue.then(() => "settled-before-signing-hold"),
-				new Promise<string>((resolve) => {
-					timer = setTimeout(() => resolve("signing-hold-timeout"), 2_000);
-				}),
-			]);
-			expect(entered).toBe("entered");
-			if (timer !== undefined) clearTimeout(timer);
 			pendingClose = fixture.prepared.handle.close();
 			const progressed = await Promise.race([
 				pendingClose.then(() => true),
@@ -99,7 +108,6 @@ for (const adapter of ["SQLite/Node", "browser-adapter/fake-IndexedDB"] as const
 				})
 			);
 		} finally {
-			if (timer !== undefined) clearTimeout(timer);
 			hold.release();
 			await Promise.allSettled([issue, ...(pendingClose === undefined ? [] : [pendingClose])]);
 			await fixture.close();
@@ -109,7 +117,7 @@ for (const adapter of ["SQLite/Node", "browser-adapter/fake-IndexedDB"] as const
 	it(`precondition: ${adapter} real strict retention and zero-write temporary/recovery reverification`, async () => {
 		const fixture = await openProducerFixture({ adapter });
 		try {
-			expect((await snapshotImage(fixture)).version).toBe(2);
+			expect((await snapshotImage(fixture)).version).toBe(adapter === "SQLite/Node" ? 6 : 4);
 			expect(await fixture.owner.recoveryStatus()).toMatchObject({
 				migration: "ready",
 				recoveryScopes: 0,
