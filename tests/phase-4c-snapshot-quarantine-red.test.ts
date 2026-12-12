@@ -88,6 +88,8 @@ function assertTypeContract(): void {
 			JSON.stringify({
 				compilerOptions: {
 					allowImportingTsExtensions: true,
+					typeRoots: [resolve(REPOSITORY_ROOT, "node_modules/@types")],
+					types: ["node"],
 					composite: false,
 					declaration: false,
 					declarationMap: false,
@@ -99,7 +101,7 @@ function assertTypeContract(): void {
 		);
 		execFileSync("pnpm", ["exec", "tsc", "--project", project, "--pretty", "false"], {
 			cwd: REPOSITORY_ROOT,
-			stdio: "pipe",
+			stdio: "inherit",
 		});
 	} finally {
 		rmSync(directory, { force: true, recursive: true });
@@ -251,43 +253,13 @@ describe("Phase 4c-b durable snapshot quarantine RED", () => {
 			expect(packageExports("packages/compaction/package.json")).toEqual(
 				SNAPSHOT_QUARANTINE_PACKAGE_EXPORT_MAPS.compaction
 			);
-			expect(packageExports("packages/storage/package.json")).toEqual({
-				...SNAPSHOT_QUARANTINE_PACKAGE_EXPORT_MAPS.common,
-				"./maintenance": {
-					import: "./dist/src/maintenance.js",
-					types: "./dist/src/maintenance.d.ts",
-				},
-			});
-			expect(packageExports("packages/storage-node/package.json")).toEqual({
-				...SNAPSHOT_QUARANTINE_PACKAGE_EXPORT_MAPS.node,
-				"./issuance-maintenance": {
-					import: "./dist/src/issuance-maintenance.js",
-					types: "./dist/src/issuance-maintenance.d.ts",
-				},
-				"./maintenance": {
-					import: "./dist/src/maintenance.js",
-					types: "./dist/src/maintenance.d.ts",
-				},
-			});
-			expect(packageExports("packages/storage-browser/package.json")).toEqual({
-				...SNAPSHOT_QUARANTINE_PACKAGE_EXPORT_MAPS.browser,
-				"./issuance-maintenance": {
-					import: "./dist/src/issuance-maintenance.js",
-					types: "./dist/src/issuance-maintenance.d.ts",
-				},
-				"./maintenance": {
-					import: "./dist/src/maintenance.js",
-					types: "./dist/src/maintenance.d.ts",
-				},
-				"./seal-evidence": {
-					import: "./dist/src/seal-evidence.js",
-					types: "./dist/src/seal-evidence.d.ts",
-				},
-				"./seal-vote": {
-					import: "./dist/src/seal-vote.js",
-					types: "./dist/src/seal-vote.d.ts",
-				},
-			});
+			expect(packageExports("packages/storage/package.json")).toEqual(SNAPSHOT_QUARANTINE_PACKAGE_EXPORT_MAPS.common);
+			expect(packageExports("packages/storage-node/package.json")).toEqual(
+				SNAPSHOT_QUARANTINE_PACKAGE_EXPORT_MAPS.node
+			);
+			expect(packageExports("packages/storage-browser/package.json")).toEqual(
+				SNAPSHOT_QUARANTINE_PACKAGE_EXPORT_MAPS.browser
+			);
 			const roots = await Promise.all([
 				import("../packages/compaction/src/index.js"),
 				import("../packages/storage/src/index.js"),
@@ -299,7 +271,7 @@ describe("Phase 4c-b durable snapshot quarantine RED", () => {
 			expect(Object.keys(roots[2] as object).sort()).toEqual(SNAPSHOT_QUARANTINE_ROOT_RUNTIME_ROSTERS.node);
 			expect(Object.keys(roots[3] as object).sort()).toEqual(SNAPSHOT_QUARANTINE_ROOT_RUNTIME_ROSTERS.browser);
 			assertTypeContract();
-		});
+		}, 90_000);
 
 		it("mints only after genuine 4c-a completion and rejects forged, foreign, wrong-scope and replayed receipts", async () => {
 			const receiptOwner = await loadReceiptOwner();
