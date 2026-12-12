@@ -1,11 +1,14 @@
-import { readFileSync } from "node:fs";
-import { generateKeyPairSync, sign } from "node:crypto";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import type { DurableIssueScope } from "@ts-drp/issuance-store";
 import { copyCanonicalForAdmittedView } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
-import { verifyEd25519RegisteredDigest } from "../../protocol-v3/src/index.js";
+import { generateKeyPairSync, sign } from "node:crypto";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
+
+import { assertPresent, expectPresent } from "./helpers/expect-present.js";
 import { exactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
+import { verifyEd25519RegisteredDigest } from "../../protocol-v3/src/index.js";
 
 // These execute the original private retained/replay bodies with controlled
 // registration/native/ABI responses and real canonical/signature primitives.
@@ -42,7 +45,12 @@ type RetainedIdentity = {
 	author: string;
 	authorSequence: number;
 	sourceAuthorized?: true;
-	signedCurrent?: Function;
+	signedCurrent?(
+		payload: object,
+		authorization: object,
+		preimage: Uint8Array,
+		signature: Uint8Array
+	): object | undefined;
 	applicationEffect?: { vertex: any; exactCanonicalEpochVertexBytes: Uint8Array };
 };
 type SignedRow = {
@@ -311,7 +319,8 @@ function fixture(profile = "creator-trusted-v1") {
 				signature: value.signature.slice(),
 				digest: value.digest.slice(),
 			}),
-			sameScope: (a: any, b: any) => a.objectId === b.objectId && a.author === b.author,
+			sameScope: (a: DurableIssueScope, b: DurableIssueScope): boolean =>
+				a.objectId === b.objectId && a.author === b.author,
 			hasBoundedDependencies: () => true,
 		}
 	);
@@ -505,9 +514,9 @@ describe("original retained-close signed provenance (no native authority)", () =
 			expect(result).toHaveLength(1);
 			expect(f.state.reconstructedEncodes, kind).toBe(0);
 			expect(f.state.retainedGraphEncodes, kind).toBe(1);
-			expect(f.state.retainedGraphBytes).toBe(result![0].exactCanonicalVertexBytes.byteLength);
+			expect(f.state.retainedGraphBytes).toBe(expectPresent(result)[0].exactCanonicalVertexBytes.byteLength);
 			expect(f.nativeReads).toEqual({ readiness: 1, pages: 1, issued: kind === "local" ? 1 : 0 });
-			for (const bytes of [f.bytes, f.signature, result![0].exactCanonicalVertexBytes])
+			for (const bytes of [f.bytes, f.signature, expectPresent(result)[0].exactCanonicalVertexBytes])
 				expect(f.charges.some((value) => compareBytes(value, bytes) === 0)).toBe(true);
 			expect(f.state.calls).toBe(1); // Original extraction at install, fresh matcher/key checks at replay.
 		}
@@ -517,7 +526,7 @@ describe("original retained-close signed provenance (no native authority)", () =
 		const f = fixture();
 		f.install();
 		const capture: { value?: any } = {},
-			effect = f.closeAuthors.get(f.keyOf())!.applicationEffect!,
+			effect = expectPresent(expectPresent(f.closeAuthors.get(f.keyOf())).applicationEffect),
 			expected = effect.exactCanonicalEpochVertexBytes.slice();
 		const verified = f.api.read(f.registration, f.bytes, f.signature, f.keyOf(), capture);
 		expect(capture.value.authenticated).toBe(verified);
@@ -539,8 +548,8 @@ describe("original retained-close signed provenance (no native authority)", () =
 			const f = fixture();
 			f.install(change === "source-authorized");
 			f.received();
-			const original = f.closeAuthors.get(f.keyOf())!,
-				effect = original.applicationEffect!;
+			const original = expectPresent(f.closeAuthors.get(f.keyOf())),
+				effect = expectPresent(original.applicationEffect);
 			if (change === "identity") f.closeAuthors.set(f.keyOf(), { ...original });
 			if (change === "effect") f.closeAuthors.set(f.keyOf(), { ...original, applicationEffect: { ...effect } });
 			if (change === "graph") f.closeVertices.set(f.keyOf(), { ...effect.vertex });
@@ -548,7 +557,8 @@ describe("original retained-close signed provenance (no native authority)", () =
 				const { applicationEffect: _effect, ...rest } = original;
 				f.closeAuthors.set(f.keyOf(), rest);
 			}
-			if (change === "reopen") f.closeAuthors.set(f.keyOf(), f.api.copy(f.closeAuthors)!.get(f.keyOf())!);
+			if (change === "reopen")
+				f.closeAuthors.set(f.keyOf(), expectPresent(expectPresent(f.api.copy(f.closeAuthors)).get(f.keyOf())));
 			f.state.trackEncoding = true;
 			expect(await f.api.replay(f.registration, undefined, f.accounting, f.registration), change).toHaveLength(1);
 			expect(f.state.reconstructedEncodes, change).toBe(1);
@@ -758,9 +768,9 @@ describe("original retained-close signed provenance (no native authority)", () =
 	it("does not infer signature provenance from the accepted graph or stripped identity copies", () => {
 		const f = fixture();
 		f.install();
-		const copied = f.api.copy(f.closeAuthors)!;
-		expect(Object.keys(copied.get(f.keyOf())!).sort()).toEqual(["author", "authorSequence"]);
-		f.closeAuthors.set(f.keyOf(), copied.get(f.keyOf())!);
+		const copied = expectPresent(f.api.copy(f.closeAuthors));
+		expect(Object.keys(expectPresent(copied.get(f.keyOf()))).sort()).toEqual(["author", "authorSequence"]);
+		f.closeAuthors.set(f.keyOf(), expectPresent(copied.get(f.keyOf())));
 		expect(f.api.work(f.row)).toBe(true);
 		expect(f.state.calls).toBe(2);
 	});
@@ -890,9 +900,10 @@ describe("original retained-close signed provenance (no native authority)", () =
 		f.received();
 		const replay = await f.api.replay(f.registration, undefined, f.accounting, f.registration);
 		expect(replay).toHaveLength(1);
-		expect(replay![0].exactCanonicalPreimageBytes).toEqual(originalBytes);
-		expect(replay![0].detachedSignature).toEqual(originalSignature);
-		expect((decodeCanonical(replay![0].exactCanonicalVertexBytes) as any).operation.bytes[0]).toBe(3);
+		assertPresent(replay);
+		expect(replay[0].exactCanonicalPreimageBytes).toEqual(originalBytes);
+		expect(replay[0].detachedSignature).toEqual(originalSignature);
+		expect((decodeCanonical(replay[0].exactCanonicalVertexBytes) as any).operation.bytes[0]).toBe(3);
 		expect(f.state.calls).toBe(1);
 		expect(f.nativeReads).toEqual({ readiness: 1, pages: 1, issued: 0 });
 	});
@@ -930,7 +941,7 @@ describe("original retained-close signed provenance (no native authority)", () =
 	it("old-registration facts cannot populate a reopened owner without original new-context verification", () => {
 		const f = fixture();
 		f.install();
-		const old = f.closeAuthors.get(f.keyOf())!;
+		const old = expectPresent(f.closeAuthors.get(f.keyOf()));
 		expect(old.signedCurrent?.({ ...f.payload }, f.authorization, f.bytes, f.signature)).toBeUndefined();
 		expect(f.api.copy(f.closeAuthors)?.get(f.keyOf())?.signedCurrent).toBeUndefined();
 	});

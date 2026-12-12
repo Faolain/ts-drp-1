@@ -72,7 +72,8 @@ describe("supported SDK room storage host", () => {
 		const captured = captureV3RoomStorageHost(host);
 		expect(calls).toEqual([]);
 		host.openCreatorSigningStores = refuse;
-		await expect(captured.openCreatorSigningStores!("native-primary")).rejects.toBe(original);
+		if (!captured.openCreatorSigningStores) throw new Error("Expected captured.openCreatorSigningStores");
+		await expect(captured.openCreatorSigningStores("native-primary")).rejects.toBe(original);
 		expect(calls).toEqual(["native-primary"]);
 		expect(Object.isFrozen(captured)).toBe(true);
 	});

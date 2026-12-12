@@ -1,14 +1,15 @@
-import { readFileSync } from "node:fs";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
-import {
-	issuanceRetirementImage,
-	reconstructIssuanceRetirementSourceRows,
-	type IssuanceRetirementRows,
-	type DurableIssuanceRetirementControl,
-} from "../../issuance-store/src/retirement.js";
+import { describe, expect, it } from "vitest";
+
 import { d109bCommit } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
+import {
+	type DurableIssuanceRetirementControl,
+	issuanceRetirementImage,
+	type IssuanceRetirementRows,
+	reconstructIssuanceRetirementSourceRows,
+} from "../../issuance-store/src/retirement.js";
 
 // fix/maintenance-image-capacity (i) and the capture-journal detach: golden bytes for the closed-retirement
 // install source (sourceProofDigest, decisionDigest) and the resume basis (summary resumeBasisDigest). These are

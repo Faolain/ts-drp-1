@@ -1,8 +1,8 @@
-import { readFileSync } from "node:fs";
-import ts from "typescript";
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
 import { normalizeSettlementSourceAuthorities, settlementSourceContextsForEntries } from "@ts-drp/issuance-store";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 // cand/int7-c3 browser gate m71 r2 (2026-11-21): a member's install threw "v3 room settlement plan
@@ -88,7 +88,7 @@ async function merge(
 		migrationInviteAuthority: (): never => {
 			throw Error("no migration in this room");
 		},
-		settlementDisposition: (displaced: { intents: readonly unknown[] }) =>
+		settlementDisposition: (displaced: { intents: readonly unknown[] }): "rebase" | undefined =>
 			displaced.intents.length === 0 ? undefined : "rebase",
 		bytes: (value: Uint8Array): Uint8Array<ArrayBufferLike> => value,
 		sameBytes,
@@ -99,7 +99,7 @@ async function merge(
 		sameSettlementEntry: (left: Entry, right: Entry): boolean => left === right,
 		settlementSourceContextsForEntries,
 		normalizeSettlementSourceAuthorities,
-		issuanceStore: { readIssued: async (_scope: unknown, sequence: number) => issued(sequence) },
+		issuanceStore: { readIssued: async (_scope: unknown, sequence: number): Promise<unknown> => issued(sequence) },
 	};
 	const js = ts.transpileModule(
 		`${code}

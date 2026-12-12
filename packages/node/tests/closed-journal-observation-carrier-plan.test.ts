@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-
 import { CanonicalEncodingError, compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
 	encodeJournalRetirementNativeCarriers,
@@ -14,12 +12,14 @@ import {
 	capturePromotionRecord,
 } from "@ts-drp/protocol-v3/internal/creator-forward-promotion";
 import { AHE_BOUNDED_READ_LIMITS, LOCAL_WORKLOAD_CAPACITY } from "@ts-drp/storage";
+import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
+import { expectPresent } from "./helpers/expect-present.js";
+import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 import { ISSUANCE_RETIREMENT_LIMITS } from "../../issuance-store/src/retirement.js";
 import { JOURNAL_POSTIMAGE_NOT_GROWN } from "../src/internal/creator-closed-rollback-data.js";
-import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // fix/maintenance-image-capacity C1: the journal observation carrier {control, image, canonicalRows} is one encode
 // under the close's 786,432-byte cap (CLOSED_RETIREMENT_BYTES, the one-bound rule). A drain control carries its plan,
@@ -67,8 +67,8 @@ const compiled = new Function(
 	},
 	Symbol("maintenance-width")
 ) as {
-	carriers: (input: Record<string, unknown>) => readonly unknown[];
-	carrierBytes: (value: unknown) => Uint8Array | undefined;
+	carriers(input: Record<string, unknown>): readonly unknown[];
+	carrierBytes(value: unknown): Uint8Array | undefined;
 };
 
 const objectId = "j19-room";
@@ -265,7 +265,7 @@ const requireLaw = (ok: unknown, reason = "internal-invariant"): void => {
 const owner = (names: readonly string[], bindings: Record<string, unknown>) =>
 	new Function(
 		...Object.keys(withExactStandIns(bindings)),
-		`"use strict"; ${names.map((name) => ts.transpile(declaration(name)!, { target: ts.ScriptTarget.ES2022 })).join("\n")}
+		`"use strict"; ${names.map((name) => ts.transpile(expectPresent(declaration(name)), { target: ts.ScriptTarget.ES2022 })).join("\n")}
 	return {${names.join(", ")}};`
 	)(...Object.values(withExactStandIns(bindings))) as Record<string, (...args: any[]) => any>;
 const closedRetirementBytes = (value: unknown): Uint8Array<ArrayBufferLike> => encodeCanonical(value, CAP);
@@ -336,7 +336,7 @@ describe("C1 keeps the exact plan where it was", () => {
 		const carriers = encodeJournalRetirementNativeCarriers(control);
 		return {
 			control,
-			exactCanonicalControlCarriers: [carriers.controlBytes, carriers.planBytes!],
+			exactCanonicalControlCarriers: [carriers.controlBytes, expectPresent(carriers.planBytes)],
 			image: { imageDigest: digest, scopeCount: 1, rowCount: 1, byteCharge: 9 },
 			canonicalRows: [Uint8Array.of(1, 2, 3)],
 		};
@@ -349,7 +349,7 @@ describe("C1 keeps the exact plan where it was", () => {
 		const other = observation(nativeDrain(nativePlan(1)));
 		expect(native.closedJournalNativeObservationEqual(value, other)).toBe(false);
 		const flipped = value.exactCanonicalControlCarriers.map((bytes) => bytes.slice());
-		flipped[1]![flipped[1]!.length - 1] ^= 1;
+		flipped[1][flipped[1].length - 1] ^= 1;
 		expect(
 			native.closedJournalNativeObservationEqual(value, { ...value, exactCanonicalControlCarriers: flipped })
 		).toBe(false);
@@ -464,7 +464,7 @@ describe("single-epoch plan bound (readiness, same owner as the carrier)", () =>
 		rows: readonly Uint8Array[],
 		scope: (typeof scopes)[number],
 		appendReceived = false,
-		appendFrame = rows.at(-1)!.byteLength
+		appendFrame = expectPresent(rows.at(-1)).byteLength
 	): number =>
 		sizing.closedJournalCurrentEpochPlanWidthForSizing({
 			canonicalRows: rows,

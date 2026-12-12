@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import {
 	capturePromotionArray,
@@ -7,8 +6,10 @@ import {
 	capturePromotionRef,
 } from "@ts-drp/protocol-v3/internal/creator-forward-promotion";
 import { AHE_BOUNDED_READ_LIMITS, digestBlob, LOCAL_WORKLOAD_CAPACITY } from "@ts-drp/storage";
+import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
+
 import { createCreatorCanonicalSyntaxReader } from "../src/internal/creator-snapshot-data.js";
 import { reconstructCreatorReattachmentCheckpoint } from "../src/internal/creator-transition-advance.js";
 

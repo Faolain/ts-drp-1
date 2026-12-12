@@ -1,16 +1,18 @@
-import { readFileSync } from "node:fs";
 import { compareBytes, encodeCanonical } from "@ts-drp/canonical";
 import {
-	canonicalPrimitiveResourceForSizing,
-	canonicalBytesResourceForSizing,
-	canonicalRecordResourceForSizing,
 	canonicalArrayResourceForSizing,
 	canonicalArrayResourcesForSizing,
+	canonicalBytesResourceForSizing,
+	canonicalPrimitiveResourceForSizing,
+	canonicalRecordResourceForSizing,
 	canonicalValueResourceForSizing,
 } from "@ts-drp/canonical/resource";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
+
 import { compileClosedJournalObservationOwner } from "./helpers/closed-journal-observation-owner.js";
+import { expectPresent } from "./helpers/expect-present.js";
 
 // Actual scalar/program expressions against the UNCHANGED original composer
 // literal and codec. These controls prove numerical lifetime composition, not
@@ -290,7 +292,7 @@ describe("successor native jobs use distinct complete proof lifetimes", () => {
 						{ parameters } = compiled(f, original.compiler());
 					const values = original.evaluate(program, parameters);
 					expect(values).toBeDefined();
-					expect([0, 1, 2, 3].map((i) => values!.get(`envelope.${i}`))).toEqual(scalar(f));
+					expect([0, 1, 2, 3].map((i) => expectPresent(values).get(`envelope.${i}`))).toEqual(scalar(f));
 				}
 		const { parameters } = compiled(seed, original.compiler());
 		parameters.delete("settlement.fencePreimage");
@@ -317,7 +319,9 @@ describe("successor native jobs use distinct complete proof lifetimes", () => {
 				6 * none.aheControl.byteLength
 		);
 		expect(
-			[0, 1, 2, 3].map((i) => original.evaluate(compiledNone.program, compiledNone.parameters)!.get(`envelope.${i}`))
+			[0, 1, 2, 3].map((i) =>
+				expectPresent(original.evaluate(compiledNone.program, compiledNone.parameters)).get(`envelope.${i}`)
+			)
 		).toEqual(result);
 		const cached = declaration("deriveCreatorOrdinarySourceResourceProgramForSizing"),
 			signing = declaration("readCreatorPlacementSigningCapacityForSizing");
@@ -351,7 +355,7 @@ describe("the finishing program's census phases follow the exact composer's life
 		expect([...found.keys()].sort()).toEqual(["finalRuntimeTerms", "phaseCensus", "unionCensus"]);
 		const census = { rows: "all phases" },
 			unionCensus = { rows: "final" };
-		const phaseCensus = execute<(phase: string) => unknown>(`return ${found.get("phaseCensus")!};`, {
+		const phaseCensus = execute<(phase: string) => unknown>(`return ${expectPresent(found.get("phaseCensus"))};`, {
 			census,
 			unionCensus,
 		});
@@ -363,7 +367,7 @@ describe("the finishing program's census phases follow the exact composer's life
 		]);
 		// Close/serial lifetimes take only the post-adoption phases; successor jobs keep terms 1 and 2.
 		expect(
-			execute<unknown[]>(`return ${found.get("finalRuntimeTerms")!};`, {
+			execute<unknown[]>(`return ${expectPresent(found.get("finalRuntimeTerms"))};`, {
 				runtimeEnvelopeTerms: ["close", "reserved", "entered", "final"],
 			})
 		).toEqual(["close", "final"]);
@@ -372,7 +376,7 @@ describe("the finishing program's census phases follow the exact composer's life
 	it("bounds the union-limited census with final rows, the native image and the issuance control bound", () => {
 		const control = { kind: "issuance control bound" },
 			image = { kind: "image" };
-		const union = execute<unknown>(`return ${found.get("unionCensus")!};`, {
+		const union = execute<unknown>(`return ${expectPresent(found.get("unionCensus"))};`, {
 			record: (fields: unknown) => fields,
 			inputResource: (key: string, value: unknown) => ({ key, value }),
 			futureNative: { unionRows: "final rows" },

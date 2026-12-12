@@ -1,10 +1,12 @@
-import { readFileSync } from "node:fs";
-import ts from "typescript";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { decodeCanonicalExactness } from "@ts-drp/canonical/exact";
 import { openCanonicalLatchedAclSnapshot } from "@ts-drp/protocol-v3/latched-acl";
 import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
+
+import { expectPresent } from "./helpers/expect-present.js";
 import type {
 	createCreatorCanonicalSyntaxReader,
 	validateCreatorSnapshotData,
@@ -48,7 +50,7 @@ function fixture(
 		hashDomain,
 		registry,
 		AHE_BOUNDED_READ_LIMITS: bounds,
-		decodeCanonical: (bytes: Uint8Array) => {
+		decodeCanonical: (bytes: Uint8Array): unknown => {
 			const k = key(bytes);
 			counts.decodes.set(k, (counts.decodes.get(k) ?? 0) + 1);
 			return decodeCanonical(bytes);
@@ -145,9 +147,11 @@ describe("same-owner canonical snapshot syntax", () => {
 			exactCanonicalCurrentAnchorPreimageBytes: f.payloadBytes,
 			application: f.payload.application,
 		});
-		const first = reader.metadata(bytes, true)!.exactCanonicalCurrentAnchorPreimageBytes as Uint8Array;
+		const first = expectPresent(reader.metadata(bytes, true)).exactCanonicalCurrentAnchorPreimageBytes as Uint8Array;
 		first.fill(255);
-		expect(reader.metadata(bytes.slice(), true)!.exactCanonicalCurrentAnchorPreimageBytes).toEqual(f.payloadBytes);
+		expect(expectPresent(reader.metadata(bytes.slice(), true)).exactCanonicalCurrentAnchorPreimageBytes).toEqual(
+			f.payloadBytes
+		);
 		expect(reader.metadata(bytes)).toMatchObject({
 			kind: "drp-anchor-trust-state",
 			objectId: "room",
@@ -170,7 +174,7 @@ describe("same-owner canonical snapshot syntax", () => {
 		const reentrant = f.api.reader(),
 			carrier = bytes.slice();
 		reentrant.metadata(carrier);
-		const count = f.counts.decodes.get(f.key(bytes))!;
+		const count = expectPresent(f.counts.decodes.get(f.key(bytes)));
 		Object.defineProperty(carrier, "byteLength", {
 			get: () => {
 				reentrant.release();
@@ -214,13 +218,13 @@ describe("same-owner canonical snapshot syntax", () => {
 	it("returns detached mutable trees and byte arrays without corrupting retained facts", () => {
 		const f = fixture(),
 			reader = f.api.reader();
-		const first = reader.snapshot(f.payloadBytes, f.manifestBytes, f.cut, f.profile)!;
+		const first = expectPresent(reader.snapshot(f.payloadBytes, f.manifestBytes, f.cut, f.profile));
 		(first.payload.application as any).position[0] = 900;
 		(first.payload.application as any).data[0] = 200;
 		(first.payload.acl as any).members[0].groups.length = 0;
 		(first.manifest as any).stateDigest = "wrong";
 		first.successorAclBytes.fill(0);
-		const next = reader.snapshot(f.payloadBytes, f.manifestBytes, f.cut, f.profile)!;
+		const next = expectPresent(reader.snapshot(f.payloadBytes, f.manifestBytes, f.cut, f.profile));
 		expect(next.payload).toEqual(f.payload);
 		expect(next.manifest).toEqual(f.manifest);
 		expect(decodeCanonical(next.successorAclBytes)).toEqual(f.payload.acl);
@@ -266,7 +270,7 @@ describe("same-owner canonical snapshot syntax", () => {
 		expect(reader.record(bom)).toBeUndefined();
 		expect(reader.snapshot(bom, f.manifestBytes, f.cut, f.profile)).toBeUndefined();
 		expect(f.api.fresh(bom, f.manifestBytes, f.cut, f.profile)).toBeUndefined();
-		const before = f.counts.decodes.get(f.key(f.payloadBytes))!;
+		const before = expectPresent(f.counts.decodes.get(f.key(f.payloadBytes)));
 		expect(f.api.reader().snapshot(f.payloadBytes, f.manifestBytes, f.cut, f.profile)).toBeDefined();
 		expect(f.counts.decodes.get(f.key(f.payloadBytes))).toBe(before + 1);
 	});

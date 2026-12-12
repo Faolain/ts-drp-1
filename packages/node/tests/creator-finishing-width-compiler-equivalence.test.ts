@@ -1,9 +1,10 @@
 import { encodeCanonical } from "@ts-drp/canonical";
 import { observeCanonicalCalls } from "@ts-drp/canonical/instrumentation";
 import { afterEach, describe, expect, it } from "vitest";
+
 import {
-	CREATOR_MAINTENANCE_PROOF_MAX_BYTES,
 	createCreatorFinishingWidthCompiler,
+	CREATOR_MAINTENANCE_PROOF_MAX_BYTES,
 } from "../src/internal/creator-closed-rollback-data.js";
 
 // The finishing width compiler must emit exactly the program, return values and refusals of the
@@ -472,7 +473,7 @@ const BYTE_LENGTHS = [0, 1, 32, 64, 127, 128, 255, 16_383, 16_384, 70_000];
 
 function generator(seed: number, compilerPair: ReturnType<typeof pair>) {
 	const next = random(seed);
-	const pick = <T>(items: readonly T[]): T => items[Math.floor(next() * items.length)]!;
+	const pick = <T>(items: readonly T[]): T => items[Math.floor(next() * items.length)];
 	const boundBytes: Uint8Array[] = [],
 		boundArrays: unknown[][] = [];
 	const sharedRows: unknown[] = [];

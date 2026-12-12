@@ -1,11 +1,13 @@
-import { readFileSync } from "node:fs";
-import ts from "typescript";
 import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { openAuthorFenceOperation } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
-import { applySettlementPlanEffect } from "../../issuance-store/src/contract.js";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
-import { backgroundCheckpoint } from "../src/internal/cooperative-work.js";
+
 import { compileClosedJournalObservationOwner } from "./helpers/closed-journal-observation-owner.js";
+import { expectPresent } from "./helpers/expect-present.js";
+import { applySettlementPlanEffect } from "../../issuance-store/src/contract.js";
+import { backgroundCheckpoint } from "../src/internal/cooperative-work.js";
 
 const path = new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url);
 const ast = ts.createSourceFile(path.pathname, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
@@ -134,17 +136,20 @@ function fixture() {
 			"closedWarmSourceBytes",
 			"closedJournalObservationControl",
 			`"use strict"; ${ts.transpile(
-				ast.statements
-					.find(
+				expectPresent(
+					ast.statements.find(
 						(node): node is ts.FunctionDeclaration =>
 							ts.isFunctionDeclaration(node) && node.name?.text === "detachClosedCaptureJournal"
-					)!
-					.getText(ast),
+					)
+				).getText(ast),
 				{ target: ts.ScriptTarget.ES2022 }
 			)}; return detachClosedCaptureJournal;`
 		)(decodeCanonical, encodeCanonical, compileClosedJournalObservationOwner().closedJournalObservationControl),
-		creatorIssuanceMaintenanceObservationCarriers: (value: unknown) => [value],
-		createCreatorOrdinaryFinishingMaterialIndex: (bytes: unknown, annotations: unknown) => ({ bytes, annotations }),
+		creatorIssuanceMaintenanceObservationCarriers: (value: unknown): unknown[] => [value],
+		createCreatorOrdinaryFinishingMaterialIndex: (
+			bytes: unknown,
+			annotations: unknown
+		): { bytes: unknown; annotations: unknown } => ({ bytes, annotations }),
 		maintenanceTerminalCustody: publishRegistry,
 		prepareCreatorOrdinarySourceReadinessForSizing: async (
 			newSource: any,
@@ -168,7 +173,9 @@ function fixture() {
 		},
 	};
 	const code = ts.transpile(
-		`${declaration!.getText(ast).replace(/^export /u, "")}\nprepareCreatorOrdinaryIssuanceProofSourceReadiness;`,
+		`${expectPresent(declaration)
+			.getText(ast)
+			.replace(/^export /u, "")}\nprepareCreatorOrdinaryIssuanceProofSourceReadiness;`,
 		{ target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None }
 	);
 	const run = new Function(...Object.keys(context), `return eval(${JSON.stringify(code)});`)(
@@ -239,7 +246,7 @@ describe("warm readiness source factory safety", () => {
 		const token = await f.run();
 		expect(token).toBeDefined();
 		expect(token).not.toBe(f.source);
-		const upgraded = f.registry.get(token!);
+		const upgraded = f.registry.get(expectPresent(token));
 		expect(upgraded.currentTrust).toBe(f.seed.currentTrust);
 		expect(upgraded.identity).toBe(f.seed.identity);
 		expect(upgraded.nativeIssuance).toEqual(f.capture.nativeIssuance);
@@ -305,7 +312,7 @@ describe("warm readiness source factory safety", () => {
 		f.accounting.chargedBytes++;
 		const token = await f.run();
 		expect(token).toBeDefined();
-		const upgraded = f.registry.get(token!);
+		const upgraded = f.registry.get(expectPresent(token));
 		expect(upgraded.runtimeCensusObservation).toBe(f.seed.runtimeCensusObservation);
 		expect(upgraded.knownMaterial).toEqual(f.material);
 		expect(upgraded.knownMaterialUses).toEqual(f.uses);
@@ -617,7 +624,7 @@ describe("mandatory fence immutable-source handoff", () => {
 	});
 	it("requires nominal fence purpose and the exact original frame/book before a maintenance proof can capture DATA", () => {
 		const cold = productionDeclaration("captureCreatorOrdinaryIssuanceProofSource");
-		const guard = cold.body!.statements.find(
+		const guard = expectPresent(cold.body).statements.find(
 			(node): node is ts.IfStatement => ts.isIfStatement(node) && node.expression.getText(ast).includes("custody?.kind")
 		);
 		expect(guard).toBeDefined();
@@ -646,7 +653,7 @@ describe("mandatory fence immutable-source handoff", () => {
 			if (change === "wrong-book") frame.accounting = { ...accounting };
 			if (change === "wrong-trust") proof.currentTrust = {};
 			if (change === "not-alive") frame.alive = false;
-			return executeProduction<string>(`(()=>{${guard!.getText(ast)};return "accepted";})();`, context);
+			return executeProduction<string>(`(()=>{${expectPresent(guard).getText(ast)};return "accepted";})();`, context);
 		};
 		expect(run()).toBe("accepted");
 		for (const change of [
@@ -682,7 +689,7 @@ describe("mandatory fence immutable-source handoff", () => {
 	});
 	it("retains ordinary corpus and annotation ceilings even for a genuine larger maintenance allowance", () => {
 		const cold = productionDeclaration("captureCreatorOrdinaryIssuanceProofSource");
-		const task = cold.body!.statements.find(
+		const task = expectPresent(cold.body).statements.find(
 			(node): node is ts.VariableStatement =>
 				ts.isVariableStatement(node) &&
 				node.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === "task")
@@ -699,7 +706,7 @@ describe("mandatory fence immutable-source handoff", () => {
 			}
 			ts.forEachChild(node, visit);
 		};
-		visit(task!);
+		visit(expectPresent(task));
 		expect(nodes).toHaveLength(5);
 		const run = (bytes: number, charged: number, annotations = 1): string => {
 			const accounting = { maxBytes: 40, chargedBytes: charged };
@@ -739,7 +746,7 @@ describe("mandatory fence immutable-source handoff", () => {
 		const run = (candidate: any, rows = f.prior) =>
 			executeProduction<any>(
 				`(()=>{let adoptionFencePostimage;
-			${block!.getText(ast)};return adoptionFencePostimage;})();`,
+			${expectPresent(block).getText(ast)};return adoptionFencePostimage;})();`,
 				{
 					...mandatoryContext,
 					fenceBytes: encodeCanonical(candidate),
@@ -772,6 +779,6 @@ describe("mandatory fence immutable-source handoff", () => {
 		const proof = {};
 		expect(wrapper(proof, f.fence.exactCanonicalPreimageBytes)).toBe("captured");
 		expect(forwarded).toEqual([proof, undefined, f.fence.exactCanonicalPreimageBytes]);
-		expect(forwarded![2]).toBe(f.fence.exactCanonicalPreimageBytes);
+		expect(expectPresent(forwarded)[2]).toBe(f.fence.exactCanonicalPreimageBytes);
 	});
 });

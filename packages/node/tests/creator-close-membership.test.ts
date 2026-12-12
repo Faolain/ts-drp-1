@@ -9,13 +9,14 @@ import {
 import { LIVE_JOURNAL_RETIREMENT_LIMITS } from "@ts-drp/live-journal";
 import { describe, expect, it } from "vitest";
 
+import { assertPresent, expectPresent } from "./helpers/expect-present.js";
 import {
-	encodeCreatorCloseMembership,
 	captureCreatorCloseMembershipSubset,
-	openCreatorCloseMembershipSubset,
-	openCreatorCloseMembership,
-	rewriteCreatorCloseMembershipWitnesses,
 	type CreatorCloseLocalVertexWitnessInput,
+	encodeCreatorCloseMembership,
+	openCreatorCloseMembership,
+	openCreatorCloseMembershipSubset,
+	rewriteCreatorCloseMembershipWitnesses,
 } from "../src/internal/creator-close-membership.js";
 
 const hex = (bytes: Uint8Array): string => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -32,7 +33,7 @@ async function fixture(
 		epoch = 4,
 		maxEpochVertices = count + 1;
 	const previous = new CompactMerkleAccumulator();
-	for (let index = 0; index < historyStart; index++) await previous.append(encodeCanonical({ old: index }));
+	for (let index = 0; index < historyStart; index++) previous.append(encodeCanonical({ old: index }));
 	const exactCanonicalLatchedAclBytes = encodeCanonical({
 		kind: "drp-v3-latched-acl",
 		objectId,
@@ -173,11 +174,14 @@ describe("bounded native closed-membership carrier", () => {
 	it("retains sparse original inclusion paths with exact index, tree size and Cut root bindings", async () => {
 		const f = await fixture(17, 11),
 			original = await opened(f);
-		const selected = [original!.orderedVertexDigests[1], original!.orderedVertexDigests[15]];
+		const selected = [
+			expectPresent(original).orderedVertexDigests[1],
+			expectPresent(original).orderedVertexDigests[15],
+		];
 		const bytes = await captureCreatorCloseMembershipSubset({ ...f, vertexDigests: selected });
 		const open = (candidate = bytes, cut = f.exactCanonicalCutValueBytes): ReadonlySet<string> | undefined =>
 			openCreatorCloseMembershipSubset({ ...f, bytes: candidate, exactCanonicalCutValueBytes: cut });
-		expect([...open()!]).toEqual(selected.map(hex));
+		expect([...expectPresent(open())]).toEqual(selected.map(hex));
 		for (const mutate of [
 			(value: Record<string, unknown>): void => {
 				value.leafIndex = Number(value.leafIndex) + 1;
@@ -214,7 +218,7 @@ describe("bounded native closed-membership carrier", () => {
 	it("detaches inclusion projection inputs before asynchronous work and rejects nonmembers", async () => {
 		const f = await fixture(3, 4),
 			original = await opened(f),
-			selected = new Uint8Array(original!.orderedVertexDigests[1]);
+			selected = new Uint8Array(expectPresent(original).orderedVertexDigests[1]);
 		const bytes = new Uint8Array(f.bytes),
 			cut = new Uint8Array(f.exactCanonicalCutValueBytes);
 		const pending = captureCreatorCloseMembershipSubset({
@@ -226,8 +230,8 @@ describe("bounded native closed-membership carrier", () => {
 		bytes.fill(0);
 		cut.fill(0);
 		selected.fill(0);
-		expect([...openCreatorCloseMembershipSubset({ ...f, bytes: await pending })!]).toEqual([
-			hex(original!.orderedVertexDigests[1]),
+		expect([...expectPresent(openCreatorCloseMembershipSubset({ ...f, bytes: await pending }))]).toEqual([
+			hex(expectPresent(original).orderedVertexDigests[1]),
 		]);
 		await expect(captureCreatorCloseMembershipSubset({ ...f, vertexDigests: [new Uint8Array(32)] })).rejects.toThrow(
 			"outside the Cut"
@@ -312,7 +316,7 @@ describe("bounded native closed-membership carrier", () => {
 	});
 	it("rejects duplicate identities even if the supplied root was computed over duplicates", async () => {
 		const f = await fixture();
-		const digest = f.commitment.closeSetOrder[0]!;
+		const digest = f.commitment.closeSetOrder[0];
 		const leaves = [0, 1].map((ordinal) =>
 			encodeCanonical({
 				epoch: f.cut.epoch,
@@ -415,7 +419,7 @@ describe("bounded native closed-membership carrier", () => {
 		cut.fill(0);
 		const first = await pending;
 		expect(first?.orderedVertexDigests.map(hex)).toEqual(f.commitment.closeSetOrder);
-		first!.orderedVertexDigests[0].fill(0);
+		expectPresent(first).orderedVertexDigests[0].fill(0);
 		expect((await opened(f))?.orderedVertexDigests.map(hex)).toEqual(f.commitment.closeSetOrder);
 	});
 	it("encoder refuses altered commitment scope, members, order and original leaf bytes", async () => {
@@ -430,11 +434,11 @@ describe("bounded native closed-membership carrier", () => {
 			{ ...f.commitment, closeSetEntries: entries.slice(1) },
 			{
 				...f.commitment,
-				closeSetEntries: [{ ...entries[0]!, ordinal: 1 }, entries[1]!],
+				closeSetEntries: [{ ...entries[0], ordinal: 1 }, entries[1]],
 			},
 			{
 				...f.commitment,
-				closeSetEntries: [{ ...entries[0]!, exactCanonicalHistoryLeafBytes: Uint8Array.of(0) }, entries[1]!],
+				closeSetEntries: [{ ...entries[0], exactCanonicalHistoryLeafBytes: Uint8Array.of(0) }, entries[1]],
 			},
 		])
 			await expect(
@@ -531,8 +535,9 @@ describe("bounded native closed-membership carrier", () => {
 	it("detaches original local witnesses and leaves actual signature verification to the protocol owner", async () => {
 		const f = await fixture(1, 0, true);
 		const first = await opened(f);
-		first!.localVertexWitnesses[0].exactCanonicalPreimageBytes.fill(0);
-		first!.localVertexWitnesses[0].detachedSignature.fill(0);
+		assertPresent(first);
+		first.localVertexWitnesses[0].exactCanonicalPreimageBytes.fill(0);
+		first.localVertexWitnesses[0].detachedSignature.fill(0);
 		expect((await opened(f))?.localVertexWitnesses[0]?.exactCanonicalPreimageBytes).toEqual(
 			f.localVertexWitnesses[0]?.exactCanonicalPreimageBytes
 		);
@@ -583,7 +588,7 @@ describe("bounded native closed-membership carrier", () => {
 		const f = await fixture(1, 0, true);
 		const first = await opened(f);
 		expect(first?.exactCanonicalLatchedAclBytes).toEqual(f.exactCanonicalLatchedAclBytes);
-		first!.exactCanonicalLatchedAclBytes.fill(0);
+		expectPresent(first).exactCanonicalLatchedAclBytes.fill(0);
 		expect((await opened(f))?.exactCanonicalLatchedAclBytes).toEqual(f.exactCanonicalLatchedAclBytes);
 		const acl = new Uint8Array(f.exactCanonicalLatchedAclBytes);
 		const pending = encodeCreatorCloseMembership({

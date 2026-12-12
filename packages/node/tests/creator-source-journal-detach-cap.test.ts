@@ -1,6 +1,5 @@
-import { readFileSync } from "node:fs";
-
 import { CanonicalEncodingError, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
@@ -65,9 +64,9 @@ const compiled = new Function(
 	},
 	Symbol("maintenance-width")
 ) as {
-	detach: <T>(journal: T) => T;
-	carriers: (input: Record<string, unknown>) => readonly unknown[];
-	carrierBytes: (value: unknown) => Uint8Array | undefined;
+	detach<T>(journal: T): T;
+	carriers(input: Record<string, unknown>): readonly unknown[];
+	carrierBytes(value: unknown): Uint8Array | undefined;
 };
 
 // j19 widths (closed-journal-observation-carrier-plan.test.ts): 692 received rows of about 1.1 KB (about 765 KB), and the

@@ -1,8 +1,9 @@
-import { readFileSync } from "node:fs";
-import ts from "typescript";
 import { encodeCanonical } from "@ts-drp/canonical";
 import { normalizeSettlementSourceAuthorities, settlementSourceContextsForEntries } from "@ts-drp/issuance-store";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
+
 import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // Track X, decision row 60 (R5, piece 2): the room's merged settlement plan carries prior entries
@@ -59,7 +60,7 @@ async function merge(entries: readonly Entry[], pruned: ReadonlySet<number>, sca
 		// And its source-authority records (cold reopen fix).
 		normalizeSettlementSourceAuthorities,
 		issuanceStore: {
-			readIssued: async (at: unknown, sequence: number) => {
+			readIssued: async (at: unknown, sequence: number): Promise<{ authorSequence: number } | null> => {
 				expect(at).toBe(scope);
 				reads.push(sequence);
 				return pruned.has(sequence) ? null : { authorSequence: sequence };

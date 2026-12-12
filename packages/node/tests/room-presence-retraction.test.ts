@@ -64,7 +64,7 @@ describe("room presence retirement", () => {
 			.find(({ endpoint, record }) => endpoint === ENDPOINTS[0] && record.namespace === roomNamespace(retiredRoomId));
 		expect(firstRoom).toMatchObject({ accepted: true });
 
-		closeRoom(node, retiredRoomId);
+		await closeRoom(node, retiredRoomId);
 		await flushMicrotasks();
 		await vi.advanceTimersByTimeAsync(5_500);
 
@@ -240,8 +240,8 @@ function openRoom(node: DRPNode, id: string): NodeRoomNetworkPort {
 	return port;
 }
 
-function closeRoom(node: DRPNode, id: string): void {
+async function closeRoom(node: DRPNode, id: string): Promise<void> {
 	const rooms = currentRoomPorts.get(node);
-	rooms?.get(id)?.close();
+	await rooms?.get(id)?.close();
 	rooms?.delete(id);
 }

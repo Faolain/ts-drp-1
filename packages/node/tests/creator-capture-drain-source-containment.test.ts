@@ -1,6 +1,5 @@
-import { readFileSync } from "node:fs";
-
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { expect, it } from "vitest";
 

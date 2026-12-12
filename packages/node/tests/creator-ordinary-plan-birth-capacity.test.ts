@@ -1,6 +1,13 @@
-import { readFileSync } from "node:fs";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { canonicalValueResourceForSizing } from "@ts-drp/canonical/resource";
+import { readFileSync } from "node:fs";
+import * as ts from "typescript";
+import { describe, expect, it } from "vitest";
+
+import {
+	normalizeSettlementSourceAuthorities,
+	settlementSourceContextsForEntries,
+} from "../../issuance-store/src/contract.js";
 import {
 	issuanceOrdinaryFinishingCapacityWidths,
 	issuanceOrdinarySuccessorPlanResourceForSizing,
@@ -8,12 +15,6 @@ import {
 } from "../../issuance-store/src/retirement.js";
 import type { IssuanceRetirementRows } from "../../issuance-store/src/retirement.js";
 import type { SettlementPlan } from "../../issuance-store/src/types.js";
-import {
-	normalizeSettlementSourceAuthorities,
-	settlementSourceContextsForEntries,
-} from "../../issuance-store/src/contract.js";
-import * as ts from "typescript";
-import { describe, expect, it } from "vitest";
 
 // Resource/constructor controls, not native custody, authorization or a proof.
 // Invoke the ORIGINAL unchanged room merge body for sources=[] as the oracle.

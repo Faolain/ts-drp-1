@@ -1,10 +1,12 @@
-import { readFileSync } from "node:fs";
-import ts from "typescript";
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { journalRetirementFrameDigest } from "@ts-drp/live-journal";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
-import { backgroundCheckpoint } from "../src/internal/cooperative-work.js";
+
+import { expectPresent } from "./helpers/expect-present.js";
 import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
+import { backgroundCheckpoint } from "../src/internal/cooperative-work.js";
 
 // Execute the private production classifier and SAME-source owner statements.
 // Authenticated source custody and native ports are controlled premises here;
@@ -87,16 +89,12 @@ function execute<T>(code: string, context: Record<string, unknown>): T {
 		checkHeldTarget: (target: { check(): Promise<void> }): Promise<void> => target.check(),
 		releaseHeldTarget: (target: { release(): Promise<void> }): Promise<void> => target.release(),
 		closedRetirementHex: (value: string): Uint8Array<ArrayBuffer> =>
-			Uint8Array.from(value.match(/../gu)!, (pair) => Number.parseInt(pair, 16)),
+			Uint8Array.from(expectPresent(value.match(/../gu)), (pair) => Number.parseInt(pair, 16)),
 		bindMethod: (owner: Record<string, (...args: any[]) => unknown>, name: string) => owner[name].bind(owner),
 		requireLaw: (ok: unknown, reason = "chain-invalid"): void => {
 			if (!ok) throw Error(reason);
 		},
-		Refusal: class extends Error {
-			constructor(reason: string) {
-				super(reason);
-			}
-		},
+		Refusal: class extends Error {},
 		failure: (kind: string): string => kind,
 		...context,
 	};
@@ -113,11 +111,11 @@ function gate() {
 	return { promise, open };
 }
 type Hooks = {
-	onCurrent?: (count: number) => void | Promise<void>;
-	onImage?: () => void | Promise<void>;
-	onReadiness?: () => void | Promise<void>;
-	onPage?: () => void | Promise<void>;
-	onCloseCheck?: (count: number) => void | Promise<void>;
+	onCurrent?(count: number): void | Promise<void>;
+	onImage?(): void | Promise<void>;
+	onReadiness?(): void | Promise<void>;
+	onPage?(): void | Promise<void>;
+	onCloseCheck?(count: number): void | Promise<void>;
 };
 function fixture(protectedCount = 0, hooks: Hooks = {}) {
 	const scope = { objectId: "room", epoch: 0, anchorDigest: "old" };
@@ -416,11 +414,15 @@ describe("SAME-owner compound closed-journal classification", () => {
 				calls.push("acl");
 				return { ok: true, snapshot: {} };
 			},
-			authorizeLatchedEnvelopeAuthor: ({ author: supplied }: { author: string }) => {
+			authorizeLatchedEnvelopeAuthor: ({
+				author: supplied,
+			}: {
+				author: string;
+			}): { ok: boolean; authorized: boolean } => {
 				calls.push(`authorize:${supplied}`);
 				return { ok: true, authorized: true };
 			},
-			verifyReceivedVertex: (input: any) => {
+			verifyReceivedVertex: (input: any): { accepted: boolean; digest: Uint8Array<ArrayBuffer> } => {
 				calls.push("signature");
 				expect(input.resolveAuthorPublicKey(author).bytes).toHaveLength(32);
 				return { accepted: true, digest: new Uint8Array(32).fill(3) };

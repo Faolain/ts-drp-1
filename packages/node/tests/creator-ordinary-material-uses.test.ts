@@ -1,7 +1,9 @@
-import { readFileSync } from "node:fs";
 import { compareBytes, encodeCanonical } from "@ts-drp/canonical";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
+
+import { expectPresent } from "./helpers/expect-present.js";
 
 // Actual existing accounting/projection bodies and warm replay loop. These
 // controls assume the enclosing source/native correspondence has succeeded;
@@ -181,7 +183,7 @@ function fixture(compare = compareBytes) {
 		}
 	);
 	const accounting = create([]),
-		owner = proofMaterialOwners.get(accounting)!;
+		owner = proofMaterialOwners.get(accounting);
 	return { accounting, owner, proofMaterialOwners };
 }
 const replay = evaluate<(seed: any, target: ReturnType<typeof fixture>, replaceable?: any) => Uint8Array | undefined>(
@@ -338,10 +340,12 @@ describe("same-owner original runtime census observation replacement", () => {
 		deferred: Uint8Array | undefined,
 		check: () => Promise<void> = async () => {}
 	) {
-		const acquire = tree.statements.find(
-			(node): node is ts.FunctionDeclaration =>
-				ts.isFunctionDeclaration(node) && node.name?.text === "acquireCreatorOrdinaryIssuanceMaintenanceProof"
-		)!;
+		const acquire = expectPresent(
+			tree.statements.find(
+				(node): node is ts.FunctionDeclaration =>
+					ts.isFunctionDeclaration(node) && node.name?.text === "acquireCreatorOrdinaryIssuanceMaintenanceProof"
+			)
+		);
 		let statement: ts.VariableStatement | undefined, following: ts.Statement | undefined;
 		const visit = (node: ts.Node): void => {
 			if (
@@ -451,9 +455,7 @@ describe("same-owner original runtime census observation replacement", () => {
 			fresh = fixture(),
 			deferred = replay(f.captured, fresh);
 		await expect(
-			complete(f, fresh, deferred, async () => {
-				throw Error("ORIGINAL_FINAL_CURRENCY_FAILURE");
-			})
+			complete(f, fresh, deferred, () => Promise.reject(Error("ORIGINAL_FINAL_CURRENCY_FAILURE")))
 		).rejects.toThrow("ORIGINAL_FINAL_CURRENCY_FAILURE");
 		const acquire = declaration("acquireCreatorOrdinaryIssuanceMaintenanceProof");
 		const beginIndex = acquire.indexOf("const begin =");
@@ -466,10 +468,12 @@ describe("same-owner original runtime census observation replacement", () => {
 		expect(acquire).toMatch(
 			/\.\.\.\(replacedRuntimeCensusObservation === undefined \? \{\} : \{\s*replacedRuntimeCensusObservation\s*\}\)/u
 		);
-		const suffix = tree.statements.find(
-			(node): node is ts.FunctionDeclaration =>
-				ts.isFunctionDeclaration(node) && node.name?.text === "creatorOrdinarySuffixCapacityForSizing"
-		)!;
+		const suffix = expectPresent(
+			tree.statements.find(
+				(node): node is ts.FunctionDeclaration =>
+					ts.isFunctionDeclaration(node) && node.name?.text === "creatorOrdinarySuffixCapacityForSizing"
+			)
+		);
 		let projection: ts.CallExpression | undefined;
 		const findProjection = (node: ts.Node): void => {
 			if (
@@ -559,7 +563,7 @@ describe("same-owner original runtime census observation replacement", () => {
 		expect(f.api.replaces(f.captured, f.runtime, f.native, [{}])).toBe(false);
 	});
 });
-const scope = (epoch: number) => ({
+const scope = (epoch: number): { objectId: string; epoch: number; anchor: string; manifestDigest: string } => ({
 	objectId: "room",
 	epoch,
 	anchor: "a".repeat(64),

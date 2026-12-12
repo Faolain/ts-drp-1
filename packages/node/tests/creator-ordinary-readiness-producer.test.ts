@@ -1,6 +1,7 @@
 import "./helpers/yield-between-tests.js";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { DurableIssuanceContractError } from "@ts-drp/issuance-store";
+import type { DurableIssueScope } from "@ts-drp/issuance-store";
 import { issuanceRetirementRefusal } from "@ts-drp/issuance-store/maintenance";
 import { readFileSync } from "node:fs";
 import * as ts from "typescript";
@@ -9,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import "../src/index.js";
 import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 import { issuanceCapacityRefusalOf } from "../src/creator-close.js";
+import { expectPresent } from "./helpers/expect-present.js";
 import { beginForegroundWork, createWorkCheckpoint, yieldToHost } from "../src/internal/cooperative-work.js";
 import { sameCreatorRoomHead } from "../src/internal/creator-room-head.js";
 import { CREATOR_SETTLEMENT_RETAINED_FENCE_RESERVE } from "../src/internal/creator-source-custody.js";
@@ -153,7 +155,9 @@ function fixture(profileId = "creator-trusted-v1", oldPayloadBytes = 700) {
 		stateDigest: "state",
 		exactCanonicalStateBytes: encodeCanonical({ positions: [] }),
 	};
-	const machine = { snapshot: () => base };
+	const machine = {
+		snapshot: (): { blueprintDigest: string; stateDigest: string; exactCanonicalStateBytes: Uint8Array } => base,
+	};
 	const catalog = {
 		blueprintDigest: "blueprint",
 		artifactId: "artifact",
@@ -279,7 +283,7 @@ function fixture(profileId = "creator-trusted-v1", oldPayloadBytes = 700) {
 		sameBytes: (a: Uint8Array, b: Uint8Array): boolean => compareBytes(a, b) === 0,
 		isObject: (value: unknown) => value !== null && typeof value === "object",
 		lowerHexDigest: (value: Uint8Array): string => Buffer.from(value).toString("hex"),
-		settlementProfileFor: (id: string) => (id === "creator-trusted-settlement-v1" ? "v1" : undefined),
+		settlementProfileFor: (id: string): "v1" | undefined => (id === "creator-trusted-settlement-v1" ? "v1" : undefined),
 		AHE_BOUNDED_READ_LIMITS: { maxBlobBytes: 786432 },
 		preparedMigrationTargetFloors: new WeakMap(),
 		ROOM_APPLICATION_STATE_BYTES: 32_768,
@@ -307,8 +311,12 @@ function fixture(profileId = "creator-trusted-v1", oldPayloadBytes = 700) {
 		creatorRuntimeActiveCensusFields: () => ({
 			pendingIngress: { roots: [], wireByteCharge: 0, admission: "unadmitted", graphClosure: "no-pending-roots" },
 		}),
-		liveJournalScope: () => ({ objectId: "room", epoch: 2, anchorDigest: anchor }),
-		creatorOrdinaryRuntimeCapacityWidths: (...args: any[]) => {
+		liveJournalScope: (): { objectId: string; epoch: number; anchorDigest: string } => ({
+			objectId: "room",
+			epoch: 2,
+			anchorDigest: anchor,
+		}),
+		creatorOrdinaryRuntimeCapacityWidths: (...args: any[]): { currentClose: number } => {
 			calls.push(["runtimeWidths", ...args]);
 			return { currentClose: 100 };
 		},
@@ -317,7 +325,7 @@ function fixture(profileId = "creator-trusted-v1", oldPayloadBytes = 700) {
 		CREATOR_SETTLEMENT_RETAINED_FENCE_RESERVE,
 		DurableIssuanceContractError,
 		issuanceCapacityRefusalOf,
-		issuanceOrdinaryFinishingCapacityWidths: (...args: any[]) => {
+		issuanceOrdinaryFinishingCapacityWidths: (...args: any[]): { nativeImageByteLength: number } => {
 			calls.push(["issuerWidths", ...args]);
 			if (state.issuerWidthError !== undefined) throw state.issuerWidthError;
 			return { nativeImageByteLength: 200 };
@@ -496,7 +504,7 @@ describe("original whole-hold boundary readiness producer", () => {
 		expect(validate(journal, { rows: { issued: [issued, issued] } }, [retained])).toBe(false);
 		expect(validate(journal, native, [retained, retained])).toBe(false);
 		expect(validate(journal, native, [{ ...retained, detachedSignature: Uint8Array.of(1) }])).toBe(false);
-		const received = (bytes: unknown, kind = "received") => ({
+		const received = (bytes: unknown, kind = "received"): { canonicalRows: Uint8Array[] } => ({
 			canonicalRows: [
 				encodeCanonical([
 					"acceptedEntries",
@@ -693,7 +701,8 @@ function nativeMetadataReadinessFixture() {
 		ObjectFreeze: Object.freeze,
 		currentRegistration: (value: object): boolean => value === registration && state.current,
 		creatorOriginalIssuanceStore: (value: typeof registration) => value.store,
-		sameScope: (a: any, b: any): boolean => a.objectId === b.objectId && a.author === b.author,
+		sameScope: (a: DurableIssueScope, b: DurableIssueScope): boolean =>
+			a.objectId === b.objectId && a.author === b.author,
 		durableIssuancePruningMaintenanceForStore: (owner: object) =>
 			owner !== store || !state.supported
 				? undefined
@@ -822,9 +831,7 @@ describe("explicit readiness native metadata preparation", () => {
 			expect(f.calls).toEqual(["acquire", "release"]);
 		}
 		const f = nativeMetadataReadinessFixture();
-		f.state.release = async (): Promise<never> => {
-			throw Error("original release failed");
-		};
+		f.state.release = (): Promise<never> => Promise.reject(Error("original release failed"));
 		await expect(f.prepare()).rejects.toThrow("original release failed");
 		expect(f.calls).toEqual(["acquire", "release"]);
 	});
@@ -886,7 +893,8 @@ function readinessMaintenanceBoundary() {
 		currentRegistration: (value: object): boolean => value === registration && state.current,
 		creatorOrdinaryIssuanceRetainedSourceBindings: () => state.sourceBindings,
 		preparedMigrationTargetFloors: new WeakMap(),
-		sameScope: (a: any, b: any): boolean => a.objectId === b.objectId && a.author === b.author,
+		sameScope: (a: DurableIssueScope, b: DurableIssueScope): boolean =>
+			a.objectId === b.objectId && a.author === b.author,
 		enqueueRegistrationTask: (_: unknown, capture: () => () => Promise<void>): Promise<void> => {
 			calls.push("enqueue");
 			return state.predecessor.then(capture());
@@ -960,7 +968,7 @@ function readinessMaintenanceBoundary() {
 		// Opt-in pool boundary: identical body, but a pre-entry miss yields.
 		runDeferrable: (
 			consume: (seal: () => Promise<object>, requireClosedWorkflowCompletion: boolean) => Promise<void>
-		) =>
+		): Promise<"ran" | "deferred"> =>
 			run(
 				registration,
 				plane,
@@ -972,7 +980,9 @@ function readinessMaintenanceBoundary() {
 				},
 				{ deferrable: true }
 			) as Promise<"ran" | "deferred">,
-		completedResume: (withSnapshotRequest = false) => {
+		completedResume: (
+			withSnapshotRequest = false
+		): { objectId: string; active: null; completed: { throughEpoch: number; domains: string[] } } => {
 			registration.operationAdmissionHalted = true;
 			if (withSnapshotRequest)
 				registration.retirementReconstruction = {
@@ -1119,11 +1129,7 @@ describe("quiescent readiness maintenance through the original queue", () => {
 		]) {
 			const f = readinessMaintenanceBoundary();
 			change(f);
-			await expect(
-				f.run(async () => {
-					throw Error("must not enter");
-				})
-			).rejects.toThrow("boundary is unavailable");
+			await expect(f.run(() => Promise.reject(Error("must not enter")))).rejects.toThrow("boundary is unavailable");
 			expect(f.calls).toEqual([]);
 		}
 	});
@@ -1180,11 +1186,7 @@ describe("quiescent readiness maintenance through the original queue", () => {
 		]) {
 			const f = readinessMaintenanceBoundary();
 			change(f);
-			await expect(
-				f.runDeferrable(async () => {
-					throw Error("must not enter");
-				})
-			).resolves.toBe("deferred");
+			await expect(f.runDeferrable(() => Promise.reject(Error("must not enter")))).resolves.toBe("deferred");
 			expect(f.calls).toEqual([]);
 			expect(f.registration.operationAdmissionHalted).not.toBe(true);
 		}
@@ -1208,9 +1210,7 @@ describe("quiescent readiness maintenance through the original queue", () => {
 				f.state.predecessor = new Promise<void>((resolve) => {
 					enter = resolve;
 				});
-				const consume = async (): Promise<never> => {
-					throw Error("must not enter");
-				};
+				const consume = (): Promise<never> => Promise.reject(Error("must not enter"));
 				const task = deferrable ? f.runDeferrable(consume) : f.run(consume);
 				change(f);
 				enter();
@@ -1272,7 +1272,7 @@ describe("quiescent readiness maintenance through the original queue", () => {
 		await ready;
 		expect(finished).toBe(false);
 		expect(f.registration.blueprintClosing).toBe(true);
-		await expect(f.run(async () => undefined)).rejects.toThrow("boundary is unavailable");
+		await expect(f.run(() => Promise.resolve(undefined))).rejects.toThrow("boundary is unavailable");
 		release();
 		await expect(task).rejects.toThrow("joined release failed");
 		expect(f.registration.operationAdmissionHalted).toBe(true);
@@ -1367,11 +1367,7 @@ describe("quiescent readiness maintenance through the original queue", () => {
 			const f = readinessMaintenanceBoundary();
 			f.completedResume();
 			change(f);
-			await expect(
-				f.run(async () => {
-					throw Error("must not enter");
-				})
-			).rejects.toThrow("boundary is unavailable");
+			await expect(f.run(() => Promise.reject(Error("must not enter")))).rejects.toThrow("boundary is unavailable");
 			expect(f.registration.operationAdmissionHalted).toBe(true);
 			expect(f.calls).toEqual([]);
 		}
@@ -1398,11 +1394,7 @@ describe("quiescent readiness maintenance through the original queue", () => {
 				preparation: { ...control.completed, floorEpoch: 2, head: { ...f.registration.payload.trust.head } },
 			};
 			change(control);
-			await expect(
-				f.run(async () => {
-					throw Error("must not enter");
-				})
-			).rejects.toThrow("boundary is unavailable");
+			await expect(f.run(() => Promise.reject(Error("must not enter")))).rejects.toThrow("boundary is unavailable");
 			expect(f.registration.operationAdmissionHalted).toBe(true);
 			expect(f.calls).toEqual([]);
 		}
@@ -1418,10 +1410,7 @@ describe("quiescent readiness maintenance through the original queue", () => {
 					f.registration.retirementResumeControl.active = {
 						preparation: { ...original.completed, floorEpoch: 2, head: { ...f.registration.payload.trust.head } },
 					};
-				if (failure === "join")
-					f.state.release = async (): Promise<never> => {
-						throw Error("native join failed");
-					};
+				if (failure === "join") f.state.release = (): Promise<never> => Promise.reject(Error("native join failed"));
 				await expect(
 					f.runRaw(async (seal) => {
 						if (failure !== "empty") await seal();
@@ -1640,8 +1629,10 @@ function terminalVerificationCustody() {
 	const journal = { control: null, image, canonicalRows: rows };
 	const input = {
 		objectId: "room",
-		liveJournalStore: { readRetirementImage: async () => ({ ok: true, value: journal }) },
-		snapshotStore: { readRetirementImage: async () => ({ image: snapshotImage }) },
+		liveJournalStore: { readRetirementImage: () => Promise.resolve({ ok: true, value: journal }) },
+		snapshotStore: {
+			readRetirementImage: (): Promise<{ image: { imageDigest: string } }> => Promise.resolve({ image: snapshotImage }),
+		},
 		store: {
 			acquireNativeReadReservation: async () => {
 				state.aheHeld = true;
@@ -1692,7 +1683,12 @@ function terminalVerificationCustody() {
 		accounting: { charge: (): boolean => true },
 		acquireCoordinator: async () => {
 			expect(state.aheHeld).toBe(false); // Do not nest a coordinator RW/CAS inside the existing native RO.
-			return { control: coordinator, head, imageDigest: "ahe", release: async (): Promise<undefined> => undefined };
+			return {
+				control: coordinator,
+				head,
+				imageDigest: "ahe",
+				release: (): Promise<undefined> => Promise.resolve(undefined),
+			};
 		},
 		bindMethod: (owner: any, key: string) => owner[key].bind(owner),
 		requireLaw: (value: unknown, kind: string): void => {
@@ -1754,8 +1750,8 @@ describe("terminal verification custody", () => {
 		const invalid = terminalVerificationCustody();
 		await expect(
 			invalid.run(
-				async () => undefined,
-				async () => undefined
+				() => Promise.resolve(undefined),
+				() => Promise.resolve(undefined)
 			)
 		).rejects.toThrow("chain-invalid");
 		expect(invalid.state.calls).toEqual([]);
@@ -1765,7 +1761,7 @@ describe("terminal verification custody", () => {
 function closeReadinessJob(
 	options: {
 		supported?: boolean;
-		metadata?: () => Promise<void>;
+		metadata?(): Promise<void>;
 		epoch?: number;
 		window?: boolean;
 		completedRecovery?: boolean;
@@ -1776,8 +1772,8 @@ function closeReadinessJob(
 		prepared?: readonly boolean[];
 		certified?: readonly boolean[];
 		priorSource?: object;
-		refresh?: () => Promise<object | undefined>;
-		reconcile?: (seal: () => Promise<object>) => Promise<void>;
+		refresh?(): Promise<object | undefined>;
+		reconcile?(seal: () => Promise<object>): Promise<void>;
 	} = {}
 ) {
 	const close = ts.createSourceFile(
@@ -1866,7 +1862,7 @@ function closeReadinessJob(
 describe("same-owner readiness source refresh consumer", () => {
 	it("refreshes the retained source only at the explicit boundary and publishes the joined replacement", async () => {
 		const replacement = { prepared: true, certified: true },
-			f = closeReadinessJob({ epoch: 4, window: true, priorSource: {}, refresh: async () => replacement });
+			f = closeReadinessJob({ epoch: 4, window: true, priorSource: {}, refresh: () => Promise.resolve(replacement) });
 		await f.run();
 		expect(f.ready()).toBe(true);
 		expect(f.currentSource()).toBe(replacement);
@@ -1877,7 +1873,7 @@ describe("same-owner readiness source refresh consumer", () => {
 	});
 	it("keeps an inconclusive postimage or missing reopen hint on the original cold boundary", async () => {
 		for (const priorSource of [{}, undefined]) {
-			const f = closeReadinessJob({ epoch: 4, window: true, priorSource, refresh: async () => undefined });
+			const f = closeReadinessJob({ epoch: 4, window: true, priorSource, refresh: () => Promise.resolve(undefined) });
 			await f.run();
 			expect(f.ready()).toBe(true);
 			expect(f.calls.filter((call) => call === "refresh")).toHaveLength(priorSource === undefined ? 0 : 1);
@@ -1890,9 +1886,7 @@ describe("same-owner readiness source refresh consumer", () => {
 			window: true,
 			priorSource: {},
 			recoveryRequired: true,
-			refresh: async () => {
-				throw Error("old source must not survive maintenance");
-			},
+			refresh: () => Promise.reject(Error("old source must not survive maintenance")),
 		});
 		await f.run();
 		expect(f.ready()).toBe(true);
@@ -2092,10 +2086,11 @@ function readinessRecoveryAcquisition() {
 		roomHeadAuthority: { acquireNativeReadReservation: () => acquire("floor") },
 		catalog: {},
 		snapshotStore: {
-			captureRecoveryRoleInventory: async () => ({ owner: { migration: "ready" } }),
-			reconcileRecoveryRoles: async (): Promise<undefined> => undefined,
+			captureRecoveryRoleInventory: (): Promise<{ owner: { migration: string } }> =>
+				Promise.resolve({ owner: { migration: "ready" } }),
+			reconcileRecoveryRoles: (): Promise<undefined> => Promise.resolve(undefined),
 		},
-		floorRead: async () => ({ stable: floorHead, pending: null }),
+		floorRead: () => Promise.resolve({ stable: floorHead, pending: null }),
 	};
 	recoveryFrame.input = input;
 	class FixtureRefusal extends Error {
@@ -2108,8 +2103,8 @@ function readinessRecoveryAcquisition() {
 		capture: () => input,
 		checkAbort: (): undefined => undefined,
 		bindMethod: (owner: any, key: string) => owner[key].bind(owner),
-		snapshotCall: (job: () => Promise<unknown>) => job(),
-		captureCreatorRoomHeadState: (value: unknown) => ({ ok: true, state: value }),
+		snapshotCall: (job: () => Promise<unknown>): Promise<unknown> => job(),
+		captureCreatorRoomHeadState: (value: unknown): { ok: boolean; state: unknown } => ({ ok: true, state: value }),
 		observeCreatorProtectedRecoveryRoles: async () => {
 			calls.push("roles");
 			recensus++;
@@ -2163,7 +2158,7 @@ function readinessRecoveryAcquisition() {
 		requireLaw: (value: unknown, kind: string): void => {
 			if (!value) throw Error(kind);
 		},
-		failure: (kind: string) => ({ kind }),
+		failure: (kind: string): { kind: string } => ({ kind }),
 		Refusal: FixtureRefusal,
 		RoleRefusal: FixtureRefusal,
 		observations,
@@ -2274,7 +2269,7 @@ describe("readiness-owned no-effect snapshot readback", () => {
 		compareBytes,
 		requireLaw: law,
 	});
-	const basis = (f: ReturnType<typeof fixture>) => ({
+	const basis = (f: ReturnType<typeof fixture>): { snapshotBytes: Uint8Array; inventoryBytes: Uint8Array } => ({
 		snapshotBytes: encodeCanonical(f.snapshot),
 		inventoryBytes: encodeCanonical({ scopes: f.inventory.scopes, owner: f.inventory.owner }),
 	});
@@ -2691,7 +2686,7 @@ describe("readiness-owned recovery source acquisition", () => {
 		if (boundary === undefined || kinds === undefined || declarations.some((value) => value === undefined))
 			throw Error("missing original protected-role syntax boundary");
 		const js = ts.transpileModule(
-			`${kinds.getText(rollback)}\n${declarations.map((node) => node!.getText(rollback)).join("\n")}\n` +
+			`${kinds.getText(rollback)}\n${declarations.map((node) => expectPresent(node).getText(rollback)).join("\n")}\n` +
 				`let protectedImage,rows;const protectedUnion=true,wholeFloor={ok:true,state:{}},input={objectId:"room"},parsing=undefined;\n` +
 				`${boundary.getText(rollback)}\nreturn rows;`,
 			{ compilerOptions: { target: ts.ScriptTarget.ES2022 } }
@@ -3077,15 +3072,16 @@ describe("original joined readiness job metadata ordering", () => {
 		const input = {
 			objectId: "room",
 			snapshotStore: {
-				captureRecoveryRoleInventory: async () => ({ owner: { migration: "classification-required" } }),
-				reconcileRecoveryRoles: async (): Promise<undefined> => undefined,
+				captureRecoveryRoleInventory: (): Promise<{ owner: { migration: string } }> =>
+					Promise.resolve({ owner: { migration: "classification-required" } }),
+				reconcileRecoveryRoles: (): Promise<undefined> => Promise.resolve(undefined),
 			},
 		};
 		const bindings = {
 			capture: () => input,
 			checkAbort: (): undefined => undefined,
 			bindMethod: (owner: any, key: string) => owner[key].bind(owner),
-			snapshotCall: (job: () => Promise<unknown>) => job(),
+			snapshotCall: (job: () => Promise<unknown>): Promise<unknown> => job(),
 			requireLaw: (value: unknown, kind: string): void => {
 				if (!value) throw Error(kind);
 			},
@@ -3235,17 +3231,15 @@ describe("original joined readiness job metadata ordering", () => {
 				captureRetirementOwners: () => ({
 					acquireEvidence: async () => ({
 						readExactCanonicalRows: (): never[] => [],
-						check: async (): Promise<undefined> => undefined,
-						release: async (): Promise<undefined> => undefined,
+						check: (): Promise<undefined> => Promise.resolve(undefined),
+						release: (): Promise<undefined> => Promise.resolve(undefined),
 					}),
 				}),
 			};
 			const bindings = {
 				decodeCanonical,
 				createCreatorSnapshotRecoveryMaintenanceJob: () => ({
-					reconcile: async (): Promise<never> => {
-						throw Error("unreached verifier");
-					},
+					reconcile: (): Promise<never> => Promise.reject(Error("unreached verifier")),
 					release: async (): Promise<void> => {
 						releaseEntered();
 						await gate;
@@ -3500,7 +3494,7 @@ function roomVariable(name: string): string {
 	return matches[0].getText(roomTree);
 }
 function roomBoundary(
-	options: { profile?: string; receiveOnly?: boolean; prepare?: (plane: object) => Promise<void> } = {}
+	options: { profile?: string; receiveOnly?: boolean; prepare?(plane: object): Promise<void> } = {}
 ) {
 	const calls: string[] = [],
 		plane = {};

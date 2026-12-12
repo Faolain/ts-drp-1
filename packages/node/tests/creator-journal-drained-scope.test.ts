@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
+import { expectPresent } from "./helpers/expect-present.js";
 import { backgroundCheckpoint } from "../src/internal/cooperative-work.js";
 
 // Track 50 T1 F3: a closed journal scope whose rows were already collected (only its signed header
@@ -58,7 +59,7 @@ function execute<T>(code: string, context: Record<string, unknown>): T {
 		closedJournalNativeObservationEqual: equal,
 		journalRetirementFrameDigest,
 		closedRetirementHex: (value: string): Uint8Array<ArrayBuffer> =>
-			Uint8Array.from(value.match(/../gu)!, (pair) => Number.parseInt(pair, 16)),
+			Uint8Array.from(expectPresent(value.match(/../gu)), (pair) => Number.parseInt(pair, 16)),
 		bindMethod: (owner: Record<string, (...args: any[]) => unknown>, name: string) => owner[name].bind(owner),
 		requireLaw: (ok: unknown, reason = "chain-invalid"): void => {
 			if (!ok) throw Error(reason);
@@ -160,7 +161,7 @@ function boundary(canonicalRows: readonly Uint8Array[]) {
 				nextSequence: null,
 			};
 		},
-		readRetirementImage: async () => ({ ok: true, value: image }),
+		readRetirementImage: () => Promise.resolve({ ok: true, value: image }),
 	};
 	const data = {
 		objectId: scope.objectId,

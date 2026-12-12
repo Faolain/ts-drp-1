@@ -1,12 +1,13 @@
 import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { CreatorRecoveryPoolResult } from "../src/internal/creator-recovery-pool.js";
 import {
+	type RecoveryPoolAutoMaintenanceOutcome,
 	resolveRecoveryPoolAutoMaintenanceOptions,
 	startRecoveryPoolAutoScheduler,
-	type RecoveryPoolAutoMaintenanceOutcome,
 } from "../src/internal/recovery-pool-auto.js";
-import type { CreatorRecoveryPoolResult } from "../src/internal/creator-recovery-pool.js";
 
 // Execute the actual v3-live bodies with controlled premises (queue, capture,
 // authentication). Native retirement and admission are not exercised here; the
@@ -147,9 +148,9 @@ function boundaryFixture() {
 				calls.push("release");
 			},
 		}),
-		consumeCreatorRecoverySourceRetirement: async () => [],
+		consumeCreatorRecoverySourceRetirement: () => Promise.resolve([]),
 	});
-	const consume = async (seal: () => Promise<object>) => {
+	const consume = async (seal: () => Promise<object>): Promise<"complete"> => {
 		await seal();
 		return "complete" as const;
 	};
@@ -157,7 +158,8 @@ function boundaryFixture() {
 		calls,
 		registration,
 		state,
-		run: (options?: object) => run(registration, plane, snapshots, consume, options) as Promise<"ran" | "deferred">,
+		run: (options?: object): Promise<"ran" | "deferred"> =>
+			run(registration, plane, snapshots, consume, options) as Promise<"ran" | "deferred">,
 	};
 }
 
@@ -194,7 +196,7 @@ describe("pool boundary queue slot", () => {
 	it("never runs the post-boundary capture for a deferred or failed boundary", async () => {
 		const deferred = boundaryFixture();
 		deferred.registration.pendingIngress.set("pending", {});
-		const after = vi.fn(async () => undefined);
+		const after = vi.fn(() => Promise.resolve(undefined));
 		await expect(deferred.run({ deferrable: true, after })).resolves.toBe("deferred");
 		const failed = boundaryFixture();
 		failed.state.sealFails = true;
@@ -211,9 +213,7 @@ describe("pool boundary queue slot", () => {
 		await expect(
 			f.run({
 				deferrable: true,
-				after: async () => {
-					throw new Error("capture failed");
-				},
+				after: () => Promise.reject(new Error("capture failed")),
 			})
 		).rejects.toThrow("capture failed");
 		expect(f.registration.blueprintClosing).toBe(false);

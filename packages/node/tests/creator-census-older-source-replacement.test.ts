@@ -1,9 +1,10 @@
+import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
-import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { describe, expect, it } from "vitest";
-import { resolveVerifiedCreatorHistoricalIssuance } from "../src/internal/creator-transition-advance.js";
+
 import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
+import { resolveVerifiedCreatorHistoricalIssuance } from "../src/internal/creator-transition-advance.js";
 
 // Track X, decision row 60 (R6, owner's R6-A): the recovery census recognizes a displaced own
 // source as settled by a completed nonportable replacement (completedNonportableReplacementChunk)
@@ -60,11 +61,12 @@ const context = {
 	APPLICATION_BATCH_ACTION: "applicationBatch",
 	isReservedBatchAction: (): boolean => false,
 	settlementProfileFor: (): string => "v1",
-	creatorOriginalIssuanceStore: (registration: { store: unknown }) => registration.store,
+	creatorOriginalIssuanceStore: (registration: { store: unknown }): unknown => registration.store,
 	outboxRowSnapshot: ({ commit }: { commit: unknown }) => commit ?? undefined,
-	classifyRebaseRow: (registration: { classify(row: unknown): unknown }, row: unknown) => registration.classify(row),
+	classifyRebaseRow: (registration: { classify(row: unknown): unknown }, row: unknown): unknown =>
+		registration.classify(row),
 	validRebaseRow: (): boolean => true,
-	verifyNestedNativeSource: async (): Promise<boolean> => true,
+	verifyNestedNativeSource: (): Promise<boolean> => Promise.resolve(true),
 	snapshotClosedRecord: (): undefined => undefined,
 	PORTABLE_SETTLEMENT_SOURCE_KEYS: [],
 	verifyCreatorSettlementSourceSelection: (): boolean => false,
@@ -76,9 +78,7 @@ const context = {
 	// The real verifier: only a capability it issued resolves (WeakMap identity); a lookalike does not.
 	resolveVerifiedCreatorHistoricalIssuance,
 	// The own-fence scan is reached only past a verified frontier, which these premises never hold.
-	ownEpochFences: async (): Promise<never> => {
-		throw new Error("OWN_FENCE_SCAN_NOT_REACHED");
-	},
+	ownEpochFences: (): Promise<never> => Promise.reject(new Error("OWN_FENCE_SCAN_NOT_REACHED")),
 	// The source epoch's ACL does not resolve: the original derivation refuses, as for any source
 	// older than the immediately closed epoch.
 	deriveOwnedReplacement: (): never => {
@@ -87,11 +87,14 @@ const context = {
 	currentRegistration: (): boolean => true,
 	isControlOperation: (operation: { action?: unknown }): boolean =>
 		typeof operation.action === "string" && operation.action.startsWith("$drp."),
-	rebaseIntents: (_payload: unknown, authenticated: { vertex: { operation: unknown } }) => [
+	rebaseIntents: (
+		_payload: unknown,
+		authenticated: { vertex: { operation: unknown } }
+	): { operation: unknown; logicalTime: number; operationCount: number; operationIndex: number }[] => [
 		{ operation: authenticated.vertex.operation, logicalTime: 0, operationCount: 1, operationIndex: 0 },
 	],
-	detachedCanonicalOperation: (operation: unknown) => plain(operation),
-	canonicalRecord: (value: unknown, keys: readonly string[]) =>
+	detachedCanonicalOperation: (operation: unknown): Record<string, unknown> => plain(operation),
+	canonicalRecord: (value: unknown, keys: readonly string[]): Record<string, unknown> | undefined =>
 		value !== null &&
 		typeof value === "object" &&
 		Object.keys(value).length === keys.length &&

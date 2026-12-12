@@ -13,11 +13,12 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 
+import { expectPresent } from "./helpers/expect-present.js";
 import admissionContract from "../../../tests/fixtures/phase-0i-v3/blueprint-admission-package.json" with { type: "json" };
 import budgetContract from "../../../tests/fixtures/phase-0p2-v3/blueprint-operation-budget-contract.json" with { type: "json" };
 import { prepareGenuineCreatorAdoptionFixture } from "../../../tests/fixtures/phase-6a-v3/creator-adoption-contract.js";
-import { createBrowserDurableIssuanceStore } from "../../storage-browser/src/issuance.js";
 import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
+import { createBrowserDurableIssuanceStore } from "../../storage-browser/src/issuance.js";
 
 // The existing extraction machinery checks private syntax/crypto reuse only.
 // Stubbed kernels below are not signature/native acceptance evidence; original
@@ -192,7 +193,11 @@ describe("held census exact syntax and crypto facts", () => {
 			creatorReplayReads: registry,
 			readCreatorReplayRows: read,
 			createCreatorCensusVertexFacts: create,
-			creatorReplayCommitment: () => ({ digest: "commitment", rowCount: 1, byteCharge: rows[0].byteCharge }),
+			creatorReplayCommitment: (): { digest: string; rowCount: number; byteCharge: number } => ({
+				digest: "commitment",
+				rowCount: 1,
+				byteCharge: rows[0].byteCharge,
+			}),
 			sameBytes: (a: Uint8Array, b: Uint8Array): boolean => compareBytes(a, b) === 0,
 		};
 		const js = ts.transpileModule(
@@ -1002,7 +1007,7 @@ describe("ordinary runtime candidate-free readiness producer", () => {
 			};
 			const commit = vi.fn(() => true),
 				preparation = {},
-				capture = vi.fn(async () => ({ preparation, commit }));
+				capture = vi.fn(() => Promise.resolve({ preparation, commit }));
 			const bindings = {
 				state,
 				lifetime,
@@ -1013,7 +1018,7 @@ describe("ordinary runtime candidate-free readiness producer", () => {
 				ObjectFreeze: Object.freeze,
 				creatorOrdinaryIssuanceSourceIdentity: () => state.identity,
 				captureOrdinaryReadinessPreparationForSizing: capture,
-				admit: (job: () => Promise<unknown>) => job(),
+				admit: (job: () => Promise<unknown>): Promise<unknown> => job(),
 			};
 			const js = ts.transpileModule(
 				`let nativeIssuanceCapture=state.native,issuanceBorrowAvailable=state.available;
@@ -1130,7 +1135,7 @@ describe("mandatory fence immutable source handoff", () => {
 					events.push("observe");
 				},
 				// The job's host checkpoint between cold quote spans; its budget never expires here.
-				cooperate: async (): Promise<undefined> => undefined,
+				cooperate: (): Promise<undefined> => Promise.resolve(undefined),
 			};
 			const js = ts.transpileModule(
 				`return (async()=>{let quote,ordinaryProofSource,ordinaryTemplateReady=false;
@@ -1194,7 +1199,7 @@ describe("same-held census immutable input reuse", () => {
 		try {
 			expect(Object.isFrozen(store)).toBe(true);
 			const read = store.readIssued;
-			expect(Reflect.set(store, "readIssued", async () => null)).toBe(false);
+			expect(Reflect.set(store, "readIssued", () => Promise.resolve(null))).toBe(false);
 			expect(store.readIssued).toBe(read);
 			expect(await store.readLineage({ objectId: "room", author: "writer" })).toEqual({ next: 0, exhausted: false });
 		} finally {
@@ -1339,7 +1344,7 @@ describe("same-held census immutable input reuse", () => {
 	});
 	it("uses an original held-native probe without recopying rows, but checks replay, context and revocation freshly", async () => {
 		const f = fixture(),
-			current = vi.fn(async () => true);
+			current = vi.fn(() => Promise.resolve(true));
 		(f.captured as any).nativeCurrent = Object.freeze({ checkCurrent: current });
 		const check = f.make();
 		expect(await check(f.held)).toBe(true);
@@ -1367,7 +1372,7 @@ describe("same-held census immutable input reuse", () => {
 	it("reuses only a verified same-held journal image, preserving fresh graph, charge, key and mutable-leaf checks", async () => {
 		const f = fixture(),
 			currency = vi.fn(async () => true as boolean | undefined);
-		(f.captured as any).nativeCurrent = { checkCurrent: async (): Promise<boolean> => true };
+		(f.captured as any).nativeCurrent = { checkCurrent: (): Promise<boolean> => Promise.resolve(true) };
 		const check = f.make(currency);
 		expect(await check(f.held)).toBe(true);
 		expect(await check(f.held)).toBe(true);
@@ -1378,7 +1383,7 @@ describe("same-held census immutable input reuse", () => {
 		expect(f.replay).toHaveBeenCalledTimes(1);
 		for (const change of ["operation", "charge", "key", "identity", "map-row", "size"] as const) {
 			const g = fixture(),
-				current = g.make(async () => true);
+				current = g.make(() => Promise.resolve(true));
 			if (change === "operation") g.registration.closeVertices.get("vertex").operation.bytes[0] ^= 1;
 			if (change === "charge") g.registration.closeCharges.set("vertex", 81);
 			if (change === "key") g.state.key.bytes[0] ^= 1;
@@ -1399,7 +1404,7 @@ describe("same-held census immutable input reuse", () => {
 			held = { available: (): boolean => state.alive },
 			producer = (): void => {},
 			owner = { readRetirementImage: producer };
-		const native = vi.fn(async () => ({ ok: true, value: null }));
+		const native = vi.fn(() => Promise.resolve({ ok: true, value: null }));
 		const current = { held, owner, producer, probe: { checkCurrent: native }, verified: false },
 			registration = { liveJournalStore: owner };
 		expect(await check(current, held, registration)).toBeUndefined();
@@ -1805,7 +1810,7 @@ describe("same adoption verification facts through original close custody", () =
 				ObjectFreeze: Object.freeze,
 				createCreatorCensusVertexFacts: () => ({ release }),
 				creatorSuccessorTransportHandoff: () => undefined,
-				prepareExistingCreatorGeneration: async () => undefined,
+				prepareExistingCreatorGeneration: () => Promise.resolve(undefined),
 			}
 		);
 		expect(result).toMatchObject({ ok: false, kind: "preparation-rejected" });
@@ -1859,7 +1864,7 @@ describe("same adoption verification facts through original close custody", () =
 		expect(existing.active).toBe(false);
 		expect(existing.pendingIngress.size).toBe(0);
 		expect(existing.pendingIngressBytes).toBe(0);
-		expect(registration.hotPredecessor!.deref()).toBe(existing);
+		expect(expectPresent(registration.hotPredecessor).deref()).toBe(existing);
 		// Deliberately keep existing and its facts reachable: release must be
 		// explicit, not dependent on GC or a deactivate() that now early-returns.
 		expect(old.facts.verify(old.input).digest[0]).toBe(8);

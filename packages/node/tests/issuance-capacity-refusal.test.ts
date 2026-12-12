@@ -1,12 +1,13 @@
 import { readFileSync } from "node:fs";
-
 import { describe, expect, it } from "vitest";
+
 import "../src/index.js";
 import {
 	ISSUANCE_CAPACITY_FORECAST_EXCEEDED,
 	issuanceCapacityRefusal,
 	issuanceCapacityRefusalOf,
 } from "../src/creator-close.js";
+import { expectPresent } from "./helpers/expect-present.js";
 
 // One typed capacity reason for a local issue refused before signing, on the creator and on a
 // Writer (fix/maintenance-image-capacity): apps see ISSUANCE_CAPACITY_FORECAST_EXCEEDED and
@@ -24,7 +25,7 @@ describe("issuance capacity refusal", () => {
 		"v3 local issue transaction failed: creator closed rollback refusal: proof-budget-exceeded",
 		"issuance retirement refused: unsigned postimage exceeds row bound with its settlement replacement reserve",
 	])("types %s", (reason) => {
-		const typed = issuanceCapacityRefusal(reason)!;
+		const typed = expectPresent(issuanceCapacityRefusal(reason));
 		expect(typed.startsWith(`${ISSUANCE_CAPACITY_FORECAST_EXCEEDED}:`)).toBe(true);
 		expect(typed).toContain(reason);
 		// Already typed text is not wrapped twice.
@@ -35,7 +36,7 @@ describe("issuance capacity refusal", () => {
 		// and told the rollover policy nothing: it typed the Refusal's bare kind, which names no bound. A
 		// closed-rollback Refusal is typed data, not an Error, and names itself through its string form.
 		const refusal = (kind: string) => ({ toString: (): string => `creator closed rollback refusal: ${kind}` });
-		const typed = issuanceCapacityRefusalOf(refusal("proof-budget-exceeded"))!;
+		const typed = expectPresent(issuanceCapacityRefusalOf(refusal("proof-budget-exceeded")));
 		expect(typed.startsWith(`${ISSUANCE_CAPACITY_FORECAST_EXCEEDED}:`)).toBe(true);
 		expect(issuanceCapacityRefusal("proof-budget-exceeded")).toBeUndefined(); // The bare kind, as it was read.
 		expect(issuanceCapacityRefusalOf(new TypeError("MAINTENANCE_NATIVE_IMAGE_EXHAUSTED:786437/786432"))).toContain(

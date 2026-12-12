@@ -1,7 +1,7 @@
 import "./helpers/yield-between-tests.js";
-import { readFileSync } from "node:fs";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { settlementProfileFor } from "@ts-drp/protocol-v3/settlement-profile";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
 
@@ -400,7 +400,8 @@ describe("cold original-owner capture lifetime and book", () => {
 			},
 		};
 		await shared.run();
-		expect(shared.state.verificationDispatch!(input)).toBe(answer);
+		if (!shared.state.verificationDispatch) throw new Error("Expected shared.state.verificationDispatch");
+		expect(shared.state.verificationDispatch(input)).toBe(answer);
 		expect(calls).toBe(1);
 		expect(shared.state.checks).toBe(original.state.checks);
 		expect(shared.charges).toEqual(original.charges);
