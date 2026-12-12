@@ -227,6 +227,7 @@ import {
 	type AuthorSequenceVectorKind,
 	type AuthorSvDiffResult,
 	type AuthorSvFallbackReason,
+	AuthorSvMemo,
 	type AuthorSvVertexEntry,
 	buildAuthorSequenceVector,
 	diffAuthorSequenceVector,
@@ -28424,6 +28425,7 @@ function releaseRetainedReplayPrefix(registration: V3PlaneRegistration): void {
 }
 
 function retireRetainedReplay(registration: V3PlaneRegistration): void {
+	AuthorSvMemo.retire(registration);
 	const previous = registration.retainedReplayReadPhase;
 	registration.retainedReplayReadPhase = { kind: "retired" };
 	if (previous?.kind === "closing") previous.resume();
@@ -36987,28 +36989,35 @@ export function readV3AuthorSequenceVector(
 	if (aclAuthors === undefined || aclAuthors.length === 0 || aclAuthors.length > AUTHOR_SV_V2_MAX_AUTHORS) {
 		return undefined;
 	}
-	const aclAuthorSet = new IntrinsicSet<string>(aclAuthors);
-	const heldSequencesByAuthor = new IntrinsicMap<string, number[]>();
-	const heldVertices: Array<Readonly<{ author: string; authorSequence: number; digest: string }>> = [];
-	for (const [digest, identity] of registration.closeAuthors) {
-		if (ReflectApply(SetPrototypeHas, registration.quarantinedDigests, [digest]) === true) continue;
-		if (!registration.index.has(digest)) continue;
-		if (!aclAuthorSet.has(identity.author)) return undefined;
-		let seqs = heldSequencesByAuthor.get(identity.author);
-		if (seqs === undefined) {
-			seqs = [];
-			heldSequencesByAuthor.set(identity.author, seqs);
+	const memo = AuthorSvMemo.current(registration, registration.payload.provenance.anchorDigest, aclAuthors);
+	const build = (): AuthorSequenceVector | undefined => {
+		const aclAuthorSet = new IntrinsicSet<string>(aclAuthors);
+		const heldSequencesByAuthor = new IntrinsicMap<string, number[]>();
+		const heldVertices: Array<Readonly<{ author: string; authorSequence: number; digest: string }>> = [];
+		for (const [digest, identity] of registration.closeAuthors) {
+			if (ReflectApply(SetPrototypeHas, registration.quarantinedDigests, [digest]) === true) continue;
+			if (!registration.index.has(digest)) continue;
+			if (!aclAuthorSet.has(identity.author)) return undefined;
+			let seqs = heldSequencesByAuthor.get(identity.author);
+			if (seqs === undefined) {
+				seqs = [];
+				heldSequencesByAuthor.set(identity.author, seqs);
+			}
+			seqs.push(identity.authorSequence);
+			heldVertices.push({ author: identity.author, authorSequence: identity.authorSequence, digest });
 		}
-		seqs.push(identity.authorSequence);
-		heldVertices.push({ author: identity.author, authorSequence: identity.authorSequence, digest });
-	}
-	return buildAuthorSequenceVector({
-		epochAnchorDigest: registration.payload.provenance.anchorDigest,
-		authors: aclAuthors,
-		heldSequencesByAuthor,
-		heldVertices,
-		kind,
-	});
+		return buildAuthorSequenceVector(
+			{
+				epochAnchorDigest: registration.payload.provenance.anchorDigest,
+				authors: aclAuthors,
+				heldSequencesByAuthor,
+				heldVertices,
+				kind,
+			},
+			memo
+		);
+	};
+	return memo === undefined ? build() : memo.read(kind, build);
 }
 
 /**
@@ -37331,12 +37340,15 @@ export async function diffV3AuthorSequenceVector(
 			envelopeBytes: PLACEHOLDER_SV_ENVELOPE_BYTES,
 		});
 	}
-	const metaDiff = diffAuthorSequenceVector({
-		localAnchorDigest: localAnchor,
-		localAuthors: aclAuthors,
-		localVertices: metaVertices,
-		remoteSv,
-	});
+	const metaDiff = diffAuthorSequenceVector(
+		{
+			localAnchorDigest: localAnchor,
+			localAuthors: aclAuthors,
+			localVertices: metaVertices,
+			remoteSv,
+		},
+		AuthorSvMemo.current(registration, localAnchor, aclAuthors)
+	);
 	if (metaDiff.mode === "fallback-exact") {
 		return metaDiff;
 	}

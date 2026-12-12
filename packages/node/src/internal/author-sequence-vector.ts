@@ -184,6 +184,145 @@ function trimTrailingZeros(values: readonly number[]): number[] {
 	return values.slice(0, end);
 }
 
+// A live registration owns frozen author identities and an immutable ACL. Its graph
+// grows by one published hash, identity and revision per admission, or is replaced.
+interface AuthorSvGraph {
+	readonly graphVersion: number;
+	readonly index: { readonly size: number; publishedSince(position: number): readonly string[] };
+	readonly closeAuthors: ReadonlyMap<string, unknown>;
+	readonly quarantinedDigests: ReadonlySet<string>;
+}
+
+// Avoid indexing tiny histories. The upper bound caps packed hashes at 32 KiB
+// and the offset map at 4,096 existing local digest keys per active registration.
+const MAX_SV_MEMO_ROWS = 4096;
+
+/**
+ * One local summary and the first eight bytes of each requested digest hash.
+ * No remote input, envelopes, storage results or eligibility decisions are retained.
+ */
+export class AuthorSvMemo {
+	static readonly #memos = new WeakMap<AuthorSvGraph, AuthorSvMemo | null>();
+	readonly #anchor: string;
+	readonly #authors: readonly string[];
+	readonly #index: AuthorSvGraph["index"];
+	readonly #identities: AuthorSvGraph["closeAuthors"];
+	readonly #quarantine: AuthorSvGraph["quarantinedDigests"];
+	#version: number;
+	#size: number;
+	#summary: AuthorSequenceVector | undefined;
+	readonly #offsets = new Map<string, number>();
+	#bytes: Uint8Array;
+
+	private constructor(graph: AuthorSvGraph, anchor: string, authors: readonly string[]) {
+		this.#anchor = anchor;
+		this.#authors = authors;
+		this.#index = graph.index;
+		this.#identities = graph.closeAuthors;
+		this.#quarantine = graph.quarantinedDigests;
+		this.#version = graph.graphVersion;
+		this.#size = graph.index.size;
+		this.#bytes = new Uint8Array(graph.closeAuthors.size * AUTHOR_SV_V2_FINGERPRINT_BYTES);
+	}
+
+	/** Release the advisory metadata even if a retired handle remains reachable. */
+	static retire(graph: AuthorSvGraph): void {
+		AuthorSvMemo.#memos.delete(graph);
+	}
+
+	/** Select a memo only after the live owner's eligibility checks. */
+	static current(graph: AuthorSvGraph, anchor: string, authors: readonly string[]): AuthorSvMemo | undefined {
+		const rows = graph.closeAuthors.size;
+		if (
+			rows < 8 ||
+			rows > MAX_SV_MEMO_ROWS ||
+			graph.quarantinedDigests.size !== 0 ||
+			!Number.isSafeInteger(graph.graphVersion) ||
+			graph.graphVersion !== rows ||
+			!Object.isFrozen(authors)
+		) {
+			AuthorSvMemo.#memos.delete(graph);
+			return undefined;
+		}
+		const memo = AuthorSvMemo.#memos.get(graph);
+		if (memo === undefined) {
+			// A one-off request pays for no digest index. Promote only on reuse.
+			AuthorSvMemo.#memos.set(graph, null);
+			return undefined;
+		}
+		if (
+			memo !== null &&
+			memo.#anchor === anchor &&
+			memo.#authors === authors &&
+			memo.#index === graph.index &&
+			memo.#identities === graph.closeAuthors &&
+			memo.#quarantine === graph.quarantinedDigests
+		) {
+			if (memo.#version === graph.graphVersion && memo.#size === graph.index.size) return memo;
+			// Only a proven single append can carry digest contributions forward.
+			// Even then the summary must be rebuilt (a gap can close or become clamped).
+			if (memo.#version + 1 === graph.graphVersion && memo.#size + 1 === graph.index.size) {
+				const published = graph.index.publishedSince(memo.#size);
+				if (published.length === 1 && graph.closeAuthors.has(published[0] as string)) {
+					memo.#summary = undefined;
+					memo.#version = graph.graphVersion;
+					memo.#size = graph.index.size;
+					return memo;
+				}
+			}
+		}
+		const fresh = new AuthorSvMemo(graph, anchor, authors);
+		AuthorSvMemo.#memos.set(graph, fresh);
+		return fresh;
+	}
+
+	/** The builder freezes all arrays and gap records. Only the fingerprint needs a detached copy. */
+	read(
+		kind: AuthorSequenceVectorKind,
+		build: () => AuthorSequenceVector | undefined
+	): AuthorSequenceVector | undefined {
+		if (kind !== "ask" && kind !== "reply") return build();
+		this.#summary ??= build();
+		const summary = this.#summary;
+		if (summary === undefined) return undefined;
+		return Object.freeze({ ...summary, kind, coveredDigestFingerprint: summary.coveredDigestFingerprint?.slice() });
+	}
+
+	/** The planner already deduplicates the covered set. Hash only on the first local use. */
+	fingerprint(digests: ReadonlySet<string>): Uint8Array {
+		const width = AUTHOR_SV_V2_FINGERPRINT_BYTES;
+		const out = new Uint8Array(width);
+		const offsets = this.#offsets;
+		let bytes = this.#bytes;
+		for (const digest of digests) {
+			let offset = offsets.get(digest);
+			if (offset === undefined) {
+				if (!isDigest(digest)) continue;
+				const part = digestContribution(digest);
+				if (offsets.size >= MAX_SV_MEMO_ROWS || !this.#identities.has(digest)) {
+					for (let i = 0; i < width; i++) out[i] ^= part[i];
+					continue;
+				}
+				offset = offsets.size * width;
+				if (offset === bytes.length) {
+					const grown = new Uint8Array(Math.min(MAX_SV_MEMO_ROWS * width, offset * 2));
+					grown.set(bytes);
+					this.#bytes = grown;
+					bytes = grown;
+				}
+				for (let i = 0; i < width; i++) bytes[offset + i] = part[i];
+				offsets.set(digest, offset);
+			}
+			for (let i = 0; i < width; i++) out[i] ^= bytes[offset + i];
+		}
+		return out;
+	}
+}
+
+function digestContribution(digest: string): Uint8Array {
+	return sha256(concatBytes(SV_DIGEST_FP_DOMAIN, hexToBytes(digest)));
+}
+
 /**
  * Computes an order-independent 8-byte XOR fingerprint over a deduplicated set of covered vertex digests.
  * Used as a compact cross-peer equivocation detector when two peers report identical `(author, seq)` coverage.
@@ -194,7 +333,7 @@ export function computeCoveredDigestFingerprint(digests: Iterable<string>): Uint
 	for (const digest of digests) {
 		if (!isDigest(digest) || seen.has(digest)) continue;
 		seen.add(digest);
-		const hashed = sha256(concatBytes(SV_DIGEST_FP_DOMAIN, hexToBytes(digest)));
+		const hashed = digestContribution(digest);
 		for (let i = 0; i < AUTHOR_SV_V2_FINGERPRINT_BYTES; i++) {
 			fp[i] = (fp[i] as number) ^ (hashed[i] as number);
 		}
@@ -233,7 +372,8 @@ export function buildAuthorSequenceVector(
 		heldVertices?: readonly Readonly<{ author: string; authorSequence: number; digest: string }>[] | undefined;
 		kind?: AuthorSequenceVectorKind;
 		maxGapRanges?: number;
-	}>
+	}>,
+	memo?: AuthorSvMemo
 ): AuthorSequenceVector {
 	if (!isDigest(input.epochAnchorDigest)) {
 		throw new TypeError("epochAnchorDigest must be a 64-hex SHA-256 digest");
@@ -337,7 +477,10 @@ export function buildAuthorSequenceVector(
 			if (authorGaps !== undefined && sequenceInGaps(authorGaps, v.authorSequence)) continue;
 			exactCoveredDigests.push(v.digest);
 		}
-		coveredDigestFingerprint = computeCoveredDigestFingerprint(exactCoveredDigests);
+		coveredDigestFingerprint =
+			memo === undefined
+				? computeCoveredDigestFingerprint(exactCoveredDigests)
+				: memo.fingerprint(new Set(exactCoveredDigests));
 	} else if (!anyClamped && input.coveredDigests !== undefined) {
 		coveredDigestFingerprint = computeCoveredDigestFingerprint(input.coveredDigests);
 	}
@@ -674,7 +817,8 @@ export function diffAuthorSequenceVector(
 		equivocatingAuthors?: ReadonlySet<string>;
 		maxVerticesPerBatch?: number;
 		maxBatchBytes?: number;
-	}>
+	}>,
+	memo?: AuthorSvMemo
 ): AuthorSvDiffResult {
 	if (!isDigest(input.localAnchorDigest) || !validateCanonicalAuthors(input.localAuthors)) {
 		return Object.freeze({
@@ -822,7 +966,10 @@ export function diffAuthorSequenceVector(
 				remoteAhead: true,
 			});
 		}
-		const localSubsetFp = computeCoveredDigestFingerprint(localCoveredByRemoteDigests);
+		const localSubsetFp =
+			memo === undefined
+				? computeCoveredDigestFingerprint(localCoveredByRemoteDigests)
+				: memo.fingerprint(localCoveredByRemoteDigests);
 		if (!sameBytes(localSubsetFp, input.remoteSv.coveredDigestFingerprint)) {
 			return Object.freeze({
 				mode: "fallback-exact" as const,
