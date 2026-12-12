@@ -270,7 +270,7 @@ test.each([false, true])(
 			else {
 				const read = await acquisition;
 				try {
-					expect(() => writer!.exec("BEGIN IMMEDIATE")).toThrow();
+					expect(() => writer.exec("BEGIN IMMEDIATE")).toThrow();
 					await read.checkWhile(async () => undefined);
 				} finally {
 					await read.release();
@@ -440,7 +440,7 @@ test("SQLite QC receipt abort rolls back the QC and keeps the exact vote retryab
 			},
 		});
 		if (!opened.ok) throw Error(opened.reason);
-		const close = async () => {
+		const close = async (): Promise<void> => {
 			await opened.actor.stop();
 			await Promise.all([vote.close(), evidence.close()]);
 		};
@@ -507,7 +507,7 @@ test("SQLite signing content reuse retains fresh custody, changed-byte refusal a
 			await Promise.all([vote.close(), evidence.close()]);
 			throw Error(opened.reason);
 		}
-		const close = async () => {
+		const close = async (): Promise<void> => {
 			await opened.actor.stop();
 			await Promise.all([vote.close(), evidence.close()]);
 		};
@@ -535,7 +535,7 @@ test("SQLite signing content reuse retains fresh custody, changed-byte refusal a
 		opening.mockClear();
 		const again = await first.actor.acquireRecoveryDependencies([prepared.currentTrust as CurrentAnchorTrust]);
 		try {
-			expect(again.readExactCanonicalRows()).toEqual(frames!);
+			expect(again.readExactCanonicalRows()).toEqual(frames);
 			// Reuse only completed content verification: original authority opening,
 			// native exclusion and both complete returned/charged vectors remain.
 			expect(opening.mock.calls.length).toBeGreaterThan(0);
@@ -543,7 +543,7 @@ test("SQLite signing content reuse retains fresh custody, changed-byte refusal a
 			expect(() => raw.exec("BEGIN IMMEDIATE")).toThrow();
 			const delivered = again.readExactCanonicalRows();
 			for (const bytes of delivered) bytes.fill(0xff);
-			expect(again.readExactCanonicalRows()).toEqual(frames!);
+			expect(again.readExactCanonicalRows()).toEqual(frames);
 			await again.checkWhile(async () => undefined);
 		} finally {
 			await again.release();
@@ -576,10 +576,10 @@ test("SQLite signing content reuse retains fresh custody, changed-byte refusal a
 		const changedControl = await first.actor.acquireRecoveryDependencies([alias]);
 		try {
 			const actual = changedControl.readExactCanonicalRows();
-			const nonMetadata = (rows: readonly Uint8Array[]) =>
+			const nonMetadata = (rows: readonly Uint8Array[]): Uint8Array<ArrayBufferLike>[] =>
 				rows.filter((bytes) => (decodeCanonical(bytes) as unknown[])[0] !== "storageMeta");
-			expect(actual).not.toEqual(frames!);
-			expect(nonMetadata(actual)).toEqual(nonMetadata(frames!));
+			expect(actual).not.toEqual(frames);
+			expect(nonMetadata(actual)).toEqual(nonMetadata(frames));
 			expect(opening.mock.calls.length).toBeGreaterThan(0);
 			expect(verifying).toHaveBeenCalledTimes(0);
 			expect(() => raw.exec("BEGIN IMMEDIATE")).toThrow();
@@ -604,7 +604,7 @@ test("SQLite signing content reuse retains fresh custody, changed-byte refusal a
 		verifying.mockClear();
 		const continued = await first.actor.acquireRecoveryDependencies([prepared.currentTrust as CurrentAnchorTrust]);
 		try {
-			expect(continued.readExactCanonicalRows()).toEqual(frames!);
+			expect(continued.readExactCanonicalRows()).toEqual(frames);
 			expect(verifying.mock.calls.length).toBeGreaterThan(0);
 		} finally {
 			await continued.release();
@@ -614,7 +614,7 @@ test("SQLite signing content reuse retains fresh custody, changed-byte refusal a
 		verifying.mockClear();
 		const recovered = await reopened.actor.acquireRecoveryDependencies([prepared.currentTrust as CurrentAnchorTrust]);
 		try {
-			expect(recovered.readExactCanonicalRows()).toEqual(frames!);
+			expect(recovered.readExactCanonicalRows()).toEqual(frames);
 			expect(verifying.mock.calls.length).toBeGreaterThan(0);
 		} finally {
 			await recovered.release();
@@ -720,7 +720,7 @@ test("SQLite signing aliases share physical exclusion but independently revoke a
 	expect(resolveCapturedSigningRetirementDataImage(leftData, leftRows, "room")).toBe(leftData);
 	expect(resolveCapturedSigningRetirementDataImage(rightData, right.readExactCanonicalRows(), "room")).toBe(rightData);
 	expect(() => left.readRetirementDataImage!.call({ ...left })).toThrow("FOREIGN_SIGNING_OBSERVATION");
-	leftRows[0]!.fill(255);
+	leftRows[0].fill(255);
 	expect(resolveCapturedSigningRetirementDataImage(leftData, leftRows, "room")).toBeUndefined();
 	expect(resolveCapturedSigningRetirementDataImage(leftData, left.readExactCanonicalRows(), "room")).toBe(leftData);
 	const writer = new DatabaseSync(file);

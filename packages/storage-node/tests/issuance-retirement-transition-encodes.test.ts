@@ -63,7 +63,7 @@ async function seededStore(extra: number): Promise<DurableIssuanceStore> {
 		entries: [0, 1, 2].map((sequence) => ({
 			sourceContextDigest: context.digest,
 			sourceSequence: sequence,
-			sourceDigest: commits[sequence]!.envelope.digest,
+			sourceDigest: commits[sequence].envelope.digest,
 			disposition: "rebase" as const,
 			replacementSequence: sequence + 1,
 		})),
@@ -77,7 +77,7 @@ async function seededStore(extra: number): Promise<DurableIssuanceStore> {
 	return store;
 }
 
-const rowCount = (rows: IssuanceRetirementRows) =>
+const rowCount = (rows: IssuanceRetirementRows): number =>
 	rows.lineages.length + rows.issued.length + rows.outbox.length + rows.plans.length;
 
 /** Encodes made from the store's own frames while `run` runs, with their call sites. */

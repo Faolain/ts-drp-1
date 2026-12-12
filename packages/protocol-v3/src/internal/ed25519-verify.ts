@@ -91,7 +91,7 @@ export function ed25519VerifyMemoKey(
 	}
 	let key = `${signature.byteLength}.${message.byteLength}.${publicKey.byteLength}:`;
 	for (const part of [signature, message, publicKey])
-		for (let index = 0; index < part.byteLength; index++) key += String.fromCharCode(part[index]!);
+		for (let index = 0; index < part.byteLength; index++) key += String.fromCharCode(part[index]);
 	return key;
 }
 

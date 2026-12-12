@@ -1431,7 +1431,7 @@ export function normalizeSettlementSourceAuthorities<T extends SettlementPlan>(p
 		.filter((record) => record.sources.length > 0);
 	if (
 		records.length === plan.sourceAuthorities.length &&
-		records.every((record, index) => record.sources.length === plan.sourceAuthorities![index]!.sources.length)
+		records.every((record, index) => record.sources.length === plan.sourceAuthorities![index].sources.length)
 	)
 		return plan;
 	const { sourceAuthorities: _dropped, ...rest } = plan;
@@ -2315,7 +2315,7 @@ export function durableIssueBatchMatchesIntents(
 	return (
 		intents.length === commits.length &&
 		commits.every((commit, index) => {
-			const intent = intents[index]!;
+			const intent = intents[index];
 			return (
 				durableIssuanceBytesEqual(intent.canonicalPreimageBytes, commit.envelope.canonicalPreimageBytes) &&
 				durableIssuanceBytesEqual(intent.digest, commit.envelope.digest) &&

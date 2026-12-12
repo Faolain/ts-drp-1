@@ -86,7 +86,7 @@ function randomValue(next: () => number, depth: number): unknown {
 			const object: Record<string, unknown> = next() < 0.2 ? Object.create(null) : {};
 			const count = Math.floor(next() * 6);
 			for (let index = 0; index < count; index++)
-				object[STRINGS[Math.floor(next() * 12)]! + (next() < 0.3 ? index : "")] = randomValue(next, depth + 1);
+				object[STRINGS[Math.floor(next() * 12)] + (next() < 0.3 ? index : "")] = randomValue(next, depth + 1);
 			return object;
 		}
 		case 12:
@@ -136,7 +136,7 @@ describe("fast codec is byte- and error-identical to the frozen v1 codec", () =>
 		for (let seed = 1; seed <= 4000; seed++) {
 			const next = rng(seed);
 			const value = randomValue(next, 0);
-			const limits = LIMITS[seed % LIMITS.length]!;
+			const limits = LIMITS[seed % LIMITS.length];
 			expect(
 				outcome(() => current.encodeCanonical(value, limits)),
 				`seed ${seed}`
@@ -159,7 +159,7 @@ describe("fast codec is byte- and error-identical to the frozen v1 codec", () =>
 				mutated[Math.floor(next() * mutated.length)] = Math.floor(next() * 256);
 			variants.push(mutated);
 			for (const [index, variant] of variants.entries()) {
-				const limits = LIMITS[(seed + index) % LIMITS.length]!;
+				const limits = LIMITS[(seed + index) % LIMITS.length];
 				expect(
 					outcome(() => current.decodeCanonical(variant, limits)),
 					`seed ${seed} variant ${index}`
@@ -243,11 +243,11 @@ describe("fast codec observes caller views like the frozen v1 codec", () => {
 	}
 	it("reads own length/byteLength accessors the same number of times and in the same order", () => {
 		for (const make of [
-			() => Uint8Array.of(1, 2, 3),
-			() => Float32Array.of(1, -0, 2),
-			() => Float64Array.of(1.5, 2, 3),
-			() => Int32Array.of(-1, 2, 3),
-			() => Uint32Array.of(1, 2, 3),
+			(): Uint8Array<ArrayBuffer> => Uint8Array.of(1, 2, 3),
+			(): Float32Array<ArrayBuffer> => Float32Array.of(1, -0, 2),
+			(): Float64Array<ArrayBuffer> => Float64Array.of(1.5, 2, 3),
+			(): Int32Array<ArrayBuffer> => Int32Array.of(-1, 2, 3),
+			(): Uint32Array<ArrayBuffer> => Uint32Array.of(1, 2, 3),
 		])
 			expect(observed(current, make)).toEqual(observed(reference, make));
 	});
@@ -270,43 +270,43 @@ describe("hashDomain exact-input memo", () => {
 			}
 		// Mutation after hashing must never return the stale digest: every
 		// sampled and unsampled position, including the last byte.
-		const target = blobs[5]!.slice();
+		const target = blobs[5].slice();
 		const before = current.hashDomain("ts-drp-storage/blob/v1", target);
 		for (const position of [0, 1, 2, 3, 37, target.length >> 1, target.length - 2, target.length - 1]) {
-			target[position] = (target[position]! + 1) & 0xff;
+			target[position] = (target[position] + 1) & 0xff;
 			const digest = current.hashDomain("ts-drp-storage/blob/v1", target);
 			expect(digest).toEqual(reference.hashDomain("ts-drp-storage/blob/v1", target));
 			expect(digest).not.toEqual(before);
 		}
 		// Unaligned subarray views and same-bytes/different-split framing.
-		const backing = new Uint8Array(blobs[3]!.length + 3);
-		backing.set(blobs[3]!, 3);
+		const backing = new Uint8Array(blobs[3].length + 3);
+		backing.set(blobs[3], 3);
 		const view = backing.subarray(3);
 		expect(current.hashDomain("ts-drp-storage/blob/v1", view)).toEqual(
-			reference.hashDomain("ts-drp-storage/blob/v1", blobs[3]!)
+			reference.hashDomain("ts-drp-storage/blob/v1", blobs[3])
 		);
-		const whole = blobs[7]!;
+		const whole = blobs[7];
 		const split = [whole.subarray(0, 1000), whole.subarray(1000)];
 		expect(current.hashDomain("ts-drp/split/v1", ...split)).toEqual(reference.hashDomain("ts-drp/split/v1", ...split));
 		expect(current.hashDomain("ts-drp/split/v1", whole)).toEqual(reference.hashDomain("ts-drp/split/v1", whole));
 		// Returned digests are fresh copies; mutating one cannot poison the memo.
-		const first = current.hashDomain("ts-drp-storage/blob/v1", blobs[0]!);
+		const first = current.hashDomain("ts-drp-storage/blob/v1", blobs[0]);
 		first.fill(0);
-		expect(current.hashDomain("ts-drp-storage/blob/v1", blobs[0]!)).toEqual(
-			reference.hashDomain("ts-drp-storage/blob/v1", blobs[0]!)
+		expect(current.hashDomain("ts-drp-storage/blob/v1", blobs[0])).toEqual(
+			reference.hashDomain("ts-drp-storage/blob/v1", blobs[0])
 		);
 		// Instrumented carriers keep the original uncached path and reads.
-		const instrumented = blobs[1]!.slice();
+		const instrumented = blobs[1].slice();
 		let reads = 0;
 		Object.defineProperty(instrumented, "byteLength", {
 			configurable: true,
 			get() {
 				reads++;
-				return blobs[1]!.byteLength;
+				return blobs[1].byteLength;
 			},
 		});
 		expect(current.hashDomain("ts-drp-storage/blob/v1", instrumented)).toEqual(
-			reference.hashDomain("ts-drp-storage/blob/v1", blobs[1]!)
+			reference.hashDomain("ts-drp-storage/blob/v1", blobs[1])
 		);
 		const currentReads = reads;
 		reads = 0;
@@ -369,7 +369,7 @@ describe("decodeCanonicalExactness", () => {
 				mutated[Math.floor(next() * mutated.length)] = Math.floor(next() * 256);
 			variants.push(mutated);
 			for (const [index, variant] of variants.entries()) {
-				const limits = LIMITS[(seed + index) % LIMITS.length]!;
+				const limits = LIMITS[(seed + index) % LIMITS.length];
 				const decoded = outcome(() => current.decodeCanonicalExactness(variant, limits));
 				const expected = outcome(() => reference.decodeCanonical(variant, limits));
 				if ("ok" in (decoded as object)) {

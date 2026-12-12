@@ -817,7 +817,7 @@ function deriveOwnAppendBatchEntry(
 	}
 	const derived =
 		acceptedRows.length === 1
-			? deriveOwnAppend(verified, scope, scopeRows, acceptedRows[0]!)
+			? deriveOwnAppend(verified, scope, scopeRows, acceptedRows[0])
 			: deriveOwnAppendBatch(verified, scope, scopeRows, acceptedRows);
 	if (derived === undefined) return undefined;
 	if (ownWriteImageDebug()) {
@@ -1418,7 +1418,7 @@ function readReplaySnapshotReadonly(
 			return !stable
 				? UNSTABLE_VERSION
 				: page === undefined
-					? { kind: "ready", token: basis!.token }
+					? { kind: "ready", token: basis.token }
 					: { kind: "page", rows };
 		return {
 			kind: "complete",
@@ -2276,7 +2276,7 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 				}
 				const shedSeen = new Set<string>();
 				for (let index = 0; rejected === undefined && index < candidates.length; index++) {
-					const candidate = candidates[index]!;
+					const candidate = candidates[index];
 					const retirement = admitJournalMutation(database, selected);
 					const journalSequence = scope.nextJournalSequence + index;
 					database.exec(
@@ -3065,7 +3065,7 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 				exactCanonicalControlCarriers: Object.freeze(
 					control === null
 						? []
-						: (() => {
+						: ((): Uint8Array<ArrayBufferLike>[] => {
 								const bytes = retirementCodec.encode(control);
 								return [bytes.controlBytes, ...(bytes.planBytes === undefined ? [] : [bytes.planBytes])];
 							})()
@@ -3145,9 +3145,9 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 						(!sameNativeControl(carriers.controlBytes, basis.controlBytes!) ||
 							!sameNativeControl(carriers.planBytes ?? null, basis.planBytes ?? null))) ||
 					observation.exactCanonicalControlCarriers.length !== expected.length ||
-					observation.exactCanonicalControlCarriers.some((bytes, i) => compareBytes(bytes, expected[i]!) !== 0) ||
+					observation.exactCanonicalControlCarriers.some((bytes, i) => compareBytes(bytes, expected[i]) !== 0) ||
 					observation.canonicalRows.length !== basis.frames.length ||
-					observation.canonicalRows.some((bytes, i) => compareBytes(bytes, basis.frames[i]!) !== 0) ||
+					observation.canonicalRows.some((bytes, i) => compareBytes(bytes, basis.frames[i]) !== 0) ||
 					!canonicalValuesEqual(observation.image, basis.image)
 				)
 					return undefined;
@@ -3170,7 +3170,7 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 			} catch {
 				return undefined;
 			}
-			return createCurrentProbe(basis.token, retirementLeaseToken!);
+			return createCurrentProbe(basis.token, retirementLeaseToken);
 		},
 	});
 	Object.freeze(readRetirementImage);
@@ -3679,7 +3679,7 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 				const shedScopes: LiveJournalScope[] = [];
 				const shedSeen = new Set<string>();
 				for (let index = 0; index < candidates.length; index++) {
-					const candidate = candidates[index]!;
+					const candidate = candidates[index];
 					const retirement = admitJournalMutation(coordDb, selected);
 					const journalSequence = scope.nextJournalSequence + index;
 					coordDb.exec(
@@ -4220,10 +4220,10 @@ const nodeJournalRetentionSection: NodeRoomRetentionSection = Object.freeze<Node
 						writeBook.write({ kind: "delete", owner: "journal", store: row.store });
 						const k = row.key as readonly (string | number)[];
 						if (row.store === "accepted_entries") {
-							if (Number(delEntry.run(k[0]!, k[1]!, k[2]!, k[3]!).changes) !== 1)
+							if (Number(delEntry.run(k[0], k[1], k[2], k[3]).changes) !== 1)
 								return journalRetentionCorrupt("entry-delete-count");
 						} else if (row.store === "scopes") {
-							if (Number(delScope.run(k[0]!, k[1]!, k[2]!).changes) !== 1)
+							if (Number(delScope.run(k[0], k[1], k[2]).changes) !== 1)
 								return journalRetentionCorrupt("scope-delete-count");
 						}
 					}
@@ -4234,7 +4234,7 @@ const nodeJournalRetentionSection: NodeRoomRetentionSection = Object.freeze<Node
 					for (const row of rewrites) {
 						writeBook.write({ kind: "rewrite", owner: "journal", store: row.store });
 						const k = row.key as readonly (string | number)[];
-						stripStmt.run(k[0]!, k[1]!, k[2]!);
+						stripStmt.run(k[0], k[1], k[2]);
 					}
 					for (const header of acknowledged) {
 						writeBook.write({ kind: "rewrite", owner: "journal", store: "scopes" });

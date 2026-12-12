@@ -176,7 +176,7 @@ async function seed(store: DurableIssuanceStore, pruned = 0) {
 		entries: [0, 1, 2].map((sequence) => ({
 			sourceContextDigest: context.digest,
 			sourceSequence: sequence,
-			sourceDigest: commits[sequence]!.envelope.digest,
+			sourceDigest: commits[sequence].envelope.digest,
 			disposition: "rebase" as const,
 			replacementSequence: sequence + 1,
 		})),
@@ -219,7 +219,7 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 			entries: [
 				{
 					sourceSequence: 0,
-					sourceDigest: commits[0]!.envelope.digest,
+					sourceDigest: commits[0].envelope.digest,
 					sourceContextDigest: source.digest,
 					sourceResolutionDigest: proof.digest,
 					disposition: "committed" as const,
@@ -229,7 +229,7 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 			sourceContexts: [source, proof].sort((a, b) => Buffer.compare(a.digest, b.digest)),
 		};
 		await store.transactWriteSettlementPlan({ scope, expectedRevision: null, plan: before });
-		const retire = async () => {
+		const retire = async (): Promise<void> => {
 			const maintenance = durableIssuancePruningMaintenanceForStore(store)!;
 			const read = await maintenance.acquireRetirementControl!({ objectId: scope.objectId });
 			try {
@@ -274,7 +274,7 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 		};
 		await expect(retire()).rejects.toThrow("pending publication is unprotected");
 		expect((await store.readOutboxPage({ scope, limit: 1 }))[0]?.publishState).toBe("pending");
-		await store.compareAndMarkOutboxPublished({ scope, authorSequence: 0, digest: commits[0]!.envelope.digest });
+		await store.compareAndMarkOutboxPublished({ scope, authorSequence: 0, digest: commits[0].envelope.digest });
 		await retire();
 		expect(await store.readSettlementPlan(scope)).toEqual(before);
 		// An independent current write changes the exact target image. Durable
@@ -312,14 +312,14 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 		for (let epoch = 0; epoch < 5; epoch++) commits.push(await d109bIssue(store, scope, epoch));
 		const entry = (sequence: number) => ({
 			sourceSequence: sequence,
-			sourceDigest: commits[sequence]!.envelope.digest,
+			sourceDigest: commits[sequence].envelope.digest,
 			disposition: "rebase" as const,
 			replacementSequence: sequence + 1,
 		});
 		const before = { scope, revision: 0, fenceSequence: 4, entries: [entry(0), entry(1)] };
 		await store.transactWriteSettlementPlan({ scope, expectedRevision: null, plan: before });
 		const maintenance = durableIssuancePruningMaintenanceForStore(store)!;
-		const retire = async () => {
+		const retire = async (): Promise<void> => {
 			const read = await maintenance.acquireRetirementControl!({ objectId: scope.objectId });
 			try {
 				const native = await maintenance.readBoundedRecoveryCensus!({
@@ -413,7 +413,7 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 			entries: [
 				{
 					sourceSequence: 0,
-					sourceDigest: commits[0]!.envelope.digest,
+					sourceDigest: commits[0].envelope.digest,
 					sourceContextDigest: source.digest,
 					sourceResolutionDigest: proof.digest,
 					disposition: "committed" as const,
@@ -424,7 +424,7 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 		};
 		await store.transactWriteSettlementPlan({ scope, expectedRevision: null, plan });
 		const maintenance = durableIssuancePruningMaintenanceForStore(store)!;
-		const retire = async (expectProtected: boolean) => {
+		const retire = async (expectProtected: boolean): Promise<void> => {
 			const read = await maintenance.acquireRetirementControl!({ objectId: scope.objectId });
 			try {
 				const native = await maintenance.readBoundedRecoveryCensus!({
@@ -493,7 +493,7 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 			entries: [
 				{
 					sourceSequence: 0,
-					sourceDigest: commits[0]!.envelope.digest,
+					sourceDigest: commits[0].envelope.digest,
 					sourceContextDigest: source.digest,
 					sourceResolutionDigest: proof.digest,
 					disposition: "committed" as const,
@@ -501,7 +501,7 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 				},
 				{
 					sourceSequence: 1,
-					sourceDigest: commits[1]!.envelope.digest,
+					sourceDigest: commits[1].envelope.digest,
 					sourceContextDigest: sibling.digest,
 					disposition: "manual-review" as const,
 					replacementSequence: null,
@@ -566,21 +566,21 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 			entries: [
 				{
 					sourceSequence: 0,
-					sourceDigest: commits[0]!.envelope.digest,
+					sourceDigest: commits[0].envelope.digest,
 					sourceContextDigest: source.digest,
 					disposition: "manual-review" as const,
 					replacementSequence: null,
 				},
 				{
 					sourceSequence: 1,
-					sourceDigest: commits[1]!.envelope.digest,
+					sourceDigest: commits[1].envelope.digest,
 					sourceContextDigest: sibling.digest,
 					disposition: "manual-review" as const,
 					replacementSequence: null,
 				},
 				{
 					sourceSequence: 2,
-					sourceDigest: commits[2]!.envelope.digest,
+					sourceDigest: commits[2].envelope.digest,
 					sourceContextDigest: sibling.digest,
 					disposition: "expire" as const,
 					replacementSequence: null,
@@ -590,7 +590,7 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 		};
 		await store.transactWriteSettlementPlan({ scope, expectedRevision: null, plan: reviewed });
 		const maintenance = durableIssuancePruningMaintenanceForStore(store)!;
-		const protectedNow = async () => {
+		const protectedNow = async (): Promise<number[]> => {
 			const read = await maintenance.acquireRetirementControl!({ objectId: scope.objectId });
 			try {
 				const native = await maintenance.readBoundedRecoveryCensus!({
@@ -607,7 +607,7 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 				await read.release();
 			}
 		};
-		const retire = async () => {
+		const retire = async (): Promise<void> => {
 			const read = await maintenance.acquireRetirementControl!({ objectId: scope.objectId });
 			try {
 				const native = await maintenance.readBoundedRecoveryCensus!({
@@ -643,9 +643,9 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 			...reviewed,
 			revision: 1,
 			entries: [
-				{ ...reviewed.entries[0]!, disposition: "expire" as const, sourceResolutionDigest: expiry.digest },
-				reviewed.entries[1]!,
-				reviewed.entries[2]!,
+				{ ...reviewed.entries[0], disposition: "expire" as const, sourceResolutionDigest: expiry.digest },
+				reviewed.entries[1],
+				reviewed.entries[2],
 			],
 			sourceContexts: [source, expiry, sibling].sort((a, b) => Buffer.compare(a.digest, b.digest)),
 		};
@@ -666,7 +666,7 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 			scope,
 			revision: 2,
 			fenceSequence: null,
-			entries: [abandoned.entries[0]!],
+			entries: [abandoned.entries[0]],
 			sourceContexts: [source, expiry].sort((a, b) => Buffer.compare(a.digest, b.digest)),
 		};
 		await store.transactWriteSettlementPlan({ scope, expectedRevision: 1, plan: only });
@@ -705,7 +705,7 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 		const [source, expiry] = [context("exclusive-source"), context("exclusive-expiry")];
 		const reviewed = (sequence: number) => ({
 			sourceSequence: sequence,
-			sourceDigest: commits[sequence]!.envelope.digest,
+			sourceDigest: commits[sequence].envelope.digest,
 			sourceContextDigest: source.digest,
 			disposition: "manual-review" as const,
 			replacementSequence: null,
@@ -736,11 +736,11 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 		await store.transactWriteSettlementPlan({ scope, expectedRevision: 0, plan: expire(0) });
 		// Publication of an authenticated-expiry source is refused; the row stays pending.
 		await expect(
-			store.compareAndMarkOutboxPublished({ scope, authorSequence: 0, digest: commits[0]!.envelope.digest })
+			store.compareAndMarkOutboxPublished({ scope, authorSequence: 0, digest: commits[0].envelope.digest })
 		).rejects.toThrow("expiry and publication are exclusive");
 		expect((await store.readOutboxPage({ scope, limit: 1 }))[0]?.publishState).toBe("pending");
 		// Unrelated sources still publish.
-		await store.compareAndMarkOutboxPublished({ scope, authorSequence: 2, digest: commits[2]!.envelope.digest });
+		await store.compareAndMarkOutboxPublished({ scope, authorSequence: 2, digest: commits[2].envelope.digest });
 		expect((await store.readOutboxPage({ scope, limit: 3 }))[2]?.publishState).toBe("published");
 	});
 
@@ -846,8 +846,8 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 		const prepared = await owner.acquireRetirementControl!({ objectId: scope.objectId });
 		// The returned census is caller-owned DATA. It is not the detached native
 		// image captured inside this one-use control or its subsequent writer.
-		census.rows.issued[1]!.canonicalPreimageBytes.fill(0);
-		census.rows.plans[0]!.entries[1]!.sourceDigest.fill(0);
+		census.rows.issued[1].canonicalPreimageBytes.fill(0);
+		census.rows.plans[0].entries[1].sourceDigest.fill(0);
 		Object.defineProperty(census.rows, "outbox", {
 			enumerable: true,
 			get() {

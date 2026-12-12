@@ -66,7 +66,7 @@ async function retiredStore(): Promise<{ store: DurableIssuanceStore; primaryFil
 			entries: [0, 1, 2].map((sequence) => ({
 				sourceContextDigest: context.digest,
 				sourceSequence: sequence,
-				sourceDigest: commits[sequence]!.envelope.digest,
+				sourceDigest: commits[sequence].envelope.digest,
 				disposition: "rebase" as const,
 				replacementSequence: sequence + 1,
 			})),
@@ -262,18 +262,18 @@ describe("native issuance verify-once soundness across connections, rollback and
 		expect(await store.readSettlementPlan(scope)).toEqual(plan);
 		// The returned plan is the caller's own: mutating it cannot reach a later read.
 		(plan.entries as unknown[]).length = 0;
-		(plan.sourceContexts![0]!.exactCanonicalContextBytes as Uint8Array).fill(0);
+		(plan.sourceContexts![0].exactCanonicalContextBytes as Uint8Array).fill(0);
 		const fresh = (await store.readSettlementPlan(scope))!;
 		expect(fresh.entries.length).toBe(1);
-		expect(fresh.sourceContexts![0]!.exactCanonicalContextBytes).toEqual(contextBytes);
+		expect(fresh.sourceContexts![0].exactCanonicalContextBytes).toEqual(contextBytes);
 		// The census hands out the native row plans directly (no outer clone).
 		const maintenance = durableIssuancePruningMaintenanceForStore(store)!;
 		const census = () =>
 			maintenance.readBoundedRecoveryCensus!({ objectId: scope.objectId, limits: ISSUANCE_RETIREMENT_LIMITS });
-		const censusPlan = (await census()).rows.plans[0]!;
+		const censusPlan = (await census()).rows.plans[0];
 		expect(censusPlan).toEqual(fresh);
 		(censusPlan.entries as unknown[]).length = 0;
-		(censusPlan.sourceContexts![0]!.exactCanonicalContextBytes as Uint8Array).fill(0);
+		(censusPlan.sourceContexts![0].exactCanonicalContextBytes as Uint8Array).fill(0);
 		expect((await census()).rows.plans[0]).toEqual(fresh);
 		expect(await store.readSettlementPlan(scope)).toEqual(fresh);
 		// A refused write leaves the exact prior row.

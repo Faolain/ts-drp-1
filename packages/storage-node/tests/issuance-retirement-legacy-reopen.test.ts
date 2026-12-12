@@ -50,12 +50,12 @@ async function location(backend: Backend) {
 		stores.push(store);
 		return store;
 	};
-	const close = async (store: DurableIssuanceStore) => {
+	const close = async (store: DurableIssuanceStore): Promise<void> => {
 		stores.splice(stores.indexOf(store), 1);
 		await store.close();
 	};
 	/** Returns the closed store to the previous format: native schema 5 has no side-row table. */
-	const toPreviousFormat = () => {
+	const toPreviousFormat = (): void => {
 		if (backend !== "sqlite") return;
 		const database = new DatabaseSync(`${primaryFilename}${DATABASE_SUFFIX}`);
 		try {
@@ -78,7 +78,7 @@ async function location(backend: Backend) {
 			database.close();
 		}
 	};
-	const setNativeVersion = (version: number) => {
+	const setNativeVersion = (version: number): void => {
 		const database = new DatabaseSync(`${primaryFilename}${DATABASE_SUFFIX}`);
 		try {
 			database.exec(`PRAGMA user_version=${version}`);
@@ -90,7 +90,7 @@ async function location(backend: Backend) {
 }
 
 /** Rows 0..4 with completed rebase entries 0 -> 1, 1 -> 2, 2 -> 3, fence 4; the prefix pruner removed row 0. */
-async function seed(store: DurableIssuanceStore) {
+async function seed(store: DurableIssuanceStore): Promise<void> {
 	const commits: DurableIssueCommit[] = [];
 	for (let epoch = 0; epoch < 5; epoch++) commits.push(await d109bIssue(store, scope, epoch));
 	const contextBytes = encodeCanonical({ historicalSource: "legacy-reopen-fixture" });
@@ -109,7 +109,7 @@ async function seed(store: DurableIssuanceStore) {
 			entries: [0, 1, 2].map((sequence) => ({
 				sourceContextDigest: context.digest,
 				sourceSequence: sequence,
-				sourceDigest: commits[sequence]!.envelope.digest,
+				sourceDigest: commits[sequence].envelope.digest,
 				disposition: "rebase" as const,
 				replacementSequence: sequence + 1,
 			})),
@@ -117,7 +117,7 @@ async function seed(store: DurableIssuanceStore) {
 	});
 	await prune(store, 0);
 }
-async function prune(store: DurableIssuanceStore, through: number) {
+async function prune(store: DurableIssuanceStore, through: number): Promise<void> {
 	const maintenance = durableIssuancePruningMaintenanceForStore(store)!;
 	await maintenance.pruneAuthenticatedSettledPrefix(
 		d109bPruningInput(await maintenance.inspectPruningState(scope), 3, through)
@@ -193,7 +193,11 @@ async function finish(
 	}
 }
 /** The first preparation this code writes: floored, control-2, with the BEFORE images in the side row. */
-async function upgradeByNextRetirement(store: DurableIssuanceStore, floorEpoch: number, decision: string) {
+async function upgradeByNextRetirement(
+	store: DurableIssuanceStore,
+	floorEpoch: number,
+	decision: string
+): Promise<void> {
 	const { p, source } = await prepare(store, floorEpoch, decision);
 	expect(p.floorEpoch).toBe(floorEpoch);
 	const completed = await finish(store);

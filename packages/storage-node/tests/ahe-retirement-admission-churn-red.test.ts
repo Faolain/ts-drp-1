@@ -33,7 +33,7 @@ const restores: (() => void)[] = [];
 function countStatements(): void {
 	const statement = StatementSync.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
 	for (const method of ["get", "all", "run", "iterate"]) {
-		const original = statement[method]!;
+		const original = statement[method];
 		statement[method] = function (this: StatementSync, ...args: unknown[]) {
 			if (counts.on) {
 				counts.statements++;
@@ -44,7 +44,7 @@ function countStatements(): void {
 		restores.push(() => (statement[method] = original));
 	}
 	const database = DatabaseSync.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
-	const exec = database.exec!;
+	const exec = database.exec;
 	database.exec = function (this: DatabaseSync, ...args: unknown[]) {
 		if (counts.on) {
 			counts.statements++;
@@ -78,8 +78,8 @@ async function seeded() {
 	const absent = { kind: "none" as const, objectId };
 	must(await store.beginGeneration({ objectId, generationId, baseExpectedHead: absent, closure: refs }));
 	for (const [index, bytes] of payloads.entries()) {
-		must(await store.putCachedBlob({ objectId, generationId, digest: refs[index]!.digest, bytes }));
-		must(await store.promoteReference({ objectId, generationId, digest: refs[index]!.digest }));
+		must(await store.putCachedBlob({ objectId, generationId, digest: refs[index].digest, bytes }));
+		must(await store.promoteReference({ objectId, generationId, digest: refs[index].digest }));
 	}
 	must(await store.completeGeneration({ objectId, generationId }));
 	const head = must(await store.swapHead({ objectId, generationId, expectedHead: absent })).head;
@@ -195,7 +195,7 @@ test("a foreign commit to the AHE file between acquisitions is admitted in full,
 		try {
 			// Another connection corrupts one promoted blob: the whole admission must see it.
 			expect(
-				raw.prepare("UPDATE blobs SET bytes=? WHERE digest=?").run(Uint8Array.of(9, 9, 9), refs[0]!.digest).changes
+				raw.prepare("UPDATE blobs SET bytes=? WHERE digest=?").run(Uint8Array.of(9, 9, 9), refs[0].digest).changes
 			).toBe(1);
 		} finally {
 			raw.close();

@@ -1648,7 +1648,7 @@ function appendLocalBatchWriter(
 			reject(error);
 			return;
 		}
-		const selected = candidates[0]!.scope;
+		const selected = candidates[0].scope;
 		let outcome: BatchWriterOutcome | undefined;
 		const rejectWriter = (kind: LiveJournalFailureKind): void => {
 			outcome = { rejected: kind };
@@ -1726,7 +1726,7 @@ function appendLocalBatchWriter(
 			let postControlValue = sourceImage.control;
 			for (let index = 0; index < candidates.length; index++) {
 				admitRetirementMutation(control, selected);
-				const raw = rawRow(candidates[index]!, scope.nextJournalSequence + index);
+				const raw = rawRow(candidates[index], scope.nextJournalSequence + index);
 				entries.add(raw);
 				stored.push(raw);
 				advanceRetirementControl(transaction, control);
@@ -2732,7 +2732,7 @@ function createJournalStoreOver(
 					exactCanonicalControlCarriers: Object.freeze(
 						captured.control === null
 							? []
-							: (() => {
+							: ((): Uint8Array<ArrayBufferLike>[] => {
 									const bytes = retirementCodec.encode(captured.control);
 									return [bytes.controlBytes, ...(bytes.planBytes === undefined ? [] : [bytes.planBytes])];
 								})()
@@ -2824,10 +2824,10 @@ function createJournalStoreOver(
 							!sameNullableBytes(carriers.planBytes ?? null, basis.planBytes ?? null))) ||
 					observation.exactCanonicalControlCarriers.length !== expectedCarriers.length ||
 					observation.exactCanonicalControlCarriers.some(
-						(bytes, index) => !sameBytes(bytes, expectedCarriers[index]!)
+						(bytes, index) => !sameBytes(bytes, expectedCarriers[index])
 					) ||
 					observation.canonicalRows.length !== basis.frames.length ||
-					observation.canonicalRows.some((bytes, index) => !sameBytes(bytes, basis.frames[index]!)) ||
+					observation.canonicalRows.some((bytes, index) => !sameBytes(bytes, basis.frames[index])) ||
 					!canonicalValuesEqual(observation.image, basis.image)
 				)
 					return undefined;

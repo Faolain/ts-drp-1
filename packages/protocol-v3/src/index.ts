@@ -3724,7 +3724,7 @@ function createTransactionalVertexIssuerCore(
 				const preimages: Uint8Array[] = [];
 				const digests: Uint8Array[] = [];
 				for (let index = 0; index < entries.length; index += 1) {
-					const entry = entries[index]!;
+					const entry = entries[index];
 					const canonicalPreimageBytes = vertexCanonicalBytes({
 						kind: "drp-vertex",
 						protocolMajor: 3,
@@ -3734,14 +3734,14 @@ function createTransactionalVertexIssuerCore(
 						author,
 						authorSequence: firstAuthorSequence + index,
 						logicalTime: entry.logicalTime,
-						dependencies: index === 0 ? dependencies : [bytesToHex(digests[index - 1]!)],
+						dependencies: index === 0 ? dependencies : [bytesToHex(digests[index - 1])],
 						operation: entry.operation,
 						...(entry.settlementSource === undefined ? {} : { settlementSource: entry.settlementSource }),
 					});
 					preimages.push(canonicalPreimageBytes);
 					digests.push(digestReceivedVertexPreimage(canonicalPreimageBytes));
 				}
-				const sign = (index: number): Promise<Uint8Array> => signDigest(preimages[index]!, digests[index]!);
+				const sign = (index: number): Promise<Uint8Array> => signDigest(preimages[index], digests[index]);
 				let signatures: readonly Uint8Array[];
 				if (nativeSignAdmission === undefined) {
 					const signed: Uint8Array[] = [];
@@ -3764,8 +3764,8 @@ function createTransactionalVertexIssuerCore(
 					const authorSequence = firstAuthorSequence + index;
 					const envelope: SignedVertexEnvelope = {
 						canonicalPreimageBytes,
-						digest: digests[index]!,
-						signature: signatures[index]!,
+						digest: digests[index],
+						signature: signatures[index],
 					};
 					return {
 						authorSequence,

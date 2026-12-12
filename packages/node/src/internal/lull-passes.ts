@@ -107,7 +107,7 @@ export function createLullPassScheduler(
 					if ((ran || input.beforeAdmit !== undefined) && input.ingressSettled !== undefined) {
 						await awaitIngressSettled(
 							input.beforeAdmit !== undefined && input.localIdle !== undefined
-								? () => input.localIdle!() && input.ingressSettled!()
+								? (): boolean => input.localIdle!() && input.ingressSettled!()
 								: input.ingressSettled,
 							input.stopped
 						);

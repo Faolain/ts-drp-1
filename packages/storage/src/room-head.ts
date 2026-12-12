@@ -518,7 +518,7 @@ function captureFence(value: unknown): RoomRetirementFence {
 function sortedFenceEntries(entries: readonly RoomRetirementFenceEntry[]): readonly RoomRetirementFenceEntry[] {
 	const sorted = [...entries].sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
 	for (let index = 1; index < sorted.length; index++)
-		if (sorted[index - 1]![0] === sorted[index]![0]) throw new TypeError("ROOM_HEAD_INVALID_OWNER");
+		if (sorted[index - 1][0] === sorted[index][0]) throw new TypeError("ROOM_HEAD_INVALID_OWNER");
 	return Object.freeze(sorted);
 }
 
@@ -589,7 +589,7 @@ export function captureRoomHeadRetirementFences(value: unknown, scope: RoomHeadS
 			return Object.freeze([captureFenceOwner(item[0]), captureFence(item[1])] as const);
 		});
 		const owners = sortedFenceEntries(entries);
-		if (owners.some(([owner], index) => owner !== entries[index]![0])) throw new TypeError("ROOM_HEAD_INVALID_OWNERS");
+		if (owners.some(([owner], index) => owner !== entries[index][0])) throw new TypeError("ROOM_HEAD_INVALID_OWNERS");
 		const record: RoomHeadRetirementFences = Object.freeze({
 			version: 1,
 			scope: recordScope,

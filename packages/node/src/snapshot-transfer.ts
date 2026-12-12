@@ -329,7 +329,7 @@ function validateColumnarV2Chunk0Header(chunk0: Uint8Array, maxDecompressedBytes
 	if (chunk0[17] !== COLUMNAR_V2_COMPRESSION_DEFLATE_RAW) {
 		throw failure("chunk-invalid", "columnar v2 snapshot compression codec is unsupported");
 	}
-	const flags = chunk0[18]!;
+	const flags = chunk0[18];
 	if ((flags & COLUMNAR_V2_FLAG_RESERVED_MASK) !== 0 || (flags & COLUMNAR_V2_FLAG_COLUMNAR_APP) === 0) {
 		throw failure("chunk-invalid", "columnar v2 snapshot header flags are invalid");
 	}
@@ -339,7 +339,7 @@ function validateColumnarV2Chunk0Header(chunk0: Uint8Array, maxDecompressedBytes
 	let finished = false;
 	for (let i = 0; i < 8; i += 1) {
 		if (pos >= chunk0.byteLength) throw failure("chunk-invalid", "columnar v2 snapshot size varint is truncated");
-		const b = chunk0[pos++]!;
+		const b = chunk0[pos++];
 		if (i > 0 && b === 0) throw failure("chunk-invalid", "columnar v2 snapshot size varint is non-minimal");
 		const next = declared + (b & 0x7f) * mult;
 		if (!Number.isSafeInteger(next)) throw failure("chunk-invalid", "columnar v2 snapshot size varint overflowed");

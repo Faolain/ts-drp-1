@@ -171,7 +171,7 @@ describe("ephemeral zero-alloc CPU fast path differential verification", () => {
 				sent.push({ bytes: input.bytes.slice(), class: input.class, recipients: input.recipients });
 				if (hold) {
 					return new Promise<boolean>((resolve) => {
-						gate = () => resolve(true);
+						gate = (): void => resolve(true);
 					});
 				}
 				return Promise.resolve(true);

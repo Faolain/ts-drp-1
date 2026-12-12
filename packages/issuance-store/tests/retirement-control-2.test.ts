@@ -53,7 +53,7 @@ function fixture(): IssuanceRetirementRows {
 				fenceSequence: 4,
 				entries: [0, 1, 2].map((sequence) => ({
 					sourceSequence: sequence,
-					sourceDigest: commits[sequence]!.envelope.digest,
+					sourceDigest: commits[sequence].envelope.digest,
 					disposition: "rebase",
 					replacementSequence: sequence + 1,
 				})),
@@ -124,7 +124,7 @@ describe("issuance retirement control-2", () => {
 		expect(encodeIssuanceRetirementControl(completed).byteLength).toBeLessThan(
 			encodeCanonical(rows.plans[0]).byteLength + 600
 		);
-		expect(target.plans[0]!.entries.map((entry) => entry.sourceSequence)).toEqual([2]);
+		expect(target.plans[0].entries.map((entry) => entry.sourceSequence)).toEqual([2]);
 		expect(planBefore).toBeInstanceOf(Uint8Array);
 		expect(reconstructIssuanceRetirementSourceRows(completed, p, target, planBefore!)).toEqual(rows);
 		// The side row is required, and only this decision's opens.
@@ -149,9 +149,12 @@ describe("issuance retirement control-2", () => {
 		const hole = {
 			author: scope.author,
 			authorSequence: 1,
-			digest: Buffer.from(rows.issued[1]!.digest).toString("hex"),
+			digest: Buffer.from(rows.issued[1].digest).toString("hex"),
 		};
-		const prepareWith = (floorEpoch: number | undefined, seeds: (typeof hole)[]) => {
+		const prepareWith = (
+			floorEpoch: number | undefined,
+			seeds: (typeof hole)[]
+		): DurableIssuanceRetirementPreparation => {
 			const protectedRecords = closeIssuanceRetirementProtectedRecords({
 				control,
 				rows,
@@ -165,7 +168,7 @@ describe("issuance retirement control-2", () => {
 				rows
 			);
 		};
-		const allowed = (p: DurableIssuanceRetirementPreparation) => {
+		const allowed = (p: DurableIssuanceRetirementPreparation): number[] => {
 			const { completed } = commitOf(rows, p);
 			return rows.issued
 				.filter((row) =>
@@ -239,7 +242,7 @@ describe("issuance retirement control-2", () => {
 		const rows = fixture();
 		const big = issuanceRetirementPlanRewriteResourceForSizing(rows.plans)!;
 		const small = issuanceRetirementPlanRewriteResourceForSizing([
-			{ ...rows.plans[0]!, entries: rows.plans[0]!.entries.slice(0, 1) },
+			{ ...rows.plans[0], entries: rows.plans[0].entries.slice(0, 1) },
 		])!;
 		expect(big.byteLength).toBe(small.byteLength);
 		expect(small.byteLength).toBeLessThan(512);

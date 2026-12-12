@@ -57,7 +57,7 @@ function countBegins(): { count(): number; restore(): void } {
 	};
 	return {
 		count: () => begins,
-		restore: () => {
+		restore: (): void => {
 			DatabaseSync.prototype.exec = original;
 		},
 	};

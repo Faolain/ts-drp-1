@@ -81,8 +81,8 @@ describe("Phase 7c per-segment AEAD encryption, blind Merkle verification & cryp
 			envelope,
 			keyRing,
 			merkleVerification: {
-				exactCanonicalEntryBytes: committed.entries[0]!,
-				proof: committed.proofs[0]!,
+				exactCanonicalEntryBytes: committed.entries[0],
+				proof: committed.proofs[0],
 				expectedArchiveRootDigest: committed.archiveRootDigest,
 			},
 		});
@@ -126,8 +126,8 @@ describe("Phase 7c per-segment AEAD encryption, blind Merkle verification & cryp
 		expect(
 			verifyEncryptedArchiveSegmentBlind({
 				envelope: { ...env, ciphertext: tamperedCt },
-				exactCanonicalEntryBytes: committed.entries[0]!,
-				proof: committed.proofs[0]!,
+				exactCanonicalEntryBytes: committed.entries[0],
+				proof: committed.proofs[0],
 				expectedArchiveRootDigest: committed.archiveRootDigest,
 			})
 		).toBe(false);
@@ -136,8 +136,8 @@ describe("Phase 7c per-segment AEAD encryption, blind Merkle verification & cryp
 			envelope: { ...env, ciphertext: tamperedCt },
 			keyRing,
 			merkleVerification: {
-				exactCanonicalEntryBytes: committed.entries[0]!,
-				proof: committed.proofs[0]!,
+				exactCanonicalEntryBytes: committed.entries[0],
+				proof: committed.proofs[0],
 				expectedArchiveRootDigest: committed.archiveRootDigest,
 			},
 		});
@@ -197,9 +197,9 @@ describe("Phase 7c per-segment AEAD encryption, blind Merkle verification & cryp
 		for (let i = 0; i < envelopes.length; i++) {
 			expect(
 				verifyEncryptedArchiveSegmentBlind({
-					envelope: envelopes[i]!,
-					exactCanonicalEntryBytes: committed.entries[i]!,
-					proof: committed.proofs[i]!,
+					envelope: envelopes[i],
+					exactCanonicalEntryBytes: committed.entries[i],
+					proof: committed.proofs[i],
 					expectedArchiveRootDigest: pinnedRoot,
 				})
 			).toBe(true);
@@ -207,11 +207,11 @@ describe("Phase 7c per-segment AEAD encryption, blind Merkle verification & cryp
 
 		// Erased segment returns clean tombstone UX with merkleVerified: true
 		const erasedRead = await decryptArchiveSegment({
-			envelope: envelopes[0]!,
+			envelope: envelopes[0],
 			keyRing,
 			merkleVerification: {
-				exactCanonicalEntryBytes: committed.entries[0]!,
-				proof: committed.proofs[0]!,
+				exactCanonicalEntryBytes: committed.entries[0],
+				proof: committed.proofs[0],
 				expectedArchiveRootDigest: pinnedRoot,
 			},
 		});
@@ -227,11 +227,11 @@ describe("Phase 7c per-segment AEAD encryption, blind Merkle verification & cryp
 
 		// Sibling (epoch=0, seg=1) remains 100% readable!
 		const siblingRead = await decryptArchiveSegment({
-			envelope: envelopes[1]!,
+			envelope: envelopes[1],
 			keyRing,
 			merkleVerification: {
-				exactCanonicalEntryBytes: committed.entries[1]!,
-				proof: committed.proofs[1]!,
+				exactCanonicalEntryBytes: committed.entries[1],
+				proof: committed.proofs[1],
 				expectedArchiveRootDigest: pinnedRoot,
 			},
 		});
@@ -246,7 +246,7 @@ describe("Phase 7c per-segment AEAD encryption, blind Merkle verification & cryp
 			roomId: ROOM_ID,
 			epoch: 0,
 			segmentIndex: 0,
-			dek: deks[0]!,
+			dek: deks[0],
 		});
 		expect(resurrectAttempt).toMatchObject({ ok: false, code: "KEY_ERASED_MONOTONIC" });
 
@@ -260,11 +260,11 @@ describe("Phase 7c per-segment AEAD encryption, blind Merkle verification & cryp
 		// Epoch 0 & 1 segments are all erased (tombstones + merkleVerified: true), while epoch 2 remains readable!
 		for (const idx of [0, 1, 2]) {
 			const res = await decryptArchiveSegment({
-				envelope: envelopes[idx]!,
+				envelope: envelopes[idx],
 				keyRing,
 				merkleVerification: {
-					exactCanonicalEntryBytes: committed.entries[idx]!,
-					proof: committed.proofs[idx]!,
+					exactCanonicalEntryBytes: committed.entries[idx],
+					proof: committed.proofs[idx],
 					expectedArchiveRootDigest: pinnedRoot,
 				},
 			});
@@ -272,11 +272,11 @@ describe("Phase 7c per-segment AEAD encryption, blind Merkle verification & cryp
 			if (res.status === "erased") expect(res.merkleVerified).toBe(true);
 		}
 		const ep2Read = await decryptArchiveSegment({
-			envelope: envelopes[3]!,
+			envelope: envelopes[3],
 			keyRing,
 			merkleVerification: {
-				exactCanonicalEntryBytes: committed.entries[3]!,
-				proof: committed.proofs[3]!,
+				exactCanonicalEntryBytes: committed.entries[3],
+				proof: committed.proofs[3],
 				expectedArchiveRootDigest: pinnedRoot,
 			},
 		});
@@ -294,16 +294,16 @@ describe("Phase 7c per-segment AEAD encryption, blind Merkle verification & cryp
 		const serialized = keyRing.serialize();
 		const restored = ArchiveKeyRing.deserialize(serialized);
 		expect(restored.activeKeyCount).toBe(1);
-		expect(restored.importSegmentKey({ roomId: ROOM_ID, epoch: 0, segmentIndex: 0, dek: deks[0]! })).toMatchObject({
+		expect(restored.importSegmentKey({ roomId: ROOM_ID, epoch: 0, segmentIndex: 0, dek: deks[0] })).toMatchObject({
 			ok: false,
 			code: "KEY_ERASED_MONOTONIC",
 		});
 		const ep2AfterRestore = await decryptArchiveSegment({
-			envelope: envelopes[3]!,
+			envelope: envelopes[3],
 			keyRing: restored,
 			merkleVerification: {
-				exactCanonicalEntryBytes: committed.entries[3]!,
-				proof: committed.proofs[3]!,
+				exactCanonicalEntryBytes: committed.entries[3],
+				proof: committed.proofs[3],
 				expectedArchiveRootDigest: pinnedRoot,
 			},
 		});
@@ -336,14 +336,14 @@ describe("Phase 7c per-segment AEAD encryption, blind Merkle verification & cryp
 		const blobs: ArchiveSegmentBlob[] = envelopes.map((env, leafIndex) => ({
 			leafIndex,
 			segmentDigest: env.envelopeDigest,
-			exactCanonicalEntryBytes: committed.entries[leafIndex]!,
-			proof: committed.proofs[leafIndex]!,
+			exactCanonicalEntryBytes: committed.entries[leafIndex],
+			proof: committed.proofs[leafIndex],
 			exactCanonicalDescriptorBytes: env.exactCanonicalEnvelopeBytes,
 			chunks: new Map([[env.ciphertextDigest, env.ciphertext]]),
-			byteLength: env.exactCanonicalEnvelopeBytes.byteLength + committed.entries[leafIndex]!.byteLength,
+			byteLength: env.exactCanonicalEnvelopeBytes.byteLength + committed.entries[leafIndex].byteLength,
 		}));
 
-		const localMap = new Map<number, ArchiveSegmentBlob>([[0, blobs[0]!]]); // leaf 1 missing locally
+		const localMap = new Map<number, ArchiveSegmentBlob>([[0, blobs[0]]]); // leaf 1 missing locally
 		const localStore: ArchiveMirrorLocalStore = {
 			async getSegment(leafIndex) {
 				return localMap.get(leafIndex);
@@ -369,7 +369,7 @@ describe("Phase 7c per-segment AEAD encryption, blind Merkle verification & cryp
 				fromEpoch: 0,
 				toEpoch: 1,
 				segmentCount: 2,
-				totalBytes: blobs[0]!.byteLength + blobs[1]!.byteLength,
+				totalBytes: blobs[0].byteLength + blobs[1].byteLength,
 				mirrorPeerId: "blind-mirror-1",
 				issuedAtMs: nowMs - 100,
 				expiresAtMs: nowMs + 30_000,

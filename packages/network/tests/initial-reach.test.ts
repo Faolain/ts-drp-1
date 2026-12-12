@@ -17,7 +17,7 @@ function node(bootstrapPeers: string[], bootstrapDiscovery = true): DRPNetworkNo
 				bootstrapDiscovery,
 				coldStartPubsubDiscovery: false,
 				gossipSubPeerExchange: false,
-				denyDialMultiaddr: () => false,
+				denyDialMultiaddr: (): false => false,
 			},
 		}
 	);
@@ -40,7 +40,7 @@ describe("DRPNetworkNode.initialReach", () => {
 		await target.start();
 		const [address] = target.getMultiaddrs().filter((value) => value.includes("/p2p/"));
 		await target.stop();
-		const offline = node([address!]);
+		const offline = node([address]);
 		const started = performance.now();
 		await offline.start();
 		expect(await offline.initialReach()).toBe("unreachable");

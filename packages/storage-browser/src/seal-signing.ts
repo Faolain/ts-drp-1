@@ -67,7 +67,7 @@ async function buildBrowserSealVoteStore(internal: InternalSealVoteStore, paired
 							? Promise.resolve(Object.freeze({ ok: false as const, reason: "UNTRUSTED_SOLO_BATCH_INTENT", writes: 0 }))
 							: internal.commitSoloSealBatch!(intent);
 					},
-					isPairedEvidenceStore: (candidate: unknown) => candidate === pairedEvidenceStore,
+					isPairedEvidenceStore: (candidate: unknown): boolean => candidate === pairedEvidenceStore,
 				}
 			: {};
 	const store = mintSealStorePort({

@@ -3130,8 +3130,8 @@ export function createNodeSnapshotQuarantineStore(
 									for (const row of deletes) {
 										writeBook.write({ kind: "delete", owner: "snapshot", store: row.store });
 										const k = row.key as readonly (string | number)[];
-										if (row.store === "chunks") delChunk.run(k[0]!, k[1]!, k[2]!, k[3]!, k[4]!);
-										else if (row.store === "scopes") delScope.run(k[0]!, k[1]!, k[2]!, k[3]!);
+										if (row.store === "chunks") delChunk.run(k[0], k[1], k[2], k[3], k[4]);
+										else if (row.store === "scopes") delScope.run(k[0], k[1], k[2], k[3]);
 									}
 									if (ownerUpdate !== undefined) {
 										writeBook.write({ kind: "rewrite", owner: "snapshot", store: "owner" });

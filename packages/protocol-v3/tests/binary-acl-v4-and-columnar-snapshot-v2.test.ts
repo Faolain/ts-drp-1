@@ -140,10 +140,10 @@ describe("Binary-Digest ACL v4 unit & equivalence suite", () => {
 
 				// Exact ACL operation authorization parity.
 				const ops: LatchedAclOperation[] = [
-					{ actor: v3.members[0]!.author, group: "writer", kind: "grant", target: outsider },
-					{ actor: v3.members[0]!.author, group: "admin", kind: "revoke", target: v3.members[1]!.author },
-					{ actor: v3.members[0]!.author, finalityKey: detHex32("new-fk"), kind: "set-finality-key" },
-					{ actor: v3.members[2]!.author, group: "writer", kind: "grant", target: outsider },
+					{ actor: v3.members[0].author, group: "writer", kind: "grant", target: outsider },
+					{ actor: v3.members[0].author, group: "admin", kind: "revoke", target: v3.members[1].author },
+					{ actor: v3.members[0].author, finalityKey: detHex32("new-fk"), kind: "set-finality-key" },
+					{ actor: v3.members[2].author, group: "writer", kind: "grant", target: outsider },
 					{ actor: outsider, group: "admin", kind: "grant", target: outsider },
 				];
 				for (const operation of ops) {
@@ -228,7 +228,7 @@ describe("Binary-Digest ACL v4 unit & equivalence suite", () => {
 
 		// Reserved header flag bit
 		const badFlags = valid.slice();
-		badFlags[2]! |= 0x80;
+		badFlags[2] |= 0x80;
 		expect(decodeBinaryAclV4(badFlags)).toEqual({ ok: false, reason: "invalid-flags" });
 
 		// Trailing byte
@@ -241,7 +241,7 @@ describe("Binary-Digest ACL v4 unit & equivalence suite", () => {
 
 		// Unknown role mask bit (0x40) on last member (writer-only, last byte of carrier)
 		const badRole = valid.slice();
-		badRole[badRole.byteLength - 1]! |= 0x40;
+		badRole[badRole.byteLength - 1] |= 0x40;
 		expect(decodeBinaryAclV4(badRole)).toEqual({ ok: false, reason: "invalid-role-mask" });
 
 		// Unsorted / duplicate pubkeys: swap or overwrite last pubkey with previous pubkey
@@ -358,7 +358,7 @@ describe("Compact ACL-Indexed Frontiers v4 unit & adversarial suite", () => {
 		// Sparse 4-writer frontiers with optional 32 B headDigests
 		const sparseEntries = [0, 31, 64, 127].map((idx) => ({
 			admittedAuthorSequence: idx * 5,
-			author: acl.members[idx]!.author,
+			author: acl.members[idx].author,
 			headDigest: idx === 64 ? null : detHex32(`head:${idx}`),
 		}));
 		const sparseBytes = encodeCompactFrontiers({ acl, frontiers: sparseEntries });
@@ -391,8 +391,8 @@ describe("Compact ACL-Indexed Frontiers v4 unit & adversarial suite", () => {
 			encodeCompactFrontiers({
 				acl,
 				frontiers: [
-					[acl.members[0]!.author, 1, 10],
-					[acl.members[1]!.author, 20],
+					[acl.members[0].author, 1, 10],
+					[acl.members[1].author, 20],
 				],
 			})
 		).toThrow(/mix/u);
@@ -410,7 +410,7 @@ describe("Compact ACL-Indexed Frontiers v4 unit & adversarial suite", () => {
 		const oobSparse = encodeCompactFrontiers({
 			acl,
 			encodingMode: "sparse",
-			frontiers: [[acl.members[127]!.author, 10]],
+			frontiers: [[acl.members[127].author, 10]],
 		});
 		// Patch deltaIndex from 127 (0x7f) to 128 (0x80, 0x01) -> OOB index 128!
 		const patched = new Uint8Array(oobSparse.byteLength + 1);
@@ -433,7 +433,7 @@ describe("Compact ACL-Indexed Frontiers v4 unit & adversarial suite", () => {
 			frontiers: acl10Res.acl.members.map((m, i) => [m.author, i] as const),
 		});
 		const oobBitmap = dense10.slice();
-		oobBitmap[38]! |= 0x80; // bit 15 set -> OOB for memberCount=10!
+		oobBitmap[38] |= 0x80; // bit 15 set -> OOB for memberCount=10!
 		expect(decodeCompactFrontiers({ acl: acl10Res.acl, bytes: oobBitmap })).toEqual({
 			ok: false,
 			reason: "oob-acl-index",
@@ -449,7 +449,7 @@ describe("Columnar Snapshot Payload v2 unit & zip-bomb suite", () => {
 		if (!aclV4.ok) return;
 
 		const blocks = Array.from({ length: 576 }, (_, i) => ({
-			author: acl.members[i % 64]!.author,
+			author: acl.members[i % 64].author,
 			color: i % 8,
 			epoch: 5,
 			x: i % 24,
@@ -564,7 +564,7 @@ describe("Columnar Snapshot Payload v2 unit & zip-bomb suite", () => {
 
 		// Corrupted byte in compressed payload rejected by digest or decompress.
 		const tampered = encoded.compressedBytes.slice();
-		tampered[tampered.byteLength - 1]! ^= 0xff;
+		tampered[tampered.byteLength - 1] ^= 0xff;
 		expect(decodeColumnarSnapshotV2(tampered, { expectedPayloadDigest: encoded.payloadDigest })).toEqual({
 			ok: false,
 			reason: "payload-digest-mismatch",

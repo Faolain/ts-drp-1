@@ -1227,7 +1227,7 @@ function createSnapshotStoreOver(
 				const requested = Reflect.apply(requestLock, locks, [
 					name,
 					{ mode, ifAvailable: true },
-					async (lock: Lock | null) => {
+					async (lock: Lock | null): Promise<void> => {
 						if (lock === null) {
 							refuse(failure("recovery-full", "snapshot dependency is held by another operation"));
 							return;

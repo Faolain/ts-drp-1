@@ -3186,7 +3186,7 @@ async function prepareCreatorIssuanceMaintenanceQuote(
 			false,
 			undefined,
 			input.archive === undefined
-				? async (data) => {
+				? async (data): Promise<void> => {
 						prepared = await prepare(data);
 					}
 				: undefined,

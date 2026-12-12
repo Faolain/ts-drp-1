@@ -206,7 +206,7 @@ async function ownedExpirySigner() {
 	const seed = new Uint8Array(32).fill(5);
 	const lifetime = new LocalSessionLifetime(
 		() => undefined,
-		() => ({ release: () => undefined })
+		() => ({ release: (): undefined => undefined })
 	);
 	const created = await createRecoverableFinalitySigner({ seed: Uint8Array.from(seed) }, lifetime);
 	const author = Buffer.from(created.publicKey).toString("hex");

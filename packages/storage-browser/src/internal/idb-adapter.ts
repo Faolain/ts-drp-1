@@ -1290,7 +1290,7 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 			if (failed !== undefined) return failed;
 		}
 		for (let index = 0; index < input.blobs.length; index++) {
-			const blob = input.blobs[index]!;
+			const blob = input.blobs[index];
 			const failed = pushStep("putCachedBlob", index, {
 				objectId: input.objectId,
 				generationId: input.generationId,
@@ -1300,7 +1300,7 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 			if (failed !== undefined) return failed;
 		}
 		for (let index = 0; index < input.promotedDigests.length; index++) {
-			const digest = input.promotedDigests[index]!;
+			const digest = input.promotedDigests[index];
 			const failed = pushStep("promoteReference", index, {
 				objectId: input.objectId,
 				generationId: input.generationId,
@@ -1317,7 +1317,7 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 		}
 		const database = this.lifecycle.startOperation();
 		if (database === undefined) {
-			const first = commands[0]!;
+			const first = commands[0];
 			const closed = evaluateStorageAdapterCommand(first.prepared, [{ kind: "store-closed" }]).result;
 			return closed.ok
 				? { ok: false, reason: "STORE_CLOSED", failedStepKind: first.kind, failedStepIndex: first.stepIndex }

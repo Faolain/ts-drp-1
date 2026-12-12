@@ -327,6 +327,6 @@ export function decodeImage(image: Image, hooks: DecodeHooks = {}): unknown {
 	};
 	const value = ref(image.root);
 	// Children were shaped before parents were pushed; freeze in reverse so every child is complete.
-	for (let i = freezes.length - 1; i >= 0; i--) freezes[i]!();
+	for (let i = freezes.length - 1; i >= 0; i--) freezes[i]();
 	return value;
 }

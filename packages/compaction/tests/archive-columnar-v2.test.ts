@@ -131,8 +131,8 @@ function makeEpochFixture(input: {
 
 	for (let i = 0; i < input.count; i++) {
 		const aIdx = i % authors.length;
-		const author = authors[aIdx]!;
-		const authorSequence = authorSeqs[aIdx]!++;
+		const author = authors[aIdx];
+		const authorSequence = authorSeqs[aIdx]++;
 		const phase = i % 3;
 		let deps: string[];
 		if (phase === 0 || phase === 1) {
@@ -160,7 +160,7 @@ function makeEpochFixture(input: {
 		});
 		const preimageDigest = digestReceivedVertexPreimage(exactCanonicalPreimageBytes);
 		const vertexDigest = hex(preimageDigest);
-		const detachedSignature = new Uint8Array(sign(null, preimageDigest, keys[aIdx]!.privateKey));
+		const detachedSignature = new Uint8Array(sign(null, preimageDigest, keys[aIdx].privateKey));
 		vertices.set(vertexDigest, {
 			kind: "drp-vertex",
 			objectId: input.objectId,
@@ -210,7 +210,7 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 			rng.nextBytes(128),
 			rng.nextBytes(4096),
 			// Multi-block > 65535 bytes incompressible + compressible mix
-			(() => {
+			((): Uint8Array<ArrayBuffer> => {
 				const buf = new Uint8Array(80_000);
 				buf.set(rng.nextBytes(40_000), 0);
 				buf.fill(0x41, 40_000, 80_000);
@@ -339,8 +339,8 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 				const aSlot = rng.nextInt(numAuthors);
 				const author =
 					useMixedAuthors && aSlot % 2 === 0
-						? textAuthors[aSlot % textAuthors.length]!
-						: hexAuthors[(tc + aSlot) % hexAuthors.length]!;
+						? textAuthors[aSlot % textAuthors.length]
+						: hexAuthors[(tc + aSlot) % hexAuthors.length];
 				const prevSeq = authorSeqs.get(author);
 				const authorSequence =
 					prevSeq === undefined
@@ -359,9 +359,9 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 					if (pick === 0 || (seenDigests.length === 0 && pick < 3)) {
 						depSet.add(anchor);
 					} else if (pick < 3 && seenDigests.length > 0) {
-						depSet.add(seenDigests[rng.nextInt(seenDigests.length)]!);
+						depSet.add(seenDigests[rng.nextInt(seenDigests.length)]);
 					} else {
-						depSet.add(extPool[rng.nextInt(extPool.length)]!);
+						depSet.add(extPool[rng.nextInt(extPool.length)]);
 					}
 				}
 				const dependencies = [...depSet].sort();
@@ -404,7 +404,7 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 				if (useSettlementSource && i % 2 === 0) {
 					vertexObj.settlementSource = {
 						epoch: Math.max(0, epoch - 1),
-						sourceDigest: extPool[0]!,
+						sourceDigest: extPool[0],
 						slot: i,
 					};
 				}
@@ -412,7 +412,7 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 				const preimage = vertexCanonicalBytes(vertexObj);
 				const digestBytes = digestReceivedVertexPreimage(preimage);
 				const vertexDigest = hex(digestBytes);
-				const kp = keyPairs[i % keyPairs.length]!;
+				const kp = keyPairs[i % keyPairs.length];
 				const detachedSignature = i === 0 ? new Uint8Array(sign(null, digestBytes, kp.privateKey)) : rng.nextBytes(64);
 				seenDigests.push(vertexDigest);
 				records.push(
@@ -436,7 +436,7 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 			const seg = buildArchiveSegmentV2({ objectId, epoch, records, limits });
 			if (!useSmallChunks) {
 				expect(seg.chunks).toHaveLength(2);
-				expect(seg.chunks[1]!.bytes.byteLength).toBe(recordCount * 64);
+				expect(seg.chunks[1].bytes.byteLength).toBe(recordCount * 64);
 			}
 
 			const allChunks = new Map(seg.chunks.map((c) => [c.digest, c.bytes]));
@@ -457,20 +457,20 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 			});
 			expect(fullDecoded).toHaveLength(recordCount);
 			for (let i = 0; i < recordCount; i++) {
-				expect(fullDecoded[i]!.ordinal).toBe(records[i]!.ordinal);
-				expect(fullDecoded[i]!.vertexDigest).toBe(records[i]!.vertexDigest);
-				expect(compareBytes(fullDecoded[i]!.exactCanonicalPreimageBytes, records[i]!.exactCanonicalPreimageBytes)).toBe(
+				expect(fullDecoded[i].ordinal).toBe(records[i].ordinal);
+				expect(fullDecoded[i].vertexDigest).toBe(records[i].vertexDigest);
+				expect(compareBytes(fullDecoded[i].exactCanonicalPreimageBytes, records[i].exactCanonicalPreimageBytes)).toBe(
 					0
 				);
-				expect(compareBytes(fullDecoded[i]!.detachedSignature, records[i]!.detachedSignature)).toBe(0);
+				expect(compareBytes(fullDecoded[i].detachedSignature, records[i].detachedSignature)).toBe(0);
 			}
 			// Genuine Ed25519 signature verification on record 0!
 			expect(
 				verify(
 					null,
-					digestReceivedVertexPreimage(fullDecoded[0]!.exactCanonicalPreimageBytes),
-					keyPairs[0]!.publicKey,
-					fullDecoded[0]!.detachedSignature
+					digestReceivedVertexPreimage(fullDecoded[0].exactCanonicalPreimageBytes),
+					keyPairs[0].publicKey,
+					fullDecoded[0].detachedSignature
 				)
 			).toBe(true);
 
@@ -495,10 +495,10 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 			expect(contentDecoded.schemaVersion).toBe(2);
 			expect(contentDecoded.records).toHaveLength(recordCount);
 			for (let i = 0; i < recordCount; i++) {
-				expect(contentDecoded.records[i]!.ordinal).toBe(records[i]!.ordinal);
-				expect(contentDecoded.records[i]!.vertexDigest).toBe(records[i]!.vertexDigest);
+				expect(contentDecoded.records[i].ordinal).toBe(records[i].ordinal);
+				expect(contentDecoded.records[i].vertexDigest).toBe(records[i].vertexDigest);
 				expect(
-					compareBytes(contentDecoded.records[i]!.exactCanonicalPreimageBytes, records[i]!.exactCanonicalPreimageBytes)
+					compareBytes(contentDecoded.records[i].exactCanonicalPreimageBytes, records[i].exactCanonicalPreimageBytes)
 				).toBe(0);
 			}
 		}
@@ -523,7 +523,7 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 		const schemaPerEpoch = [1, 2, 1, 2] as const;
 
 		for (let epoch = 0; epoch < schemaPerEpoch.length; epoch++) {
-			const schemaVersion = schemaPerEpoch[epoch]!;
+			const schemaVersion = schemaPerEpoch[epoch];
 			const fx = makeEpochFixture({
 				objectId,
 				epoch,
@@ -546,7 +546,7 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 			if (allLeaves.length > 0) {
 				const priorTree = await buildMerkleTree(allLeaves);
 				previousLastEntry = {
-					exactCanonicalEntryBytes: allLeaves[allLeaves.length - 1]!,
+					exactCanonicalEntryBytes: allLeaves[allLeaves.length - 1],
 					proof: inclusionProof(priorTree, allLeaves.length - 1),
 				};
 			}
@@ -574,7 +574,7 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 			archiveSnapshot = appended.snapshot;
 			allSegments.push(...produced.segments);
 			allLeaves.push(...produced.segments.map((s) => s.exactCanonicalIndexEntryBytes));
-			previousEndOrdinal = produced.segments[produced.segments.length - 1]!.endOrdinal;
+			previousEndOrdinal = produced.segments[produced.segments.length - 1].endOrdinal;
 		}
 
 		const tree = await buildMerkleTree(allLeaves);
@@ -584,7 +584,7 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 		const makeSource = (tamper?: "content" | "signature" | "swap"): UntrustedArchivePageSource => ({
 			async fetchLeafPage(req): Promise<UntrustedArchivePageFetchResult> {
 				if (req.leafIndex >= allSegments.length) return { status: "uncommitted" };
-				const seg = allSegments[req.leafIndex]!;
+				const seg = allSegments[req.leafIndex];
 				const proof = inclusionProof(tree, req.leafIndex);
 				const plan = inspectArchiveSegmentChunkPlan({
 					exactCanonicalDescriptorBytes: seg.exactCanonicalDescriptorBytes,
@@ -599,13 +599,13 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 				for (const ch of seg.chunks) {
 					if (!wantDigests.has(ch.digest)) continue;
 					const bytes = new Uint8Array(ch.bytes);
-					if (tamper === "content" && ch.index === 0) bytes[bytes.byteLength - 1]! ^= 0xff;
-					if (tamper === "signature" && ch.index === seg.chunks.length - 1) bytes[0]! ^= 0x01;
+					if (tamper === "content" && ch.index === 0) bytes[bytes.byteLength - 1] ^= 0xff;
+					if (tamper === "signature" && ch.index === seg.chunks.length - 1) bytes[0] ^= 0x01;
 					chunks.set(ch.digest, bytes);
 				}
 				if (tamper === "swap" && allSegments.length > req.leafIndex + 1) {
-					const other = allSegments[req.leafIndex + 1]!;
-					chunks.set(seg.chunks[0]!.digest, new Uint8Array(other.chunks[0]!.bytes));
+					const other = allSegments[req.leafIndex + 1];
+					chunks.set(seg.chunks[0].digest, new Uint8Array(other.chunks[0].bytes));
 				}
 				let chunkBytes = 0;
 				for (const b of chunks.values()) chunkBytes += b.byteLength;
@@ -661,8 +661,8 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 			for (let i = 0; i < fullV2.page.records.length; i++) {
 				expect(
 					compareBytes(
-						contentV2.page.records[i]!.exactCanonicalPreimageBytes,
-						fullV2.page.records[i]!.exactCanonicalPreimageBytes
+						contentV2.page.records[i].exactCanonicalPreimageBytes,
+						fullV2.page.records[i].exactCanonicalPreimageBytes
 					)
 				).toBe(0);
 			}
@@ -702,7 +702,7 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 		expect(fullPager.bootstrap(pin).ok).toBe(true);
 		for (let i = 0; i < allSegments.length; i++) {
 			expect((await fullPager.getPage(i)).ok).toBe(true);
-			expect(verifyArchiveIndexEntry(allLeaves[i]!, inclusionProof(tree, i), archiveRoot)).toBe(true);
+			expect(verifyArchiveIndexEntry(allLeaves[i], inclusionProof(tree, i), archiveRoot)).toBe(true);
 		}
 
 		// Adversarial 1: Tampered contentChunk refused by BOTH content-only and full modes!
@@ -733,8 +733,8 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 		});
 
 		// Adversarial 4: Truncated/corrupted raw chunks refused cleanly!
-		const v2Seg = allSegments[v2Leaf]!;
-		const truncatedChunk = v2Seg.chunks[0]!.bytes.slice(0, 10);
+		const v2Seg = allSegments[v2Leaf];
+		const truncatedChunk = v2Seg.chunks[0].bytes.slice(0, 10);
 		expect(() =>
 			decodeColumnarArchiveContentChunk({
 				contentChunk: truncatedChunk,
@@ -771,8 +771,8 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 			limits,
 			schemaVersion: 2,
 		});
-		const segV1 = archiveV1.segments[0]!;
-		const segV2 = archiveV2.segments[0]!;
+		const segV1 = archiveV1.segments[0];
+		const segV2 = archiveV2.segments[0];
 		expect(segV2.chunks).toHaveLength(2);
 
 		const v1Payload = new Uint8Array(segV1.chunks.reduce((s, c) => s + c.bytes.byteLength, 0));
@@ -781,8 +781,8 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 			v1Payload.set(c.bytes, off);
 			off += c.bytes.byteLength;
 		}
-		const v2ContentBytes = segV2.chunks[0]!.bytes.byteLength;
-		const v2SigBytes = segV2.chunks[1]!.bytes.byteLength;
+		const v2ContentBytes = segV2.chunks[0].bytes.byteLength;
+		const v2SigBytes = segV2.chunks[1].bytes.byteLength;
 		expect(v2ContentBytes + v2SigBytes).toBeLessThan(v1Payload.byteLength / 5);
 
 		const dek0 = generateSegmentDek();
@@ -814,8 +814,8 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 		expect(
 			verifyEncryptedArchiveSegmentV2Blind({
 				envelope: envV2,
-				exactCanonicalEntryBytes: committedV2.entries[0]!,
-				proof: committedV2.proofs[0]!,
+				exactCanonicalEntryBytes: committedV2.entries[0],
+				proof: committedV2.proofs[0],
 				expectedArchiveRootDigest: committedV2.archiveRootDigest,
 			})
 		).toBe(true);
@@ -826,8 +826,8 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 			keyRing,
 			mode: "full",
 			merkleVerification: {
-				exactCanonicalEntryBytes: committedV2.entries[0]!,
-				proof: committedV2.proofs[0]!,
+				exactCanonicalEntryBytes: committedV2.entries[0],
+				proof: committedV2.proofs[0],
 				expectedArchiveRootDigest: committedV2.archiveRootDigest,
 			},
 		});
@@ -847,9 +847,9 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 		expect(
 			verify(
 				null,
-				digestReceivedVertexPreimage(decodedFull.records[0]!.exactCanonicalPreimageBytes),
-				fx.keys[0]!.publicKey,
-				decodedFull.records[0]!.detachedSignature
+				digestReceivedVertexPreimage(decodedFull.records[0].exactCanonicalPreimageBytes),
+				fx.keys[0].publicKey,
+				decodedFull.records[0].detachedSignature
 			)
 		).toBe(true);
 
@@ -859,8 +859,8 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 			keyRing,
 			mode: "content-only",
 			merkleVerification: {
-				exactCanonicalEntryBytes: committedV2.entries[0]!,
-				proof: committedV2.proofs[0]!,
+				exactCanonicalEntryBytes: committedV2.entries[0],
+				proof: committedV2.proofs[0],
 				expectedArchiveRootDigest: committedV2.archiveRootDigest,
 			},
 		});
@@ -878,8 +878,8 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 		expect(decodedContent.records).toHaveLength(1_000);
 		expect(
 			compareBytes(
-				decodedContent.records[999]!.exactCanonicalPreimageBytes,
-				decodedFull.records[999]!.exactCanonicalPreimageBytes
+				decodedContent.records[999].exactCanonicalPreimageBytes,
+				decodedFull.records[999].exactCanonicalPreimageBytes
 			)
 		).toBe(0);
 
@@ -894,9 +894,9 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 		});
 		await expect(
 			webcrypto.subtle.decrypt(
-				{ name: "AES-GCM", iv: envV2.encryptedChunks[0]!.iv, additionalData: wrongChunkIndexAad },
+				{ name: "AES-GCM", iv: envV2.encryptedChunks[0].iv, additionalData: wrongChunkIndexAad },
 				nodeKey,
-				envV2.encryptedChunks[0]!.ciphertext
+				envV2.encryptedChunks[0].ciphertext
 			)
 		).rejects.toThrow();
 
@@ -909,9 +909,9 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 		});
 		await expect(
 			webcrypto.subtle.decrypt(
-				{ name: "AES-GCM", iv: envV2.encryptedChunks[0]!.iv, additionalData: downgradedVersionAad },
+				{ name: "AES-GCM", iv: envV2.encryptedChunks[0].iv, additionalData: downgradedVersionAad },
 				nodeKey,
-				envV2.encryptedChunks[0]!.ciphertext
+				envV2.encryptedChunks[0].ciphertext
 			)
 		).rejects.toThrow();
 
@@ -934,8 +934,8 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 		expect(
 			verifyEncryptedArchiveSegmentV2Blind({
 				envelope: envV2,
-				exactCanonicalEntryBytes: committedV2.entries[0]!,
-				proof: committedV2.proofs[0]!,
+				exactCanonicalEntryBytes: committedV2.entries[0],
+				proof: committedV2.proofs[0],
 				expectedArchiveRootDigest: committedV2.archiveRootDigest,
 			})
 		).toBe(true);
@@ -945,8 +945,8 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 				keyRing,
 				mode: "full",
 				merkleVerification: {
-					exactCanonicalEntryBytes: committedV2.entries[0]!,
-					proof: committedV2.proofs[0]!,
+					exactCanonicalEntryBytes: committedV2.entries[0],
+					proof: committedV2.proofs[0],
 					expectedArchiveRootDigest: committedV2.archiveRootDigest,
 				},
 			})
@@ -957,8 +957,8 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 				keyRing,
 				mode: "content-only",
 				merkleVerification: {
-					exactCanonicalEntryBytes: committedV2.entries[0]!,
-					proof: committedV2.proofs[0]!,
+					exactCanonicalEntryBytes: committedV2.entries[0],
+					proof: committedV2.proofs[0],
 					expectedArchiveRootDigest: committedV2.archiveRootDigest,
 				},
 			})
@@ -971,8 +971,8 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 					keyRing,
 					mode: "full",
 					merkleVerification: {
-						exactCanonicalEntryBytes: committedV2.entries[1]!,
-						proof: committedV2.proofs[1]!,
+						exactCanonicalEntryBytes: committedV2.entries[1],
+						proof: committedV2.proofs[1],
 						expectedArchiveRootDigest: committedV2.archiveRootDigest,
 					},
 				})
@@ -1033,7 +1033,7 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 				iters: ITERS,
 				v1CiphertextBytes: envV1Sample.ciphertext.byteLength,
 				v2CiphertextBytes,
-				v2ContentCiphertextBytes: envV2.encryptedChunks[0]!.ciphertext.byteLength,
+				v2ContentCiphertextBytes: envV2.encryptedChunks[0].ciphertext.byteLength,
 				ciphertextReductionX: Number((envV1Sample.ciphertext.byteLength / v2CiphertextBytes).toFixed(2)),
 				v1EncMs: Number(v1EncMs.toFixed(2)),
 				v2EncMs: Number(v2EncMs.toFixed(2)),
@@ -1134,13 +1134,13 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 			limits,
 		});
 		expect(restoredMaxSeq).toHaveLength(1);
-		expect(compareBytes(restoredMaxSeq[0]!.exactCanonicalPreimageBytes, maxSeqPreimage)).toBe(0);
+		expect(compareBytes(restoredMaxSeq[0].exactCanonicalPreimageBytes, maxSeqPreimage)).toBe(0);
 		expect(
 			verify(
 				null,
-				digestReceivedVertexPreimage(restoredMaxSeq[0]!.exactCanonicalPreimageBytes),
+				digestReceivedVertexPreimage(restoredMaxSeq[0].exactCanonicalPreimageBytes),
 				kp.publicKey,
-				restoredMaxSeq[0]!.detachedSignature
+				restoredMaxSeq[0].detachedSignature
 			)
 		).toBe(true);
 
@@ -1161,8 +1161,8 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 		const forgedLenEnv = {
 			...encEnv,
 			encryptedChunks: [
-				{ ...encEnv.encryptedChunks[0]!, plaintextByteLength: 1_000_000_000 },
-				encEnv.encryptedChunks[1]!,
+				{ ...encEnv.encryptedChunks[0], plaintextByteLength: 1_000_000_000 },
+				encEnv.encryptedChunks[1],
 			],
 		};
 		expect(
@@ -1175,9 +1175,9 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 
 		// 4. Async TOCTOU isolation on BOTH encrypt AND decrypt:
 		// 4a: Mutating caller-owned plaintext & IV immediately after invoking encryptArchiveSegmentV2 MUST NOT alter ciphertext!
-		const origChunk0Bytes = maxSeqSeg.chunks[0]!.bytes.slice();
-		const mutableSrcChunk0 = maxSeqSeg.chunks[0]!.bytes.slice();
-		const mutableSrcChunk1 = maxSeqSeg.chunks[1]!.bytes.slice();
+		const origChunk0Bytes = maxSeqSeg.chunks[0].bytes.slice();
+		const mutableSrcChunk0 = maxSeqSeg.chunks[0].bytes.slice();
+		const mutableSrcChunk1 = maxSeqSeg.chunks[1].bytes.slice();
 		const mutableEncIv0 = new Uint8Array(12).fill(0x11);
 		const mutableEncIv1 = new Uint8Array(12).fill(0x22);
 		const encryptPromise = encryptArchiveSegmentV2({
@@ -1190,8 +1190,8 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 				endOrdinal: maxSeqSeg.endOrdinal,
 				recordCount: maxSeqSeg.recordCount,
 				chunks: [
-					{ index: 0, digest: maxSeqSeg.chunks[0]!.digest, bytes: mutableSrcChunk0 },
-					{ index: 1, digest: maxSeqSeg.chunks[1]!.digest, bytes: mutableSrcChunk1 },
+					{ index: 0, digest: maxSeqSeg.chunks[0].digest, bytes: mutableSrcChunk0 },
+					{ index: 1, digest: maxSeqSeg.chunks[1].digest, bytes: mutableSrcChunk1 },
 				],
 			},
 			dek,
@@ -1212,13 +1212,13 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 
 		// 4b: Mutating caller-owned chunk buffers while WebCrypto decrypt is pending
 		// MUST NOT corrupt or subvert a `merkleVerified: true` decrypt result!
-		const mutableChunk0Ct = new Uint8Array(encEnv.encryptedChunks[0]!.ciphertext);
-		const mutableChunk0Iv = new Uint8Array(encEnv.encryptedChunks[0]!.iv);
+		const mutableChunk0Ct = new Uint8Array(encEnv.encryptedChunks[0].ciphertext);
+		const mutableChunk0Iv = new Uint8Array(encEnv.encryptedChunks[0].iv);
 		const mutableEnv = {
 			...encEnv,
 			encryptedChunks: [
-				{ ...encEnv.encryptedChunks[0]!, ciphertext: mutableChunk0Ct, iv: mutableChunk0Iv },
-				encEnv.encryptedChunks[1]!,
+				{ ...encEnv.encryptedChunks[0], ciphertext: mutableChunk0Ct, iv: mutableChunk0Iv },
+				encEnv.encryptedChunks[1],
 			],
 		};
 		const decryptPromise = decryptArchiveSegmentV2({
@@ -1226,8 +1226,8 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 			keyRing,
 			mode: "full",
 			merkleVerification: {
-				exactCanonicalEntryBytes: committed.entries[0]!,
-				proof: committed.proofs[0]!,
+				exactCanonicalEntryBytes: committed.entries[0],
+				proof: committed.proofs[0],
 				expectedArchiveRootDigest: committed.archiveRootDigest,
 			},
 		});
@@ -1238,7 +1238,7 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 		expect(toctouRes.status).toBe("ok");
 		if (toctouRes.status === "ok") {
 			expect(toctouRes.merkleVerified).toBe(true);
-			expect(compareBytes(toctouRes.contentChunkBytes, maxSeqSeg.chunks[0]!.bytes)).toBe(0);
+			expect(compareBytes(toctouRes.contentChunkBytes, maxSeqSeg.chunks[0].bytes)).toBe(0);
 		}
 
 		// 5. Round-3 Codex P2s:
@@ -1307,9 +1307,9 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 		expect(inflateRawBoundedPure(streamWithNonZeroPadding, 16)).toEqual(new Uint8Array(0));
 
 		// 6b: Node Buffer input to decodeColumnarArchiveSegmentChunks returns isolated owned Uint8Array signatures!
-		const bufSig = Buffer.from(maxSeqSeg.chunks[1]!.bytes);
+		const bufSig = Buffer.from(maxSeqSeg.chunks[1].bytes);
 		const decodedFromBuffer = decodeColumnarArchiveSegmentChunks({
-			contentChunk: maxSeqSeg.chunks[0]!.bytes,
+			contentChunk: maxSeqSeg.chunks[0].bytes,
 			signatureChunk: bufSig,
 			objectId,
 			epoch: 1,
@@ -1317,9 +1317,9 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 			recordCount: 1,
 			maxDecompressedBytes: limits.maxSegmentBytes,
 		});
-		const expectedSigCopy = maxSeqSeg.chunks[1]!.bytes.slice();
+		const expectedSigCopy = maxSeqSeg.chunks[1].bytes.slice();
 		bufSig.fill(0x00);
-		expect(compareBytes(decodedFromBuffer.records[0]!.detachedSignature, expectedSigCopy)).toBe(0);
+		expect(compareBytes(decodedFromBuffer.records[0].detachedSignature, expectedSigCopy)).toBe(0);
 
 		// 6c: Exact columnar packing fits compressed epoch into maxSegments: 1 even when raw v1 preimages exceed maxSegmentBytes!
 		const fxCompact = makeEpochFixture({ objectId, epoch: 3, count: 10 });
@@ -1342,15 +1342,15 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 		expect(singleSegV2.segments).toHaveLength(1);
 		expect(
 			readArchiveSegment({
-				exactCanonicalDescriptorBytes: singleSegV2.segments[0]!.exactCanonicalDescriptorBytes,
-				expectedSegmentDigest: singleSegV2.segments[0]!.segmentDigest,
-				chunks: new Map(singleSegV2.segments[0]!.chunks.map((c) => [c.digest, c.bytes])),
+				exactCanonicalDescriptorBytes: singleSegV2.segments[0].exactCanonicalDescriptorBytes,
+				expectedSegmentDigest: singleSegV2.segments[0].segmentDigest,
+				chunks: new Map(singleSegV2.segments[0].chunks.map((c) => [c.digest, c.bytes])),
 				limits: compactLimits,
 			})
 		).toHaveLength(10);
 
 		// 7. Round-5 Codex hardening: mutating the exported ARCHIVE_COLUMNAR_MAGIC does NOT alter codec wire format!
-		const savedMagicByte0 = ARCHIVE_COLUMNAR_MAGIC[0]!;
+		const savedMagicByte0 = ARCHIVE_COLUMNAR_MAGIC[0];
 		try {
 			ARCHIVE_COLUMNAR_MAGIC[0] = savedMagicByte0 ^ 0xff;
 			const afterMutSeg = buildArchiveSegmentV2({

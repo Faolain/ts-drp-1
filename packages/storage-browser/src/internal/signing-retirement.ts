@@ -274,7 +274,7 @@ async function image(
 			if (count >= 65_536 || logicalBytes + canonicalWidth([name, key, null], imageLimits) > LIMITS.maxUnionBytes)
 				throw new Error("SIGNING_IMAGE_FULL");
 			while (issued < keys.length && issued < index + SIGNING_VALUE_WINDOW) {
-				const pending = request(native.get(keys[issued]!));
+				const pending = request(native.get(keys[issued]));
 				// Rows past a refusal are never observed; consumed rows keep their error.
 				void pending.catch(() => undefined);
 				values[issued++] = pending;
@@ -319,7 +319,7 @@ async function image(
 		pendingEpochs,
 		// The parser is the sole retained byte inventory. Encoded inputs above
 		// can now drop; callers receive the original detached mutable byte view.
-		get frames() {
+		get frames(): readonly Uint8Array<ArrayBufferLike>[] {
 			return data.readExactCanonicalRows();
 		},
 		dataDigest: data.digest(),
@@ -941,22 +941,22 @@ export class SigningRetirementOwner {
 							if (!live || owner.#closed) return Promise.resolve({ ok: false as const, reason: "READ_RELEASED" });
 							return track(observation!.checkSigningScope(input));
 						},
-						prepareFence: function (value: SigningRetirementPreparation) {
+						prepareFence: function (value: SigningRetirementPreparation): Promise<SigningRetirementResult> {
 							return mutate(this, () => observation!.prepareFence(value));
 						},
-						abortPrepared: function () {
+						abortPrepared: function (): Promise<SigningRetirementResult> {
 							return mutate(this, () => observation!.abortPrepared());
 						},
-						commitPrepared: function () {
+						commitPrepared: function (): Promise<SigningRetirementResult> {
 							return mutate(this, () => observation!.commitPrepared());
 						},
-						beginEvidenceDrain: function (value: SigningEvidenceRetirementPlan) {
+						beginEvidenceDrain: function (value: SigningEvidenceRetirementPlan): Promise<SigningRetirementResult> {
 							return mutate(this, () => observation!.beginEvidenceDrain(value));
 						},
-						beginSummaryDrain: function (value: SigningSummaryRetirementPlan) {
+						beginSummaryDrain: function (value: SigningSummaryRetirementPlan): Promise<SigningRetirementResult> {
 							return mutate(this, () => observation!.beginSummaryDrain(value));
 						},
-						drainEvidenceBatch: function () {
+						drainEvidenceBatch: function (): Promise<SigningRetirementResult> {
 							return mutate(this, () => observation!.drainEvidenceBatch());
 						},
 					}),
@@ -1423,10 +1423,10 @@ export function browserRoomSigningRetentionSection(databaseName: string, store?:
 							byAddress.set(frame.addressKey, frame.index);
 							continue;
 						}
-						const decoded = decodeCanonical(bytes[frame.index]!, imageLimits) as unknown[];
+						const decoded = decodeCanonical(bytes[frame.index], imageLimits) as unknown[];
 						if (decoded[1] === controlKey) {
-							base = roomRetentionRowDigest(bytes[frame.index]!);
-							controlFrame = bytes[frame.index]!;
+							base = roomRetentionRowDigest(bytes[frame.index]);
+							controlFrame = bytes[frame.index];
 						}
 					}
 					if (base === undefined || controlFrame === undefined) return signingRetentionCorrupt("control-frame");
@@ -1445,7 +1445,7 @@ export function browserRoomSigningRetentionSection(databaseName: string, store?:
 						named.add(id);
 						const index = byAddress.get(id);
 						if (index === undefined) return retentionStale("signing:row-missing");
-						const frame = bytes[index]!;
+						const frame = bytes[index];
 						// The exact stored bytes must be the bytes whose eligibility was verified.
 						if (signingRetirementFrameDigest(frame) !== frameDigest) retentionStale("signing:row-changed");
 						const row = (decodeCanonical(frame, imageLimits) as unknown[])[2];

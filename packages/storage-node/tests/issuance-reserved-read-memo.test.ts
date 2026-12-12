@@ -57,7 +57,7 @@ async function populatedStore(): Promise<{
 			entries: [0, 1].map((sequence) => ({
 				sourceContextDigest: context.digest,
 				sourceSequence: sequence,
-				sourceDigest: commits[sequence]!.envelope.digest,
+				sourceDigest: commits[sequence].envelope.digest,
 				disposition: "rebase" as const,
 				replacementSequence: sequence + 2,
 			})),
@@ -97,7 +97,7 @@ async function readAll(store: DurableIssuanceStore) {
 
 /** Full reads (rows read) of every kind while `run` runs. */
 async function fullReads(run: () => Promise<unknown>): Promise<number> {
-	const total = () => Object.values(nodeIssuanceReadCounts()).reduce((sum, row) => sum + row.fullReads, 0);
+	const total = (): number => Object.values(nodeIssuanceReadCounts()).reduce((sum, row) => sum + row.fullReads, 0);
 	const before = total();
 	await run();
 	return total() - before;

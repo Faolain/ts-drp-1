@@ -154,8 +154,8 @@ export function creatorSourceCustodyGeometryForSizing(
 	if (!acl.ok) throw new TypeError("creator source sizing ACL is not authenticated");
 	if (!Number.isSafeInteger(maxEpochVertices) || maxEpochVertices < 1)
 		throw new TypeError("creator source sizing parameters are unavailable");
-	const bytes = (length: number) => canonicalBytesResourceForSizing(length, sizingLimits);
-	const record = (fields: Readonly<Record<string, unknown>>) =>
+	const bytes = (length: number): CanonicalResourceFootprint => canonicalBytesResourceForSizing(length, sizingLimits);
+	const record = (fields: Readonly<Record<string, unknown>>): CanonicalResourceFootprint =>
 		canonicalRecordResourceForSizing(
 			fields as Readonly<Record<string, CanonicalResourceFootprint | null | boolean | number | string>>,
 			sizingLimits

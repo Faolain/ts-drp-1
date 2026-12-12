@@ -62,7 +62,7 @@ const PRIMITIVES: unknown[] = [
 	undefined,
 	BigInt(10),
 	Symbol("s"),
-	() => 1,
+	(): number => 1,
 	"f".repeat(64),
 ];
 const LIMITS: unknown[] = [

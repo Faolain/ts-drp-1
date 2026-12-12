@@ -66,7 +66,7 @@ function countCloses(): { count(): number; restore(): void } {
 	};
 	return {
 		count: () => closes,
-		restore: () => {
+		restore: (): void => {
 			DatabaseSync.prototype.close = original;
 		},
 	};
@@ -100,7 +100,7 @@ function countPrepares(): { count(): number; restore(): void } {
 	let prepares = 0;
 	const originals = new Map<string, (...args: unknown[]) => unknown>();
 	for (const method of ["run", "get", "all", "iterate"]) {
-		const original = target[method]!;
+		const original = target[method];
 		originals.set(method, original);
 		target[method] = function (this: object, ...args: unknown[]) {
 			if (!seen.has(this)) {
@@ -112,7 +112,7 @@ function countPrepares(): { count(): number; restore(): void } {
 	}
 	return {
 		count: () => prepares,
-		restore: () => {
+		restore: (): void => {
 			for (const [method, original] of originals) target[method] = original;
 		},
 	};

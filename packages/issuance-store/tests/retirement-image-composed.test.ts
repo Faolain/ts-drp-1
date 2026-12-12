@@ -27,7 +27,7 @@ const IMAGE_LIMITS = {
 	maxDepth: 16,
 	maxItems: ISSUANCE_RETIREMENT_LIMITS.maxRows * 128,
 };
-const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
+const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
 
 type Outcome = { ok: unknown } | { error: string; message: string };
 const outcome = (run: () => unknown): Outcome => {
@@ -72,7 +72,7 @@ function originalImage(rows: IssuanceRetirementRows): unknown {
 		planCount: rows.plans.length,
 	};
 }
-const current = (rows: IssuanceRetirementRows, known?: Parameters<typeof issuanceRetirementImage>[2]) =>
+const current = (rows: IssuanceRetirementRows, known?: Parameters<typeof issuanceRetirementImage>[2]): Outcome =>
 	outcome(() => ({ ...issuanceRetirementImage(rows, objectId, known) }));
 const census = (rows: IssuanceRetirementRows, bytes = true) =>
 	all(rows).map((row) => issuanceRetirementRowFact(row, ISSUANCE_RETIREMENT_LIMITS.maxBytes, bytes));
@@ -162,34 +162,34 @@ describe("the composed issuance retirement image equals the original formula", (
 	it("on every refusal, deep rows and the byte bound, with the same message at the same check", () => {
 		const base = () => rows({ authors: [{ held: 3, pruned: 1 }], plan: true }) as unknown as Record<string, any[]>;
 		const cases: ((value: Record<string, any[]>) => void)[] = [
-			(value) => {
+			(value): void => {
 				value.issued[0] = { ...value.issued[0], objectId: "other-room" };
 			},
-			(value) => {
+			(value): void => {
 				value.outbox.pop();
 			},
-			(value) => {
+			(value): void => {
 				value.issued[1] = { ...value.issued[1], digest: new Uint8Array(32).fill(9) };
 			},
-			(value) => {
+			(value): void => {
 				value.issued.push(undefined);
 			},
-			(value) => {
+			(value): void => {
 				value.issued.push(NaN);
 			},
-			(value) => {
+			(value): void => {
 				value.lineages = Array.from({ length: ISSUANCE_RETIREMENT_LIMITS.maxRows + 1 }, () => value.lineages[0]);
 			},
-			(value) => {
+			(value): void => {
 				value.lineages[0] = { ...value.lineages[0], next: 9, extra: nested(15) };
 			},
 			...[12, 13, 14, 15, 16, 17].map((levels) => (value: Record<string, any[]>) => {
 				value.lineages[0] = { ...value.lineages[0], extra: nested(levels) };
 			}),
-			(value) => {
+			(value): void => {
 				value.note = ["outside"];
 			},
-			(value) => {
+			(value): void => {
 				delete value.plans;
 			},
 		];
@@ -199,12 +199,12 @@ describe("the composed issuance retirement image equals the original formula", (
 			same(value as unknown as IssuanceRetirementRows);
 		}
 		const max = ISSUANCE_RETIREMENT_LIMITS.maxBytes;
-		const padded = (length: number) => {
+		const padded = (length: number): IssuanceRetirementRows => {
 			const value = rows({ authors: [{ held: 2 }], plan: true }) as unknown as Record<string, any[]>;
 			value.lineages[0] = { ...value.lineages[0], pad: "x".repeat(length) };
 			return value as unknown as IssuanceRetirementRows;
 		};
-		const width = (length: number) =>
+		const width = (length: number): number =>
 			encodeCanonical(padded(length), { maxBytes: 2 * max, maxDepth: 64, maxItems: 1 << 20 }).byteLength;
 		let length = max - width(0);
 		for (let step = 0; step < 8 && width(length) !== max; step++) length += max - width(length);

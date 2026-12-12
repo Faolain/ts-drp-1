@@ -736,7 +736,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 
 	return {
 		inspect: () => admit(() => transact(false, () => status(load()))),
-		reserveCapacity: (declaration) => {
+		reserveCapacity: (declaration): Promise<ArchiveCapacityPromise> => {
 			let captured!: ArchiveCapacityDeclaration;
 			return admit(
 				() =>
@@ -902,7 +902,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 				() =>
 					transact(false, () => {
 						const control = load(),
-							matches = (declaration: ArchiveAppendDeclaration) =>
+							matches = (declaration: ArchiveAppendDeclaration): boolean =>
 								declaration.sourceEpoch === epoch &&
 								declaration.sourceAnchorDigest === anchor &&
 								declaration.sourceCloseSetRoot === closeRoot;
@@ -1085,7 +1085,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 				}
 			);
 		},
-		writeArtifact: (input) => {
+		writeArtifact: (input): Promise<void> => {
 			let capturedId!: string, reference!: ArchiveArtifactRef, exact!: Uint8Array;
 			return admit(
 				() => {
@@ -1243,7 +1243,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 					return verifyPrepared();
 				})
 			),
-		commitPreparedAppend: (input) => {
+		commitPreparedAppend: (input): Promise<ArchiveIndexPosition> => {
 			let id!: string, expected!: ArchiveIndexPosition;
 			return admit(
 				() =>
@@ -1288,7 +1288,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 				}
 			);
 		},
-		acquireRead: (expected) => {
+		acquireRead: (expected): Promise<ArchiveStorageRead> => {
 			let captured!: ArchiveIndexPosition;
 			return admit(
 				async () => {
@@ -1400,7 +1400,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 						check: () => read(() => undefined),
 						release: () => {
 							released = true;
-							return (releaseTask ??= (async () => {
+							return (releaseTask ??= (async (): Promise<void> => {
 								await Promise.allSettled([...readJobs]);
 								await held.release();
 								reads.delete(handle);
@@ -1422,10 +1422,10 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 				}
 			);
 		},
-		close: () => {
+		close: (): Promise<void> => {
 			closed = true;
 			reservations.revoke();
-			return (closing ??= (async () => {
+			return (closing ??= (async (): Promise<void> => {
 				await Promise.allSettled([...jobs]);
 				await Promise.all([...reads].map((read) => read.release()));
 				await reservations.close();

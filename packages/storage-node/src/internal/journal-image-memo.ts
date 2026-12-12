@@ -304,7 +304,7 @@ export function journalImageRowMatches(
 	const columns = Object.keys(row);
 	if (key.length !== 1 + 2 * columns.length || key[0] !== table) return false;
 	for (let index = 0; index < columns.length; index++) {
-		const column = columns[index]!,
+		const column = columns[index],
 			remembered = key[1 + 2 * index + 1],
 			value = row[column];
 		if (key[1 + 2 * index] !== column || !nativeValue(value)) return false;

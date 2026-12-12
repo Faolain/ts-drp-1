@@ -203,7 +203,7 @@ function transitionHeads(
 		predecessor.genesisAnchorDigest === successor.genesisAnchorDigest &&
 		predecessor.genesisAnchorDigest === material.pinnedGenesisAnchorDigest &&
 		(successor.epoch === predecessor.epoch + 1 ||
-			(() => {
+			((): boolean => {
 				const point =
 					material.checkpoint === undefined ? undefined : resolveCreatorCheckpointAttachment(material.checkpoint);
 				return (

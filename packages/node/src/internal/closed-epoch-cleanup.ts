@@ -1137,7 +1137,7 @@ export async function applyClosedEpochRetirementIntent(
 		nativeDomains.some(([roles]) => ![4, 8, 16, 32, 64, 128, 192].includes(roles))
 	)
 		retirementRefusal("native role partition");
-	const coordinatorCommitment = ahe[0]!;
+	const coordinatorCommitment = ahe[0];
 	const hex = (bytes: Uint8Array): string => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 	for (let index = 0; index < originals.length; index++) {
 		const participant = originals[index];
@@ -1146,7 +1146,7 @@ export async function applyClosedEpochRetirementIntent(
 	}
 	const participants: readonly ClosedEpochRetirementParticipant[] = Object.freeze(
 		originals.map((participant, index) =>
-			Object.freeze({ commitment: nativeDomains[index]!, acquire: participant.acquire.bind(participant) })
+			Object.freeze({ commitment: nativeDomains[index], acquire: participant.acquire.bind(participant) })
 		)
 	);
 	const completedMatches = (control: AheRetirementControl): boolean => {

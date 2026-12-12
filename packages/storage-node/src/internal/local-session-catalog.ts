@@ -38,7 +38,7 @@ const SCHEMA = Object.freeze([
 ]);
 const ACCOUNT_SCHEMA =
 	"CREATE TABLE local_session_account(id INTEGER PRIMARY KEY CHECK(id=1),identity BLOB NOT NULL CHECK(length(identity)=32),owner BLOB NOT NULL CHECK(length(owner)=32)) STRICT";
-const ACCOUNT_KEY_SCHEMA = SCHEMA[3]!.replace(
+const ACCOUNT_KEY_SCHEMA = SCHEMA[3].replace(
 	"seed BLOB NOT NULL CHECK(length(seed)=32)",
 	"seed BLOB CHECK(seed IS NULL)"
 );

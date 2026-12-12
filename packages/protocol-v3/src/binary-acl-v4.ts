@@ -144,7 +144,7 @@ const verifiedAclIndices = new WeakMap<BinaryAclV4, BinaryAclV4InternalIndex>();
 function bytesToHex(bytes: Uint8Array, offset = 0, length = bytes.byteLength - offset): string {
 	let out = "";
 	for (let i = 0; i < length; i++) {
-		out += HEX_TABLE[bytes[offset + i]!]!;
+		out += HEX_TABLE[bytes[offset + i]];
 	}
 	return out;
 }
@@ -206,7 +206,7 @@ function readVarUintStrict(bytes: Uint8Array, offset: number): { value: number; 
 	let pos = offset;
 	for (let i = 0; i < 8; i++) {
 		if (pos >= bytes.byteLength) return undefined;
-		const b = bytes[pos++]!;
+		const b = bytes[pos++];
 		// Reject non-minimal (overlong) varint encodings where the final byte is 0x00 after continuation bytes.
 		if (i > 0 && b === 0) return undefined;
 		const low = b & 0x7f;
@@ -384,7 +384,7 @@ export function encodeBinaryAclV4(input: LatchedAclSnapshot | BinaryAclV4Input):
 	entries.sort((a, b) => compareBytes(a.pubkey, b.pubkey));
 
 	for (let i = 1; i < entries.length; i++) {
-		if (compareBytes(entries[i - 1]!.pubkey, entries[i]!.pubkey) === 0) {
+		if (compareBytes(entries[i - 1].pubkey, entries[i].pubkey) === 0) {
 			throw new TypeError("Binary ACL v4 contains duplicate member public keys");
 		}
 	}
@@ -397,7 +397,7 @@ export function encodeBinaryAclV4(input: LatchedAclSnapshot | BinaryAclV4Input):
 	];
 	writeVarUint(header, input.epoch);
 	writeVarUint(header, objectIdBytes.byteLength);
-	for (let i = 0; i < objectIdBytes.byteLength; i++) header.push(objectIdBytes[i]!);
+	for (let i = 0; i < objectIdBytes.byteLength; i++) header.push(objectIdBytes[i]);
 	writeVarUint(header, entries.length);
 
 	let bodyLength = 0;
@@ -466,7 +466,7 @@ export function decodeBinaryAclV4(
 	if (raw[0] !== BINARY_ACL_V4_MAGIC_0 || raw[1] !== BINARY_ACL_V4_MAGIC_1) {
 		return Object.freeze({ ok: false, reason: "invalid-magic" });
 	}
-	const flags = raw[2]!;
+	const flags = raw[2];
 	if ((flags & HEADER_FLAG_RESERVED_MASK) !== 0) {
 		return Object.freeze({ ok: false, reason: "invalid-flags" });
 	}
@@ -531,7 +531,7 @@ export function decodeBinaryAclV4(
 		prevPubkey = pubkey;
 		rawPubkeySlab.set(pubkey, index * 32);
 
-		const roleMask = raw[pos++]!;
+		const roleMask = raw[pos++];
 		if ((roleMask & ~VALID_ROLE_MASK_BITS) !== 0) {
 			return Object.freeze({ ok: false, reason: "invalid-role-mask" });
 		}
@@ -638,7 +638,7 @@ export function lookupBinaryAclV4Index(acl: BinaryAclV4, author: string | Uint8A
 		const base = mid * 32;
 		let cmp = 0;
 		for (let i = 0; i < 32; i++) {
-			const diff = slab[base + i]! - raw[i]!;
+			const diff = slab[base + i] - raw[i];
 			if (diff !== 0) {
 				cmp = diff;
 				break;

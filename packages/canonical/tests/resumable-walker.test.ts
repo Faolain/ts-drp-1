@@ -71,7 +71,7 @@ function randomValue(next: () => number, depth: number): unknown {
 			const object: Record<string, unknown> = Object.create(null);
 			const count = Math.floor(next() * 6);
 			for (let index = 0; index < count; index++)
-				object[STRINGS[Math.floor(next() * 10)]! + (next() < 0.3 ? index : "")] = randomValue(next, depth + 1);
+				object[STRINGS[Math.floor(next() * 10)] + (next() < 0.3 ? index : "")] = randomValue(next, depth + 1);
 			return object;
 		}
 		case 11:
@@ -110,7 +110,7 @@ function rebuild(events: readonly CanonicalWalkEvent[]): unknown {
 			root = value;
 			return;
 		}
-		const parent = open[open.length - 1]!;
+		const parent = open[open.length - 1];
 		if (depth !== parent.depth + 1) throw new Error("depth skew");
 		if (parent.kind === "array") (parent.value as unknown[]).push(value);
 		else if (parent.kind === "set") (parent.value as Set<unknown>).add(value);
@@ -250,7 +250,7 @@ function assertRefusesAdversarial(create: CreateWalker): void {
 describe("resumable canonical walker", () => {
 	it("refuses truncation, non-minimal lengths, unsorted or duplicate keys, trailing bytes and non-exact forms", () => {
 		assertRefusesAdversarial(codec.createCanonicalWalker);
-		for (const label of Object.keys(ADVERSARIAL)) expect(reference(ADVERSARIAL[label]!).ok, label).toBe(false);
+		for (const label of Object.keys(ADVERSARIAL)) expect(reference(ADVERSARIAL[label]).ok, label).toBe(false);
 	});
 
 	it("refuses every strict prefix of a valid value", () => {
@@ -358,7 +358,7 @@ describe("resumable canonical walker", () => {
 		try {
 			const mutant = (await import(/* @vite-ignore */ mutantPath)) as typeof codec;
 			expect(
-				walk(mutant.createCanonicalWalker, ADVERSARIAL["duplicate object key"]!, "whole", { splitDepth: 1 }).ok,
+				walk(mutant.createCanonicalWalker, ADVERSARIAL["duplicate object key"], "whole", { splitDepth: 1 }).ok,
 				"the mutant accepts the duplicate key"
 			).toBe(true);
 			expect(

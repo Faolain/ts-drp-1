@@ -15,7 +15,7 @@ const must = <T>(value: { ok: true; value: T } | { ok: false }): T => {
 	if (!value.ok) throw Error("invalid native fixture");
 	return value.value;
 };
-const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
+const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
 function fixture(count = 16) {
 	const objectId = must(parseStorageObjectId(`creator:${"a".repeat(32)}`));
 	const payloads = Array.from({ length: count }, (_, index) =>
@@ -103,7 +103,7 @@ function fixture(count = 16) {
 		requests,
 		drive,
 		failure,
-		setFailOn: (digest: string) => {
+		setFailOn: (digest: string): void => {
 			failOn = digest;
 		},
 	};
@@ -166,8 +166,8 @@ describe("single-pass browser native retirement census", () => {
 	it("preserves preflight budget precedence over earlier missing or corrupt material", () => {
 		for (const earlier of [null, new Uint8Array(3), "not bytes"]) {
 			const f = fixture(4);
-			f.replacements.set(f.refs[0]!.digest, earlier);
-			f.replacements.set(f.refs[3]!.digest, new Uint8Array(limits.maxBlobBytes + 1));
+			f.replacements.set(f.refs[0].digest, earlier);
+			f.replacements.set(f.refs[3].digest, new Uint8Array(limits.maxBlobBytes + 1));
 			expect(f.drive(true)).toEqual({ ok: false, reason: "READ_BUDGET_EXCEEDED" });
 			expect(f.drive(false)).toEqual({ ok: false, reason: "READ_BUDGET_EXCEEDED" });
 		}
@@ -179,14 +179,14 @@ describe("single-pass browser native retirement census", () => {
 			["bad", "BLOB_CORRUPT"],
 		] as const) {
 			const f = fixture(4);
-			f.replacements.set(f.refs[0]!.digest, replacement);
+			f.replacements.set(f.refs[0].digest, replacement);
 			expect(f.drive(true)).toEqual({ ok: false, reason });
 			expect(f.requests.filter((r) => r.kind === "blob")).toHaveLength(4);
 		}
 		const f = fixture(4),
-			changed = f.blobs.get(f.refs[0]!.digest)!.slice();
+			changed = f.blobs.get(f.refs[0].digest)!.slice();
 		changed[0] ^= 1;
-		f.replacements.set(f.refs[0]!.digest, changed);
+		f.replacements.set(f.refs[0].digest, changed);
 		expect(f.drive(true)).toEqual({ ok: false, reason: "BLOB_CORRUPT" });
 	});
 	it("enforces the complete actual-byte union even when declared reference lengths are small", () => {
@@ -197,8 +197,8 @@ describe("single-pass browser native retirement census", () => {
 	});
 	it("does not swallow a later native failure behind a deferred integrity refusal", () => {
 		const f = fixture(4);
-		f.replacements.set(f.refs[0]!.digest, null);
-		f.setFailOn(f.refs[3]!.digest);
+		f.replacements.set(f.refs[0].digest, null);
+		f.setFailOn(f.refs[3].digest);
 		expect(() => f.drive(true)).toThrow(f.failure);
 	});
 });

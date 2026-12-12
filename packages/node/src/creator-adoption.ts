@@ -6335,7 +6335,7 @@ export async function selectRetainedCreatorSuccessorAdoption(
 			throw new TypeError("creator retained recovery complete successors conflict");
 		if (complete.length > 0) {
 			if (!(await reader.checkCurrency()).ok) throw new TypeError("creator retained recovery native census changed");
-			const selected = complete[0]!,
+			const selected = complete[0],
 				context = selected.candidate.receivedContext;
 			if (context.checkpoint !== undefined) {
 				if (reader.head.kind !== "present" || context.receivedCustody === undefined)

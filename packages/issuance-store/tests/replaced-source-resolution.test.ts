@@ -27,7 +27,8 @@ const context = (marker: string) => {
 };
 const receipt = context("replaced-source-receipt");
 const fenceContext = context("fence-context");
-const bytes = (seed: number, length: number) => Uint8Array.from({ length }, (_, index) => (seed + index) % 256);
+const bytes = (seed: number, length: number): Uint8Array<ArrayBuffer> =>
+	Uint8Array.from({ length }, (_, index) => (seed + index) % 256);
 
 type Entry = SettlementPlan["entries"][number];
 const resolved = {
@@ -256,10 +257,10 @@ describe("retirement law: a fenceless plan lets a frontier-resolved replaced sou
 				digest: value.digest,
 				publishState: "published" as const,
 			})),
-			plans: [plan([{ ...entry, sourceDigest: issued[2]!.digest }], fenceSequence)],
+			plans: [plan([{ ...entry, sourceDigest: issued[2].digest }], fenceSequence)],
 		};
 	}
-	const held = (rows: IssuanceRetirementRows) =>
+	const held = (rows: IssuanceRetirementRows): number[] =>
 		closeIssuanceRetirementProtectedRecords({ control, rows, throughEpoch: 5, protectedRecords: [] }).map(
 			(value) => value.authorSequence
 		);

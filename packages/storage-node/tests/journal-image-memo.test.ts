@@ -72,7 +72,7 @@ describe("journal image memo keys and bounds", () => {
 		const frame = Uint8Array.of(1, 2, 3);
 		memo.remember("room-8", [key], image("8"), [frame]);
 		frame.fill(0);
-		expect([...memo.candidate("room-8", true)!.frames![0]!]).toEqual([1, 2, 3]);
+		expect([...memo.candidate("room-8", true)!.frames![0]]).toEqual([1, 2, 3]);
 		expect(memo.size().bytes).toBeLessThanOrEqual(4096);
 	});
 

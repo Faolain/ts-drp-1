@@ -59,7 +59,7 @@ describe("encoders read plain-object properties without a descriptor table (coun
 	}
 
 	it("encodeCanonical builds no Object.getOwnPropertyDescriptors table per plain object (64 objects)", () => {
-		const encode = (value: unknown) => current.encodeCanonical(value);
+		const encode = (value: unknown): Uint8Array<ArrayBufferLike> => current.encodeCanonical(value);
 		const empty = tables(encode, []),
 			full = tables(encode, objects);
 		expect(full.bytes).toEqual(reference.encodeCanonical(objects));
@@ -68,7 +68,7 @@ describe("encoders read plain-object properties without a descriptor table (coun
 
 	it("the capture encoder builds no Object.getOwnPropertyDescriptors table per plain object (64 objects)", () => {
 		const capture = current.createCanonicalEncodingCapture();
-		const encode = (value: unknown) => capture.encode(value, {});
+		const encode = (value: unknown): Uint8Array<ArrayBufferLike> => capture.encode(value, {});
 		const empty = tables(encode, []),
 			full = tables(encode, objects);
 		capture.release();
@@ -136,7 +136,7 @@ function randomObject(next: () => number, depth: number, log: string[], label: s
 			roll < 0.06
 				? undefined
 				: roll < 0.12
-					? { get: () => 1, enumerable: true, configurable: true }
+					? { get: (): number => 1, enumerable: true, configurable: true }
 					: { value, writable: true, enumerable: roll > 0.2, configurable: true }
 		);
 	}
@@ -149,7 +149,7 @@ function randomObject(next: () => number, depth: number, log: string[], label: s
 	}
 	// The symbol check sees the first [[OwnPropertyKeys]]; later ones may add symbols, which the
 	// descriptor walk must still visit (and then ignore) exactly as the v1 table build did.
-	const secondKeys = next() < 0.3 ? shuffled(next, [...keys, SYMBOLS[Math.floor(next() * 2)]!]) : keys;
+	const secondKeys = next() < 0.3 ? shuffled(next, [...keys, SYMBOLS[Math.floor(next() * 2)]]) : keys;
 	for (const key of secondKeys)
 		if (typeof key === "symbol")
 			descriptors.set(key, { value: 1, writable: true, enumerable: true, configurable: true });
@@ -167,7 +167,7 @@ function randomObject(next: () => number, depth: number, log: string[], label: s
 				const descriptor = spec.descriptors.get(key);
 				return descriptor === undefined ? undefined : { ...descriptor };
 			},
-			getPrototypeOf() {
+			getPrototypeOf(): object | null {
 				log.push(`${label}:proto`);
 				return spec.proto;
 			},
@@ -175,7 +175,7 @@ function randomObject(next: () => number, depth: number, log: string[], label: s
 				log.push(`${label}:get:${String(key)}`);
 				return Reflect.get(target, key, receiver) as unknown;
 			},
-			has(target, key) {
+			has(target, key): boolean {
 				log.push(`${label}:has:${String(key)}`);
 				return Reflect.has(target, key);
 			},
@@ -216,7 +216,7 @@ describe("encoders observe plain objects exactly like the frozen v1 codec (prope
 		const value = new Proxy(
 			{},
 			{
-				ownKeys() {
+				ownKeys(): string[] {
 					return ["b", "4294967295", "10", "a", "2", "01", "4294967294", "0"];
 				},
 				getOwnPropertyDescriptor(_target, key) {
@@ -228,7 +228,7 @@ describe("encoders observe plain objects exactly like the frozen v1 codec (prope
 			new Proxy(
 				{},
 				{
-					ownKeys() {
+					ownKeys(): never[] {
 						log.push(key);
 						return [];
 					},
@@ -237,7 +237,7 @@ describe("encoders observe plain objects exactly like the frozen v1 codec (prope
 		const traced = new Proxy(
 			{},
 			{
-				ownKeys() {
+				ownKeys(): string[] {
 					return ["b", "4294967295", "10", "a", "2", "01", "4294967294", "0"];
 				},
 				getOwnPropertyDescriptor(_target, key) {

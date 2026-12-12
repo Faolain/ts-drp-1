@@ -69,7 +69,7 @@ async function populatedStore(): Promise<{
 			entries: [0, 1].map((sequence) => ({
 				sourceContextDigest: context.digest,
 				sourceSequence: sequence,
-				sourceDigest: commits[sequence]!.envelope.digest,
+				sourceDigest: commits[sequence].envelope.digest,
 				disposition: "rebase" as const,
 				replacementSequence: sequence + 2,
 			})),
@@ -196,7 +196,7 @@ it("every census answer is a private deep copy: mutating one never reaches a lat
 	});
 }, 60_000);
 
-const settled = (store: DurableIssuanceStore) => async () => {
+const settled = (store: DurableIssuanceStore) => async (): Promise<void> => {
 	await census(store);
 	expect(await fullReads(() => census(store)), "positive control: unchanged database hits").toBe(0);
 };
@@ -231,7 +231,7 @@ it("no write lands while the memo lives; any write between reservations is read 
 	});
 	await held(store, async () => {
 		expect(await fullReads(async () => (after = await census(store))), "after the own connection's write").toBe(1);
-		expect(after!.rows.plans[0]!.revision).toBe(plan.revision + 1);
+		expect(after!.rows.plans[0].revision).toBe(plan.revision + 1);
 		await settle();
 	});
 	// The store's writer connection (data_version).
@@ -286,7 +286,7 @@ it("the connection revision moves with every write the memo must not survive", a
 			own.exec("COMMIT");
 		}
 	};
-	const misses = (write: () => void) => {
+	const misses = (write: () => void): number => {
 		read();
 		const before = loads;
 		read();

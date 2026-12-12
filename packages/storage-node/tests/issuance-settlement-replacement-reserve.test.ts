@@ -79,7 +79,7 @@ async function issue(
 	return commit;
 }
 
-const move = (sequence: number, epoch: number) =>
+const move = (sequence: number, epoch: number): Uint8Array<ArrayBufferLike> =>
 	preimage(sequence, epoch, 1, { action: "place", id: `block-1-${sequence}`, x: sequence % 16, y: 3 });
 
 /** The Writer's own moves of epoch 0 until its store refuses one; every refusal must be the typed capacity reason. */

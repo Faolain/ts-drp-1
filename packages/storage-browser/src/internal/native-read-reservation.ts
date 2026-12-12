@@ -136,10 +136,10 @@ export async function visitCountedRange(
 			countedRangeRequest(store.getAllKeys(next, want)),
 		]);
 		if (values.length !== keys.length) throw new Error("IndexedDB counted range read disagrees");
-		for (let index = 0; index < values.length; index++) visit(values[index], keys[index]!);
+		for (let index = 0; index < values.length; index++) visit(values[index], keys[index]);
 		visited += values.length;
 		if (values.length < want) return visited;
-		const last = keys[keys.length - 1]!;
+		const last = keys[keys.length - 1];
 		try {
 			next =
 				range.upper === undefined
@@ -178,7 +178,7 @@ class HeldReadView {
 		const stores = explicitStores ?? roomOwnerStoreNames(database);
 		if (stores.length === 0) throw new Error("NATIVE_READ_RESERVATION_EMPTY_SCHEMA");
 		this.transaction = database.transaction(stores, "readonly");
-		this.#store = this.transaction.objectStore(this.transaction.objectStoreNames[0]!);
+		this.#store = this.transaction.objectStore(this.transaction.objectStoreNames[0]);
 		views.set(this.transaction, this);
 		this.#terminal = new Promise<void>((resolve, reject) => {
 			this.transaction.addEventListener(
@@ -329,7 +329,7 @@ class HeldReadView {
 				released:
 					outside === undefined
 						? undefined
-						: () => {
+						: (): void => {
 								try {
 									void outside().then(resolve, reject);
 								} catch (cause) {
@@ -409,7 +409,7 @@ class HeldReadView {
 				/* original terminal owns outcome */
 			}
 		}
-		return (this.#release ??= (async () => {
+		return (this.#release ??= (async (): Promise<void> => {
 			const [terminal] = await Promise.allSettled([this.#terminal, ...this.#operations]);
 			if (terminal?.status === "rejected") throw terminal.reason;
 		})());

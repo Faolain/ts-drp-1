@@ -9424,7 +9424,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (fresh.length === 0) return plan;
 		const index = records.findIndex((record) => record.sourceEpoch === closed);
 		if (index >= 0) {
-			const record = records[index]!;
+			const record = records[index];
 			records[index] = Object.freeze({
 				...record,
 				sources: Object.freeze([...record.sources, ...fresh].sort((left, right) => left - right)),
@@ -10163,7 +10163,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			for (const { entry, moves } of candidates) {
 				const newer = moves.map(() => judged.newer[index++]);
 				if (newer.every((by) => by !== undefined))
-					declined.set(settlementEntryKey(entry), Object.freeze({ entry, by: newer[newer.length - 1]! }));
+					declined.set(settlementEntryKey(entry), Object.freeze({ entry, by: newer[newer.length - 1] }));
 			}
 			if (declined.size === 0) return plan;
 			// The declined chains' reissue origins leave with them (the move is settled; no record takes them).
@@ -10381,9 +10381,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				await checkpoint();
 				assertSessionOpen();
 				const chunk = selected.slice(from, from + V3_SETTLEMENT_DRAIN_TURN_ROWS);
-				const decisions = await chunk[0]!.source.prepareReplacements(chunk.map((row) => row.source));
+				const decisions = await chunk[0].source.prepareReplacements(chunk.map((row) => row.source));
 				if (decisions.length !== chunk.length) throw new TypeError("replacement preparation batch changed");
-				chunk.forEach((row, index) => preparedRows.push(Object.freeze({ ...row, prepared: decisions[index]! })));
+				chunk.forEach((row, index) => preparedRows.push(Object.freeze({ ...row, prepared: decisions[index] })));
 			}
 			const refusals = new Map<string, NonNullable<(typeof preparedRows)[number]["prepared"]["transformRefusal"]>>();
 			for (const { entry, prepared } of preparedRows) {
@@ -10559,7 +10559,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			const signRegisteredVertexDigest = async (
 				value: Uint8Array,
 				request: Parameters<SignRegisteredVertexDigest>[1]
-			) => {
+			): Promise<Uint8Array<ArrayBufferLike>> => {
 				const signature = await input.signRegisteredVertexDigest(value, request);
 				signed = true;
 				return signature;
@@ -13127,7 +13127,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			if (authority !== null && heldCreatorAnchor?.authority !== authority) {
 				let anchor: Readonly<{ preimage: Uint8Array; signature: Uint8Array }> | undefined;
 				try {
-					const head = await inspectHead(aheStores[0]!, objectIdResult.value);
+					const head = await inspectHead(aheStores[0], objectIdResult.value);
 					const record = decodeCanonical(
 						head.candidates.find(({ ref }) => ref.digest === head.trustRef.digest)?.bytes ?? new Uint8Array()
 					) as Record<string, unknown>;
@@ -14034,7 +14034,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				activeHandle === undefined && redirectedSession === undefined ? undefined : (session.authority()?.epoch ?? 0),
 			open: () => !closed && terminalFailure === undefined,
 			// An epoch the scheduled lull settled needs no idle lull.
-			...(scheduledLulls === undefined ? {} : { settled: (epoch: number) => scheduledLulls.settled(epoch) }),
+			...(scheduledLulls === undefined ? {} : { settled: (epoch: number): boolean => scheduledLulls.settled(epoch) }),
 			maintain: () => session.maintainRecoveryPool(),
 			now: () => performance.now(),
 			setTimer: (callback, milliseconds) => {
