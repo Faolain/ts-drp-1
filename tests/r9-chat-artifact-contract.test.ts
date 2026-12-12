@@ -1,17 +1,25 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Native prepared-runtime fixture inference is retained. */
+import { openTrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { prepareBlueprintAdmission, prepareBlueprintRuntime } from "@ts-drp/protocol-v3";
 import { applyPreparedBlueprintOperation } from "@ts-drp/protocol-v3/blueprint-application";
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it } from "vitest";
 
-import { restoreShippingChatState, shippingChatCanonicalStateBytes } from "../examples/chat/src/v3-chat-application.js";
+import { shippingChatGenesis } from "./fixtures/shipping-chat-admission.js";
+import { shippingChatCatalogDirectory } from "./fixtures/native-catalog.js";
+import {
+	captureShippingChatCapacityState,
+	restoreShippingChatCapacityState,
+	shippingChatCapacityStateBytes,
+} from "../examples/chat/src/v3-chat-capacity.js";
 
 // Compiler/runtime component only. A syntax build's placeholder receipt is NOT
 // trusted catalog material or native shipping-room acceptance.
 const alice = "a".repeat(64),
 	bob = "b".repeat(64);
+const genesis = restoreShippingChatCapacityState(shippingChatGenesis([alice, bob]).exactCanonicalGenesisStateBytes);
 const send = (id = "immutable-1", text = "棋 ♟ café", displayTimeMs = 1791662400000) => ({
 	action: "message",
 	clientOperationId: id,
@@ -20,10 +28,25 @@ const send = (id = "immutable-1", text = "棋 ♟ café", displayTimeMs = 179166
 });
 let runtime: Awaited<ReturnType<typeof prepareBlueprintRuntime>>;
 let blueprintDigest: string;
-beforeAll(async () => {
+const directories = new Set<string>();
+afterAll(() => {
+	for (const directory of directories) rmSync(directory, { recursive: true, force: true });
+});
+function compilerOutput() {
 	const directory = process.env.SHIPPING_CHAT_BUNDLE_DIR;
-	if (directory === undefined) throw new TypeError("SHIPPING_CHAT_BUNDLE_DIR must name exact compiler output");
-	const packageBytes = new Uint8Array(readFileSync(join(directory, "package.bin")));
+	if (directory !== undefined) {
+		return {
+			canonicalBlueprintPackageBytes: new Uint8Array(readFileSync(join(directory, "package.bin"))),
+			exactArtifactBytes: new Uint8Array(readFileSync(join(directory, "artifact.mjs"))),
+		};
+	}
+	const catalog = openTrustedBlueprintCatalog({ catalogDirectory: shippingChatCatalogDirectory(directories) });
+	const [digest] = catalog.blueprintDigests;
+	if (digest === undefined || catalog.blueprintDigests.length !== 1) throw new TypeError("expected v3 Chat catalog");
+	return catalog.resolve(digest);
+}
+beforeAll(async () => {
+	const { canonicalBlueprintPackageBytes: packageBytes, exactArtifactBytes } = compilerOutput();
 	blueprintDigest = Buffer.from(hashDomain("ts-drp/blueprint-admission/v3", packageBytes)).toString("hex");
 	const admission = prepareBlueprintAdmission({
 		canonicalBlueprintPackageBytes: packageBytes,
@@ -33,7 +56,7 @@ beforeAll(async () => {
 		preparedBlueprintAdmission: admission,
 		canonicalBlueprintPackageBytes: packageBytes,
 		expectedBlueprintDigest: blueprintDigest,
-		exactArtifactBytes: new Uint8Array(readFileSync(join(directory, "artifact.mjs"))),
+		exactArtifactBytes,
 	});
 });
 const apply = (state: unknown, operation = send(), author = alice) =>
@@ -46,32 +69,33 @@ const apply = (state: unknown, operation = send(), author = alice) =>
 	});
 
 it("compiled reducer derives sender solely from authenticated execution context and retains signed time/text", () => {
-	const result = apply([]);
-	expect(result.state).toEqual([
-		{ author: alice, clientOperationId: "immutable-1", displayTimeMs: 1791662400000, text: "棋 ♟ café" },
-	]);
-	expect(() => apply([], { ...send(), author: bob } as ReturnType<typeof send>)).toThrow();
-	expect(() => apply([], send(), "transport-peer-is-not-an-author")).toThrow();
+	const result = apply(genesis);
+	expect(result.state).toEqual({
+		...genesis,
+		messages: [{ author: alice, clientOperationId: "immutable-1", displayTimeMs: 1791662400000, text: "棋 ♟ café" }],
+	});
+	expect(() => apply(genesis, { ...send(), author: bob } as ReturnType<typeof send>)).toThrow();
+	expect(() => apply(genesis, send(), "transport-peer-is-not-an-author")).toThrow();
 });
 it("compiled exact retry preserves one effect before and after exact snapshot restoration", () => {
-	const first = apply([]).state;
+	const first = apply(genesis).state;
 	const retry = apply(first).state;
-	expect(shippingChatCanonicalStateBytes(retry)).toEqual(shippingChatCanonicalStateBytes(first));
-	const snapshot = restoreShippingChatState(shippingChatCanonicalStateBytes(first));
-	expect(shippingChatCanonicalStateBytes(apply(snapshot).state)).toEqual(shippingChatCanonicalStateBytes(first));
-	expect(apply(snapshot, send("independent-2")).state as unknown[]).toHaveLength(2);
+	expect(shippingChatCapacityStateBytes(retry)).toEqual(shippingChatCapacityStateBytes(first));
+	const snapshot = restoreShippingChatCapacityState(shippingChatCapacityStateBytes(first));
+	expect(shippingChatCapacityStateBytes(apply(snapshot).state)).toEqual(shippingChatCapacityStateBytes(first));
+	expect(captureShippingChatCapacityState(apply(snapshot, send("independent-2")).state).messages).toHaveLength(2);
 });
 it("compiled conflicting time/text refuses without modifying complete source state", () => {
-	const first = apply([]).state;
-	const exact = shippingChatCanonicalStateBytes(first);
+	const first = apply(genesis).state;
+	const exact = shippingChatCapacityStateBytes(first);
 	expect(() => apply(first, send("immutable-1", "altered"))).toThrow();
 	expect(() => apply(first, send("immutable-1", "棋 ♟ café", 1791662400001))).toThrow();
-	expect(shippingChatCanonicalStateBytes(first)).toEqual(exact);
+	expect(shippingChatCapacityStateBytes(first)).toEqual(exact);
 });
 it("identical sends by distinct authenticated authors remain distinct and order permutations have identical complete state bytes", () => {
-	const forward = apply(apply([]).state, send(), bob).state;
-	const reverse = apply(apply([], send(), bob).state).state;
-	expect(forward as unknown[]).toHaveLength(2);
+	const forward = apply(apply(genesis).state, send(), bob).state;
+	const reverse = apply(apply(genesis, send(), bob).state).state;
+	expect(captureShippingChatCapacityState(forward).messages).toHaveLength(2);
 	expect(encodeCanonical(forward)).toEqual(encodeCanonical(reverse));
 });
 it("compiled application batch preserves sender/time and exact duplicate effect semantics", () => {
@@ -88,12 +112,13 @@ it("compiled application batch preserves sender/time and exact duplicate effect 
 	const result = applyPreparedBlueprintOperation({
 		expectedBlueprintDigest: blueprintDigest,
 		preparedBlueprintRuntime: runtime,
-		state: [],
+		state: genesis,
 		operation,
 		executionContext: { author: bob },
 	});
-	expect(result.state).toEqual([
-		{ author: bob, clientOperationId: "immutable-1", displayTimeMs: 1791662400000, text: "棋 ♟ café" },
-	]);
+	expect(result.state).toEqual({
+		...genesis,
+		messages: [{ author: bob, clientOperationId: "immutable-1", displayTimeMs: 1791662400000, text: "棋 ♟ café" }],
+	});
 	expect(result.output).toHaveLength(2);
 });
