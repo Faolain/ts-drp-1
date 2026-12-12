@@ -1137,6 +1137,7 @@ describe.skipIf(!phase4aReady)("Phase 4a bounded staged machine", () => {
 			expectedExactCanonicalAclBytes: aclBytes,
 			exactCanonicalPayloadBytes: exported.exactCanonicalPayloadBytes,
 			preparedBlueprintRuntime: runtime,
+			maxApplicationStateBytes: maximum,
 			maxSnapshotBytes: maximumSnapshotBytes,
 		});
 		expect(imported.machine.fork().apply({ action: "emit", value: state })).toEqual(state);

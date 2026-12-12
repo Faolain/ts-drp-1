@@ -28,6 +28,10 @@ vi.mock("../examples/v3-room/src/index.js", async (importOriginal) => {
 	const current = await importOriginal<Record<string, unknown>>();
 	return {
 		...current,
+		// This boundary records the room open. Transport and per-player IDB
+		// migration are separate integration targets.
+		openV3RoomSuccessorDelivery: () => ({ role: "creator", bind: vi.fn(), close: vi.fn() }),
+		prepareV3RoomPlayerDatabase: () => Promise.resolve({ databaseName: "phase3f-player" }),
 		createV3RoomSession: vi.fn(
 			(
 				input: Readonly<{
@@ -76,6 +80,7 @@ vi.mock("../examples/v3-room/src/index.js", async (importOriginal) => {
 				roomEntryProbe.sessions.push(session);
 				return Promise.resolve(
 					Object.freeze({
+						authority: () => null,
 						invite: "00",
 						objectId: input.objectId,
 						roomId: input.objectId,
@@ -310,6 +315,7 @@ async function authorityZone(factory: unknown): Promise<V3ZoneApi> {
 			ephemeralUnreliableWebRtcSnapshot: () => undefined,
 			keychain: Object.freeze({
 				localAuthorId: "c".repeat(64),
+				acquireLocalAuthorFinalitySigner: () => Promise.resolve(Object.freeze({})),
 				signWithLocalAuthor: () => Promise.resolve(new Uint8Array(64).fill(0x41)),
 			}),
 			networkNode: Object.freeze({ peerId: "zone-creator-peer" }),
@@ -472,7 +478,9 @@ describe("Phase 3f-b real chat and zone causalJoin composition RED", () => {
 		await expectNeutralReducer(
 			application,
 			Object.freeze({
-				version: 1,
+				version: 2,
+				creatorAuthor,
+				creatorPeerId: "peer:creator",
 				blocks: [{ id: "retained", kind: "stone", x: 3, y: 4 }],
 				outcomes: [],
 				roster: [{ author: creatorAuthor, order: 0, peerId: "peer:creator" }],
@@ -486,6 +494,7 @@ describe("Phase 3f-b real chat and zone causalJoin composition RED", () => {
 				ephemeralUnreliableWebRtcSnapshot: () => undefined,
 				keychain: Object.freeze({
 					localAuthorId: localAuthor,
+					acquireLocalAuthorFinalitySigner: () => Promise.resolve(Object.freeze({})),
 					signWithLocalAuthor: () => Promise.resolve(new Uint8Array(64).fill(0x41)),
 				}),
 				networkNode: Object.freeze({ peerId: localPeerId }),
