@@ -23,7 +23,7 @@
 	"registry": {
 		"path": "packages/protocol-v2/registry/field-registry.json",
 		"registryVersion": 5,
-		"sha256": "d073c5b01dc31c121de5fcd0925697a8a3f0839bf9fcf2c7ddde15489b49f724"
+		"sha256": "8a2a57fdea17fca694d6d7ed20456f6410dd9ef3103a0b3db7ab0c890caa2964"
 	},
 	"amendmentLog": {
 		"path": "docs/protocol/amendments-v2.json",

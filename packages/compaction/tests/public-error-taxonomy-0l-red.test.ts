@@ -1,9 +1,15 @@
 import type * as Canonical from "@ts-drp/canonical";
+import type * as CanonicalExact from "@ts-drp/canonical/exact";
 import { describe, expect, it, vi } from "vitest";
 
 const codecFailure = vi.hoisted(() => ({
 	armed: false,
 	sentinel: new Error("private-codec-detail-0l"),
+	shouldThrow: (value: unknown): boolean =>
+		codecFailure.armed &&
+		value !== null &&
+		typeof value === "object" &&
+		Reflect.get(value, "operation") !== undefined,
 }));
 
 vi.mock("@ts-drp/canonical", async (importOriginal) => {
@@ -11,15 +17,19 @@ vi.mock("@ts-drp/canonical", async (importOriginal) => {
 	return {
 		...original,
 		encodeCanonical: (value: unknown): Uint8Array => {
-			if (
-				codecFailure.armed &&
-				value !== null &&
-				typeof value === "object" &&
-				Reflect.get(value, "operation") !== undefined
-			) {
-				throw codecFailure.sentinel;
-			}
+			if (codecFailure.shouldThrow(value)) throw codecFailure.sentinel;
 			return original.encodeCanonical(value);
+		},
+	};
+});
+
+vi.mock("@ts-drp/canonical/exact", async (importOriginal) => {
+	const original = await importOriginal<typeof CanonicalExact>();
+	return {
+		...original,
+		canonicalWidth: (value: unknown): number => {
+			if (codecFailure.shouldThrow(value)) throw codecFailure.sentinel;
+			return original.canonicalWidth(value);
 		},
 	};
 });

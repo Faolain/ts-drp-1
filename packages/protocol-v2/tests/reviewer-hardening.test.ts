@@ -524,7 +524,11 @@ describe("reviewer production-hardening regressions", () => {
 
 	it("C10 bans globalThis.structuredClone and makes the package test script non-watching", async () => {
 		const workspace = fileURLToPath(new URL("../../..", import.meta.url));
-		const eslint = new ESLint({ cwd: workspace });
+		// CI's single-run TypeScript program reads admission.ts from disk instead of the lintText input.
+		const eslint = new ESLint({
+			cwd: workspace,
+			overrideConfig: { languageOptions: { parserOptions: { disallowAutomaticSingleRunInference: true } } },
+		});
 		const fixturePath = fileURLToPath(new URL("../src/admission.ts", import.meta.url));
 		const [result] = await eslint.lintText("export const clone = globalThis.structuredClone({ value: -0 });", {
 			filePath: fixturePath,
@@ -537,7 +541,7 @@ describe("reviewer production-hardening regressions", () => {
 			scripts: { test: string };
 		};
 		expect(packageJson.scripts.test).toBe("vitest run");
-	}, 15_000);
+	}, 60_000);
 
 	it("C11 runs every mutant against the whole package suite", () => {
 		const source = readFileSync(new URL("../stryker.config.mjs", import.meta.url), "utf8");
