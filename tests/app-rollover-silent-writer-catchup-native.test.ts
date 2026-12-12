@@ -16,6 +16,7 @@ import {
 	successorWire,
 	type WireRow,
 } from "./fixtures/track-m-apps/long-room-driver.js";
+import { GRID_ROLLOVER_BUDGET } from "../examples/grid/src/rollover.js";
 import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-head.js";
 
 // A Grid Writer whose settlement does not reach the creator (fix/silent-writer-catchup).
@@ -137,16 +138,20 @@ function rowWire(creator: RoleEndpoint, writer: RoleEndpoint) {
 	const cursor = { creator: null as number | null, writer: null as number | null };
 	const carry = async (from: RoleEndpoint, to: RoleEndpoint, key: "creator" | "writer") => {
 		const published = await from.published(cursor[key]);
-		if (published.length === 0) return;
+		if (published.length === 0) return [];
 		const current = (await to.authorityEpoch()) ?? 0;
 		const ahead = published.findIndex((row) => rowValue(row).epoch > current);
 		const rows = ahead < 0 ? published : published.slice(0, ahead);
-		if (rows.length === 0) return;
-		await to.inject(rows.filter((row) => rowValue(row).epoch === current));
+		if (rows.length === 0) return [];
+		const delivered = rows.filter((row) => rowValue(row).epoch === current);
+		await to.inject(delivered);
 		cursor[key] = rows.at(-1)?.authorSequence ?? cursor[key];
+		return delivered;
 	};
 	return {
-		toWriter: () => carry(creator, writer, "creator"),
+		toWriter: async () => {
+			await carry(creator, writer, "creator");
+		},
 		toCreator: () => carry(writer, creator, "writer"),
 	};
 }
@@ -322,20 +327,23 @@ it("a Writer silent for 13 epochs stays within the settlement window, is told, g
 				expect(record.unsettled).toBe(age);
 				expect(record.state, `epoch ${record.epoch}`).toBe(age >= WINDOW - 2 ? "not-reaching-host" : "ready");
 			}
-			// Injection queues ingress. Wait for each current move before driving the
-			// seal. The fence is a control row and has no application admission event.
-			const current = (await writer.published(null)).filter((row) => {
-				const value = rowValue(row);
-				return value.epoch === SILENT_EPOCHS && typeof value.operation.id === "string";
-			});
+			// Re-offers can fill the Grid budget before the last move in the injected
+			// batch. The creator then seals automatically, so the remaining moves can
+			// only land under new digests. The fence has no application admission event.
+			const current = (await rows.toCreator()).filter((row) => typeof rowValue(row).operation.id === "string");
 			expect(current.length).toBeGreaterThan(0);
-			await rows.toCreator();
+			const budget = GRID_ROLLOVER_BUDGET.movesPerAuthor;
+			const digests = current.slice(0, budget).map((row) => row.digest);
 			await waitFor(
-				"the creator admits the current writer rows",
-				() => creator.acceptance(current.map((row) => row.digest)),
+				"the creator admits the writer rows up to the rollover budget",
+				() => creator.acceptance(digests),
 				(accepted) => accepted.every(Boolean)
 			);
-			let epoch = (await creator.authorityEpoch()) ?? 0;
+			// Join any seal scheduled by admission before issuing more creator moves.
+			const rollover = await creator.rollover?.();
+			if (current.length >= budget)
+				expect(rollover?.events.at(-1)).toMatchObject({ epoch: SILENT_EPOCHS, trigger: "budget" });
+			let epoch = rollover?.epoch ?? 0;
 			if (epoch === SILENT_EPOCHS) epoch = await rollCreator(creator, rows.toWriter, ordinal);
 			await follow(wire, writer, epoch);
 			await rows.toWriter();
