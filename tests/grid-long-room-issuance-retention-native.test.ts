@@ -564,6 +564,10 @@ async function runGridLongRoom(): Promise<LongRoomRun> {
 		expect(required(recipient.zone).snapshot().blocks).toEqual(required(creator.zone).snapshot().blocks);
 		return sample;
 	};
+	// Both rooms schedule one recovery pass per epoch. Join that same pass before
+	// sampling the census or counting the next move's SQL, including after reopen.
+	const joinScheduledMaintenance = () =>
+		Promise.all([required(creator.room).maintainRecoveryPool(), required(recipient.room).maintainRecoveryPool()]);
 	const records: EpochRecord[] = [];
 	const rollover = async (epoch: number) => {
 		await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
@@ -582,6 +586,7 @@ async function runGridLongRoom(): Promise<LongRoomRun> {
 		const install = performance.now() - started;
 		expect(required(recipient.room).authority()).toMatchObject({ epoch: epoch + 1, objectId: fixture.objectId });
 		expect(required(recipient.zone).snapshot().blocks).toEqual(required(creator.zone).snapshot().blocks);
+		await joinScheduledMaintenance();
 		const record: EpochRecord = {
 			epoch: epoch + 1,
 			creator: await fixture.issuance(creator),
@@ -611,6 +616,7 @@ async function runGridLongRoom(): Promise<LongRoomRun> {
 	expect(required(recipient.room).authority()).toMatchObject({ epoch: EPOCHS, objectId: fixture.objectId });
 	expect(required(creator.zone).snapshot().blocks).toEqual(world);
 	expect(required(recipient.zone).snapshot().blocks).toEqual(world);
+	await joinScheduledMaintenance();
 	const reopened = { creator: await fixture.issuance(creator), recipient: await fixture.issuance(recipient) };
 	const cold = await play(EPOCHS);
 	verbose(
