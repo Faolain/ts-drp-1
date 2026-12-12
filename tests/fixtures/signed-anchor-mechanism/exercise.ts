@@ -3,6 +3,7 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { compareBytes, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import type { InstallLiveJournalGenesisInput, LiveJournalScope } from "@ts-drp/live-journal";
 import * as protocol from "@ts-drp/protocol-v3/creator-close";
+import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
 
 import { arm, events, type Frame, signedDispatches } from "./capture.js";
 import { type FutureJournal, type FuturePrivate, type FutureProtocol, MAX_ENVELOPE } from "./contract.js";
@@ -69,7 +70,8 @@ export async function exercise(
 	destination: FutureJournal,
 	port: NativePort,
 	control: Controls,
-	nativeMechanism?: NativeMechanism
+	nativeMechanism?: NativeMechanism,
+	preimageSource?: NativeOwners["journal"]
 ): Promise<Record<string, unknown>> {
 	const floor = await port.readFloor();
 	requireThat(floor && floor.stable.epoch === 3, "actual first-k1 floor");
@@ -99,12 +101,15 @@ export async function exercise(
 		observedEvents: string[] = [],
 		postRelease: unknown,
 		importNative: unknown,
-		hookFailure: unknown;
+		destinationClose: Promise<void> | undefined;
 	const controller = new AbortController();
 	const invoke = api.importCreatorClosedRollbackAnchor;
 	const run = async (actual: Frame): Promise<void> => {
 		frame = actual;
-		requireThat(actual.fullUnionBytes > 0 && actual.fullUnionBytes <= 262144, "genuine full actual SAME-U input");
+		requireThat(
+			actual.fullUnionBytes > 0 && actual.fullUnionBytes <= AHE_BOUNDED_READ_LIMITS.maxUnionBytes,
+			"genuine full actual SAME-U input"
+		);
 		if (mode === "baseline") return;
 		if (missing.length) {
 			classification = "WIRING_RED";
@@ -138,7 +143,7 @@ export async function exercise(
 			if (mode === "same-u-unit-dedup")
 				for (const carrier of bytes)
 					requireThat(accounting.charge(carrier), "precharge real original envelope at same actual owner");
-			const target = 262144 - total + (mode === "same-u-unit-below" ? 1 : 0),
+			const target = accounting.maxBytes - total + (mode === "same-u-unit-below" ? 1 : 0),
 				prechargeLength = target - accounting.chargedBytes;
 			requireThat(prechargeLength > 0, "explicit synthetic composition pressure");
 			requireThat(
@@ -157,7 +162,7 @@ export async function exercise(
 			requireThat(dispatches.length > 0, "actual signed native dispatch observation reached");
 			for (const dispatch of dispatches)
 				requireThat(
-					dispatch.maxBytes === Math.min(262144 - Number(dispatch.chargedBytes), MAX_ENVELOPE),
+					dispatch.maxBytes === Math.min(accounting.maxBytes - Number(dispatch.chargedBytes), MAX_ENVELOPE),
 					"actual dispatched allowance is SAME remaining U, not second entitlement"
 				);
 			if (mode === "same-u-unit-below") {
@@ -174,7 +179,7 @@ export async function exercise(
 					);
 				else requireThat(result.ok, "precharged genuine equal envelope rereads execute importer success");
 				requireThat(
-					accounting.chargedBytes === (mode === "same-u-unit-equal" ? 262144 : before),
+					accounting.chargedBytes === (mode === "same-u-unit-equal" ? accounting.maxBytes - bytes[0]!.length : before),
 					"ALL three carriers charged once; equal rereads cannot rebill"
 				);
 				const after = accounting.chargedBytes;
@@ -183,7 +188,9 @@ export async function exercise(
 						accounting.charge(Uint8Array.from(carrier)) && accounting.chargedBytes === after,
 						"actual equality, not carrier identity, deduplicates"
 					);
-				const unequal = new Uint8Array(bytes[1]?.length ?? 64).fill(0xcc);
+				// The original anchor was already charged during qualification.
+				// A distinct carrier of exactly its size fills the remaining space.
+				const unequal = new Uint8Array(bytes[0]!.length).fill(0xcc);
 				requireThat(
 					!bytes.some((carrier) => compareBytes(carrier, unequal) === 0),
 					"unequal same-length actual carrier"
@@ -191,11 +198,13 @@ export async function exercise(
 				const was = accounting.chargedBytes,
 					accepted = accounting.charge(unequal);
 				requireThat(
-					mode === "same-u-unit-equal"
-						? !accepted && accounting.chargedBytes === was
-						: accepted && accounting.chargedBytes === was + unequal.length,
+					accepted && accounting.chargedBytes === was + unequal.length,
 					"unequal same-length bytes never deduplicate"
 				);
+				if (mode === "same-u-unit-equal") {
+					requireThat(accounting.chargedBytes === accounting.maxBytes, "inclusive exact proof budget");
+					requireThat(!accounting.charge(Uint8Array.of(0xdd)), "one additional byte must refuse");
+				}
 			}
 			storageResults = {
 				qualifiedSyntheticPrecharge: true,
@@ -425,7 +434,7 @@ export async function exercise(
 			}
 		}
 		if (mode === "source-close") await donor.close();
-		if (mode === "destination-close") await destination.close();
+		if (mode === "destination-close") destinationClose = destination.close();
 		if (mode === "initial-abort") controller.abort();
 		const input = {
 			requirement: mode === "foreign-requirement" ? Object.freeze({}) : actual.requirement,
@@ -455,32 +464,75 @@ export async function exercise(
 		importerResult = observed.value;
 		importNative = observed.evidence;
 	};
+	// A requirement derived during authentication is only prepared. The importer
+	// needs the qualified, still-held source returned by forward promotion.
 	arm(async (actual) => {
-		try {
-			await run(actual);
-		} catch (error) {
-			hookFailure = error;
-			throw error;
-		}
+		frame = actual;
 	});
 	let observer: unknown;
+	const input = {
+		objectId: b.objectId,
+		pinnedGenesisAnchorDigest: b.pinnedGenesisAnchorDigest,
+		exactCanonicalPinnedGenesisTrustStateRecordBytes: unhex(b.exactCanonicalPinnedGenesisTrustStateRecordBytes),
+		roomHeadAuthority: { read: async () => ({ ok: true as const, state: await port.readFloor() }) },
+		catalog: application().catalog,
+		store: owners.ahe,
+		snapshotStore: owners.snapshot,
+		liveJournalStore: destination,
+	};
+	const importer =
+		mode.startsWith("same-u-unit-") ||
+		[
+			"in-place",
+			"empty-import",
+			"source-absent",
+			"foreign-requirement",
+			"foreign-ledger",
+			"capture-accessor",
+			"initial-abort",
+			"floor-stale",
+			"floor-pending",
+			"head-stale",
+			"source-close",
+			"destination-close",
+		].includes(mode);
 	try {
-		observer = await privateOwner.authenticateCreatorClosedRollbackData({
-			objectId: b.objectId,
-			pinnedGenesisAnchorDigest: b.pinnedGenesisAnchorDigest,
-			exactCanonicalPinnedGenesisTrustStateRecordBytes: unhex(b.exactCanonicalPinnedGenesisTrustStateRecordBytes),
-			roomHeadAuthority: { read: async () => ({ ok: true, state: await port.readFloor() }) },
-			catalog: application().catalog,
-			store: owners.ahe,
-			snapshotStore: owners.snapshot,
-			liveJournalStore: destination,
-		});
+		if (importer) {
+			// The missing-destination composition reads the committed preimage from
+			// the original producer. All signed reads, reservations and installs
+			// still use the actual recipient database.
+			const original = preimageSource ?? owners.journal;
+			const liveJournalStore =
+				original === destination
+					? destination
+					: {
+							...destination,
+							readAnchorPreimage: original.readAnchorPreimage.bind(original),
+						};
+			const acquired = await privateOwner.acquireCreatorForwardPromotionSource({ ...input, liveJournalStore }, 2);
+			requireThat(acquired.ok, "qualified signed source: " + JSON.stringify(acquired));
+			const held = privateOwner.resolveCreatorForwardPromotionSource(acquired.observation, owners.ahe, owners.snapshot);
+			requireThat(held, "genuine live forward-promotion proof");
+			try {
+				requireThat(frame, "real requirement before source admission");
+				await run(frame);
+			} finally {
+				await held.release();
+				await destinationClose;
+			}
+			observer = acquired;
+		} else {
+			// Storage-only controls run after the read reservation is released.
+			observer = await privateOwner.authenticateCreatorClosedRollbackData(input);
+			requireThat(frame, "genuine requirement reached: " + JSON.stringify(observer));
+			await run(frame);
+		}
 	} finally {
 		observedEvents = [...events];
 		arm(undefined);
 	}
-	requireThat(frame, `genuine requirement reached before absent destination refusal:${JSON.stringify(observer)}`);
-	if (hookFailure) throw hookFailure;
+	requireThat(frame, "genuine original requirement");
+	if (mode === "empty-import") observer = await privateOwner.authenticateCreatorClosedRollbackData(input);
 	if (mode === "in-place" && classification === "REACHED" && invoke)
 		postRelease = await invoke({
 			requirement: frame.requirement,
