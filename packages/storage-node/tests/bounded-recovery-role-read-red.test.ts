@@ -2,7 +2,8 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { setImmediate } from "node:timers/promises";
+import { afterEach, describe, expect, it } from "vitest";
 
 import { ROLE_CASES, supported } from "../../../tests/fixtures/bounded-active-read/role-contract.js";
 
@@ -25,6 +26,10 @@ const childEnv = (name: string, custodyFile: string): NodeJS.ProcessEnv => ({
 	TS_DRP_REVISION_CROSS_CHECK: name.startsWith("revision-") ? "0" : "1",
 });
 describe("bounded recovery role SQLite fresh-process RED", () => {
+	// Each pair of synchronous child processes blocks worker messages. Let Vitest
+	// acknowledge the preceding case before starting the next pair.
+	afterEach(() => setImmediate());
+
 	for (const name of ROLE_CASES.filter((name) => supported(name, "sqlite")))
 		it(
 			name,

@@ -44,6 +44,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install --with-deps chromium firefox webkit
       - name: Run the bounded Track P2 PR matrix
+        # The authoring hook launches all three browsers. Give it the runner
+        # while it builds the read-once control under the frozen hook deadline.
+        env:
+          VITEST_MIN_FORKS: "1"
+          VITEST_MAX_FORKS: "1"
         run: >-
           pnpm exec vitest run
           tests/track-p2-a-authoring-emitter-lint-red.test.ts
