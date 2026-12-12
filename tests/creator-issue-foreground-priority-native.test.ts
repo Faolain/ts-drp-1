@@ -79,6 +79,9 @@ it("co-located recovery-pool maintenance defers its host turns behind an in-flig
 			unique: directory,
 			track,
 			events: undefined,
+			// The driver starts both lulls alongside the measured issues. A scheduled
+			// lull can start earlier and answer that explicit call from its cache.
+			scheduledLull: false as const,
 			openFloor: (role: string): ReturnType<typeof createNodeRoomHeadAuthority> =>
 				createNodeRoomHeadAuthority({
 					filename: join(directory, `${role}-external-floor.sqlite`),
