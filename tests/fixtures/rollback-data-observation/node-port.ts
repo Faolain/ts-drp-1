@@ -4,9 +4,9 @@ import { decodeHeadRecordV1, encodeHeadRecordV1 } from "@ts-drp/storage";
 import { join } from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 
-import { allowOutOfBandWrites } from "../../../packages/storage-node/tests/fixtures/out-of-band-sqlite.js";
 import { requireThat } from "./proof.js";
 import type { Floor, NativeImage, NativePort } from "./types.js";
+import { allowOutOfBandWrites } from "../../../packages/storage-node/tests/fixtures/out-of-band-sqlite.js";
 const fixtureDatabases = new WeakSet<DatabaseSync>(),
 	fixtureStatements = new WeakMap<StatementSync, string>();
 function use<T>(filename: string, call: (db: DatabaseSync) => T): T {

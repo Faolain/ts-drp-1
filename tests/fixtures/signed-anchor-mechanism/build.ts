@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-import { rollbackOwner } from "../rollback-data-observation/owner.js";
 import { liveFrameObservation } from "./instrument.js";
+import { rollbackOwner } from "../rollback-data-observation/owner.js";
 const destination = process.argv[2];
 if (!destination) throw new Error("FRESH_OUTPUT_REQUIRED");
 mkdirSync(destination);
@@ -38,7 +38,7 @@ for (const target of process.argv.slice(3)) {
 					? [
 							{
 								name: "one-current-workspace-owner",
-								setup(context) {
+								setup(context): void {
 									context.onResolve({ filter: /^@ts-drp\// }, ({ path }) => {
 										const [name, ...subpath] = path.slice("@ts-drp/".length).split("/");
 										const directory = join(root, "packages", name);
