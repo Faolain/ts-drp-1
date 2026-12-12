@@ -13,10 +13,13 @@ const root = resolve(process.argv[2] || '.');
 const ts = createRequire(join(root,'package.json'))('typescript');
 const scratch = mkdtempSync(join(here,'run-'));
 const useCore = process.argv.includes('--core');
+const baselineRoot = process.env.DRP_WAVE4_BASELINE;
+if (useCore && baselineRoot) throw Error('--core applies only to the prototype');
 process.on('exit',()=>rmSync(scratch,{recursive:true,force:true}));
 const paths = ['canonical/src/internal/codec.ts', 'canonical/src/exact.ts', 'canonical/src/index.ts', 'compaction/src/archive-columnar.ts', 'compaction/src/archive.ts'];
 async function prepare(which){
   const dir = join(scratch,which);
+  const input = which === 'base' && baselineRoot ? resolve(baselineRoot) : root;
   const src = join(dir,'packages');
   const modules = join(dir,'node_modules');
   mkdirSync(join(modules,'@ts-drp'),{recursive:true});
@@ -36,11 +39,11 @@ async function prepare(which){
   }
   for(const path of paths){
     mkdirSync(dirname(join(src,path)),{recursive:true});
-    copyFileSync(join(root,'packages',path),join(src,path));
+    copyFileSync(join(input,'packages',path),join(src,path));
   }
   const accel='compaction/src/wasm-accelerator';
-  cpSync(join(root,'packages',accel),join(src,accel),{recursive:true});
-  if(which === 'candidate'){
+  cpSync(join(input,'packages',accel),join(src,accel),{recursive:true});
+  if(which === 'candidate' && !baselineRoot){
     execFileSync('git',['apply','--no-index',join(here,useCore?'core.patch':'archive.patch')],{cwd:dir});
     if(!useCore){
       symlinkSync(join(root,'node_modules/.bin'),join(modules,'.bin'));
@@ -185,7 +188,8 @@ for(let i=0;i<10000;i++){
   const bytes = mutate(seeds[i%seeds.length],random(6));
   const ref = outcome(()=>a.decodeCanonicalExactness(bytes,{maxBytes:1048576,maxDepth:128,maxItems:1000000}));
   const valid = ref.ok && ref.value.exact && ref.value.value!==null && typeof ref.value.value==='object' && Object.getPrototypeOf(ref.value.value)===null;
-  assert.equal(b.isExactCanonicalObject(bytes),valid,'canonical exactness '+i+' '+Buffer.from(bytes).toString('hex'));
+  const exact = baselineRoot ? outcome(()=>b.scanCanonicalFieldSlices(bytes,[],[])?.exact).value === true : b.isExactCanonicalObject(bytes);
+  assert.equal(exact,valid,'canonical exactness '+i+' '+Buffer.from(bytes).toString('hex'));
   counters.exact[+valid]++;
 }
 const corpora = [new Uint8Array(0),new Uint8Array(1),new Uint8Array(1024).fill(65),Uint8Array.from({length:131072},(_,i)=>i%251),Uint8Array.from({length:1024},()=>random(256)),Uint8Array.from({length:2048},()=>random(8))];

@@ -9,7 +9,9 @@ const esbuild = local("esbuild");
 const engine = process.env.BROWSER || "chromium";
 const browserType = local(process.env.PLAYWRIGHT_CORE || "@playwright/test")[engine];
 const dir = join(process.cwd(), "examples/richtext-editor/src");
-const baseline = readFileSync(join(dir, "richtext-editor-surface.ts"), "utf8");
+const baselineRoot = process.env.DRP_WAVE4_BASELINE;
+const source = readFileSync(join(dir, "richtext-editor-surface.ts"), "utf8");
+const baseline = baselineRoot ? readFileSync(join(baselineRoot, "examples/richtext-editor/src/richtext-editor-surface.ts"), "utf8") : source;
 const css = readFileSync(join(dir,"styles.css"), "utf8");
 const patch = readFileSync(join(__dirname, "editor.patch"), "utf8");
 // Strict in-memory unified diff. Match every removed line and all surrounding context.
@@ -35,7 +37,7 @@ function bundle(source, globalName) {
     bundle: true, write: false, platform: "browser", format: "iife", globalName,
   }).outputFiles[0].text;
 }
-const before = bundle(baseline, "before"), after = bundle(apply(baseline,patch), "after");
+const before = bundle(baseline, "before"), after = bundle(baselineRoot ? source : apply(baseline,patch), "after");
 function pickExecutable() {
   if (process.env.BROWSER_EXE) return process.env.BROWSER_EXE;
   if (process.platform !== "darwin" || existsSync(browserType.executablePath())) return;
@@ -52,7 +54,7 @@ async function test() {
     await page.addScriptTag({content:before});
     await page.addScriptTag({content:after});
     const info = {revision:process.env.DRP_ARCHIVE_REVISION || execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim(),platform:process.platform,arch:process.arch,node:process.version,engine,version:browser.version()};
-    const result = await page.evaluate(() => {
+    const result = await page.evaluate(forceLayout => {
       let seed = 1514;
       const rand = n => (seed = (Math.imul(seed,1664525) + 1013904223) >>> 0) % n;
       const types = ["bold","italic","underline","strike","code","link","comment"];
@@ -154,7 +156,7 @@ async function test() {
         const single=Array.from({length:15},(_,i)=>peers(1,doc.text.length,i));
         const cases=[
           ["slice", n===64 ? 128 : n===512 ? 8 : 4, (api,x,i)=>{window.sink=api.sliceTextByMarks(doc.text,doc.marks).length;}],
-          ["render", n===64 ? 12 : n===512 ? 6 : 3, (api,x,i)=>x.render(epochs[i%2])],
+          ["render", n===64 ? 12 : n===512 ? 6 : 3, (api,x,i)=>{x.render(epochs[i%2]);if(forceLayout) void x.editorEl.offsetHeight;}],
           ["cursor1", 12, (api,x,i)=>x.paint(single[i%15])],
           ["cursor32", n===64 ? 3 : 1, (api,x,i)=>x.paint(frames[i%15])]
         ];
@@ -223,7 +225,7 @@ async function test() {
         counts[(tail?"tail":"mixed")+(focused?"Focused":"Blurred")]={frames:updated.result.length,retainedRoots:updated.hits};
       }
       return {counts,timings};
-    });
+    }, Boolean(baselineRoot));
     if(engine==="chromium") {
       const cdp=await page.context().newCDPSession(page);
       await cdp.send("Performance.enable");

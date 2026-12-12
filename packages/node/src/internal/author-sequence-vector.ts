@@ -225,12 +225,21 @@ export class AuthorSvMemo {
 		this.#bytes = new Uint8Array(graph.closeAuthors.size * AUTHOR_SV_V2_FINGERPRINT_BYTES);
 	}
 
-	/** Release the advisory metadata even if a retired handle remains reachable. */
+	/**
+	 * Release the advisory metadata even if a retired handle remains reachable.
+	 * @param graph - The registration being retired.
+	 */
 	static retire(graph: AuthorSvGraph): void {
 		AuthorSvMemo.#memos.delete(graph);
 	}
 
-	/** Select a memo only after the live owner's eligibility checks. */
+	/**
+	 * Select a memo only after the live owner's eligibility checks.
+	 * @param graph - Registration owning the local graph.
+	 * @param anchor - Current epoch anchor digest.
+	 * @param authors - Frozen ACL order for this epoch.
+	 * @returns The active memo, or undefined for a cold or ineligible registration.
+	 */
 	static current(graph: AuthorSvGraph, anchor: string, authors: readonly string[]): AuthorSvMemo | undefined {
 		const rows = graph.closeAuthors.size;
 		if (
@@ -276,7 +285,12 @@ export class AuthorSvMemo {
 		return fresh;
 	}
 
-	/** The builder freezes all arrays and gap records. Only the fingerprint needs a detached copy. */
+	/**
+	 * The builder freezes all arrays and gap records. Only the fingerprint needs a detached copy.
+	 * @param kind - Requested vector direction.
+	 * @param build - Constructs a summary for the current graph revision.
+	 * @returns A detached vector, or undefined if the builder declined.
+	 */
 	read(
 		kind: AuthorSequenceVectorKind,
 		build: () => AuthorSequenceVector | undefined
@@ -288,7 +302,11 @@ export class AuthorSvMemo {
 		return Object.freeze({ ...summary, kind, coveredDigestFingerprint: summary.coveredDigestFingerprint?.slice() });
 	}
 
-	/** The planner already deduplicates the covered set. Hash only on the first local use. */
+	/**
+	 * The planner already deduplicates the covered set. Hash only on the first local use.
+	 * @param digests - Distinct covered vertex digests.
+	 * @returns A fresh eight-byte XOR fingerprint.
+	 */
 	fingerprint(digests: ReadonlySet<string>): Uint8Array {
 		const width = AUTHOR_SV_V2_FINGERPRINT_BYTES;
 		const out = new Uint8Array(width);
@@ -326,6 +344,8 @@ function digestContribution(digest: string): Uint8Array {
 /**
  * Computes an order-independent 8-byte XOR fingerprint over a deduplicated set of covered vertex digests.
  * Used as a compact cross-peer equivocation detector when two peers report identical `(author, seq)` coverage.
+ * @param digests - Covered digests, possibly repeated.
+ * @returns A fresh eight-byte XOR fingerprint.
  */
 export function computeCoveredDigestFingerprint(digests: Iterable<string>): Uint8Array {
 	const fp = new Uint8Array(AUTHOR_SV_V2_FINGERPRINT_BYTES);
@@ -356,6 +376,9 @@ function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
  * Every sequence NOT held by the peer is guaranteed to satisfy `seq >= highSeqs[i]` OR lie inside
  * a reported `gaps` range. If total gaps would exceed `maxGapRanges`, affected authors clamp their
  * `highSeqs[i]` down to the start of the first unrepresented hole so no missing vertex is ever dropped.
+ * @param input - Local epoch, ACL, sequence coverage and gap budget.
+ * @param memo - Optional local digest contributions for the current graph.
+ * @returns A frozen sequence vector with a detached fingerprint when available.
  */
 export function buildAuthorSequenceVector(
 	input: Readonly<{
@@ -807,6 +830,9 @@ export function frameAuthorSvDeltaBatches(
  * Computes the exact delta of local vertices missing from a remote peer's `AuthorSequenceVector`,
  * framing them into windowed 16–32 vertex delta batches, OR triggers automatic fallback to exact
  * digest sync on anchor mismatch, unknown author index, or equivocation/fork detection.
+ * @param input - Local vertices, peer coverage and framing limits.
+ * @param memo - Optional local digest contributions for the current graph.
+ * @returns A delta plan or a request to use exact digest sync.
  */
 export function diffAuthorSequenceVector(
 	input: Readonly<{
@@ -1004,6 +1030,8 @@ export function diffAuthorSequenceVector(
 
 /**
  * Encodes a windowed SV v2 delta batch (`ts-drp-room-history-delta-v2`).
+ * @param batch - One validated window of delta envelopes.
+ * @returns The encoded batch including its wire prefix.
  */
 export function encodeAuthorSvDeltaBatch(batch: AuthorSvDeltaBatch): Uint8Array {
 	if (batch.version !== AUTHOR_SV_V2_VERSION || !isDigest(batch.epochAnchorDigest)) {
@@ -1060,6 +1088,8 @@ export function encodeAuthorSvDeltaBatch(batch: AuthorSvDeltaBatch): Uint8Array 
 /**
  * Strictly decodes a windowed SV v2 delta batch (`ts-drp-room-history-delta-v2`).
  * Returns `null` on any malformed framing, count/byte bound violation, or trailing garbage.
+ * @param data - A complete delta frame.
+ * @returns The parsed batch or null for an invalid frame.
  */
 export function decodeAuthorSvDeltaBatch(data: Uint8Array): AuthorSvDeltaBatch | null {
 	if (!(data instanceof Uint8Array)) return null;

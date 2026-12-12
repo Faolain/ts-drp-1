@@ -5,22 +5,26 @@ import { fileURLToPath } from "node:url";
 import { stripTypeScriptTypes } from "node:module";
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
-const dir = mkdtempSync(join(tmpdir(), "drp-compare-"));
+const baselineRoot = process.env.DRP_WAVE4_BASELINE;
+const scratch = baselineRoot ? undefined : mkdtempSync(join(tmpdir(), "drp-compare-"));
+const dir = scratch ?? ".";
 const source = "packages/ephemeral/src/";
 const names = ["aoi-delta.ts", "aoi-projection.ts"];
 const load = (root, i, extra="") => {
   const code = stripTypeScriptTypes(readFileSync(join(root, source, names[i]),"utf8")) + extra;
   return import("data:text/javascript;base64,"+Buffer.from(code).toString("base64"));
 };
-mkdirSync(join(dir,source), { recursive:true });
-const [base, oldSender] = await Promise.all(names.map((_,i)=>load(".",i)));
+if (!baselineRoot) mkdirSync(join(dir,source), { recursive:true });
+const [base, oldSender] = await Promise.all(names.map((_,i)=>load(baselineRoot || ".",i)));
 let candidate, newSender;
 try {
-  for (const file of names) copyFileSync(source+file,join(dir,source,file));
-  for (const patch of ["nearest","projection"]) execFileSync("git",["apply","--no-index",fileURLToPath(new URL("./"+patch+".patch",import.meta.url))],{cwd:dir});
+  if (!baselineRoot) {
+    for (const file of names) copyFileSync(source+file,join(dir,source,file));
+    for (const patch of ["nearest","projection"]) execFileSync("git",["apply","--no-index",fileURLToPath(new URL("./"+patch+".patch",import.meta.url))],{cwd:dir});
+  }
   candidate=await load(dir,0,"\nexport {distanceResidual};");
   newSender=await load(dir,1);
-} finally { rmSync(dir,{recursive:true,force:true}); }
+} finally { if (scratch) rmSync(scratch,{recursive:true,force:true}); }
 const seed = 0x191ea5;
 let state = seed;
 function rnd(){state = (Math.imul(1664525,state)+1013904223)>>>0; return state;}

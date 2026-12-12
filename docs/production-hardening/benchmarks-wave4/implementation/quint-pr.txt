@@ -1,0 +1,68 @@
+quint-ci: tier pr, 65 checks, 2 jobs, seed 7
+PASS test      projectionOrderDelta packages/node/formal/projection-order-delta.qnt 5 tests 857ms
+PASS typecheck packages/node/formal/projection-order-delta.qnt ok 917ms
+PASS violate   projectionOrderDelta packages/node/formal/projection-order-delta.qnt [appendIsKahn] violated appendIsKahn 829ms
+PASS hold      projectionOrderDelta packages/node/formal/projection-order-delta.qnt held 2311ms
+PASS violate   projectionOrderDelta packages/node/formal/projection-order-delta.qnt [nextIsKahn] violated nextIsKahn 818ms
+PASS violate   projectionOrderDelta packages/node/formal/projection-order-delta.qnt [uncheckedIsFull] violated uncheckedIsFull 934ms
+PASS violate   projectionOrderDelta packages/node/formal/projection-order-delta.qnt [unvalidatedIsFull] violated unvalidatedIsFull 963ms
+PASS typecheck packages/node/formal/projection-fold.qnt ok 660ms
+PASS test      projectionFold packages/node/formal/projection-fold.qnt 10 tests 851ms
+PASS hold      projectionFold packages/node/formal/projection-fold.qnt held 814ms
+PASS violate   projectionFold packages/node/formal/projection-fold.qnt initFull [applyBounded] violated applyBounded 661ms
+PASS violate   projectionFold packages/node/formal/projection-fold.qnt initMissOp [incEqualsFull] violated incEqualsFull 648ms
+PASS violate   projectionFold packages/node/formal/projection-fold.qnt initBaseTwice [incEqualsFull] violated incEqualsFull 672ms
+PASS violate   projectionFold packages/node/formal/projection-fold.qnt initAppendLate [incEqualsFull] violated incEqualsFull 621ms
+PASS violate   projectionFold packages/node/formal/projection-fold.qnt initKeepRefused [incEqualsFull] violated incEqualsFull 661ms
+PASS violate   projectionFold packages/node/formal/projection-fold.qnt initCarryAcrossEpoch [incEqualsFull] violated incEqualsFull 669ms
+PASS typecheck packages/node/formal/binary-author-sv-sync.qnt ok 941ms
+PASS test      binaryAuthorSvSync packages/node/formal/binary-author-sv-sync.qnt 8 tests 1170ms
+PASS violate   binaryAuthorSvSync packages/node/formal/binary-author-sv-sync.qnt step=stepDropGapMutant [invNoSilentDrop] violated invNoSilentDrop 1000ms
+PASS violate   binaryAuthorSvSync packages/node/formal/binary-author-sv-sync.qnt step=stepCrossEpochMixMutant [invEpochAnchorBinding] violated invEpochAnchorBinding 957ms
+PASS violate   binaryAuthorSvSync packages/node/formal/binary-author-sv-sync.qnt step=stepBypassAdmissionMutant [invZeroAdmissionBypass] violated invZeroAdmissionBypass 961ms
+PASS hold      binaryAuthorSvSync packages/node/formal/binary-author-sv-sync.qnt held 4002ms
+PASS violate   binaryAuthorSvSync packages/node/formal/binary-author-sv-sync.qnt step=stepRleOverflowMutant [invRleBitmapExactAndBounded] violated invRleBitmapExactAndBounded 1105ms
+PASS typecheck packages/ephemeral/formal/ephemeral-compact-v4.qnt ok 1321ms
+PASS test      ephemeralCompactV4 packages/ephemeral/formal/ephemeral-compact-v4.qnt 10 tests 1715ms
+PASS violate   ephemeralCompactV4 packages/ephemeral/formal/ephemeral-compact-v4.qnt step=stepNoObjectBinding [invContextIsolation] violated invContextIsolation 1269ms
+PASS violate   ephemeralCompactV4 packages/ephemeral/formal/ephemeral-compact-v4.qnt step=stepPrevAcl [invEpochAndAcl] violated invEpochAndAcl 1237ms
+PASS violate   ephemeralCompactV4 packages/ephemeral/formal/ephemeral-compact-v4.qnt step=stepNoSeqMonotone [invMonotoneSeqAndFloor] violated invMonotoneSeqAndFloor 1718ms
+PASS violate   ephemeralCompactV4 packages/ephemeral/formal/ephemeral-compact-v4.qnt step=stepUnboundedElidedPayload [invBoundedPayload] violated invBoundedPayload 1357ms
+PASS hold      ephemeralCompactV4 packages/ephemeral/formal/ephemeral-compact-v4.qnt held 7975ms
+PASS violate   ephemeralCompactV4 packages/ephemeral/formal/ephemeral-compact-v4.qnt step=stepNoFloor [invMonotoneSeqAndFloor] violated invMonotoneSeqAndFloor 2653ms
+PASS violate   ephemeralCompactV4 packages/ephemeral/formal/ephemeral-compact-v4.qnt step=stepMisdecodeV4Flags [invDualModeInteroperability] violated invDualModeInteroperability 1418ms
+PASS typecheck packages/storage-browser/formal/browser-opfs-sqlite-strict.qnt ok 1240ms
+PASS test      browserOpfsSqliteStrict packages/storage-browser/formal/browser-opfs-sqlite-strict.qnt 10 tests 1711ms
+PASS violate   browserOpfsSqliteStrict packages/storage-browser/formal/browser-opfs-sqlite-strict.qnt step=stepDualWorkerHandleMutant [invExclusiveSahpoolLock] violated invExclusiveSahpoolLock 1325ms
+PASS hold      browserOpfsSqliteStrict packages/storage-browser/formal/browser-opfs-sqlite-strict.qnt held 2824ms
+PASS violate   browserOpfsSqliteStrict packages/storage-browser/formal/browser-opfs-sqlite-strict.qnt step=stepUnflushedCommitMutant [invStrictFlushDurability] violated invStrictFlushDurability 963ms
+PASS violate   browserOpfsSqliteStrict packages/storage-browser/formal/browser-opfs-sqlite-strict.qnt step=stepSplitBrainBackendMutant [invNoSplitBrainBackend] violated invNoSplitBrainBackend 1086ms
+PASS violate   browserOpfsSqliteStrict packages/storage-browser/formal/browser-opfs-sqlite-strict.qnt step=stepHalfStagedCrashMutant [invAtomicSingleCommit] violated invAtomicSingleCommit 1041ms
+PASS violate   browserOpfsSqliteStrict packages/storage-browser/formal/browser-opfs-sqlite-strict.qnt step=stepPartialMemberInstallMutant [invCoalescedMemberInstallAtomic] violated invCoalescedMemberInstallAtomic 982ms
+PASS typecheck packages/blueprints/formal/richtext-yata-peritext-epoch.qnt ok 1601ms
+PASS test      richtextYataPeritextEpoch packages/blueprints/formal/richtext-yata-peritext-epoch.qnt 12 tests 2486ms
+PASS violate   richtextYataPeritextEpoch packages/blueprints/formal/richtext-yata-peritext-epoch.qnt step=stepNonCommutativeTieBreakMutant [invStrongEventualConsistency] violated invStrongEventualConsistency 1462ms
+PASS violate   richtextYataPeritextEpoch packages/blueprints/formal/richtext-yata-peritext-epoch.qnt step=stepRetainTombstoneOnCompactMutant [invZeroTombstonesAfterCompaction] violated invZeroTombstonesAfterCompaction 1859ms
+PASS violate   richtextYataPeritextEpoch packages/blueprints/formal/richtext-yata-peritext-epoch.qnt step=stepInvalidMarkBoundsMutant [invPeritextMarkBoundsValid] violated invPeritextMarkBoundsValid 1737ms
+PASS violate   richtextYataPeritextEpoch packages/blueprints/formal/richtext-yata-peritext-epoch.qnt step=stepNonDeterministicRebaseMutant [invDisplacedRebaseConvergent] violated invDisplacedRebaseConvergent 2164ms
+PASS hold      richtextYataPeritextEpoch packages/blueprints/formal/richtext-yata-peritext-epoch.qnt held 10743ms
+PASS violate   richtextYataPeritextEpoch packages/blueprints/formal/richtext-yata-peritext-epoch.qnt step=stepDropMarkOnCompactMutant [invZeroTombstonesAfterCompaction] violated invZeroTombstonesAfterCompaction 2063ms
+PASS violate   richtextYataPeritextEpoch packages/blueprints/formal/richtext-yata-peritext-epoch.qnt step=stepStaleCursorMisplaceMutant [invCursorCacheEquivalence] violated invCursorCacheEquivalence 2012ms
+PASS violate   richtextYataPeritextEpoch packages/blueprints/formal/richtext-yata-peritext-epoch.qnt step=stepCompactAuthorSpoofMutant [invCompactAuthorEnvelopeBound] violated invCompactAuthorEnvelopeBound 2063ms
+PASS typecheck packages/compaction/formal/bulk-wasm-accelerator-equivalence.qnt ok 956ms
+PASS test      bulkWasmAcceleratorEquivalence packages/compaction/formal/bulk-wasm-accelerator-equivalence.qnt 6 tests 1090ms
+PASS violate   bulkWasmAcceleratorEquivalence packages/compaction/formal/bulk-wasm-accelerator-equivalence.qnt step=stepSkipNonMalleablePrecheckMutant [invBatchVerifyStrictSoundness] violated invBatchVerifyStrictSoundness 770ms
+PASS hold      bulkWasmAcceleratorEquivalence packages/compaction/formal/bulk-wasm-accelerator-equivalence.qnt held 2032ms
+PASS violate   bulkWasmAcceleratorEquivalence packages/compaction/formal/bulk-wasm-accelerator-equivalence.qnt step=stepAcceptOnBatchRejectMutant [invBatchVerifyStrictSoundness] violated invBatchVerifyStrictSoundness 757ms
+PASS violate   bulkWasmAcceleratorEquivalence packages/compaction/formal/bulk-wasm-accelerator-equivalence.qnt step=stepDivergentDeflateOutputMutant [invBitExactDeflateParity] violated invBitExactDeflateParity 828ms
+PASS violate   bulkWasmAcceleratorEquivalence packages/compaction/formal/bulk-wasm-accelerator-equivalence.qnt step=stepUnboundedWasmAllocMutant [invBoundedWasmScratchMemory] violated invBoundedWasmScratchMemory 819ms
+PASS typecheck packages/node/formal/wan-chaos-256w-convergence.qnt ok 1100ms
+PASS test      wanChaos256wConvergence packages/node/formal/wan-chaos-256w-convergence.qnt 5 tests 1257ms
+PASS violate   wanChaos256wConvergence packages/node/formal/wan-chaos-256w-convergence.qnt step=stepSilentDropOnLossMutant [invWanConvergenceAfterHeal] violated invWanConvergenceAfterHeal 1146ms
+PASS violate   wanChaos256wConvergence packages/node/formal/wan-chaos-256w-convergence.qnt step=stepMinoritySealPartitionMutant [invBftSafetyUnderWanPartition] violated invBftSafetyUnderWanPartition 1021ms
+PASS violate   wanChaos256wConvergence packages/node/formal/wan-chaos-256w-convergence.qnt step=stepEphemeralRegressOnReorderMutant [invEphemeralMonotoneUnderReorder] violated invEphemeralMonotoneUnderReorder 1051ms
+PASS violate   wanChaos256wConvergence packages/node/formal/wan-chaos-256w-convergence.qnt step=stepEphemeralBypassAuthMutant [invEphemeralMonotoneUnderReorder] violated invEphemeralMonotoneUnderReorder 1039ms
+PASS violate   wanChaos256wConvergence packages/node/formal/wan-chaos-256w-convergence.qnt step=stepUnbounded256wProofMutant [invProofCapUnder256Writers] violated invProofCapUnder256Writers 1056ms
+PASS hold      wanChaos256wConvergence packages/node/formal/wan-chaos-256w-convergence.qnt held 11118ms
+
+quint-ci pr: 65 checks, 0 failed, wall 58s, cpu-serial 110s, jobs 2

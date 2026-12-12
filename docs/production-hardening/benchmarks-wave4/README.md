@@ -1,5 +1,11 @@
 # Wave 4 performance investigation · PR #15
 
+**[PR #18 implementation, production measurements and replay instructions](implementation/README.md)**
+
+The results below describe the original experiments at `f0346269f`. The implementation uses a subset of the ideas with narrower guards. Use the linked report to assess the production changes.
+
+## Original prototype findings
+
 **Start with two independent rich-text changes.** Copying dense frozen arrays more efficiently reduced a random insert in a fragmented document from **48.85 to 11.42 µs**. Walking two sorted mark lists reduced ProseMirror step generation plus an insertion from **12.53 to 1.10 ms**. The first benefits YATA. The second benefits consumers of the ProseMirror adapter. The flagship browser editor has its own rendering code.
 
 For that editor, the largest opportunity was avoiding a rebuild on a simple unformatted tail edit. Firefox took **162 → about 1 ms** on a 1,024-mark append/delete fixture. A more general reuse rule misplaced a remote caret, so keep the narrower rule experimental. The [replay and counterexample](editor/reuse/README.md) make the distinction testable.
@@ -72,4 +78,4 @@ python3 docs/production-hardening/benchmarks-wave4/verify.py
 
 The stored console output uses neutral host and temporary directory names. Timing values, benchmark inputs and prototype diffs are preserved.
 
-For fresh measurements, start with the [Linux replay](linux/README.md) on an unmodified, built checkout. The [combined instructions](combined/README.md) require a separate disposable checkout. The per-track notes describe each original isolated run. The results above and the combined logs document the later integration tests. Every prototype is isolated under this report. Merging the report leaves runtime behavior and CI configuration unchanged.
+For fresh measurements, start with the [Linux replay](linux/README.md) on an unmodified, built checkout. The [combined instructions](combined/README.md) require a separate disposable checkout. The per-track notes describe each original isolated run. The results above and the combined logs document the later integration tests. For historical reproduction, run these patch drivers from the original documentation commit `f0346269f` against the unmodified source revisions specified in each report. The subsequent commits on PR #18 include runtime changes and separate replay instructions.

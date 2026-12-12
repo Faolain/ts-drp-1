@@ -7,9 +7,9 @@ function clock(){
   return (t.user+t.system)/1000
 }
 console.log(process.env.CPU?'main thread CPU milliseconds':'elapsed milliseconds')
-import {harness,source,CausalityIndex} from './harness.mjs'
+import {harness,baselineSource,source,CausalityIndex} from './harness.mjs'
 import {withRanks} from './candidate.mjs'
-const original=harness(source), candidate=harness(withRanks(source))
+const original=harness(baselineSource ?? source), candidate=harness(baselineSource ? source : withRanks(source))
 const hex=(v)=>createHash('sha256').update(String(v)).digest('hex')
 const obj=hex('room'), anchor=hex('anchor')
 const empty=Object.freeze({objectId:obj,hash:anchor,kind:'drp-epoch-anchor',epoch:3,dependencies:[]})

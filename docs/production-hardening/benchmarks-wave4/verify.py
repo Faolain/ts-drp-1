@@ -157,3 +157,68 @@ table.append(table_row("Grid, select nearest 32 of 1,024 dense candidates",
 report_table = "\n".join(table)
 assert report_table in read("README.md"), report_table
 print(report_table)
+
+
+# Keep the implementation separate from the ten-patch prototype reported above.
+prod = "implementation/"
+live = runs(prod + "rooms.jsonl")
+assert len(live) == 8
+for index, row in enumerate(live):
+    sequence = ("ABBA", "BAAB")[index // 4]
+    assert (row["order"], row["slot"]) == (sequence, 1 + index % 4)
+    assert row["build"] == {"A": "baseline", "B": "production"}[sequence[index % 4]]
+    assert row["leg"] == "a" and row["options"] == matched[0]["options"]
+    assert len(row["world"]) == 6 and row["world"] == live[0]["world"]
+    assert (row["totalMovesAdmitted"], row["totalOfflineCohortReturns"], row["totalDisplacedRecovered"]) == (384, 40, 10)
+    assert row["digestMismatches"] == row["proofExhaustions"] == row["processes"]["orphanCount"] == 0
+    assert row["processes"]["spawnedCount"] == row["processes"]["cleanExitCount"] == 8
+    assert (row["peakOrdinaryProofBytes"], row["peakMaintenanceProofBytes"]) == (1073641, 1245696)
+    assert len(row["series"]) == 5 and row["creatorRestarts"] == 3 and row["wallMs"] > 0
+room_table = []
+for label, group in [("ABBA", live[:4]), ("BAAB", live[4:]), ("Both", live)]:
+    a, b = [mean(x["wallMs"] for x in group if x["build"] == kind) / 1000 for kind in ("baseline", "production")]
+    room_table.append(f"| {label} | {a:.2f} s | {b:.2f} s | {100*(b/a-1):+.1f}% |")
+assert "\n".join(room_table) in read(prod + "README.md")
+print("\n".join(room_table))
+for engine in ("chromium", "firefox"):
+    record = data(prod + "bench-" + engine + ".json")
+    assert not record["errors"] and record["info"]["engine"] == engine
+    assert record["counts"]["segments"] == 2500 and record["counts"]["dom"] == 36
+    for kind in ("mixedFocused", "mixedBlurred", "tailFocused", "tailBlurred"):
+        assert record["counts"][kind] == {"frames": 160, "retainedRoots": 132 if kind.startswith("tail") else 0}
+    for kind in ("render", "cursor32"):
+        print(engine, kind, "ms", browser_pair(prod + "bench-" + engine + ".json", kind))
+assert data(prod + "bench-chromium.json")["layoutsPerFrame"] == [49, 1]
+grid = data(prod + "grid-final.json")
+assert grid["distances"] == 1000000 and grid["outputsAndPackets"] == 10000 and grid["maxError"] <= 4096
+for row in grid["cases"]:
+    assert len(row["pairsUs"]) == 15
+    assert [median(col) for col in zip(*row["pairsUs"])] == [row["baseUs"], row["newUs"]]
+for name in ("sync.jsonl", "sync-replay.jsonl"):
+    rows = lines(prod + name)
+    assert (rows[0]["plans"], rows[0]["vectors"], rows[0]["batches"], rows[0]["fallbacks"], rows[0]["errors"]) == (7408, 1165, 19340, 1107, 0)
+    query = next(r for r in rows if r.get("label") == "256x4 fanout16-incl-cold")
+    print("SV 16 peers CPU (µs)", pair(query, "baseline_us", "indexed_us"))
+assert "vertices: 27435, ranks: 98969, full: 766" in read(prod + "ranks.txt")
+assert "matchedFolds: 64, matchedRejections: 64" in read(prod + "refold.txt")
+for row in lines(prod + "ranks.txt") + lines(prod + "refold.txt"):
+    assert len(row["a"]) == len(row["b"]) == 7
+    assert [median(row[k]) for k in ("a", "b")] == [row["old_ms"], row["new_ms"]]
+for row in lines(prod + "archive.jsonl"):
+    assert len(row["rows"]) == 2 and all(len(samples) == row["pairs"] == 17 for samples in row["rows"])
+    assert all(abs(median(samples) - row[key]) < 0.0001 for samples, key in zip(row["rows"], ("baselineMs", "candidateMs")))
+assert len([r for r in lines(prod + "archive.jsonl") if "readArchive" in r["name"] and r["wins"] == 17]) == 2
+store = lines(prod + "opfs.jsonl")
+assert len(store) == 10 and {store[0]["name"], store[5]["name"]} == {"chromium", "firefox"}
+for i in (1, 6):
+    assert store[i]["mode"] == "persist" and store[i]["totals"]["commits"] == 90
+    assert store[i]["totals"]["flush"] == 360 and all(r["verify"] for r in store[i+1:i+4])
+assert len({r["digest"] for r in store if "digest" in r}) == 1
+for name in ("pr", "nightly"):
+    checked = read(prod + "quint-" + name + ".txt")
+    assert checked.count("\nPASS ") == 65 and "65 checks, 0 failed" in checked
+assert "21366 signatures" in read(prod + "batch.txt") and "8688 scalar values" in read(prod + "batch.txt")
+assert "167 passed (167)" in read(prod + "integrated.txt")
+wan = read(prod + "wan.txt")
+assert "8 passed (8)" in wan and "128w]" in wan and "256w]" in wan and wan.count("mismatches=0 orphans=0") == 2
+print("PR #18 implementation evidence consistent")

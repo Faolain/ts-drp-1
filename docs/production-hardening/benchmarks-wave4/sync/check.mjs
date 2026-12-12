@@ -3,7 +3,8 @@ import {pathToFileURL} from 'node:url';
 import {resolve} from 'node:path';
 import {performance} from 'node:perf_hooks';
 import assert from 'node:assert/strict';
-const {createIndex} = await import(process.argv[4]==='first' ? './index-first.mjs' : './index.mjs');
+const live = process.argv[4] === 'live';
+const {createIndex} = await import(live ? '../implementation/sync.mjs' : process.argv[4]==='first' ? './index-first.mjs' : './index.mjs');
 const cpu = !!process.env.THREAD_CPU;
 
 const root = resolve(process.argv[2] || '.');
@@ -163,11 +164,11 @@ function run() {
     bench(prefix+'cold-full',()=>base(remoteFull),()=>cold(remoteFull),4);
     bench(prefix+'cold-empty',()=>base(remoteEmpty),()=>cold(remoteEmpty),16);
     bench(prefix+'cold-partial',()=>base(remotePartial),()=>cold(remotePartial),4);
-    bench(prefix+'warm-full',()=>base(remoteFull),()=>warm(remoteFull),4,160);
-    bench(prefix+'warm-partial',()=>base(remotePartial),()=>warm(remotePartial),4,48);
-    bench(prefix+'warm-vary1in53',i=>base(remotes[i%16]),i=>warm(remotes[i%16]),16,160);
+    bench(prefix+'warm-full',()=>base(remoteFull),()=>warm(remoteFull),4,live ? 8 : 160);
+    bench(prefix+'warm-partial',()=>base(remotePartial),()=>warm(remotePartial),4,live ? 8 : 48);
+    bench(prefix+'warm-vary1in53',i=>base(remotes[i%16]),i=>warm(remotes[i%16]),16,live ? 16 : 160);
     bench(prefix+'warm-read-encode',()=>sv.encodeAuthorSequenceVector(build(acl,rows)).length,
-      ()=>sv.encodeAuthorSequenceVector(idx.read()).length,4,160);
+      ()=>sv.encodeAuthorSequenceVector(idx.read()).length,4,live ? 8 : 160);
     bench(prefix+'fanout16-incl-cold',()=>{
       let total=0; for (const r of remotes) total+=base(r); return total;
     },()=>{

@@ -6,6 +6,9 @@ const {transformSync}=req('esbuild')
 const canonical=await import(resolve('packages/canonical/dist/src/exact.js'))
 const linear=await import(resolve('packages/compaction/dist/src/linearize.js'))
 export const source=readFileSync('packages/node/src/v3-live.ts','utf8')
+export const baselineSource=process.env.DRP_WAVE4_BASELINE
+  ? readFileSync(resolve(process.env.DRP_WAVE4_BASELINE,'packages/node/src/v3-live.ts'),'utf8')
+  : undefined
 export function harness(s){
   const chunk=(from,to)=>{const i=s.indexOf(from),j=s.indexOf(to,i+1);if(i<0||j<0)throw new Error(from);return s.slice(i,j)}
   const fn=(name)=>{const i=s.indexOf('function '+name+'('),j=s.indexOf('\n}',i+1);if(i<0||j<0) throw new Error(name);return s.slice(i,j+2)}
