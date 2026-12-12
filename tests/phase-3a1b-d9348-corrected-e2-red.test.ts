@@ -124,6 +124,7 @@ function controlledV3(
 	const writers = new Set(input.writers ?? ["author-local", "author-writer"]);
 	const evidence = new WeakMap<Message, Evidence>();
 	const published: Message[] = [];
+	const direct: Message[] = [];
 	const rawBus = new ControlledRawBus();
 	const rawOwner = rawBus.owner("peer-local");
 	const peerChangeHandlers = new Set<(change: { peerId: string; subscribed: boolean; topic: string }) => void>();
@@ -158,7 +159,10 @@ function controlledV3(
 			stamp(message, { kind: "signed-gossip", sender: message.sender, topic });
 			return Promise.resolve(true);
 		},
-		sendMessage: (): Promise<void> => Promise.resolve(),
+		sendMessage(_peerId: string, message: Message): Promise<void> {
+			direct.push(message);
+			return Promise.resolve();
+		},
 		subscribe(topic: string): void {
 			subscribedTopic = topic;
 		},
@@ -180,7 +184,7 @@ function controlledV3(
 		currentAuthority: (): Authority => authority.value,
 		isCurrentWriter: (author: string): boolean => writers.has(author),
 	} as EphemeralAuthorizationProvider & { currentAuthority(): Authority };
-	const adapter = new NodeEphemeralAdapter(network, () => undefined, rawOwner);
+	const adapter = new NodeEphemeralAdapter(network, rawOwner);
 	const channel = adapter.openAuthorized(objectId, provider, options);
 	for (const peerId of roster.keys()) {
 		const owner = peerId === "peer-local" ? rawOwner : rawBus.owner(peerId);
@@ -202,6 +206,7 @@ function controlledV3(
 			sequencedKey?: string,
 			deliveryClass = sequencedKey === undefined ? "unreliable-unordered" : "unreliable-sequenced"
 		): Promise<Uint8Array> {
+			const firstDirect = direct.length;
 			await expect(
 				channel.publish({
 					class: deliveryClass,
@@ -209,7 +214,7 @@ function controlledV3(
 					payload,
 				})
 			).resolves.toBe(true);
-			const bytes = deliveryClass === "reliable-unordered" ? published.at(-1)?.data : rawBus.sends.at(-1)?.bytes;
+			const bytes = deliveryClass === "reliable-unordered" ? direct[firstDirect]?.data : rawBus.sends.at(-1)?.bytes;
 			if (bytes === undefined) throw new TypeError(`missing ${deliveryClass} v3 frame`);
 			return bytes.slice();
 		},
@@ -226,7 +231,7 @@ function controlledV3(
 				sender,
 				type: MessageType.MESSAGE_TYPE_CUSTOM,
 			});
-			stamp(message, { kind: "signed-gossip", sender, topic: subscribedTopic });
+			stamp(message, { kind: "authenticated-stream", sender, protocol: DIRECT_PROTOCOL });
 			expect(adapter.route(message)).toBe(true);
 		},
 		stamp,
@@ -279,7 +284,7 @@ describe("D.93.48 corrected E2 RED", () => {
 		}
 	});
 
-	it("requires one-use authenticated-stream evidence for direct durable-room ingress", () => {
+	it("requires one-use authenticated-stream evidence for direct durable-room ingress", async () => {
 		const fixture = controlledV3();
 		const room = new NodeRoomNetworkAdapter(fixture.network, fixture.adapter);
 		const port = room.open(
@@ -344,8 +349,8 @@ describe("D.93.48 corrected E2 RED", () => {
 			expect(retained).toHaveBeenCalledTimes(1);
 			expect(retained).toHaveBeenCalledWith(expect.objectContaining({ data: Uint8Array.of(1, 2, 3) }));
 		} finally {
-			port.close();
-			room.closeAll();
+			await port.close();
+			await room.closeAll();
 			fixture.close();
 		}
 	});

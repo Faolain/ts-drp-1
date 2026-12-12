@@ -12,13 +12,15 @@ export const REQUIRED_RED_PATHS = Object.freeze([
 	"packages/storage-browser/playwright.phase-6a-successor-epoch.config.ts",
 ]);
 
+const roomPath = "packages/node/src/v3-room.ts";
+
 export const REQUIRED_GREEN_PATHS = Object.freeze([
 	"packages/live-journal/src/types.ts",
 	"packages/live-journal/src/contract.ts",
 	"packages/storage-node/src/live-journal.ts",
 	"packages/storage-browser/src/live-journal.ts",
 	"packages/node/src/v3-live.ts",
-	"examples/v3-room/src/index.ts",
+	roomPath,
 ]);
 
 export const SUCCESSOR_JOURNAL_METHODS = Object.freeze([
@@ -293,7 +295,6 @@ export function successorEpochReadiness(): SuccessorEpochReadiness {
 	) {
 		missing.push("packages/node/src/v3-live.ts");
 	}
-	const roomPath = "examples/v3-room/src/index.ts";
 	const room = source(roomPath);
 	const ephemeralProvider = sourceOwner(
 		room,

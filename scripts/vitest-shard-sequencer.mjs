@@ -6,8 +6,8 @@
  * sequencer packs files into shards by their measured duration instead (longest first, each into the lightest
  * shard), and runs each shard's files longest first so a long file never starts last.
  *
- * `longFiles` in the weights table are files holding a single test longer than any 15-minute shard can fit, or a suite
- * whose tests share one reference run in module state (it cannot be split into part files unchanged). A shard leaves
+ * `longFiles` lists suites that exceed a shard, share one indivisible reference run or need an isolated runner to
+ * meet a fixed functional deadline (the 64-writer and W0 workloads). A shard leaves
  * them out and the Long Tests workflow (.github/workflows/long-tests.yml) runs each of them on its own runner,
  * and the history job replays the immutable protocol suites against their original landing.
  * Together the three routes cover the files of one unsharded run.
@@ -35,6 +35,7 @@ const FILE_OVERHEAD_SECONDS = 1;
 // Keep these suites in the coverage merge and count their weight before packing the rest.
 const browserFiles = new Set([
 	"tests/protocol-v3-blueprint-conformance-0j-c.test.ts",
+	"tests/track-p2-a-authoring-emitter-lint-red.test.ts",
 	"tests/track-p2-c-control-selection-corrective-red.test.ts",
 	"tests/track-p2-c-generic-conformance-red.test.ts",
 	"tests/track-p2-e-guide-integration-red.test.ts",

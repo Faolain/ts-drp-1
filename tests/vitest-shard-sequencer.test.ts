@@ -24,6 +24,11 @@ it("routes browsers to shard 1 and covers each file once across shards, long tes
 			return [...first, ...second].map((file) => file.moduleId);
 		})
 	);
+	for (const path of [
+		"tests/phase-6b-d110c-0c1f5b-integration-red.test.ts",
+		"tests/phase-6b-d110c-0c1k-w0-runtime-red.test.ts",
+	])
+		expect(longFiles.has(path), path).toBe(true);
 	const dedicated = [...longFiles, ...historicalProtocolV3Tests];
 	for (const path of dedicated) expect(existsSync(resolve(root, path)), path).toBe(true);
 	expect([...shards.flat(), ...dedicated.map((path) => resolve(root, path))].sort()).toEqual(
@@ -35,6 +40,7 @@ it("routes browsers to shard 1 and covers each file once across shards, long tes
 	expect(history).toContain("- run: node scripts/test-protocol-v3-history.mjs");
 	for (const path of [
 		"tests/protocol-v3-blueprint-conformance-0j-c.test.ts",
+		"tests/track-p2-a-authoring-emitter-lint-red.test.ts",
 		"tests/track-p2-c-control-selection-corrective-red.test.ts",
 		"tests/track-p2-c-generic-conformance-red.test.ts",
 		"tests/track-p2-e-guide-integration-red.test.ts",
