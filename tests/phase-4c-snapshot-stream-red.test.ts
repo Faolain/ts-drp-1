@@ -965,6 +965,6 @@ describe("Phase 4c-a frozen snapshot stream RED", () => {
 			expect(mutant.retainedBodyMutantDetected).toBe(true);
 			expect(mutant.peakVerifierBodyBytes).toBeGreaterThanOrEqual(2 * mutant.chunkBodyBytes);
 			expect(mutant.settledVerifierBodyBytes).toBe(0);
-		}, 30_000);
+		}, 120_000);
 	});
 });

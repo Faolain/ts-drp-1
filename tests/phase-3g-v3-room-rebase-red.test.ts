@@ -1,8 +1,11 @@
+import "fake-indexeddb/auto";
+import {
+	controlledCreatorInvite as invite,
+	controlledRoomHead,
+} from "./fixtures/phase-3a1b-d9346/controlled-invite.js";
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- controlled module factories expose exact probes. */
-import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { encodeCanonical } from "@ts-drp/canonical";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-
-import type { V3RoomCreatorInviteMaterial, V3RoomHeadAuthority } from "../examples/v3-room/src/index.js";
 
 const probe = vi.hoisted(() => ({
 	projectionHandles: new WeakMap<object, { vertices: unknown[]; anchorDigest: string; controlDigests: Set<string> }>(),
@@ -81,7 +84,15 @@ vi.mock("../packages/storage-browser/dist/src/index.js", async (importOriginal) 
 	...(await importOriginal()),
 	createBrowserAheDurableStore: ({ databaseName }: { databaseName: string }) => {
 		probe.trustNames.push(databaseName);
-		return Promise.resolve({ close: () => Promise.resolve(), databaseName });
+		return Promise.resolve({
+			acquireBoundedRecoveryRoleRead: ({ objectId }: { objectId: string }) =>
+				Promise.resolve({
+					ok: true,
+					value: { head: { kind: "none", objectId }, generations: [], release: () => Promise.resolve() },
+				}),
+			close: () => Promise.resolve(),
+			databaseName,
+		});
 	},
 }));
 
@@ -122,7 +133,7 @@ vi.mock("../packages/storage-browser/dist/src/live-journal.js", async (importOri
 									ready: true,
 									rowCount: 1,
 									scope: {
-										anchorDigest: "b".repeat(64),
+										anchorDigest: targetInvite.pinnedGenesisAnchorDigest,
 										epoch: 0,
 										objectId: `creator:${"d".repeat(32)}`,
 									},
@@ -133,7 +144,7 @@ vi.mock("../packages/storage-browser/dist/src/live-journal.js", async (importOri
 										orderedRowDigest: "2".repeat(64),
 										parametersDigest: "3".repeat(64),
 										scope: {
-											anchorDigest: "b".repeat(64),
+											anchorDigest: targetInvite.pinnedGenesisAnchorDigest,
 											epoch: 0,
 											objectId: `creator:${"d".repeat(32)}`,
 										},
@@ -223,6 +234,8 @@ vi.mock("@ts-drp/node/v3-live", async (importOriginal) => ({
 			ok: true,
 		});
 	},
+	authorizeV3NewLocalOperation: () => ({ ok: true }),
+	deactivateV3LivePlaneJoined: (handle: { deactivate(): void }) => Promise.resolve(handle.deactivate()),
 	activateV3LivePlane: (input: Readonly<Record<string, unknown>>) => {
 		const vertices: unknown[] = [...probe.recoveredVertices];
 		// Existing recovered rows declare no controls; settlement fence issuance below records its exact digest.
@@ -314,67 +327,8 @@ vi.mock("@ts-drp/node/v3-live", async (importOriginal) => ({
 const roomModule = import("../examples/v3-room/src/index.js");
 const sixDatabaseStorageHost = (await roomModule).createBrowserV3SixDatabaseStorageHost();
 
-function invite(anchor: string): V3RoomCreatorInviteMaterial {
-	// These canonical records exercise room composition under the existing mocked trust boundary.
-	// The a/b pins and detached signatures remain markers, not authenticated genesis proof.
-	const objectId = `creator:${"d".repeat(32)}`;
-	const creator = "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664";
-	const digest = (domain: string, bytes: Uint8Array): string =>
-		Array.from(hashDomain(domain, bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
-	const signerSet = [{ publicKey: creator, signerId: "creator" }];
-	const exactCanonicalSignerSetBytes = encodeCanonical(signerSet);
-	const exactCanonicalProfileBytes = encodeCanonical({
-		cryptoSuiteId: "ed25519-sha256-v3",
-		profileId: "creator-trusted-v1",
-		quorum: 1,
-		signers: signerSet,
-	});
-	const exactCanonicalLatchedAclBytes = encodeCanonical({
-		epoch: 0,
-		kind: "drp-v3-latched-acl",
-		members: [{ author: creator, finalityKey: creator, groups: ["admin", "finality", "writer"] }],
-		objectId,
-		permissionless: false,
-		version: 1,
-	});
-	const exactCanonicalParametersCarrierBytes = encodeCanonical({
-		maxEpochVertices: 8192,
-		maxEpochBytes: 8_388_608,
-		maxDependencies: 16,
-		snapshotChunkBytes: 131_072,
-		maxSnapshotBytes: 268_435_456,
-		maxPendingEntries: 4096,
-		maxPendingBytes: 16_777_216,
-	});
-	const emptyRoot = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-	const exactCanonicalGenesisAnchorPreimageBytes = encodeCanonical({
-		aclDigest: digest("ts-drp/latched-acl/v3", exactCanonicalLatchedAclBytes),
-		archiveIndexRoot: emptyRoot,
-		blueprintDigest: "b".repeat(64),
-		cryptoSuiteId: "ed25519-sha256-v3",
-		cutDigest: "0".repeat(64),
-		epoch: 0,
-		historyRoot: emptyRoot,
-		historySize: 0,
-		kind: "drp-epoch-anchor",
-		objectId,
-		parametersDigest: digest("ts-drp/parameters/v3", exactCanonicalParametersCarrierBytes),
-		previousAnchor: "0".repeat(64),
-		profileDigest: digest("ts-drp/profile/v3", exactCanonicalProfileBytes),
-		protocolMajor: 3,
-		signerSetDigest: digest("ts-drp/signer-set/v3", exactCanonicalSignerSetBytes),
-		stateDigest: digest("ts-drp/state/v3", encodeCanonical({ anchor })),
-	});
-	return Object.freeze({
-		detachedGenesisSignature: new Uint8Array(64).fill(anchor === "a".repeat(64) ? 1 : 2),
-		exactCanonicalGenesisAnchorPreimageBytes,
-		exactCanonicalLatchedAclBytes,
-		exactCanonicalParametersCarrierBytes,
-		exactCanonicalProfileBytes,
-		exactCanonicalSignerSetBytes,
-		pinnedGenesisAnchorDigest: anchor,
-	});
-}
+const sourceInvite = invite("source");
+const targetInvite = invite("target");
 
 function application(): Readonly<Record<string, unknown>> {
 	const canonicalBlueprintPackageBytes = encodeCanonical({
@@ -427,10 +381,10 @@ function acceptedVertex(
 	digestByte = 0xaa
 ): Readonly<Record<string, unknown>> {
 	return Object.freeze({
-		anchor: "b".repeat(64),
+		anchor: targetInvite.pinnedGenesisAnchorDigest,
 		author: "author-local",
 		authorSequence,
-		dependencies: Object.freeze(["b".repeat(64)]),
+		dependencies: Object.freeze([targetInvite.pinnedGenesisAnchorDigest]),
 		digest: new Uint8Array(32).fill(digestByte),
 		epoch: 0,
 		kind: "drp-vertex",
@@ -442,20 +396,9 @@ function acceptedVertex(
 }
 
 function roomInput(selectedApplication = application()): Readonly<Record<string, unknown>> {
-	const creatorInvite = invite("b".repeat(64));
+	const creatorInvite = targetInvite;
 	const objectId = `creator:${"d".repeat(32)}`;
-	const state = () => ({
-		pending: null,
-		stable: { currentAnchorDigest: creatorInvite.pinnedGenesisAnchorDigest, epoch: 0, objectId },
-	});
-	const roomHeadAuthority = Object.freeze<V3RoomHeadAuthority>({
-		initialization: Object.freeze({ kind: "reopen" }),
-		begin: async () => Promise.resolve({ ok: false, reason: "conflict" }),
-		commit: async () => Promise.resolve({ ok: false, reason: "conflict" }),
-		create: async () => Promise.resolve({ ok: true, state: state() }),
-		migrate: async () => Promise.resolve({ ok: true, state: state() }),
-		read: async () => Promise.resolve({ ok: true, state: state() }),
-	});
+	const roomHeadAuthority = controlledRoomHead(creatorInvite);
 	return Object.freeze({
 		application: selectedApplication,
 		storageHost: sixDatabaseStorageHost,
@@ -476,7 +419,7 @@ function roomInput(selectedApplication = application()): Readonly<Record<string,
 			setRetainedPublisher: () => undefined,
 		}),
 		publicKeyBytes: Uint8Array.of(1),
-		rebaseSourceInvite: invite("a".repeat(64)),
+		rebaseSourceInvite: sourceInvite,
 		roomHeadAuthority,
 		signRegisteredVertexDigest: () => Promise.resolve(new Uint8Array(64)),
 	});
@@ -508,7 +451,8 @@ function displaced(
 }
 
 async function settleRoomDrain(): Promise<void> {
-	for (let turn = 0; turn < 32; turn += 1) await Promise.resolve();
+	// Observe the end of the entire chained drain, including publication and completion.
+	await new Promise<void>((resolve) => setImmediate(resolve));
 }
 
 function issuedEntries(): readonly Readonly<{
@@ -536,7 +480,7 @@ function expectFreshLogicalTimes(
 
 beforeEach(() => {
 	probe.projectionHandles = new WeakMap();
-	probe.projectionAnchor = "b".repeat(64);
+	probe.projectionAnchor = targetInvite.pinnedGenesisAnchorDigest;
 	probe.admittedSink = undefined;
 	probe.bootstrapIssues = 0;
 	probe.completionOutcomes = [];
@@ -572,14 +516,18 @@ describe("Phase 3g room-owned rebase scheduling RED", () => {
 			input: unknown
 		) => Promise<{ close(): Promise<void> }>;
 		const first = await create(roomInput());
-		expect(probe.trustNames).toHaveLength(2);
+		expect(probe.trustNames).toHaveLength(3);
 		expect(probe.trustNames).toContain("target-plane--ahe");
 		expect(new Set(probe.trustNames)).toHaveProperty("size", 2);
 		expect(probe.trustStores).toHaveLength(4);
 		expect(probe.trustStores[0]?.store).not.toBe(probe.trustStores[1]?.store);
-		expect(probe.issuanceNames).toEqual(["shared-lineage"]);
-		expect(probe.journalNames).toEqual(["target-plane"]);
-		expect([...probe.prepareAnchors].sort()).toEqual(["a".repeat(64), "a".repeat(64), "b".repeat(64), "b".repeat(64)]);
+		expect(probe.issuanceNames).toEqual(["shared-lineage", "shared-lineage"]);
+		expect(probe.journalNames).toEqual(["target-plane", "target-plane"]);
+		expect([...probe.prepareAnchors].sort()).toEqual(
+			[sourceInvite, sourceInvite, targetInvite, targetInvite]
+				.map(({ pinnedGenesisAnchorDigest }) => pinnedGenesisAnchorDigest)
+				.sort()
+		);
 		expect(probe.bootstrapIssues).toBe(1);
 		expect(probe.recoveryInputs).toHaveLength(2);
 		expect(Reflect.get(probe.recoveryInputs[0] ?? {}, "capability")).not.toEqual(
@@ -590,7 +538,7 @@ describe("Phase 3g room-owned rebase scheduling RED", () => {
 		);
 		expect(probe.recoveryInputs[1]).toMatchObject({
 			displacedSource: {
-				capability: { anchor: "a".repeat(64) },
+				capability: { anchor: sourceInvite.pinnedGenesisAnchorDigest },
 				exactCanonicalLatchedAclBytes: encodeCanonical({
 					epoch: 0,
 					kind: "drp-v3-latched-acl",
@@ -610,9 +558,9 @@ describe("Phase 3g room-owned rebase scheduling RED", () => {
 		await first.close();
 		const second = await create(roomInput());
 		expect(probe.bootstrapIssues).toBe(1);
-		expect(probe.issuanceNames).toEqual(["shared-lineage", "shared-lineage"]);
-		expect(probe.journalNames).toEqual(["target-plane", "target-plane"]);
-		expect(probe.trustNames).toHaveLength(4);
+		expect(probe.issuanceNames).toEqual(Array(4).fill("shared-lineage"));
+		expect(probe.journalNames).toEqual(Array(4).fill("target-plane"));
+		expect(probe.trustNames).toHaveLength(6);
 		await second.close();
 	});
 
@@ -651,7 +599,7 @@ describe("Phase 3g room-owned rebase scheduling RED", () => {
 		) => Promise<{ close(): Promise<void> }>;
 		for (const selected of ["readiness", "snapshot"] as const) {
 			const expectedScope = {
-				anchorDigest: "b".repeat(64),
+				anchorDigest: targetInvite.pinnedGenesisAnchorDigest,
 				epoch: 0,
 				objectId: `creator:${"d".repeat(32)}`,
 			};
