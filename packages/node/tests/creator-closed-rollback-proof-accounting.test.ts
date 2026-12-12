@@ -13198,9 +13198,17 @@ describe("recovery-role readback metadata syntax affected controls", () => {
 			/inspectCreatorClosedCutSuccessorBinding\(\s*\{/u,
 			/inspectCreatorTransitionAdvanceOwned\(\s*\{/u,
 			/openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch\(\s*\{/u,
-			/consumeCreatorRecoveryRoleRetiredReadback\(/u,
 		])
 			expect(f.source).toMatch(originalCheck);
+		// The transition parser receives the native ledger check during rollback initialization.
+		expect(source).toContain("installCreatorRecoveryRoleRetiredReadback(consumeCreatorRecoveryRoleRetiredReadback)");
+		expect(normalizedSource).toContain(
+			"readRetiredScopes?.( captured.nativeRetirementCustody, input, currentTrust, " +
+				'creatorDataDigest("ts-drp/hard-epoch-cut/v3", cut.bytes) )'
+		);
+		expect(normalizedSource).toContain(
+			'if (retired === undefined || retired.length === 0) return failure("RECOVERY_ROLE_CLASSIFICATION_INVALID")'
+		);
 		// Only metadata and original admission predicates are executed here. Real
 		// complete role readback, snapshots, signatures and native currency remain
 		// covered by the existing genuine healthy/mature native fixtures.
