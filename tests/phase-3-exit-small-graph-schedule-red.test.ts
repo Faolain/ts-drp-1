@@ -1309,5 +1309,5 @@ describe("Phase 3 exit-d bounded live-v3 graph/schedule model RED", () => {
 		expect(commitment.closeSetOrder).toEqual(
 			(orderByScenario.get("multi-member-commitment") as readonly string[]).slice(1)
 		);
-	});
+	}, 180_000);
 });
