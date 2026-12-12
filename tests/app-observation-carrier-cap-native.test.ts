@@ -50,7 +50,7 @@ async function carrierRoom(label: string, creatorMoves: boolean) {
 	const deliveries: (V3RoomSuccessorDelivery | undefined)[] = [];
 	const admitted = new Map<string, number>();
 	const events: { epoch: number; trigger: string; moves: number }[] = [];
-	let failure: unknown;
+	let cleanup: unknown[];
 	try {
 		const fixture = await creatorDeliveryRoom({
 			profile: "settlement",
@@ -198,7 +198,6 @@ async function carrierRoom(label: string, creatorMoves: boolean) {
 		expect(required(policies[0]).stats().rollovers).toBeGreaterThanOrEqual(ROUNDS - 1);
 		expect(missing(), "every Writer move reaches the creator").toEqual([]);
 	} catch (error) {
-		failure = error;
 		process.stdout.write(
 			`CARRIER_CAP_FAILED ${JSON.stringify({
 				label,
@@ -213,10 +212,10 @@ async function carrierRoom(label: string, creatorMoves: boolean) {
 	} finally {
 		for (const policy of policies) policy?.close();
 		for (const delivery of deliveries) delivery?.close();
-		const cleanup = [...(await closeFixtures()), ...(await network.close())];
-		if (failure === undefined && cleanup.length > 0) throw new AggregateError(cleanup, "cleanup failed");
+		cleanup = [...(await closeFixtures()), ...(await network.close())];
 		directories.clear();
 	}
+	if (cleanup.length > 0) throw new AggregateError(cleanup, "cleanup failed");
 }
 
 it(

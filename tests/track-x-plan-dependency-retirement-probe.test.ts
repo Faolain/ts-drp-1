@@ -54,7 +54,7 @@ async function probe(variant: "install" | "lull", manualFromStart = false): Prom
 	const name = `${variant}${manualFromStart ? "-manual-from-start" : ""}`;
 	const log = (entry: Record<string, unknown>): void => console.log(`TRACK_X_A1 ${name} ${JSON.stringify(entry)}`);
 	const manual = Object.freeze({ placeBlock: "manual-review" as const });
-	const record = async <Value>(label: string, run: () => Promise<Value>): Promise<boolean> => {
+	const record = async <Value>(label: string, run: () => Value | Promise<Value>): Promise<boolean> => {
 		try {
 			const value = await run();
 			log({ label, ok: true, ...(value === undefined ? {} : { value }) });
@@ -153,7 +153,7 @@ async function probe(variant: "install" | "lull", manualFromStart = false): Prom
 		// The late review: the Writer's room reopens with a manual-review policy for its next displaced move.
 		await fixture.stop(writer);
 		writer = await fixture.open(1, { reopen: true, policies: manual });
-		await record("writer-reopened", async () => writer.room.authority()?.epoch);
+		await record("writer-reopened", () => writer.room.authority()?.epoch);
 	}
 	for (let epoch = first; epoch < first + 7; epoch++) {
 		const installed = await rollover(epoch, epoch === first ? (manualFromStart ? "m1" : "m2") : undefined);
@@ -167,7 +167,7 @@ async function probe(variant: "install" | "lull", manualFromStart = false): Prom
 			break;
 		}
 	}
-	await record("writer-authority", async () => writer.room.authority());
+	await record("writer-authority", () => writer.room.authority());
 }
 
 it(
