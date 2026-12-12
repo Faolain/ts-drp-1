@@ -5,12 +5,13 @@ import type {
 	SignRegisteredVertexDigest,
 	TransactIssue,
 } from "@ts-drp/protocol-v3";
+import type { OwnedSigningRequest } from "@ts-drp/protocol-v3/internal/owned-signing-request";
 
 type Equal<Left, Right> =
 	(<Value>() => Value extends Left ? 1 : 2) extends <Value>() => Value extends Right ? 1 : 2 ? true : false;
 type Assert<Value extends true> = Value;
 
-type ExpectedSigner = (registeredDigest: Uint8Array) => Promise<Uint8Array>;
+type ExpectedSigner = (registeredDigest: Uint8Array, ownedRequest?: OwnedSigningRequest) => Promise<Uint8Array>;
 type ExpectedCommon = Readonly<{
 	author: string;
 	preparedBlueprintAdmission: PreparedBlueprintAdmission;
