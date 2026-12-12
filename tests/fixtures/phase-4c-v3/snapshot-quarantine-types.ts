@@ -1,3 +1,13 @@
+import type {
+	SnapshotRecoverySelector,
+	SnapshotReceivedRecoveryCertificate,
+	SnapshotRetirementControlRead,
+	SnapshotRetirementImageObservation,
+	SnapshotRecoveryRoleInventory,
+	SnapshotRecoveryRoleReceipt,
+	SnapshotRecoveryProtection,
+} from "../../../packages/storage/src/snapshot-transfer.js";
+import type { LocalSessionLifetime } from "../../../packages/storage-node/src/internal/local-session-lifetime.js";
 export interface SnapshotChunkDescriptor {
 	readonly byteLength: number;
 	readonly digest: string;
@@ -42,6 +52,12 @@ export interface SnapshotRecoveryLimits {
 }
 export type SnapshotRetention = "temporary" | "recovery" | "legacy-unclassified";
 export interface SnapshotRecoveryOwnerStatus {
+	readonly classificationIntent?: Readonly<{
+		objectId: string;
+		decisionDigest: string;
+		sourceProofDigest: string;
+		promoted: readonly Readonly<{ scope: SnapshotQuarantineScopeKey; incarnation: string; contentBytes: number }>[];
+	}>;
 	readonly limits: SnapshotRecoveryLimits;
 	readonly recoveryScopes: number;
 	readonly recoveryContentBytes: number;
@@ -51,7 +67,7 @@ export interface SnapshotRecoveryOwnerStatus {
 }
 export type SnapshotRecoveryInspection =
 	| Readonly<{ kind: "missing" }>
-	| Readonly<{ kind: "present"; status: SnapshotQuarantineStatus }>;
+	| Readonly<{ kind: "present"; status: SnapshotQuarantineStatus & { readonly retention: SnapshotRetention } }>;
 export type SnapshotQuarantineStatus = Readonly<{
 	readonly expiresAt: number;
 	readonly kind: "open" | "poisoned" | "verified";
@@ -69,7 +85,9 @@ export interface SnapshotQuarantineScope<Receipt extends object> {
 	): Promise<VerifiedSnapshotQuarantineReference>;
 	missingIndices(options?: Readonly<{ readonly signal?: AbortSignal }>): Promise<readonly number[]>;
 	release(): Promise<void>;
-	retainForRecovery(options?: Readonly<{ readonly signal?: AbortSignal }>): Promise<void>;
+	retainForRecovery(
+		options?: Readonly<{ readonly signal?: AbortSignal; readonly exactReceivedCertificateBytes?: Uint8Array }>
+	): Promise<void>;
 	status(options?: Readonly<{ readonly signal?: AbortSignal }>): Promise<SnapshotQuarantineStatus>;
 }
 
@@ -107,12 +125,42 @@ export interface SnapshotRecoveryDeclarationReader {
 export interface SnapshotRecoveryStore<Receipt extends object>
 	extends SnapshotQuarantineStore<Receipt>,
 		SnapshotRecoveryDeclarationReader {
+	lookupReceivedRecoveryCertificate(
+		input: SnapshotRecoverySelector
+	): Promise<SnapshotReceivedRecoveryCertificate | null>;
+	/** Mechanical native frontier only; original authenticated role custody owns eligibility. */
+	acquireRetirementControl?(input: Readonly<{ objectId: string }>): Promise<SnapshotRetirementControlRead>;
+	/** Noncreating exact point read through original native custody; never protocol permission. */
+	readRetirementImage?(input: Readonly<{ objectId: string }>): Promise<SnapshotRetirementImageObservation>;
+	/** Complete noncreating admission observation, including an absent object/control; never retirement permission. */
+	readRetirementAdmissionImage?(input: Readonly<{ objectId: string }>): Promise<SnapshotRetirementImageObservation>;
 	acquireRecoveryRead(
 		declaration: SnapshotQuarantineDeclaration,
-		options?: Readonly<{ readonly signal?: AbortSignal }>
+		options?: Readonly<{ signal?: AbortSignal }>
 	): Promise<SnapshotRecoveryReadAcquisition>;
+	/** Explicit dependency lifetime, separate from observational recovery reads. */
+	acquireRecoveryDependencyProtection?(
+		scope: SnapshotQuarantineScopeKey
+	): Promise<Readonly<{ kind: "unsupported" }> | Readonly<{ kind: "held"; protection: SnapshotRecoveryProtection }>>;
+	/** Nonblocking exclusion of the exact classified retirement subset. */
+	acquireRecoveryRetirementExclusion?(
+		input: Readonly<{ scopes: readonly SnapshotQuarantineScopeKey[] }>
+	): Promise<SnapshotRecoveryProtection>;
+	/** Native, single-use inventory custody; optional for non-native borrowed ports. */
+	captureRecoveryRoleInventory?(
+		input: Readonly<{ objectId: string }>,
+		options?: Readonly<{ signal?: AbortSignal }>
+	): Promise<SnapshotRecoveryRoleInventory>;
+	/** Trusted storage command; room callers never supply this protection union. */
+	reconcileRecoveryRoles?(
+		input: Readonly<{
+			custody: object;
+			protectedScopes: readonly SnapshotQuarantineScopeKey[];
+			retirementDecision?: object;
+		}>,
+		options?: Readonly<{ signal?: AbortSignal }>
+	): Promise<SnapshotRecoveryRoleReceipt>;
 }
-
 export type SnapshotRecoveryReadAcquisition =
 	| Readonly<{ kind: "missing" }>
 	| Readonly<{
@@ -183,7 +231,10 @@ export interface NodeSnapshotQuarantineModule {
 		options: Readonly<{
 			readonly primaryFilename: string;
 			readonly recoveryLimits?: SnapshotRecoveryLimits;
-		}>
+			readonly initialization?: "create" | "reopen";
+		}>,
+		session?: LocalSessionLifetime,
+		roomMode?: boolean
 	): SnapshotRecoveryStore<SnapshotVerificationReceipt>;
 }
 
