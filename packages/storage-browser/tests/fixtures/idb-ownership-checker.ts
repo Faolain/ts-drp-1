@@ -1,5 +1,7 @@
+import { execFile } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import ts from "typescript";
 
 const TEST_DIRECTORY = path.dirname(fileURLToPath(import.meta.url));
@@ -445,4 +447,19 @@ export function auditIdbOwnership(options: IdbOwnershipAuditOptions = {}): reado
 		visit(source);
 	}
 	return Object.freeze(violations);
+}
+
+/** Runs the full TypeScript program off the Vitest worker's event loop. */
+export async function auditPackageIdbOwnership(): Promise<readonly string[]> {
+	const { stdout } = await promisify(execFile)(
+		process.execPath,
+		[
+			"--import=tsx",
+			"--input-type=module",
+			"--eval",
+			'import { auditIdbOwnership } from "./tests/fixtures/idb-ownership-checker.ts"; process.stdout.write(JSON.stringify(auditIdbOwnership()));',
+		],
+		{ cwd: PACKAGE_DIRECTORY, timeout: 170_000 }
+	);
+	return JSON.parse(stdout) as readonly string[];
 }

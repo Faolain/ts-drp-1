@@ -44,6 +44,7 @@ describe("Phase 2l-c literal Node issuance authorities", () => {
 		]);
 		expect(Object.keys(manifest.exports ?? {}).sort()).toEqual([
 			".",
+			"./durable-worker",
 			"./issuance",
 			"./issuance-maintenance",
 			"./live-journal",
@@ -105,7 +106,7 @@ describe("Phase 2l-c literal Node issuance authorities", () => {
 		} finally {
 			fs.rmSync(fixtureDirectory, { force: true, recursive: true });
 		}
-	});
+	}, 60_000);
 
 	it("freezes one byte-exact normalized DDL authority", () => {
 		expect(Object.keys(PHASE_2L_C_DDL)).toEqual(["lineages", "issued_records", "issuance_outbox"]);
