@@ -12,7 +12,9 @@ import {
 import type { V3PlaneHandle } from "@ts-drp/node/v3-live";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { readFixtureSnapshotDeclaration } from "./fixtures/grid-snapshot-content-delivery.js";
 import { fakeNetwork } from "./fixtures/phase-4b-v3/live-snapshot.js";
+import { createTransientPayloadApplication } from "./fixtures/phase-6b-d110c-0c1f5b/transient-payload-application.js";
 import { microtaskTurns, observeResult } from "./fixtures/phase-6b-d110c-0c1f5b0w/manual-review-probe.js";
 import { createV3ChatApplication } from "../examples/v3-chat/src/index.js";
 import {
@@ -23,6 +25,7 @@ import {
 	type V3RoomSession,
 } from "../examples/v3-room/src/index.js";
 import { createRecoverableFinalitySigner } from "../packages/keychain/src/finality.js";
+import { waitForV3RoomStartupForDiagnostics } from "../packages/node/src/v3-room.js";
 import { createBrowserDurableIssuanceStore } from "../packages/storage-browser/src/issuance.js";
 import { createBrowserRoomHeadAuthority } from "../packages/storage-browser/src/room-head.js";
 
@@ -75,6 +78,28 @@ vi.mock("../packages/storage-browser/dist/src/issuance.js", async (importOrigina
 				close: async () => {
 					await real.close();
 					if (observation.closeFault) throw new Error("D110C_0C1F5B0U_CONTROLLED_STORE_CLOSE_FAILED");
+				},
+				transactIssueBatch: async (input, build) => {
+					observation.issueTransactions++;
+					let signed: readonly DurableIssueCommit[] = [];
+					const result = await required(real.transactIssueBatch)(input, async (sequence, native) => {
+						signed = await build(sequence, native);
+						return signed;
+					});
+					observation.commits.push(...signed);
+					if (
+						!observation.fired &&
+						observation.fault === "legacy-unknown" &&
+						signed.some((row) => row.planEffect?.kind === "replacement")
+					) {
+						observation.fired = true;
+						observation.onFault?.();
+						await observation.faultGate;
+						throw Object.assign(new Error("D110C_0C1F5B0U_COMMITTED_RECEIPT_LOST"), {
+							code: "ISSUANCE_OUTCOME_UNKNOWN",
+						});
+					}
+					return result;
 				},
 				transactIssue: async (scope, build) => {
 					observation.issueTransactions += 1;
@@ -267,7 +292,7 @@ async function openRebasePair(
 	count: number,
 	expandedBytes: number,
 	withClose = false,
-	_migrationRecovery = false,
+	migrationRecovery = false,
 	options: {
 		hold?: boolean;
 		singleGeneration?: boolean;
@@ -281,7 +306,15 @@ async function openRebasePair(
 	const name = `d110c-f5b0u-runtime-${identity}`;
 	const sourceFloor = await roomHeadAuthority(`${name}--source-room-head`);
 	const targetFloor = await roomHeadAuthority(`${name}--target-room-head`);
-	const base = createV3ChatApplication("alice");
+	// A replacement needs authenticated common history. The manual-review and
+	// source-refusal probes deliberately exercise independent genesis inputs.
+	const successor =
+		!options.singleGeneration && !options.hold && !options.missingSourceAhe && !options.staleSourceFloor;
+	const writer = successor && !withClose && !migrationRecovery;
+	const creatorSeed = writer ? new Uint8Array(32).fill(90) : authorSeed;
+	const creatorKey = ed25519.getPublicKey(creatorSeed);
+	const creator = Buffer.from(creatorKey).toString("hex");
+	const base = writer ? createTransientPayloadApplication() : createV3ChatApplication("alice");
 	const application = Object.freeze({
 		...base,
 		displacementPolicies: Object.freeze({
@@ -291,7 +324,7 @@ async function openRebasePair(
 			Object.freeze({ ...operation, text: "x".repeat(expandedBytes) }),
 	});
 	const invite = async (target: boolean, selectedObjectId = objectId) => {
-		const signer = author;
+		const signer = creator;
 		const signers = [{ publicKey: signer, signerId: "creator" }];
 		return createV3RoomCreatorInviteMaterial({
 			blueprintDigest: base.catalog.blueprintDigests[0] as string,
@@ -300,8 +333,9 @@ async function openRebasePair(
 				epoch: 0,
 				kind: "drp-v3-latched-acl",
 				members: [
-					{ author, finalityKey: author, groups: ["admin", "finality", "writer"] },
-					...(target
+					{ author: creator, finalityKey: creator, groups: ["admin", "finality", "writer"] },
+					...(writer ? [{ author, finalityKey: null, groups: ["writer"] }] : []),
+					...(target && !writer
 						? [
 								{
 									author: Buffer.from(ed25519.getPublicKey(new Uint8Array(32).fill(90))).toString("hex"),
@@ -324,12 +358,12 @@ async function openRebasePair(
 			}),
 			exactCanonicalSignerSetBytes: encodeCanonical(signers),
 			objectId: selectedObjectId,
-			signGenesisAnchorDigest: (value) => Promise.resolve(ed25519.sign(value, authorSeed)),
+			signGenesisAnchorDigest: (value) => Promise.resolve(ed25519.sign(value, creatorSeed)),
 		});
 	};
 	const sourceInvite = await invite(false);
 	const targetInvite = await invite(true);
-	const finality = withClose ? await createRecoverableFinalitySigner({ seed: authorSeed }) : undefined;
+	const finality = withClose || successor ? await createRecoverableFinalitySigner({ seed: creatorSeed }) : undefined;
 	const network = (target: boolean) => {
 		const real = fakeNetwork(`${name}-${target ? "target" : "source"}`);
 		return {
@@ -369,7 +403,9 @@ async function openRebasePair(
 		onProjection: () => undefined,
 		publicKeyBytes: publicKey,
 		roomHeadAuthority: target ? targetFloor : sourceFloor,
-		...(target && finality !== undefined ? { creatorFinalitySigner: finality.signer } : {}),
+		...((target || options.singleGeneration) && finality !== undefined
+			? { creatorFinalitySigner: finality.signer }
+			: {}),
 		signRegisteredVertexDigest: (value) => {
 			if (target) observation.targetSigns += 1;
 			return Promise.resolve(ed25519.sign(value, authorSeed));
@@ -383,11 +419,19 @@ async function openRebasePair(
 	});
 	const source = await createV3RoomSession(input(false));
 	sessions.push(source);
-	await Promise.all(
-		Array.from({ length: count }, (_, index) =>
-			source.issue({ action: "message", clientOperationId: `message-${index}`, text: "original" })
-		)
-	);
+	const issueOriginal = (index: number) =>
+		source.issue({
+			action: "message",
+			clientOperationId: `message-${index}`,
+			text: "original",
+		});
+	if (successor && !writer) {
+		// A creator requests a portable selection per source. Keep both source
+		// rows independently selectable through the creator's single-issue path.
+		for (let index = 0; index < count; index++) await issueOriginal(index);
+	} else {
+		await Promise.all(Array.from({ length: count }, (_, index) => issueOriginal(index)));
+	}
 	const rehearsalNonce = new Uint8Array(32).fill(19);
 	const migrationIdentity = hashDomain(
 		"ts-drp/v3-room-migration-target-object/v1",
@@ -423,6 +467,50 @@ async function openRebasePair(
 		const committed = await sourceFloor.commit({ scope, expected: begun.state });
 		if (!committed.ok) throw new Error("source floor mutation did not commit");
 	}
+	let successorInput: CreateV3RoomSessionInput | undefined;
+	let statement;
+	if (successor) {
+		// Close an independent replica at the common genesis before it sees the original
+		// batch. Reopen its certified successor with the original device's issuance
+		// history. A second genesis on the same object cannot authorize replacements.
+		const databaseName = `d110c-f5b-parent-6${identity}-peer-0`;
+		const replicaInput = {
+			...input(false),
+			author: creator,
+			publicKeyBytes: creatorKey,
+			signRegisteredVertexDigest: (digest: Uint8Array) => Promise.resolve(ed25519.sign(digest, creatorSeed)),
+			creatorFinalitySigner: required(finality).signer,
+			databaseName,
+			issuanceDatabaseName: databaseName,
+			roomHeadAuthority: targetFloor,
+		};
+		const replica = await createV3RoomSession(replicaInput);
+		sessions.push(replica);
+		await expect(replica.sealEpoch()).resolves.toMatchObject({ ok: true, lifecycle: "successor-pending-adoption" });
+		await replica.adoptCreatorSuccessor();
+		expect(replica.authority()?.epoch).toBe(1);
+		statement = required(replica.currencyStatement?.());
+		await replica.close();
+		sessions.splice(sessions.indexOf(replica), 1);
+		successorInput = {
+			...input(false),
+			...(writer ? {} : { creatorFinalitySigner: required(finality).signer }),
+			databaseName,
+			// Preserve the device's original journal alongside its issuance ledger.
+			// The finality replica supplies only certified AHE and snapshot material.
+			storageHost: {
+				...replicaInput.storageHost,
+				openJournal: () => replicaInput.storageHost.openJournal(`${name}-source`),
+			},
+			issuanceDatabaseName: name,
+			roomHeadAuthority: { ...targetFloor, initialization: { kind: "reopen" } },
+			successorSnapshotDeclaration: await readFixtureSnapshotDeclaration({
+				primaryDatabaseName: databaseName,
+				objectId,
+				closedEpoch: 0,
+			}),
+		};
+	}
 	let activation;
 	if (options.prepareActivation) {
 		// Genuine rehearsal with the exact held target's genesis authority and
@@ -452,9 +540,10 @@ async function openRebasePair(
 	observation.publications = 0;
 	observation.issueTransactions = 0;
 	observation.targetSigns = 0;
-	const targetInput = input(true);
+	const targetInput = successorInput ?? input(true);
 	const target = await createV3RoomSession(targetInput);
 	sessions.push(target);
+	if (writer) expect(await target.confirmCurrent?.(required(statement))).toBe("current");
 	return { name, objectId, target, rehearsal, input: targetInput, activation };
 }
 
@@ -518,6 +607,10 @@ async function openHeld(options: { withClose?: boolean; prepareActivation?: bool
 		prepareActivation: options.prepareActivation,
 	});
 	const { plan, effects } = await durable;
+	// Startup publishes its already committed bootstrap after readiness (decision 51).
+	// Wait for that one publication before sampling durable outbox state.
+	await waitForV3RoomStartupForDiagnostics(fixture.target);
+	expect(holdEffects()).toEqual({ ...effects, publications: 1 });
 	expect(plan).toMatchObject({
 		scope: { author, objectId: fixture.objectId },
 		fenceSequence: null,
@@ -531,7 +624,7 @@ async function openHeld(options: { withClose?: boolean; prepareActivation?: bool
 	return {
 		...fixture,
 		plan,
-		effects,
+		effects: holdEffects(),
 		row,
 		lineage: await store.readLineage(plan.scope),
 		outbox: await store.readOutboxPage({ scope: plan.scope, limit: 128 }),
@@ -643,7 +736,7 @@ describe("D.110c-0c1f5b0w durable manual-review hold semantics", () => {
 	});
 	it("no-hold creator seal succeeds through exactly one genuine close-owner call", async () => {
 		observation.captureClose = true;
-		const { target } = await openRebasePair(1, 100, true);
+		const { target } = await openRebasePair(1, 100, true, false, { singleGeneration: true });
 		await target.issue({ action: "message", clientOperationId: "ordinary", text: "continued" });
 		await expect(target.sealEpoch()).resolves.toMatchObject({ ok: true, lifecycle: "successor-pending-adoption" });
 		expect(observation.closeCalls).toBe(1);
@@ -746,7 +839,7 @@ describe("D.110c-0c1f5b0w durable manual-review hold semantics", () => {
 	it("single-generation internal redirect pins target hold refusal and orderly source cleanup", async () => {
 		const admissionErrors: unknown[] = [];
 		observation.onAdmissionError = (error) => admissionErrors.push(error);
-		const fixture = await openRebasePair(1, 100, false, true, { singleGeneration: true });
+		const fixture = await openRebasePair(1, 100, false, true, { singleGeneration: true, hold: true });
 		const receipt = await fixture.target.rehearseMigration(fixture.rehearsal);
 		const durable = observeHold(true);
 		const activation = fixture.target.activateMigration({
@@ -762,26 +855,9 @@ describe("D.110c-0c1f5b0w durable manual-review hold semantics", () => {
 		const first = await Promise.race([durable, outcome]);
 		expect(first).toHaveProperty("plan");
 		const result = observeResult(activation);
-		await microtaskTurns();
-		expect(observation.migrations).toBe(0);
-		if (!result.result().settled) {
-			// The genuine target hold also leaves public source cleanup pending in
-			// RED. Own that promise here, not in the unbounded generic cleanup hook.
-			// This neither resolves the target hold nor claims successful shutdown.
-			const cleanup = observeResult(fixture.target.close());
-			await microtaskTurns();
-			expect(cleanup.result()).toEqual({ error: undefined, settled: false });
-			expect(result.result()).toEqual({ error: undefined, settled: false });
-			const index = sessions.indexOf(fixture.target);
-			expect(index).toBeGreaterThanOrEqual(0);
-			sessions.splice(index, 1);
-			console.info("f5b0w redirect RED cleanup observation", {
-				durableHold: true,
-				publicCloseSettled: false,
-				orderlyShutdownClaimed: false,
-			});
-			throw new Error("D110C_F5B0W_MANUAL_REVIEW_REDIRECT_HANG");
-		}
+		// The redirect joins publication of its committed bootstrap and native store
+		// cleanup after the plan write. Both require IndexedDB event-loop turns.
+		await outcome;
 		expectPromptRefusal(result, "D110C_F5B0W_MANUAL_REVIEW_REDIRECT_HANG");
 		expect(admissionErrors).toContainEqual(new TypeError(manualReviewMessage));
 		expect(observation.migrations).toBe(0);
@@ -874,8 +950,6 @@ describe("D.110c-0c1f5b0u genuine room Node settlement composition", () => {
 	);
 	it("queues migration rehearsal behind startup recovery without a nested lifetime-tail deadlock", async () => {
 		observation.fault = "legacy-unknown";
-		const admissionErrors: unknown[] = [];
-		observation.onAdmissionError = (error) => admissionErrors.push(error);
 		let release!: () => void;
 		observation.faultGate = new Promise<void>((resolve) => {
 			release = resolve;
@@ -904,6 +978,7 @@ describe("D.110c-0c1f5b0u genuine room Node settlement composition", () => {
 			(error: unknown) => ({
 				status: "rejected" as const,
 				message: error instanceof Error ? error.message : String(error),
+				cause: error instanceof Error && error.cause instanceof Error ? error.cause.message : undefined,
 			})
 		);
 		release();
@@ -913,13 +988,9 @@ describe("D.110c-0c1f5b0u genuine room Node settlement composition", () => {
 		expect.soft(await observedActivation, "D110C_0C1F5B0U_MIGRATION_ACTIVATION_BOUNDARY_DIFFERS").toEqual({
 			status: "rejected",
 			message: "v3 room migration activation failed: terminal-rejected",
+			cause:
+				"v3 room rebase outbox failed: record-rejected: nested replacement lacks exact bounded native source lineage",
 		});
-		expect
-			.soft(
-				admissionErrors.map((error) => (error instanceof Error ? error.message : String(error))),
-				"D110C_0C1F5B0U_MIGRATION_FRONTIER_CAUSE_DIFFERS"
-			)
-			.toEqual(["v3 room rebase outbox failed: record-rejected"]);
 		expect(
 			observation.activate.filter((plane) => plane.currentEphemeralAuthority() !== undefined).length
 		).toBeLessThanOrEqual(1);
@@ -943,9 +1014,11 @@ describe("D.110c-0c1f5b0u genuine room Node settlement composition", () => {
 	it.each([false, true])(
 		"rebinds creator-close to the fresh real plane or fails terminally (rebind failure %s)",
 		async (failRebind) => {
-			observation.fault = "partial-unknown";
+			// The creator signs a complete portable selection in one bounded proposal.
+			// Lose its real commit receipt. The writer probes above cover split chunks.
+			observation.fault = "legacy-unknown";
 			observation.failRebind = failRebind;
-			const { target } = await openRebasePair(2, 33_000, true);
+			const { target } = await openRebasePair(2, 100, true);
 			const publicIssue = target.issue({ action: "message", clientOperationId: "after", text: "continued" });
 			if (failRebind) {
 				await expect(publicIssue, "D110C_0C1F5B0U_REBIND_TERMINAL_CODE_MISSING").rejects.toThrow(
