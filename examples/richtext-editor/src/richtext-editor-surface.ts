@@ -30,7 +30,12 @@ export interface RichTextSurfaceOptions {
 }
 
 export interface RichTextSurfaceController {
-	render(state: RichTextState, visibleText: string, marks: readonly CompactedMarkSpan[]): void;
+	render(
+		state: RichTextState,
+		visibleText: string,
+		marks: readonly CompactedMarkSpan[],
+		cursors?: ReadonlyMap<string, RemotePeerCursor>
+	): void;
 	renderRemoteCursors(cursors: ReadonlyMap<string, RemotePeerCursor>): void;
 	getSelection(): LocalSelectionRange;
 	setSelection(anchor: number, head?: number): void;
@@ -53,6 +58,42 @@ function sanitizeHref(raw: string): string {
 function sliceTextByMarks(visibleText: string, marks: readonly CompactedMarkSpan[]): readonly TextSegment[] {
 	const len = visibleText.length;
 	if (len === 0) return [];
+	// Peritext emits nonempty spans in start order. Preserve input order for ties
+	// and retain the clipping behavior of the original renderer for other callers.
+	let previousStart = 0;
+	for (const mark of marks) {
+		if (
+			!Number.isSafeInteger(mark.start) ||
+			!Number.isSafeInteger(mark.end) ||
+			mark.start < previousStart ||
+			mark.end <= mark.start ||
+			mark.end > len
+		) {
+			return sliceUnorderedMarks(visibleText, marks);
+		}
+		previousStart = mark.start;
+	}
+
+	const segments: TextSegment[] = [];
+	let active: CompactedMarkSpan[] = [];
+	let next = 0;
+	let start = 0;
+	while (start < len) {
+		// Allocate a new active list so previously emitted segments stay immutable.
+		active = active.filter((mark) => mark.end > start);
+		while (next < marks.length && marks[next].start === start) {
+			active.push(marks[next++]);
+		}
+		let end = marks[next]?.start ?? len;
+		for (const mark of active) end = Math.min(end, mark.end);
+		segments.push({ start, end, text: visibleText.slice(start, end), marks: active });
+		start = end;
+	}
+	return segments;
+}
+
+function sliceUnorderedMarks(visibleText: string, marks: readonly CompactedMarkSpan[]): readonly TextSegment[] {
+	const len = visibleText.length;
 	const boundaries = new Set<number>([0, len]);
 	for (const mark of marks) {
 		const s = Math.max(0, Math.min(mark.start, len));
@@ -74,8 +115,8 @@ function sliceTextByMarks(visibleText: string, marks: readonly CompactedMarkSpan
 	return segments;
 }
 
-function createMarkedNode(segment: TextSegment): Node {
-	let node: Node = document.createTextNode(segment.text);
+function createMarkedNode(segment: TextSegment, text: Text): Node {
+	let node: Node = text;
 	const order: readonly RichTextMarkType[] = ["bold", "italic", "underline", "strike", "code", "link", "comment"];
 	for (const markType of order) {
 		const found = segment.marks.find((m) => m.markType === markType);
@@ -299,24 +340,71 @@ function offsetToDomPoint(editorEl: HTMLElement, offset: number): Readonly<{ nod
 	return { node: editorEl, offset: 0 };
 }
 
+interface TextLeaf {
+	readonly node: Text;
+	readonly start: number;
+	end: number;
+}
+
+interface LeafIndex {
+	readonly leaves: TextLeaf[];
+	readonly starts: WeakMap<Node, number>;
+}
+
+// At a shared boundary the original tree walker chooses the preceding text node.
+function findDomPoint(leaves: readonly TextLeaf[], offset: number): { node: Node; offset: number } {
+	let low = 0;
+	let high = leaves.length - 1;
+	while (low < high) {
+		const mid = (low + high) >>> 1;
+		if (leaves[mid].end < offset) low = mid + 1;
+		else high = mid;
+	}
+	const leaf = leaves[low];
+	return { node: leaf.node, offset: Math.min(leaf.end, Math.max(0, offset)) - leaf.start };
+}
+
 export function createRichTextSurface(options: RichTextSurfaceOptions): RichTextSurfaceController {
 	const { editorEl, cursorOverlayEl, onLocalSteps, onSelectionChange } = options;
 	let lastState: RichTextState | null = null;
 	let lastRenderedText = "";
 	let lastRenderedMarks: readonly CompactedMarkSpan[] = Object.freeze([]);
 	let lastRenderedMarksJson = "";
-	let domDirtyFromNativeInput = false;
+	let domDirty = false;
 	let lastSelection: LocalSelectionRange = { anchor: 0, head: 0, start: 0, end: 0 };
 	let latestCursors: ReadonlyMap<string, RemotePeerCursor> = new Map();
 	let rendering = false;
+	let index: LeafIndex | null = null;
+
+	const invalidate = (records: MutationRecord[]): void => {
+		// The page updates contentEditable and class on the editor itself after every snapshot.
+		if (records.some((record) => record.type !== "attributes" || record.target !== editorEl)) {
+			index = null;
+			domDirty = true;
+		}
+	};
+	const observer = new MutationObserver(invalidate);
+	const currentIndex = (): LeafIndex | null => {
+		// Native input, composition and selection events can occur before observer delivery.
+		invalidate(observer.takeRecords());
+		return index;
+	};
+	const pointAt = (offset: number): { node: Node; offset: number } => {
+		const leaves = currentIndex()?.leaves;
+		return leaves?.length ? findDomPoint(leaves, offset) : offsetToDomPoint(editorEl, offset);
+	};
+	const offsetAt = (node: Node, offset: number): number | null => {
+		const start = currentIndex()?.starts.get(node);
+		return start === undefined ? domPointToOffset(editorEl, node, offset) : start + offset;
+	};
 
 	const readDomSelection = (maxLen = lastRenderedText.length): LocalSelectionRange => {
 		const sel = window.getSelection();
 		if (sel === null || sel.rangeCount === 0 || sel.anchorNode === null || sel.focusNode === null) {
 			return lastSelection;
 		}
-		const a = domPointToOffset(editorEl, sel.anchorNode, sel.anchorOffset);
-		const h = domPointToOffset(editorEl, sel.focusNode, sel.focusOffset);
+		const a = offsetAt(sel.anchorNode, sel.anchorOffset);
+		const h = offsetAt(sel.focusNode, sel.focusOffset);
 		if (a === null || h === null) return lastSelection;
 		const anchor = Math.max(0, Math.min(a, maxLen));
 		const head = Math.max(0, Math.min(h, maxLen));
@@ -336,8 +424,8 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 		if (document.activeElement !== editorEl) return;
 		const sel = window.getSelection();
 		if (sel === null) return;
-		const startPt = offsetToDomPoint(editorEl, a);
-		const endPt = offsetToDomPoint(editorEl, h);
+		const startPt = pointAt(a);
+		const endPt = pointAt(h);
 		try {
 			sel.setBaseAndExtent(startPt.node, startPt.offset, endPt.node, endPt.offset);
 		} catch {
@@ -350,9 +438,17 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 	};
 
 	const paintRemoteCursors = (): void => {
-		cursorOverlayEl.replaceChildren();
+		if (latestCursors.size === 0) {
+			if (cursorOverlayEl.firstChild) cursorOverlayEl.replaceChildren();
+			return;
+		}
+		// The overlay is absolutely positioned. Measure every range before a single live write.
+		const overlay = document.createDocumentFragment();
 		const overlayRect = cursorOverlayEl.getBoundingClientRect();
-		if (overlayRect.width === 0 && overlayRect.height === 0) return;
+		if (overlayRect.width === 0 && overlayRect.height === 0) {
+			cursorOverlayEl.replaceChildren();
+			return;
+		}
 
 		for (const cursor of latestCursors.values()) {
 			const start = Math.max(
@@ -366,8 +462,8 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 
 			if (end > start && lastRenderedText.length > 0) {
 				const range = document.createRange();
-				const startPt = offsetToDomPoint(editorEl, start);
-				const endPt = offsetToDomPoint(editorEl, end);
+				const startPt = pointAt(start);
+				const endPt = pointAt(end);
 				range.setStart(startPt.node, startPt.offset);
 				range.setEnd(endPt.node, endPt.offset);
 				for (const rect of Array.from(range.getClientRects())) {
@@ -379,7 +475,7 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 					hl.style.width = `${Math.max(2, rect.width)}px`;
 					hl.style.height = `${Math.max(16, rect.height)}px`;
 					hl.style.backgroundColor = `${cursor.color}38`;
-					cursorOverlayEl.appendChild(hl);
+					overlay.appendChild(hl);
 				}
 			}
 
@@ -389,7 +485,7 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 			let caretTop = 18;
 			let caretHeight = 22;
 			if (lastRenderedText.length > 0) {
-				const pt = offsetToDomPoint(editorEl, headOffset);
+				const pt = pointAt(headOffset);
 				const caretRange = document.createRange();
 				caretRange.setStart(pt.node, pt.offset);
 				caretRange.collapse(true);
@@ -421,8 +517,9 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 			label.style.backgroundColor = cursor.color;
 			label.textContent = cursor.name || cursor.sender.slice(0, 8);
 			caret.appendChild(label);
-			cursorOverlayEl.appendChild(caret);
+			overlay.appendChild(caret);
 		}
+		cursorOverlayEl.replaceChildren(overlay);
 	};
 
 	let preInputRange: LocalSelectionRange | null = null;
@@ -437,8 +534,8 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 		const ranges = typeof event.getTargetRanges === "function" ? event.getTargetRanges() : [];
 		const target = ranges[0];
 		if (target !== undefined) {
-			const start = domPointToOffset(editorEl, target.startContainer, target.startOffset);
-			const end = domPointToOffset(editorEl, target.endContainer, target.endOffset);
+			const start = offsetAt(target.startContainer, target.startOffset);
+			const end = offsetAt(target.endContainer, target.endOffset);
 			if (start !== null && end !== null) {
 				const lo = Math.min(start, end);
 				const hi = Math.max(start, end);
@@ -461,6 +558,45 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 		readonly marks: readonly CompactedMarkSpan[];
 	}> | null = null;
 
+	const updateEditorDom = (visibleText: string, marks: readonly CompactedMarkSpan[], marksJson: string): void => {
+		const tail = currentIndex()?.leaves.at(-1);
+		// With unchanged marks ending before this leaf, a prefix-only change leaves
+		// every earlier wrapper and offset intact. Rebuild for edits within the text.
+		if (
+			tail &&
+			!domDirty &&
+			marksJson === lastRenderedMarksJson &&
+			visibleText.length > tail.start &&
+			!visibleText.includes("\r") &&
+			(visibleText.startsWith(lastRenderedText) || lastRenderedText.startsWith(visibleText)) &&
+			marks.every((mark) => mark.end <= tail.start)
+		) {
+			tail.node.data = visibleText.slice(tail.start);
+			tail.end = visibleText.length;
+			observer.takeRecords(); // Discard our own characterData mutation.
+			return;
+		}
+
+		const frag = document.createDocumentFragment();
+		// Carriage returns normalize to LF in the walker. Fractional fallback spans
+		// also need the walker's actual text lengths instead of segment boundaries.
+		const segments = sliceTextByMarks(visibleText, marks);
+		const next: LeafIndex | null =
+			!visibleText.includes("\r") && segments.every((seg) => Number.isInteger(seg.end))
+				? { leaves: [], starts: new WeakMap() }
+				: null;
+		for (const seg of segments) {
+			const node = document.createTextNode(seg.text);
+			frag.appendChild(createMarkedNode(seg, node));
+			next?.leaves.push({ node, start: seg.start, end: seg.end });
+			next?.starts.set(node, seg.start);
+		}
+		observer.disconnect();
+		editorEl.replaceChildren(frag);
+		index = next;
+		observer.observe(editorEl, { subtree: true, childList: true, characterData: true, attributes: true });
+	};
+
 	const renderCanonicalDom = (
 		state: RichTextState,
 		visibleText: string,
@@ -470,17 +606,12 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 	): void => {
 		rendering = true;
 		try {
-			const frag = document.createDocumentFragment();
-			const segments = sliceTextByMarks(visibleText, marks);
-			for (const seg of segments) {
-				frag.appendChild(createMarkedNode(seg));
-			}
-			editorEl.replaceChildren(frag);
+			updateEditorDom(visibleText, marks, marksJson);
 			lastState = state;
 			lastRenderedText = visibleText;
 			lastRenderedMarks = marks;
 			lastRenderedMarksJson = marksJson;
-			domDirtyFromNativeInput = false;
+			domDirty = false;
 			applyDomSelection(resolved.anchor, resolved.head);
 		} finally {
 			rendering = false;
@@ -495,12 +626,8 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 		}
 		deferredRender = null;
 		const marksJson = JSON.stringify(marks);
-		if (
-			!domDirtyFromNativeInput &&
-			visibleText === lastRenderedText &&
-			marksJson === lastRenderedMarksJson &&
-			lastState !== null
-		) {
+		currentIndex();
+		if (!domDirty && visibleText === lastRenderedText && marksJson === lastRenderedMarksJson && lastState !== null) {
 			lastState = state;
 			pendingLocalSelection = null;
 			paintRemoteCursors();
@@ -549,7 +676,7 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 		const step = computeMinimalReplaceStep(lastRenderedText, domText, prevSelection, postSelection);
 		preInputRange = null;
 		lastSelection = postSelection;
-		domDirtyFromNativeInput = true;
+		domDirty = true;
 		const pendingDeferred = deferredRender;
 		deferredRender = null;
 		if (step !== null) {
@@ -619,8 +746,15 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 	window.addEventListener("resize", paintRemoteCursors);
 
 	return {
-		render(state: RichTextState, visibleText: string, marks: readonly CompactedMarkSpan[]): void {
+		render(
+			state: RichTextState,
+			visibleText: string,
+			marks: readonly CompactedMarkSpan[],
+			cursors?: ReadonlyMap<string, RemotePeerCursor>
+		): void {
+			if (cursors !== undefined) latestCursors = cursors;
 			renderState(state, visibleText, marks);
+			if (composing && cursors !== undefined) paintRemoteCursors();
 		},
 		renderRemoteCursors(cursors: ReadonlyMap<string, RemotePeerCursor>): void {
 			latestCursors = cursors;
@@ -634,6 +768,8 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 			onSelectionChange(lastSelection);
 		},
 		destroy(): void {
+			observer.disconnect();
+			index = null;
 			editorEl.removeEventListener("beforeinput", handleBeforeInput);
 			editorEl.removeEventListener("compositionstart", handleCompositionStart);
 			editorEl.removeEventListener("input", handleInput);
