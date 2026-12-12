@@ -37,6 +37,7 @@ import {
 	compareSettlementEntries,
 	copySettlementPlan,
 	type DurableBuildAndSign,
+	DurableIssuanceContractError,
 	type DurableIssuanceOutboxRecord,
 	type DurableIssuanceStore,
 	type DurableIssueCommit,
@@ -17941,20 +17942,35 @@ async function captureOrdinaryReadinessPreparationForSizing(
 		undefined,
 		true
 	);
-	const issuance = issuanceOrdinaryFinishingCapacityWidths({
-		rows: native,
-		scope: registration.issuanceScope,
-		control: control ?? null,
-		maxAdditionalCurrentIssued: 1,
-		maxCanonicalPreimageByteLength: preimage,
-		successorFenceCount,
-		adoptionReserveFenceCount: successorFenceCount === 0 ? 0 : CREATOR_SETTLEMENT_RETAINED_FENCE_RESERVE,
-		sourceCustody: creatorSourceCustodyGeometryForSizing(
-			trust,
-			encodeCanonical(registration.authorization.value),
-			registration.payload.parameters.maxEpochVertices
-		),
-	});
+	const sourceCustody = creatorSourceCustodyGeometryForSizing(
+		trust,
+		encodeCanonical(registration.authorization.value),
+		registration.payload.parameters.maxEpochVertices
+	);
+	let issuance: ReturnType<typeof issuanceOrdinaryFinishingCapacityWidths>;
+	try {
+		issuance = issuanceOrdinaryFinishingCapacityWidths({
+			rows: native,
+			scope: registration.issuanceScope,
+			control: control ?? null,
+			maxAdditionalCurrentIssued: 1,
+			maxCanonicalPreimageByteLength: preimage,
+			successorFenceCount,
+			adoptionReserveFenceCount: successorFenceCount === 0 ? 0 : CREATOR_SETTLEMENT_RETAINED_FENCE_RESERVE,
+			sourceCustody,
+		});
+	} catch (error) {
+		// This optional sample includes the full custody alternative in the pending
+		// fence. If it cannot fit, leave readiness unprepared. The actual candidate
+		// still owes its own admission and the exact successor fence forecast.
+		if (
+			error instanceof DurableIssuanceContractError &&
+			error.code === "ISSUANCE_RETRY_REQUIRED" &&
+			issuanceCapacityRefusalOf(error) !== undefined
+		)
+			return undefined;
+		throw error;
+	}
 	const issued = new Map<string, string>();
 	for (const row of native.issued) {
 		const digest = lowerHexDigest(row.digest);

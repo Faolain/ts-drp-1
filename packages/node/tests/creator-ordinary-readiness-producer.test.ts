@@ -2,8 +2,12 @@ import "./helpers/yield-between-tests.js";
 import { beginForegroundWork, createWorkCheckpoint, yieldToHost } from "../src/internal/cooperative-work.js";
 import { readFileSync } from "node:fs";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { DurableIssuanceContractError } from "@ts-drp/issuance-store";
+import { issuanceRetirementRefusal } from "@ts-drp/issuance-store/maintenance";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
+import "../src/index.js";
+import { issuanceCapacityRefusalOf } from "../src/creator-close.js";
 import { sameCreatorRoomHead } from "../src/internal/creator-room-head.js";
 import { CREATOR_SETTLEMENT_RETAINED_FENCE_RESERVE } from "../src/internal/creator-source-custody.js";
 import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
@@ -193,6 +197,7 @@ function fixture(profileId = "creator-trusted-v1", oldPayloadBytes = 700) {
 		checks: 0,
 		beforeCheck: undefined as undefined | (() => void),
 		afterRead: undefined as undefined | (() => void),
+		issuerWidthError: undefined as Error | undefined,
 	};
 	const accounting = { charge: () => true };
 	const calls: any[] = [],
@@ -309,8 +314,11 @@ function fixture(profileId = "creator-trusted-v1", oldPayloadBytes = 700) {
 		// Width/source authentication remains a controlled premise in this owner-bracket test.
 		creatorSourceCustodyGeometryForSizing: () => undefined,
 		CREATOR_SETTLEMENT_RETAINED_FENCE_RESERVE,
+		DurableIssuanceContractError,
+		issuanceCapacityRefusalOf,
 		issuanceOrdinaryFinishingCapacityWidths: (...args: any[]) => {
 			calls.push(["issuerWidths", ...args]);
+			if (state.issuerWidthError !== undefined) throw state.issuerWidthError;
 			return { nativeImageByteLength: 200 };
 		},
 		ordinaryApplicationResourceCursors: cursors,
@@ -553,6 +561,28 @@ describe("original whole-hold boundary readiness producer", () => {
 			const saved = capacity.receivedPreimages[0].slice();
 			f.journal[0]!.exactCanonicalPreimageBytes.fill(0);
 			expect(capacity.receivedPreimages[0]).toEqual(saved);
+		}
+	});
+
+	it("declines an oversized settlement sample without publishing readiness or masking other issuer failures", async () => {
+		const f = fixture("creator-trusted-settlement-v1");
+		const reason = "source custody native material exceeds original read bound";
+		f.state.issuerWidthError = issuanceRetirementRefusal(reason);
+		const result = await f.capture(f.hold, f.accounting);
+		expect(result).not.toHaveProperty("preparation");
+		expect(f.state.checks).toBe(2);
+		expect(f.geometry.has(f.registration)).toBe(false);
+		expect(f.cursors.writes).toBe(0);
+		expect(f.facts.pending.size).toBe(0);
+
+		for (const failure of [
+			issuanceRetirementRefusal("issuance retirement row is unclassified"),
+			new DurableIssuanceContractError("ISSUANCE_SUBSTRATE_FAILURE", reason),
+			new Error(reason),
+		]) {
+			f.state.issuerWidthError = failure;
+			await expect(f.capture(f.hold, f.accounting)).rejects.toBe(failure);
+			expect(f.facts.pending.size).toBe(0);
 		}
 	});
 
