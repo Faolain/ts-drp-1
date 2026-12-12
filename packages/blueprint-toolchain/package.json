@@ -19,11 +19,11 @@
 		"drp-blueprint": "./bin/drp-blueprint.mjs"
 	},
 	"scripts": {
-		"build": "tsc -b tsconfig.build.json",
+		"build": "drp-tsc -b tsconfig.build.json",
 		"clean": "rm -rf dist/ node_modules/",
 		"test": "vitest run --config vitest.config.mts --passWithNoTests",
-		"typecheck": "tsc --noEmit",
-		"watch": "tsc -b -w"
+		"typecheck": "drp-tsc --noEmit",
+		"watch": "drp-tsc -b -w"
 	},
 	"dependencies": {
 		"@ts-drp/blueprint-catalog": "0.11.0",
@@ -37,6 +37,7 @@
 		"yaml": "2.8.0"
 	},
 	"devDependencies": {
-		"@playwright/test": "1.65.2"
+		"@playwright/test": "1.65.2",
+		"typescript": "5.8.2"
 	}
 }

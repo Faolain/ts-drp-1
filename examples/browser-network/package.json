@@ -26,8 +26,8 @@
 		"./session": "./src/session.ts"
 	},
 	"scripts": {
-		"build": "tsc --noEmit -p tsconfig.build.json",
-		"typecheck": "tsc --noEmit"
+		"build": "drp-tsc --noEmit -p tsconfig.build.json",
+		"typecheck": "drp-tsc --noEmit"
 	},
 	"dependencies": {
 		"@ts-drp/network": "0.11.0",

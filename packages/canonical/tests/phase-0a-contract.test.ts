@@ -241,9 +241,9 @@ describe("Phase 0a @ts-drp/canonical RED contract", () => {
 			types: "./dist/src/index.d.ts",
 		});
 		expect(document.scripts).toMatchObject({
-			build: "tsc -b tsconfig.build.json",
+			build: "drp-tsc -b tsconfig.build.json",
 			test: "vitest run",
-			typecheck: "tsc --noEmit",
+			typecheck: "drp-tsc --noEmit",
 		});
 		expect(sourceExists, "GREEN must add packages/canonical/src/index.ts; protocol-v2 is not the codec owner").toBe(
 			true

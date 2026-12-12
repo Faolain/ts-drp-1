@@ -7270,7 +7270,7 @@ function creatorOrdinaryApplicationResourceMaterialForSizing(
 			if (!(root.exactCanonicalPreimageBytes instanceof Uint8Array)) return undefined;
 			include(recoveryOperations, root.exactCanonicalPreimageBytes);
 		}
-		const exactCanonicalBaseStateBytes = [current.blueprint.exactCanonicalBaseStateBytes.slice()];
+		const exactCanonicalBaseStateBytes: Uint8Array[] = [current.blueprint.exactCanonicalBaseStateBytes.slice()];
 		const applicationSources = creatorOrdinaryIssuanceApplicationSources(sourceFacts);
 		if (applicationSources === undefined) return undefined;
 		for (const source of applicationSources) {

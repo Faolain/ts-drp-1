@@ -926,7 +926,7 @@ describe("original V1 producer completed-native gates", () => {
 		const value = row(),
 			scope = { objectId: "room", author: value.author },
 			identity = { author: value.author, authorSequence: 3, sourceAuthorized: true };
-		const native = {
+		const native: typeof scope & Pick<SourceRow, "authorSequence" | "canonicalPreimageBytes" | "signature"> = {
 			objectId: "room",
 			author: value.author,
 			authorSequence: 3,
@@ -955,7 +955,7 @@ describe("original V1 producer completed-native gates", () => {
 			expect(api.slots(registration, vertices, changed, scope), change).toBeUndefined();
 		}
 		for (const change of ["missing", "signature", "preimage", "duplicate", "nonterminal"] as const) {
-			const changed = {
+			const changed: typeof native = {
 				...native,
 				canonicalPreimageBytes: native.canonicalPreimageBytes.slice(),
 				signature: native.signature.slice(),

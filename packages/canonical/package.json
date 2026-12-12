@@ -45,12 +45,12 @@
 		}
 	},
 	"scripts": {
-		"build": "tsc -b tsconfig.build.json",
+		"build": "drp-tsc -b tsconfig.build.json",
 		"clean": "rm -rf dist/ node_modules/",
-		"prepack": "tsc -b",
+		"prepack": "drp-tsc -b",
 		"test": "vitest run",
-		"typecheck": "tsc --noEmit",
-		"watch": "tsc -b -w"
+		"typecheck": "drp-tsc --noEmit",
+		"watch": "drp-tsc -b -w"
 	},
 	"dependencies": {
 		"@noble/hashes": "^1.7.1"

@@ -4325,7 +4325,14 @@ async function authenticatedSuccessorIssuanceScope(
 		}
 		const authorBytes = Uint8Array.from(input.author.match(/.{2}/gu)?.map((byte) => Number.parseInt(byte, 16)) ?? []);
 		const publicKey = await webCrypto.subtle.importKey("raw", authorBytes, { name: "Ed25519" }, false, ["verify"]);
-		if (!(await webCrypto.subtle.verify({ name: "Ed25519" }, publicKey, signature, retainedChallenge))) {
+		if (
+			!(await webCrypto.subtle.verify(
+				{ name: "Ed25519" },
+				publicKey,
+				signature as Uint8Array<ArrayBuffer>,
+				retainedChallenge as Uint8Array<ArrayBuffer>
+			))
+		) {
 			return Object.freeze({ ok: false as const, reason: "possession" as const });
 		}
 	} catch {
@@ -6095,7 +6102,7 @@ async function restoreLocalClosedAdoption(
 			},
 		});
 	}
-	let oldAcl = Uint8Array.from(input.exactCanonicalGenesisLatchedAclBytes);
+	let oldAcl: Uint8Array = Uint8Array.from(input.exactCanonicalGenesisLatchedAclBytes);
 	if (closed.chain.currentEpoch > 0) {
 		const priorCut = uniqueCandidateByKind(closed.closure.currentCandidates, "drp-hard-epoch-cut");
 		if (priorCut === undefined) throw new TypeError("archive local close startup source snapshot proof is missing");

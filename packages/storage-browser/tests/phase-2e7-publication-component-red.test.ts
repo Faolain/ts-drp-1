@@ -183,7 +183,7 @@ describe("Phase 2e7 public browser package and component closure", () => {
 			files: PHASE_2E7_PACKAGE_FILES,
 			exports: { ".": { types: "./dist/src/index.d.ts", import: "./dist/src/index.js" } },
 		});
-		expect.soft((metadata.scripts as Record<string, unknown> | undefined)?.prepack).toBe("tsc -b");
+		expect.soft((metadata.scripts as Record<string, unknown> | undefined)?.prepack).toBe("drp-tsc -b");
 		expect.soft(metadata.exports).toMatchObject({
 			".": { import: "./dist/src/index.js", types: "./dist/src/index.d.ts" },
 			"./issuance": { import: "./dist/src/issuance.js", types: "./dist/src/issuance.d.ts" },

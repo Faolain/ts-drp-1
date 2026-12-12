@@ -25,11 +25,11 @@
 		}
 	},
 	"scripts": {
-		"build": "tsc -b tsconfig.build.json && node build.mjs",
+		"build": "drp-tsc -b tsconfig.build.json && node build.mjs",
 		"clean": "rm -rf dist/ node_modules/",
-		"prepack": "tsc -b",
-		"typecheck": "tsc --noEmit -p tsconfig.typecheck.json",
-		"watch": "tsc -b -w"
+		"prepack": "drp-tsc -b",
+		"typecheck": "drp-tsc --noEmit -p tsconfig.typecheck.json",
+		"watch": "drp-tsc -b -w"
 	},
 	"dependencies": {
 		"@bufbuild/protobuf": "^2.0.0",

@@ -77,7 +77,7 @@ interface BulkWasmExports {
 
 let cachedWasm: BulkWasmExports | null | undefined;
 
-function decodeBase64Pure(b64: string): Uint8Array {
+function decodeBase64Pure(b64: string): Uint8Array<ArrayBuffer> {
 	if (typeof globalThis.atob === "function") {
 		const bin = globalThis.atob(b64);
 		const out = new Uint8Array(bin.length);
@@ -704,7 +704,7 @@ function verifySingleNativeStrict(signature: Uint8Array, message: Uint8Array, pu
 	}
 }
 
-function fillCsprng128(out: Uint8Array, count: number): boolean {
+function fillCsprng128(out: Uint8Array<ArrayBuffer>, count: number): boolean {
 	const cryptoObj = globalThis.crypto;
 	if (cryptoObj === undefined || typeof cryptoObj.getRandomValues !== "function") {
 		return false;

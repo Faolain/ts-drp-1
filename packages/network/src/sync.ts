@@ -297,7 +297,7 @@ export function createSaltedHeadBloomFilter(
 		);
 	}
 
-	let salt: Uint8Array;
+	let salt: Uint8Array<ArrayBuffer>;
 	if (options?.salt !== undefined) {
 		if (!(options.salt instanceof Uint8Array) || options.salt.byteLength !== SYNC_BLOOM_SALT_BYTES) {
 			throw new SyncTransportError("SYNC_PROTOCOL_VIOLATION", `Bloom sync salt must be ${SYNC_BLOOM_SALT_BYTES} bytes`);

@@ -121,7 +121,7 @@ function heldFactsFixture(
 		code + "\nreturn createCreatorCensusVertexFacts;"
 	)(...Object.values(withExactStandIns(bindings)));
 	const facts = create();
-	let key = new Uint8Array(32).fill(1);
+	let key: Uint8Array = new Uint8Array(32).fill(1);
 	const input = {
 		domain: "ts-drp/vertex/v3",
 		expectedAnchor: "anchor",

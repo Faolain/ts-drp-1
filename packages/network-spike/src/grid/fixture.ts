@@ -897,7 +897,7 @@ function captureRelayWebSocketTraffic(): RelayTrafficCapture {
 	const sockets = new WeakSet<WebSocket>();
 	let received = 0;
 	let sent = 0;
-	prototype.send = function instrumentedSend(data: string | ArrayBufferLike | Blob | ArrayBufferView): void {
+	prototype.send = function instrumentedSend(data): void {
 		if (!relayPorts.has(new URL(this.url).port)) {
 			original.call(this, data);
 			return;

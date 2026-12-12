@@ -4,6 +4,7 @@
 		"module": "ESNext",
 		"rootDir": "../..",
 		"strict": true,
+		"types": ["node"],
 		"moduleResolution": "bundler",
 		"resolveJsonModule": true,
 		"allowSyntheticDefaultImports": true,

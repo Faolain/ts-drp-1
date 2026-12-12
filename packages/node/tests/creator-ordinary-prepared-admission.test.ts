@@ -630,7 +630,7 @@ describe("same ordinary integrity owner with mutable plain DATA", () => {
 		intact(): boolean;
 		state: {
 			encodes: number;
-			key: Uint8Array<ArrayBuffer>;
+			key: Uint8Array;
 			identity: object;
 			live: boolean;
 			replay: number;

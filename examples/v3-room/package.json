@@ -12,8 +12,8 @@
 		"./worker-observation": "./src/worker-observation.ts"
 	},
 	"scripts": {
-		"build": "tsc --noEmit -p tsconfig.build.json",
-		"typecheck": "tsc --noEmit"
+		"build": "drp-tsc --noEmit -p tsconfig.build.json",
+		"typecheck": "drp-tsc --noEmit"
 	},
 	"dependencies": {
 		"@ts-drp/canonical": "workspace:*",

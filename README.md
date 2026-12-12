@@ -43,6 +43,23 @@ pnpm install
 
 `postinstall` verifies native dependencies, checks workspace cycles, and builds workspace packages. Run `pnpm -r build` to build all packages and Vite example bundles, and `pnpm typecheck` to typecheck the workspace.
 
+## Workspace checks
+
+Use Node 22.18+ on the Node 22 line. Run these commands from the repository root after `pnpm install`.
+
+Package builds, watch scripts and prepack steps use native TypeScript 7.0.2 through `pnpm exec drp-tsc`. Two manifests are pinned by the protocol and blueprint reproducibility checks. Their package scripts in `packages/protocol-v3` and `packages/blueprints` still invoke TypeScript 5.8.2. The root `pnpm typecheck` checks both packages with TypeScript 7 along with the rest of the workspace.
+
+| Command | Scope |
+| --- | --- |
+| `pnpm typecheck` | Check workspace projects and nested type audits. Pass `--jobs=2` to limit concurrency. `pnpm typecheck:fast` is an alias. |
+| `pnpm lint:fast` | Run Oxlint on tracked JS and TS sources. Use `pnpm lint:fast packages/node` to narrow the Git pathspec. Stage new files to include them. |
+| `pnpm typecheck:compare-emit` | Compare isolated compiler outputs for canonical, errors, types, utils and node. Fail on a build failure or a changed declaration entry point. Report other declaration and JS differences for review. |
+| `pnpm --silent benchmark:toolchain --package protocol-v3 --suite compiler --runs 3` | Measure cold builds, unchanged rebuilds and typechecks on macOS or Linux. Use `--suite lint` to time both linters on the same package sources. |
+
+Keep running `pnpm lint` and `pnpm typecheck` before submitting. The Oxlint subset omits typed promise checks, formatting, documentation and full import resolution. It recognizes reducer names while ESLint verifies the actual manifest bindings. Lint timings therefore compare different levels of coverage.
+
+The private `scripts/native-compiler` package exposes the native compiler under its own command. `pnpm exec tsc` and `import "typescript"` still resolve to 5.8.2 for historical fixture audits, compiler API consumers, typed linting and reproducible blueprint tooling. To compare compiler performance with the same scheduler, run `pnpm typecheck --legacy` with the same job count. Both modes use temporary build information and leave package outputs untouched.
+
 # Testing
 
 Cross-browser expectations, WebRTC evidence, and test-lifecycle constraints are documented in [docs/cross-browser-testing.md](docs/cross-browser-testing.md).

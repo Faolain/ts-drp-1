@@ -141,7 +141,7 @@ async function evidenceDigest(value: unknown): Promise<string> {
 
 async function observedNativeDigest(
 	algorithm: "SHA-256",
-	input: Uint8Array,
+	input: Uint8Array<ArrayBuffer>,
 	events: DigestCallEvent[]
 ): Promise<ArrayBuffer> {
 	if (!(globalThis instanceof Window)) throw new TypeError("native digest boundary is outside Window");

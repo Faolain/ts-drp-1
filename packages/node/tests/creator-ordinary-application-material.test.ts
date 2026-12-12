@@ -394,6 +394,8 @@ describe("original closed application material continuation", () => {
 	});
 });
 
+type AnchorMaterial = { anchorPreimage: Uint8Array; anchorSignature: Uint8Array };
+
 function collectorFixture(): {
 	frame: { recoveryTrusts: Set<object>; headerConsumersRevoked?: boolean | undefined };
 	capture: object;
@@ -408,7 +410,7 @@ function collectorFixture(): {
 		verificationOwner: { verifyVertex(input: unknown): unknown } | undefined;
 		verificationDispatch: ((input: unknown) => unknown) | undefined;
 	};
-	anchors: WeakMap<object, { anchorPreimage: Uint8Array; anchorSignature: Uint8Array }>;
+	anchors: WeakMap<object, AnchorMaterial>;
 	forward: { held: object[] };
 	run(): Promise<
 		{
@@ -463,7 +465,7 @@ function collectorFixture(): {
 			verificationOwner: undefined as { verifyVertex(input: unknown): unknown } | undefined,
 			verificationDispatch: undefined as ((input: unknown) => unknown) | undefined,
 		};
-	const anchors = new WeakMap<object, { anchorPreimage: Uint8Array; anchorSignature: Uint8Array }>(),
+	const anchors = new WeakMap<object, AnchorMaterial>(),
 		forward: { held: object[]; certificates: object[]; currentTrust?: object } = { certificates: [], held: [] };
 	frame.maintenanceCapture = capture;
 	const api = execute<
@@ -577,7 +579,7 @@ describe("cold original-owner capture lifetime and book", () => {
 				currentAnchorDigest: digest,
 				profileId: change === "profile" ? "creator-trusted-v1" : "creator-trusted-settlement-v1",
 			};
-			const material = { anchorPreimage: anchor.slice(), anchorSignature: new Uint8Array(64).fill(4) };
+			const material: AnchorMaterial = { anchorPreimage: anchor.slice(), anchorSignature: new Uint8Array(64).fill(4) };
 			if (change === "hash") material.anchorPreimage = encodeCanonical({ ...record(anchor), extra: true });
 			if (change !== "missing") f.anchors.set(trust, material);
 			f.frame.recoveryTrusts.add(trust);
@@ -592,7 +594,7 @@ describe("cold original-owner capture lifetime and book", () => {
 			});
 			if (change.startsWith("conflicting")) {
 				const other = { ...trust },
-					otherMaterial = {
+					otherMaterial: AnchorMaterial = {
 						anchorPreimage: material.anchorPreimage.slice(),
 						anchorSignature: material.anchorSignature.slice(),
 					};
