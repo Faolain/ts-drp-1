@@ -1079,7 +1079,14 @@ export class LocalSessionCatalog {
 			[];
 		const objectTables: Readonly<Record<Exclude<SessionStoreFamily, "room-head">, readonly string[]>> = {
 			ahe: ["objects", "generations", "promotions", "retirement_controls"],
-			issuance: ["lineages", "issued_records", "issuance_outbox", "settlement_plans", "retirement_controls"],
+			issuance: [
+				"lineages",
+				"issued_records",
+				"issuance_outbox",
+				"settlement_plans",
+				"retirement_controls",
+				"retirement_plan_before",
+			],
 			journal: ["scopes", "accepted_entries", "retirement_controls"],
 			snapshots: [
 				"snapshot_scopes_v2",
