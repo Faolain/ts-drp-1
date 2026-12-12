@@ -12,16 +12,87 @@ import type {
 	RelayReplacementResult,
 } from "@ts-drp/relay-policy";
 import type { DRPNetworkNodeConfig } from "@ts-drp/types";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
+import { createModularGridNetwork } from "./modular-network.js";
 import { buildModularNetworkConfig, type GridNetworkEnv } from "./network-config.js";
 
 let capturedNetworkDependencies: DRPNetworkNodeDependencies | undefined;
 let capturedRelayPolicyOptions: RelayPolicyOptions | undefined;
 
+// Load the real network modules during collection so the test deadline measures factory setup.
+vi.mock("@ts-drp/network", async (): Promise<Record<string, unknown>> => {
+	const actual = await vi.importActual<Record<string, unknown>>("@ts-drp/network");
+	class CapturingNetworkNode {
+		readonly peerId = "grid-relay-deadline-red";
+
+		constructor(_config: DRPNetworkNodeConfig | undefined, dependencies: DRPNetworkNodeDependencies = {}) {
+			capturedNetworkDependencies = dependencies;
+		}
+
+		safeDial(): Promise<object> {
+			return Promise.resolve({});
+		}
+
+		disconnect(): Promise<void> {
+			return Promise.resolve();
+		}
+
+		getControlPlaneConnections(): readonly never[] {
+			return [];
+		}
+
+		getActiveRelayReservations(): readonly never[] {
+			return [];
+		}
+	}
+
+	return {
+		...actual,
+		DRPNetworkNode: CapturingNetworkNode,
+	};
+});
+
+vi.mock("@ts-drp/relay-policy", async (): Promise<Record<string, unknown>> => {
+	const actual = await vi.importActual<Record<string, unknown>>("@ts-drp/relay-policy");
+	class CapturingRelayPolicy {
+		constructor(options: RelayPolicyOptions) {
+			capturedRelayPolicyOptions = options;
+		}
+
+		get activeReservations(): readonly ActiveRelayReservation[] {
+			return [];
+		}
+
+		acquire(): Promise<RelayPolicyResult> {
+			return Promise.resolve(exhaustedRelayPolicyResult());
+		}
+
+		refresh(): Promise<RelayPolicyResult> {
+			return Promise.resolve(exhaustedRelayPolicyResult());
+		}
+
+		replace(peerId: string, reason: RelayReplacementResult["reason"]): Promise<RelayReplacementResult> {
+			return Promise.resolve({ ...exhaustedRelayPolicyResult(), reason, replacedPeerId: peerId });
+		}
+
+		stop(): Promise<void> {
+			return Promise.resolve();
+		}
+	}
+
+	return {
+		...actual,
+		RelayPolicy: CapturingRelayPolicy,
+	};
+});
+
 afterEach((): void => {
 	capturedNetworkDependencies = undefined;
 	capturedRelayPolicyOptions = undefined;
+});
+
+afterAll((): void => {
 	vi.doUnmock("@ts-drp/network");
 	vi.doUnmock("@ts-drp/relay-policy");
 	vi.resetModules();
@@ -29,71 +100,6 @@ afterEach((): void => {
 
 describe("modular grid relay policy RED contract", () => {
 	it("forwards factory deadlines into the grid RelayPolicy limits", async () => {
-		vi.doMock("@ts-drp/network", async (): Promise<Record<string, unknown>> => {
-			const actual = await vi.importActual<Record<string, unknown>>("@ts-drp/network");
-			class CapturingNetworkNode {
-				readonly peerId = "grid-relay-deadline-red";
-
-				constructor(_config: DRPNetworkNodeConfig | undefined, dependencies: DRPNetworkNodeDependencies = {}) {
-					capturedNetworkDependencies = dependencies;
-				}
-
-				safeDial(): Promise<object> {
-					return Promise.resolve({});
-				}
-
-				disconnect(): Promise<void> {
-					return Promise.resolve();
-				}
-
-				getControlPlaneConnections(): readonly never[] {
-					return [];
-				}
-
-				getActiveRelayReservations(): readonly never[] {
-					return [];
-				}
-			}
-
-			return {
-				...actual,
-				DRPNetworkNode: CapturingNetworkNode,
-			};
-		});
-		vi.doMock("@ts-drp/relay-policy", async (): Promise<Record<string, unknown>> => {
-			const actual = await vi.importActual<Record<string, unknown>>("@ts-drp/relay-policy");
-			class CapturingRelayPolicy {
-				constructor(options: RelayPolicyOptions) {
-					capturedRelayPolicyOptions = options;
-				}
-
-				get activeReservations(): readonly ActiveRelayReservation[] {
-					return [];
-				}
-
-				acquire(): Promise<RelayPolicyResult> {
-					return Promise.resolve(exhaustedRelayPolicyResult());
-				}
-
-				refresh(): Promise<RelayPolicyResult> {
-					return Promise.resolve(exhaustedRelayPolicyResult());
-				}
-
-				replace(peerId: string, reason: RelayReplacementResult["reason"]): Promise<RelayReplacementResult> {
-					return Promise.resolve({ ...exhaustedRelayPolicyResult(), reason, replacedPeerId: peerId });
-				}
-
-				stop(): Promise<void> {
-					return Promise.resolve();
-				}
-			}
-
-			return {
-				...actual,
-				RelayPolicy: CapturingRelayPolicy,
-			};
-		});
-		const { createModularGridNetwork } = await import("./modular-network.js");
 		const environment = publicModularEnvironment();
 		createModularGridNetwork(buildModularNetworkConfig(environment), environment);
 		const dependencies = capturedNetworkDependencies;
