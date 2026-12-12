@@ -1,13 +1,13 @@
 import { encodeCanonical } from "@ts-drp/canonical";
 import { AHE_BOUNDED_READ_LIMITS, digestBlob, LOCAL_WORKLOAD_CAPACITY, parseStorageObjectId } from "@ts-drp/storage";
+
+import type { CompositionMode } from "./contract.js";
+import { configure, dispatches, events, owners, results } from "./hooks.js";
 import {
 	authenticateCreatorClosedRollbackData,
 	createCreatorClosedRollbackProofAccounting,
 	resolveCreatorClosedRollbackDataObservation,
-} from "same-u-observer-under-test";
-
-import type { CompositionMode } from "./contract.js";
-import { configure, dispatches, events, owners, results } from "./hooks.js";
+} from "./under-test.js";
 import { application, digest, hex, unhex } from "../cold-discovery/application.js";
 import { nodeOwners } from "../cold-discovery/node-owners.js";
 import { nodePort } from "../rollback-data-observation/node-port.js";

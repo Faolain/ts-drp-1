@@ -10,10 +10,6 @@
 		"tests/ephemeral-webrtc-e3-02-red.test.ts",
 		"tests/fetch-state-miss.test.ts",
 		"tests/handler-missing-object.test.ts",
-		"tests/helpers/compact-history-scale-1i-b.ts",
-		"tests/helpers/observer-mode-scale.ts",
-		"tests/node.bench.ts",
-		"tests/proptest/spawn.ts",
 		"tests/sync-perf-contract.test.ts",
 		"tests/update-batch-cap.test.ts"
 	]

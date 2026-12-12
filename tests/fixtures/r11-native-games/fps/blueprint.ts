@@ -1,8 +1,20 @@
+type FpsState = {
+	version: 1;
+	kind: "fps";
+	controller: string;
+	step: number;
+	status: string;
+	player: { x: number; y: number; heading: number; health: number; ammo: number };
+	bot: { x: number; y: number; health: number };
+	history: { action: string; step: number; forward?: number; turn?: number }[];
+};
+type FpsResult<Output> = { state: FpsState; output: Output };
+
 // Bounded single-player first-person arena rules. The admitted controller owns
 // movement/turn/fire commands; a command never supplies a claimed hit/winner.
 // Camera/rendering, real-time scheduling and multiplayer host migration are not
 // part of this native lifecycle workload.
-function dense(value) {
+function dense(value): boolean {
 	if (value === null || typeof value !== "object") return false;
 	let n = 0;
 	for (const key in value) {
@@ -11,7 +23,7 @@ function dense(value) {
 	}
 	return n === value.length;
 }
-function exact(value, keys) {
+function exact(value, keys): boolean {
 	if (value === null || typeof value !== "object" || dense(value)) return false;
 	let n = 0;
 	for (const key in value) {
@@ -20,15 +32,15 @@ function exact(value, keys) {
 	}
 	return n === keys.length;
 }
-function integer(value, lo, hi) {
+function integer(value, lo, hi): number {
 	if (typeof value !== "number" || value % 1 !== 0 || value < lo || value > hi)
 		throw "FPS integer outside declared workload";
 	return value === 0 ? 0 : value;
 }
-function wall(x, y) {
+function wall(x, y): boolean {
 	return x < 0 || x > 7 || y < 0 || y > 7 || (x === 3 && (y === 3 || y === 4));
 }
-function state(value) {
+function state(value): FpsState {
 	if (
 		!exact(value, ["version", "kind", "controller", "step", "status", "player", "bot", "history"]) ||
 		value.version !== 1 ||
@@ -77,7 +89,7 @@ function state(value) {
 	}
 	return { version: 1, kind: "fps", controller: value.controller, step, status: value.status, player, bot, history };
 }
-function admitted(input, keys) {
+function admitted(input, keys): FpsState {
 	const current = state(input.state),
 		operation = input.operation;
 	if (
@@ -90,7 +102,7 @@ function admitted(input, keys) {
 		throw "FPS command is not authorized/current";
 	return current;
 }
-function fpsMoveReducer(input) {
+function fpsMoveReducer(input): FpsResult<{ x: number; y: number; heading: number }> {
 	const current = admitted(input, ["action", "step", "forward", "turn"]),
 		op = input.operation;
 	if (op.action !== "fpsMove") throw "FPS movement action differs";
@@ -109,7 +121,7 @@ function fpsMoveReducer(input) {
 	current.history.push({ action: "fpsMove", step: current.step - 1, forward, turn });
 	return { state: current, output: { x, y, heading } };
 }
-function fpsShotReducer(input) {
+function fpsShotReducer(input): FpsResult<{ hit: boolean; winner: "player" | null }> {
 	const current = admitted(input, ["action", "step"]);
 	if (input.operation.action !== "fpsShot" || current.player.ammo === 0) throw "FPS shot is unavailable";
 	const heading = current.player.heading;
@@ -135,6 +147,6 @@ function fpsShotReducer(input) {
 	if (current.bot.health === 0) current.status = "won";
 	return { state: current, output: { hit, winner: current.status === "won" ? "player" : null } };
 }
-function causalJoinReducer(input) {
+function causalJoinReducer(input): FpsResult<null> {
 	return { state: state(input.state), output: null };
 }

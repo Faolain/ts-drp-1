@@ -2,15 +2,12 @@
 /* eslint-disable jsdoc/require-jsdoc -- Product invocation and causal assertions stay independent from setup. */
 import { encodeCanonical } from "@ts-drp/canonical";
 import { AHE_BOUNDED_READ_LIMITS, digestBlob, parseGenerationId, parseStorageObjectId } from "@ts-drp/storage";
-import {
-	authenticateCreatorClosedRollbackData,
-	resolveCreatorClosedRollbackDataObservation,
-} from "rollback-observer-under-test";
 
 import { arm, events, reset } from "./events.js";
 import { mutateProof } from "./proof-faults.js";
 import { provePresentBytes, requireThat } from "./proof.js";
 import type { Bootstrap, Fault, Floor, NativeOwners, NativePort } from "./types.js";
+import { authenticateCreatorClosedRollbackData, resolveCreatorClosedRollbackDataObservation } from "./under-test.js";
 import { application, unhex } from "../cold-discovery/application.js";
 export async function recover(b: Bootstrap, fault: Fault, owners: NativeOwners, port: NativePort) {
 	const floor = await port.readFloor();

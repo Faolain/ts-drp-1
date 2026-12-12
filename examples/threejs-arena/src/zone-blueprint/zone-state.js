@@ -10,8 +10,8 @@ import {
 	canonicalRecordResourceForSizing,
 } from "@ts-drp/canonical/resource";
 
-import { blueprint } from "./zone-state-artifact.mjs";
-import { blueprint as predecessorBlueprint } from "./zone-state-predecessor-artifact.mjs";
+import { blueprint } from "./zone-state-artifact.mts";
+import { blueprint as predecessorBlueprint } from "./zone-state-predecessor-artifact.mts";
 
 function exactKeys(value, keys) {
 	if (value === null || typeof value !== "object" || Array.isArray(value)) return false;

@@ -1,3 +1,14 @@
+type Message = { clientOperationId: string; text: string; author: string; displayTimeMs: number };
+type Capacity = {
+	version: 2;
+	basisObjectId: string;
+	allocations: [string, number, number][];
+	allowanceBytes: number;
+	windowBytes: number;
+};
+type ChatState = { version: 5; messages: Message[]; capacity: Capacity };
+type ChatResult<Output> = { state: ChatState; output: Output };
+
 // The room owner supplies authenticated executionContext.author. Neither this
 // reducer nor a stored sender field grants membership, Writer or import authority.
 //
@@ -13,7 +24,7 @@
 // so no message admitted in a checkpoint leaves the window before it is sealed. An
 // admin's share update (capacityAllocation) installs new rows; the native policy
 // accepts only the exact rows its pure formula gives for the checkpoint's ACL.
-function denseArray(value) {
+function denseArray(value): boolean {
 	if (value === null || typeof value !== "object") return false;
 	let count = 0;
 	for (const key in value) {
@@ -22,7 +33,7 @@ function denseArray(value) {
 	}
 	return count === value.length;
 }
-function exactKeys(value, keys) {
+function exactKeys(value, keys): boolean {
 	if (value === null || typeof value !== "object" || denseArray(value)) return false;
 	let count = 0;
 	for (const key in value) {
@@ -31,10 +42,10 @@ function exactKeys(value, keys) {
 	}
 	return count === keys.length;
 }
-function wholeNumber(value, maximum) {
+function wholeNumber(value, maximum): boolean {
 	return typeof value === "number" && value % 1 === 0 && value >= 0 && value <= maximum;
 }
-function captureMessage(value) {
+function captureMessage(value): Message {
 	if (
 		!exactKeys(value, ["author", "clientOperationId", "displayTimeMs", "text"]) ||
 		typeof value.author !== "string" ||
@@ -54,7 +65,7 @@ function captureMessage(value) {
 	};
 }
 // Bytes of an unsigned LEB128 varint (exact for every safe integer and twice one).
-function varintBytes(value) {
+function varintBytes(value): number {
 	let bytes = 1;
 	let rest = value;
 	while (rest >= 128) {
@@ -64,7 +75,7 @@ function varintBytes(value) {
 	return bytes;
 }
 // UTF-8 bytes of a string; an unpaired surrogate is refused, as the canonical codec does.
-function utf8Bytes(text) {
+function utf8Bytes(text): number {
 	let bytes = 0;
 	for (let index = 0; index < text.length; index += 1) {
 		const unit = text.charCodeAt(index);
@@ -83,14 +94,14 @@ function utf8Bytes(text) {
 // Exact canonical bytes of one message record: the object tag and count (2), its four
 // keys (48), the author string (66) and the three value tags (3) are 119 bytes; then
 // each variable value's length varint and payload, and the display time's zigzag varint.
-function recordBytes(message) {
+function recordBytes(message): number {
 	const id = utf8Bytes(message.clientOperationId);
 	const text = utf8Bytes(message.text);
 	return 119 + varintBytes(id) + id + varintBytes(message.displayTimeMs * 2) + varintBytes(text) + text;
 }
 // At most 16 share rows, sorted by author; every guarantee at least the allowance, and
 // the guarantees together within the window budget.
-function captureCapacity(value) {
+function captureCapacity(value): Capacity {
 	if (
 		!exactKeys(value, ["version", "basisObjectId", "allowanceBytes", "windowBytes", "allocations"]) ||
 		value.version !== 2 ||
@@ -104,7 +115,7 @@ function captureCapacity(value) {
 	)
 		throw "invalid chat shares";
 	const allowanceBytes = value.allowanceBytes === 0 ? 0 : value.allowanceBytes;
-	const allocations = [];
+	const allocations: Capacity["allocations"] = [];
 	let previous = "";
 	let guaranteed = 0;
 	for (const row of value.allocations) {
@@ -134,11 +145,11 @@ function captureCapacity(value) {
 }
 // A holder's guarantee, or -1 for an author without a share row (a departed member, or a
 // Writer still waiting for a place).
-function guaranteeOf(capacity, author) {
+function guaranteeOf(capacity, author): number {
 	for (const row of capacity.allocations) if (row[0] === author) return row[1];
 	return -1;
 }
-function windowCharges(messages) {
+function windowCharges(messages): { total: number; byAuthor: Record<string, number> } {
 	const charges = { total: 0, byAuthor: {} };
 	for (const message of messages) {
 		const bytes = recordBytes(message);
@@ -148,12 +159,12 @@ function windowCharges(messages) {
 	}
 	return charges;
 }
-function oldestDeparted(state) {
+function oldestDeparted(state): number {
 	for (let index = 0; index < state.messages.length; index += 1)
 		if (guaranteeOf(state.capacity, state.messages[index].author) < 0) return index;
 	return -1;
 }
-function oldestSurplus(state, charges) {
+function oldestSurplus(state, charges): number {
 	for (let index = 0; index < state.messages.length; index += 1) {
 		const author = state.messages[index].author;
 		if (charges.byAuthor[author] > guaranteeOf(state.capacity, author)) return index;
@@ -164,7 +175,7 @@ function oldestSurplus(state, charges) {
 // message leaves; when there is none, the oldest message of an author above their
 // guarantee. One always exists while over budget, because the guarantees sum to at
 // most the budget.
-function reclaim(state) {
+function reclaim(state): void {
 	const charges = windowCharges(state.messages);
 	while (charges.total > state.capacity.windowBytes) {
 		let index = oldestDeparted(state);
@@ -177,7 +188,7 @@ function reclaim(state) {
 		}
 	}
 }
-function captureState(value) {
+function captureState(value): ChatState {
 	if (!exactKeys(value, ["version", "messages", "capacity"]) || value.version !== 5 || !denseArray(value.messages))
 		throw "invalid chat shares state";
 	const capacity = captureCapacity(value.capacity);
@@ -193,7 +204,7 @@ function captureState(value) {
 	if (windowCharges(messages).total > capacity.windowBytes) throw "shipping chat window exceeds its budget";
 	return { version: 5, messages, capacity };
 }
-function capacityAllocationReducer(input) {
+function capacityAllocationReducer(input): ChatResult<null> {
 	const operation = input.operation;
 	if (
 		!exactKeys(operation, ["action", "capacity", "epoch", "aclDigest"]) ||
@@ -212,7 +223,7 @@ function capacityAllocationReducer(input) {
 	reclaim(state);
 	return { state, output: null };
 }
-function migrationRecordReducer(input) {
+function migrationRecordReducer(input): ChatResult<null> {
 	const operation = input.operation,
 		record = operation.record;
 	if (
@@ -233,13 +244,13 @@ function migrationRecordReducer(input) {
 	if (state.messages.length !== 0) throw "chat inherited state requires empty target prefix";
 	return { state: captureState(record.applicationState), output: null };
 }
-function migrationActivationReducer(input) {
+function migrationActivationReducer(input): ChatResult<null> {
 	if (!exactKeys(input.operation, ["action", "decision"]) || input.operation.action !== "migrationActivation")
 		throw "invalid chat migration activation";
 	return { state: captureState(input.state), output: null };
 }
 
-function messageReducer(input) {
+function messageReducer(input): ChatResult<Message> {
 	const operation = input.operation,
 		context = input.executionContext;
 	if (
@@ -273,7 +284,7 @@ function messageReducer(input) {
 	reclaim(state);
 	return { output: message, state };
 }
-function applicationBatchReducer(input) {
+function applicationBatchReducer(input): ChatResult<Message[]> {
 	const operation = input.operation;
 	if (
 		!exactKeys(operation, ["action", "batch"]) ||
@@ -307,9 +318,9 @@ function applicationBatchReducer(input) {
 	}
 	return { state, output };
 }
-function causalJoinReducer(input) {
+function causalJoinReducer(input): ChatResult<null> {
 	return { state: captureState(input.state), output: null };
 }
-function aclReducer(input) {
+function aclReducer(input): ChatResult<unknown> {
 	return { state: captureState(input.state), output: input.operation };
 }

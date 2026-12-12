@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import blueprintPackage from "./fixtures/phase-4a-v3/blueprint-package.json" with { type: "json" };
+import { buildArtifact } from "./fixtures/phase-4a-v3/build-artifact.js";
 import contract from "./fixtures/phase-4b-v3/blueprint-snapshot-contract.json" with { type: "json" };
 import {
 	prepareBlueprintAdmission,
@@ -105,13 +106,12 @@ type CanonicalRecord = Readonly<Record<string, unknown>>;
 
 const CURRENT_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 const REPOSITORY_ROOT = resolve(CURRENT_DIRECTORY, "..");
-const PHASE4A_FIXTURE_DIRECTORY = resolve(CURRENT_DIRECTORY, "fixtures/phase-4a-v3");
 const SNAPSHOT_SOURCE = resolve(REPOSITORY_ROOT, "packages/compaction/src/blueprint-snapshot.ts");
 const COMPACTION_PACKAGE = resolve(REPOSITORY_ROOT, "packages/compaction/package.json");
 const SNAPSHOT_MODULE_PATH: string = "../packages/compaction/src/blueprint-snapshot.js";
 const FOLD_MODULE_PATH: string = "../packages/compaction/src/blueprint-fold.js";
 const REGISTRY_PATH = resolve(REPOSITORY_ROOT, "packages/protocol-v3/conformance/vectors/registry-v1.json");
-const artifactBytes = new Uint8Array(readFileSync(resolve(PHASE4A_FIXTURE_DIRECTORY, "application-blueprint.mjs")));
+const artifactBytes = buildArtifact();
 const exactCanonicalBlueprintPackageBytes = encodeCanonical(blueprintPackage);
 const expectedBlueprintDigest = hex(hashDomain(contract.domains.blueprint, exactCanonicalBlueprintPackageBytes));
 const exactCanonicalAclBytes = encodeCanonical(contract.acl);

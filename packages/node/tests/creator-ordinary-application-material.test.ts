@@ -53,7 +53,81 @@ type Material = { material: { recoveryOperations: { bytes: Uint8Array }[]; prote
 function record(bytes: Uint8Array): Preimage {
 	return decodeCanonical(bytes) as Preimage;
 }
-function fixture(sql = false) {
+type ApplicationRow = {
+	scope: { objectId: string; epoch: number; anchorDigest: string };
+	sourceKind: string;
+	vertexData: Preimage;
+	journalSequence: number;
+	vertexDigest: string;
+	author: string;
+	authorSequence: number;
+	profileId: string;
+	exactCanonicalNativeFrameBytes: Uint8Array;
+	exactCanonicalPreimageBytes: Uint8Array;
+	detachedSignature: Uint8Array;
+};
+type ApplicationFacts = {
+	frame: { accounting: object; input: { capturedCatalog: object } };
+	sourceFacts: {
+		catalogDigest: string;
+		blobs: never[];
+		applicationControls: { exactCanonicalPreimageBytes: Uint8Array; exactCanonicalEpochVertexBytes: Uint8Array }[];
+		applicationJournalRows: ApplicationRow[];
+	};
+	current: {
+		runtime: { objectId: string };
+		blueprint: {
+			blueprintDigest: string;
+			catalog: {
+				artifactId: string;
+				artifactDigest: string;
+				catalogDigest: string;
+				runtimeProfile: string;
+				exactArtifactBytes: Uint8Array;
+				canonicalBlueprintPackageBytes: Uint8Array;
+			};
+			exactCanonicalBaseStateBytes: Uint8Array;
+			maxApplicationStateBytes: number;
+			maxDepth: number;
+			maxItems: number;
+		};
+		applicationControls: never[];
+		currentSignedPreimagesHaveSettlementSource: boolean;
+		currentApplicationPreimageBytes: never[];
+		pendingIngress: { roots: never[] };
+		candidate: { exactCanonicalOperationBytes: Uint8Array };
+	};
+	proofFacts: {
+		capture: {
+			nativeIssuance: {
+				rows: {
+					issued: {
+						objectId: string;
+						author: string;
+						authorSequence: number;
+						digest: Uint8Array;
+						canonicalPreimageBytes: Uint8Array;
+						signature: Uint8Array;
+					}[];
+					outbox: never[];
+					lineages: never[];
+				};
+			};
+			journal: { canonicalRows: Uint8Array[] };
+		};
+	};
+};
+function fixture(sql = false): {
+	api: { input(value: ApplicationFacts): Material | undefined; resolve(source: unknown, bytes: Uint8Array): unknown };
+	facts: ApplicationFacts;
+	captured: ApplicationRow;
+	preimage: Uint8Array;
+	signature: Uint8Array;
+	nativeFrame: Uint8Array;
+	scope: { objectId: string; epoch: number; anchorDigest: string };
+	protectedMaterial: Uint8Array[];
+	issued: ApplicationFacts["proofFacts"]["capture"]["nativeIssuance"]["rows"]["issued"][number];
+} {
 	const scope = { objectId: "room", epoch: 1, anchorDigest: "a".repeat(64) },
 		author = "b".repeat(64),
 		digest = "c".repeat(64);
@@ -320,7 +394,38 @@ describe("original closed application material continuation", () => {
 	});
 });
 
-function collectorFixture() {
+function collectorFixture(): {
+	frame: { recoveryTrusts: Set<object>; headerConsumersRevoked?: boolean | undefined };
+	capture: object;
+	charges: Uint8Array[];
+	state: {
+		quota: boolean;
+		checks: number;
+		delivered: boolean;
+		requireAuthority: boolean;
+		authorities: object[];
+		digestOverride: string | undefined;
+		verificationOwner: { verifyVertex(input: unknown): unknown } | undefined;
+		verificationDispatch: ((input: unknown) => unknown) | undefined;
+	};
+	anchors: WeakMap<object, { anchorPreimage: Uint8Array; anchorSignature: Uint8Array }>;
+	forward: { held: object[] };
+	run(): Promise<
+		{
+			scope: { objectId: string; epoch: number; anchorDigest: string };
+			sourceKind: string;
+			vertexData: Preimage;
+			journalSequence: number;
+			vertexDigest: string;
+			author: string;
+			authorSequence: number;
+			profileId: string;
+			exactCanonicalNativeFrameBytes: Uint8Array;
+			exactCanonicalPreimageBytes: Uint8Array;
+			detachedSignature: Uint8Array;
+		}[]
+	>;
+} & ReturnType<typeof fixture> {
 	const f = fixture(),
 		frame: {
 			alive: boolean;
@@ -576,7 +681,67 @@ describe("cold original-owner capture lifetime and book", () => {
 });
 
 describe("one admitted cold source witness read", () => {
-	function fixture() {
+	function fixture(): {
+		frame: {
+			reader: object;
+			headerHold: object;
+			alive: boolean;
+			maintenanceCapture: { receivedRecoveryScopes?: unknown[] | undefined };
+			pending: Set<Promise<unknown>>;
+			headerConsumersRevoked?: boolean | undefined;
+			headerMutation?: object | undefined;
+		};
+		capture: { receivedRecoveryScopes?: unknown[] | undefined };
+		accounting: { unknownEncodedBytes: number };
+		state: {
+			fullChecks: number;
+			cheapChecks: number;
+			receiptCalls: number;
+			prefixCalls: number;
+			current: boolean;
+			failure: Error | undefined;
+			duringReceipt: (() => void) | undefined;
+			gate: Promise<void> | undefined;
+			started: (() => void) | undefined;
+		};
+		frames: Map<
+			object,
+			{
+				reader: object;
+				accounting: { unknownEncodedBytes: number };
+				headerHold: object;
+				alive: boolean;
+				maintenanceCapture: { snapshotInventory: object; closeHold: object; receivedRecoveryScopes?: unknown[] };
+				input: object;
+				pending: Set<Promise<unknown>>;
+				headerConsumersRevoked?: boolean;
+				headerMutation?: object;
+			}
+		>;
+		ledgers: Map<
+			{ unknownEncodedBytes: number },
+			{
+				reader: object;
+				accounting: { unknownEncodedBytes: number };
+				headerHold: object;
+				alive: boolean;
+				maintenanceCapture: { snapshotInventory: object; closeHold: object; receivedRecoveryScopes?: unknown[] };
+				input: object;
+				pending: Set<Promise<unknown>>;
+				headerConsumersRevoked?: boolean;
+				headerMutation?: object;
+			}
+		>;
+		journalHeaderHolds: Set<object>;
+		rows: readonly { exactCanonicalPreimageBytes: Uint8Array; detachedSignature: Uint8Array }[];
+		charges: Uint8Array[];
+		preimage: Uint8Array;
+		signature: Uint8Array;
+		run(): Promise<{
+			applicationJournalRows: readonly { exactCanonicalPreimageBytes: Uint8Array; detachedSignature: Uint8Array }[];
+			capture: { snapshotInventory: object; closeHold: object; receivedRecoveryScopes?: unknown[] };
+		}>;
+	} {
 		const reader = {},
 			accounting = { unknownEncodedBytes: 11 },
 			headerHold = {},

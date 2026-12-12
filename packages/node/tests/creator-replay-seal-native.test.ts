@@ -9,7 +9,7 @@ import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
 import { createPrivateKey, createPublicKey, sign as nodeSign } from "node:crypto";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, type Mock, vi } from "vitest";
 
 import { expectPresent } from "./helpers/expect-present.js";
 import admissionContract from "../../../tests/fixtures/phase-0i-v3/blueprint-admission-package.json" with { type: "json" };
@@ -823,7 +823,28 @@ function executeLiveOwner<T>(names: readonly string[], expression: string, bindi
 }
 
 describe("same-owner explicit readiness refresh custody", () => {
-	function fixture() {
+	function fixture(): {
+		calls: string[];
+		hold: object;
+		prior: object;
+		replacement: object;
+		registration: { store: object; liveJournalStore: object; currentTrust: object };
+		input: {
+			promotionContext: object;
+			readOrdinaryApplicationResourceBound(): void;
+			snapshotStore: object;
+			ordinaryFinishingWindow: object;
+			prospectiveSettlementPreview(): void;
+		};
+		runtime: { release: Mock<() => Promise<void>> };
+		proof: { release: Mock<() => Promise<void>> };
+		acquire: Mock<() => Promise<{ release: Mock<() => Promise<void>> } | undefined>>;
+		prepare: Mock<() => Promise<object | undefined>>;
+		resolver: Mock<() => { release: Mock<() => Promise<void>> } | undefined>;
+		releaseHold: Mock<() => Promise<void>>;
+		capacityRefusal: object;
+		run(): Promise<object | undefined>;
+	} {
 		const source = readFileSync(new URL("../src/creator-close.ts", import.meta.url), "utf8");
 		const parsed = ts.createSourceFile("close.ts", source, ts.ScriptTarget.Latest, true);
 		const fn = parsed.statements.find(
@@ -1264,7 +1285,78 @@ describe("same-held census immutable input reuse", () => {
 			});
 		}
 	});
-	function fixture() {
+	type Check = (held: object) => Promise<boolean | undefined>;
+	type NativeImage = {
+		rows: {
+			issued: { preimage: Uint8Array; signature: Uint8Array }[];
+			lineages: never[];
+			plans: never[];
+			outbox: never[];
+		};
+		image: { digest: string };
+		control: { revision: number } | null;
+	};
+	function fixture(): {
+		state: {
+			alive: boolean;
+			live: boolean;
+			identity: object;
+			key: { format: string; bytes: Uint8Array };
+			native: NativeImage;
+			pages: unknown[];
+			replay: boolean;
+		};
+		read: Mock<() => Promise<NativeImage>>;
+		page: Mock<() => Promise<unknown[]>>;
+		replay: Mock<() => Promise<boolean>>;
+		registration: {
+			issuanceStore: Readonly<{ readOutboxPage: Mock<() => Promise<unknown[]>> }>;
+			liveJournalStore: Readonly<{ readiness(): void; readPage(): void }>;
+			closeVertices: Map<string, { kind?: string; hash?: string; operation?: { bytes: Uint8Array } }>;
+			closeCharges: Map<string, number>;
+			closeAuthors: Map<string, { author: string; authorSequence: number }>;
+			pendingIngress: Map<unknown, unknown>;
+			pendingIngressBytes: number;
+			payload: {
+				trust: { trust: { objectId: string; currentEpoch: number } };
+				provenance: { epoch: number };
+				parameters: { maxEpochVertices: number };
+				exactProjectionBytes: Uint8Array;
+				catalog: { canonicalBlueprintPackageBytes: Uint8Array; exactArtifactBytes: Uint8Array };
+			};
+			authorization: { kind: string; value: { writers: string[]; nonCanonical?(): number } };
+			issuanceScope: { objectId: string; author: string };
+			historicalIssuance: {
+				capability: object;
+				originalIssuanceStore: Readonly<{ readOutboxPage: Mock<() => Promise<unknown[]>> }>;
+				count: number;
+				countedSequences: Set<number>;
+				maxEpochVertices: number;
+				scopeAuthorMatches: boolean;
+			};
+		};
+		runtime: {
+			currentTrust: { objectId: string; currentEpoch: number };
+			sourceBound: boolean;
+			pendingIngress: never[];
+			pendingIngressBytes: number;
+		};
+		held: Readonly<{
+			store: Readonly<{ readOutboxPage: Mock<() => Promise<unknown[]>> }>;
+			objectId: "room";
+			available(): boolean;
+		}>;
+		captured: {
+			pages: { afterKey: null; bytes: Uint8Array }[];
+			applicationPolicyRead: boolean;
+			retainedBytes: number;
+			overCapacity: boolean;
+			nativeCurrent?: { checkCurrent(): Promise<boolean> };
+		};
+		floors: WeakMap<object, unknown>;
+		counted: Set<number>;
+		make(journalCurrent?: (held: unknown) => Promise<boolean | undefined>): Check | undefined;
+	} {
 		const state = {
 			alive: true,
 			live: true,
@@ -1339,7 +1431,6 @@ describe("same-held census immutable input reuse", () => {
 			retainedBytes: 1,
 			overCapacity: false,
 		};
-		type Check = (held: object) => Promise<boolean | undefined>;
 		const prepare = executeLiveOwner<
 			(
 				owner: typeof registration,
@@ -1592,7 +1683,24 @@ describe("same-held census immutable input reuse", () => {
 	});
 });
 
-function hiddenNativeOutboxFixture(kind: "pinned" | "covered" | "settled" | "member-frontier" = "pinned") {
+function hiddenNativeOutboxFixture(kind: "pinned" | "covered" | "settled" | "member-frontier" = "pinned"): {
+	run(): Promise<{ rows: unknown[]; scopes: Map<unknown, unknown> }>;
+	vertexFacts: object;
+	registration: { issuanceStore: object };
+	historical: { capability: object };
+	native: { authorSequence: number; digest: Uint8Array; publishState: string };
+	nativeRows: { issued: object[] };
+	current: { identity: { author: string; objectId: string } | undefined };
+	pinned: Mock<(..._args: unknown[]) => { author: string; authorSequence: number; digest: string } | undefined>;
+	covered: Mock<(...args: unknown[]) => { author: string; authorSequence: number; digest: string } | undefined>;
+	settled: Mock<(..._args: unknown[]) => { author: string; authorSequence: number; digest: string } | undefined>;
+	resolve: Mock<() => { author: string; objectId: string } | undefined>;
+	count: Mock<() => boolean>;
+	settlement: Mock<() => object | undefined>;
+	frontier: object;
+	fields: Mock<(...args: unknown[]) => unknown[]>;
+	rows: unknown[];
+} {
 	const source = readFileSync(new URL("../src/v3-live.ts", import.meta.url), "utf8");
 	const tree = ts.createSourceFile("v3-live.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 	const owner = tree.statements.find(

@@ -23069,6 +23069,9 @@ async function evaluateCreatorOrdinaryFinishingCapacityScalar(
 	return derived.capacity;
 }
 
+// The startup harness instruments these controls by name to compare numerical and scalar results.
+export { evaluateCreatorOrdinaryFinishingCapacityScalar, evaluateCreatorOrdinarySourceResourceProgram };
+
 function deriveCreatorOrdinaryFinishingCapacityScalarForSizing(
 	facts: CreatorOrdinaryResourceDimensionFacts,
 	proof: CreatorOrdinaryIssuanceMaintenanceProof,

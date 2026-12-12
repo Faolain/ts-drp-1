@@ -16,13 +16,14 @@ assert.ok(modeOrDependencyRoot && sourceRoot, "provide isolated MemLab root and 
 
 if (modeOrDependencyRoot === "--capture") {
 	assert.ok(globalThis.gc && capturePath);
-	const load = async (file) => (await import(pathToFileURL(resolve(sourceRoot, file)).href)).default;
-	const FDBFactory = await load("FDBFactory.js");
-	const Database = await load("lib/Database.js");
-	const ObjectStore = await load("lib/ObjectStore.js");
+	const [FDBFactory, Database, ObjectStore] = await Promise.all(
+		["FDBFactory.js", "lib/Database.js", "lib/ObjectStore.js"].map(
+			async (file) => (await import(pathToFileURL(resolve(sourceRoot, file)).href)).default
+		)
+	);
 	globalThis.indexedDB = new FDBFactory();
 	// Return from the allocation frame before GC so locals do not create owners.
-	(() => {
+	await new Promise((done) => {
 		const db = new Database("ownership-control", 1);
 		globalThis.indexedDB._databases.set(db.name, db);
 		const alpha = new ObjectStore(db, "alpha", null, false);
@@ -39,8 +40,10 @@ if (modeOrDependencyRoot === "--capture") {
 		globalThis.retiredDb = new Database("ownership-control", 1);
 		const retired = new ObjectStore(globalThis.retiredDb, "alpha", null, false);
 		globalThis.retiredDb.rawObjectStores.set(retired.name, retired);
-	})();
-	for (let turn = 0; turn < 3; turn++) {
+		setImmediate(done);
+	});
+	globalThis.gc();
+	for (let turn = 1; turn < 3; turn++) {
 		await new Promise((resolve) => setImmediate(resolve));
 		globalThis.gc();
 	}

@@ -16,7 +16,7 @@
 		"maxItems": 16384
 	},
 	"files": {
-		"artifact": "application-blueprint.mjs",
+		"source": "application-blueprint.ts",
 		"package": "blueprint-package.json",
 		"typeAudit": "public-type-audit.ts"
 	},

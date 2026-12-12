@@ -2111,7 +2111,99 @@ describe("candidate-free complete ordinary window certificate", () => {
 	// Original compiler/evaluator, issuance codec and certificate function. The
 	// prepared runtime/journal geometry and source authenticity are controlled
 	// numerical premises; these fixtures confer no native or admission authority.
-	function windowFixture(localCount = 2, receivedCount = 3) {
+	type ProjectionRequest = {
+		maxIssuerDescriptors: number;
+		futureRows: {
+			issuerDescriptorGrowth: number;
+			localCount: number;
+			receivedCount: number;
+			receivedPreimageBytes: number;
+			receivedEpochVertexBytes: number;
+		};
+		receivedPendingIngressByteLength?: number;
+	};
+	type JournalRequest = {
+		canonicalAuthorByteLength: number;
+		maxAdditionalCurrentRows: number;
+		futureRows: { receivedPreimageBytes: number };
+		canonicalPreimageByteLength: number;
+		successorFencePreimageByteLength: number;
+		closedMembershipByteLength: number;
+	};
+	type JournalControl = { revision: number; sequence: number; active: null; completed?: object };
+	function windowFixture(
+		localCount = 2,
+		receivedCount = 3
+	): {
+		run(input: object):
+			| {
+					ordinaryProofEnvelopeByteLength: number;
+					fullFutureProofEnvelopeByteLengths: readonly number[];
+					nativeUnknownByteLength: number;
+					runtimeUnknownByteLength: number;
+			  }
+			| undefined;
+		input: {
+			source: { capacity: { material: { projectAdmission(): { whole: number; protected: number } } } };
+			preparation: {
+				current: { runtime: { objectId: string; anchorDigest: string; issuanceScope: { author: string } } };
+			};
+			observation: {
+				journal: { control: JournalControl | null; exactCanonicalControlCarriers: Uint8Array[] };
+				nativeIssuance: { rows: object };
+			};
+			profile: {
+				sourceIdentity: object;
+				program: ReturnType<ReturnType<typeof createCreatorNoneResourceProgramCompiler>["finish"]>;
+				preparedSigning: { rows: Uint8Array[] };
+			};
+			geometry: {
+				journalObservationFields: { control: object };
+				journalContextControlWidth: number;
+				journal: {
+					projection: {
+						quoteCurrent(request: JournalRequest): {
+							scopeCount: number;
+							rowCount: number;
+							canonicalRows: { byteLength: number; items: number; maxDepth: number };
+						};
+						quote(request: JournalRequest): {
+							scopeCount: number;
+							rowCount: number;
+							canonicalRowByteLengthsTotal: number;
+							additionalFrameByteLength: number;
+							canonicalRows: { byteLength: number; items: number; maxDepth: number };
+							newHeaderFrame: { byteLength: number; items: number; maxDepth: number };
+							successorFenceFrameByteLength: number;
+						};
+					};
+				};
+			};
+			application: { byteLength: number; items: number; maxDepth: number };
+			limits: {
+				maxAdditionalOperationBytes: number;
+				maxAdditionalReceivedRows: number;
+				maxAdditionalPreimageBytes: number;
+				maxCanonicalOperationByteLength: number;
+				maxSuccessorFencePreimageByteLength: number;
+				maxReceivedPendingIngressByteLength: number;
+			};
+			knownResourceTotals: { unknownEncodedBytes: number };
+		};
+		calls: {
+			runtime: ProjectionRequest[];
+			journal: JournalRequest[];
+			currentJournal: Array<
+				Pick<
+					JournalRequest,
+					"futureRows" | "canonicalPreimageByteLength" | "canonicalAuthorByteLength" | "maxAdditionalCurrentRows"
+				>
+			>;
+			issuance: Parameters<typeof issuanceOrdinaryFinishingCapacityWidths>[0][];
+			evaluated: Array<Map<string, number>>;
+			declines: unknown[];
+		};
+	} {
 		const identity = {},
 			author = "b".repeat(64),
 			anchor = "a".repeat(64),
@@ -2211,25 +2303,6 @@ describe("candidate-free complete ordinary window certificate", () => {
 			evaluated: [] as Map<string, number>[],
 			declines: [] as unknown[],
 		};
-		type ProjectionRequest = {
-			maxIssuerDescriptors: number;
-			futureRows: {
-				issuerDescriptorGrowth: number;
-				localCount: number;
-				receivedCount: number;
-				receivedPreimageBytes: number;
-				receivedEpochVertexBytes: number;
-			};
-			receivedPendingIngressByteLength?: number;
-		};
-		type JournalRequest = {
-			canonicalAuthorByteLength: number;
-			maxAdditionalCurrentRows: number;
-			futureRows: { receivedPreimageBytes: number };
-			canonicalPreimageByteLength: number;
-			successorFencePreimageByteLength: number;
-			closedMembershipByteLength: number;
-		};
 		const runtimeProject = (
 			request: ProjectionRequest
 		): {
@@ -2313,7 +2386,6 @@ describe("candidate-free complete ordinary window certificate", () => {
 				};
 			},
 		};
-		type JournalControl = { revision: number; sequence: number; active: null; completed?: object };
 		const observation = {
 			journal: {
 				control: null as JournalControl | null,

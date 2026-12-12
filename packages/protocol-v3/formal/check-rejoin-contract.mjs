@@ -1,11 +1,12 @@
 // Bounded, source-hashed rejoin/retention adjunct checks. A negative control
 // passes only on an actual counterexample, never a timeout or translation error.
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { checkerInputs, sha, watchdog } from "./checker-inputs.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const mode = process.argv[2] ?? "all";
@@ -16,12 +17,7 @@ const formal = "packages/protocol-v3/formal/";
 const roles = formal + "rejoin-head-roles.qnt";
 const custody = formal + "rejoin-unknown-custody.qnt";
 const pruning = formal + "rejoin-pruning-currency.qnt";
-const watchdog = formal + "settlement-replacement-retirement-mutations/run-check.mjs";
 const quint = resolve(root, "node_modules/.bin/quint");
-const sha = (file) =>
-	createHash("sha256")
-		.update(readFileSync(resolve(root, file)))
-		.digest("hex");
 // Implementation hashes identify the inspected integrated baseline. They are not
 // a proof that these abstract actions refine TS or native SQLite/browser actions.
 const sourceHashes = Object.fromEntries(
@@ -29,7 +25,7 @@ const sourceHashes = Object.fromEntries(
 		roles,
 		custody,
 		pruning,
-		watchdog,
+		...checkerInputs,
 		formal + "check-rejoin-contract.mjs",
 		"packages/node/src/v3-live.ts",
 		"packages/node/src/creator-close.ts",
@@ -199,7 +195,7 @@ for (const test of selectedCases) {
 						: code === 124
 							? "timeout"
 							: "error";
-	const inputHashes = Object.fromEntries([test.args[0], watchdog].map((file) => [file, sha(file)]));
+	const inputHashes = Object.fromEntries([test.args[0], ...checkerInputs].map((file) => [file, sha(file)]));
 	const result = { ...test, inputHashes, code, got, seconds: Math.round((Date.now() - started) / 1000), log };
 	results.push(result);
 	const unchanged = Object.entries(sourceHashes).every(([file, hash]) => sha(file) === hash);

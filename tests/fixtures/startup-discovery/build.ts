@@ -217,6 +217,62 @@ function addCanonicalCallsites(sites: readonly CanonicalCallsite[], insertions: 
 		insertions.push({ offset: site.start, end: site.end, text });
 	}
 }
+function addCompletionObservation(
+	ast: ts.SourceFile,
+	node: ts.FunctionDeclaration | ts.MethodDeclaration,
+	id: string,
+	phase: string,
+	insertions: ObservationInsertion[]
+): void {
+	if (!node.body) throw Error("CRITICAL_MISSING_BODY");
+	const synchronous = !node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword);
+	if (!synchronous) {
+		const collectReturns = (part: ts.Node): void => {
+			if (
+				part !== node.body &&
+				(ts.isFunctionDeclaration(part) ||
+					ts.isArrowFunction(part) ||
+					ts.isFunctionExpression(part) ||
+					ts.isMethodDeclaration(part) ||
+					ts.isGetAccessorDeclaration(part) ||
+					ts.isSetAccessorDeclaration(part) ||
+					ts.isConstructorDeclaration(part))
+			)
+				return;
+			if (ts.isReturnStatement(part)) {
+				if (part.expression)
+					insertions.push(
+						{
+							offset: part.expression.getStart(ast),
+							text: `((globalThis as any).__warmMetricReturned??((_token:any,value:any)=>value))(${id},`,
+						},
+						{ offset: part.expression.end, text: ")" }
+					);
+				else
+					insertions.push(
+						{
+							offset: part.getStart(ast),
+							text: `{(globalThis as any).__warmMetricReturned?.(${id},undefined);`,
+						},
+						{ offset: part.end, text: "}" }
+					);
+			}
+			ts.forEachChild(part, collectReturns);
+		};
+		collectReturns(node.body);
+	}
+	insertions.push(
+		{
+			offset: node.body.getStart(ast) + 1,
+			text: `\nconst ${id}=(globalThis as any).__warmMetricBegin?.(${JSON.stringify(phase)},0,${synchronous});try {\n`,
+		},
+		{
+			offset: node.body.end - 1,
+			text: `\n}catch(error){(globalThis as any).__warmMetricFailure?.(${id});throw error;} finally {(globalThis as any).${synchronous ? "__warmMetricEnd" : "__warmMetricFinish"}?.(${id});}\n`,
+		}
+	);
+}
+
 function applyObservationInsertions(raw: string, insertions: ObservationInsertion[]): string {
 	let code = raw;
 	// Callee replacement precedes an outer observation insertion at the SAME
@@ -3529,52 +3585,7 @@ await ((globalThis as any).__warmObserveMetric??((_phase:any,action:any)=>action
 									ts.forEachChild(node, instrument);
 									return;
 								}
-								const synchronous = !node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword);
-								if (!synchronous) {
-									const collectReturns = (part: ts.Node): void => {
-										if (
-											part !== node.body &&
-											(ts.isFunctionDeclaration(part) ||
-												ts.isArrowFunction(part) ||
-												ts.isFunctionExpression(part) ||
-												ts.isMethodDeclaration(part) ||
-												ts.isGetAccessorDeclaration(part) ||
-												ts.isSetAccessorDeclaration(part) ||
-												ts.isConstructorDeclaration(part))
-										)
-											return;
-										if (ts.isReturnStatement(part)) {
-											if (part.expression)
-												insertions.push(
-													{
-														offset: part.expression.getStart(ast),
-														text: `((globalThis as any).__warmMetricReturned??((_token:any,value:any)=>value))(${id},`,
-													},
-													{ offset: part.expression.end, text: ")" }
-												);
-											else
-												insertions.push(
-													{
-														offset: part.getStart(ast),
-														text: `{(globalThis as any).__warmMetricReturned?.(${id},undefined);`,
-													},
-													{ offset: part.end, text: "}" }
-												);
-										}
-										ts.forEachChild(part, collectReturns);
-									};
-									collectReturns(node.body);
-								}
-								insertions.push(
-									{
-										offset: node.body.getStart(ast) + 1,
-										text: `\nconst ${id}=(globalThis as any).__warmMetricBegin?.(${JSON.stringify(phase)},0,${synchronous});try {\n`,
-									},
-									{
-										offset: node.body.end - 1,
-										text: `\n}catch(error){(globalThis as any).__warmMetricFailure?.(${id});throw error;} finally {(globalThis as any).${synchronous ? "__warmMetricEnd" : "__warmMetricFinish"}?.(${id});}\n`,
-									}
-								);
+								addCompletionObservation(ast, node, id, phase, insertions);
 								if (
 									path.endsWith("/creator-closed-rollback-data.ts") &&
 									ts.isFunctionDeclaration(node) &&

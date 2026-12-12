@@ -5,18 +5,17 @@ if (typeof install !== "function") throw new TypeError("D110C_A_OVERFLOW_INSTALL
 const plane = Object.freeze({});
 const snapshotStore = Object.freeze({});
 let readinessBound = false;
-const installed = Reflect.apply(install, bindCreatorLiveClose, [
-	(candidate) =>
-		candidate === plane
-			? Object.freeze({
-					bindSnapshotReadinessOwner(owner) {
-						readinessBound = owner === snapshotStore;
-						return Promise.resolve(readinessBound);
-					},
-					currentTrust: Object.freeze({ currentEpoch: Number.MAX_SAFE_INTEGER }),
-				})
-			: undefined,
-]);
+const installed = install.call(bindCreatorLiveClose, (candidate) =>
+	candidate === plane
+		? Object.freeze({
+				bindSnapshotReadinessOwner(owner) {
+					readinessBound = owner === snapshotStore;
+					return Promise.resolve(readinessBound);
+				},
+				currentTrust: Object.freeze({ currentEpoch: Number.MAX_SAFE_INTEGER }),
+			})
+		: undefined
+);
 if (installed !== true) throw new TypeError("D110C_A_OVERFLOW_INSTALL_FAILED");
 const result = await bindCreatorLiveClose({ plane, snapshotStore });
 if (!readinessBound) throw new TypeError("D110C_A_OVERFLOW_OWNER_NOT_BOUND");

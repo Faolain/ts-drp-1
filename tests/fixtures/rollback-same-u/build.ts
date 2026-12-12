@@ -31,7 +31,6 @@ for (const name of ["setup", "composition"]) {
 		metafile: true,
 		alias: {
 			"@ts-drp/seal/internal/storage-port": join(root, "packages/seal/dist/src/storage-port.js"),
-			"same-u-observer-under-test": available ? product : join(root, "tests/fixtures/rollback-same-u/missing-api.ts"),
 		},
 		banner: {
 			js: 'import { createRequire as __fixtureCreateRequire } from "node:module"; const require = __fixtureCreateRequire(import.meta.url);',

@@ -18,8 +18,10 @@ import {
 	PackedSequenceGapRanges,
 } from "@ts-drp/issuance-store/maintenance";
 import { createHash } from "node:crypto";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
+import { expectMatchingArtifact } from "./fixtures/typed-blueprint-artifact.js";
 import {
 	createChunkedZoneStateKernel,
 	createZoneStateKernel,
@@ -34,6 +36,31 @@ import {
 	zoneStateV3ToV2,
 } from "../examples/grid/src/zone-state.js";
 import { adoptSharedState } from "../packages/protocol-v3/src/internal/shared-state.js";
+
+// The original esbuild output kept single-line nested calls next to the parentheses.
+// Remove only surrounding whitespace when Prettier wraps a call with one such argument.
+function restoreCallLayout(source: string): string {
+	const file = ts.createSourceFile("blueprint.ts", source, ts.ScriptTarget.Latest);
+	let result = source;
+	function visit(node: ts.Node): void {
+		if (ts.isCallExpression(node) && node.arguments.length === 1 && ts.isCallExpression(node.arguments[0])) {
+			const argument = node.arguments[0].getText(file);
+			const start = node.arguments.pos;
+			const end = node.end - 1;
+			if (
+				!argument.includes("\n") &&
+				source.slice(start, end).trim() === argument &&
+				source.slice(start, end).includes("\n")
+			) {
+				result = result.slice(0, start) + argument + result.slice(end);
+				return;
+			}
+		}
+		for (const child of [...node.getChildren(file)].reverse()) visit(child);
+	}
+	visit(file);
+	return result;
+}
 
 function required<T>(value: T | undefined, label: string): T {
 	if (value === undefined) throw new Error(`Missing ${label}`);
@@ -308,15 +335,11 @@ describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
 		const { prepareBlueprintAdmission, prepareBlueprintRuntime } = await import("@ts-drp/protocol-v3");
 		const { applyPreparedBlueprintOperationShared } = await import("@ts-drp/protocol-v3/blueprint-application");
 
-		const artifactPath = resolve(import.meta.dirname, "../examples/grid/src/zone-state-v3-artifact.mjs");
-		const committedArtifactBytes = readFileSync(artifactPath);
-		const artifactText = committedArtifactBytes.toString("utf8");
-		// Zero comments in artifact output (blueprint-toolchain deterministic lint contract)
-		expect(artifactText).not.toMatch(/\/\*|\/\//u);
-		const exportMarker = "\nexport const blueprint =";
-		const markerIndex = artifactText.indexOf(exportMarker);
+		const sourcePath = resolve(import.meta.dirname, "../examples/grid/src/zone-state-v3-artifact.mts");
+		const source = readFileSync(sourcePath, "utf8");
+		const markerIndex = source.indexOf("\nexport const blueprint =");
 		expect(markerIndex).toBeGreaterThan(0);
-		const authoringSource = `${artifactText.slice(0, markerIndex)}\n`;
+		const authoringSource = restoreCallLayout(source.slice(0, markerIndex) + "\n");
 
 		const v2ManifestText = readFileSync(
 			resolve(import.meta.dirname, "../examples/grid/blueprint/blueprint.json"),
@@ -345,8 +368,12 @@ describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
 			await buildBlueprint(srcDir, outDir);
 			const pkgBytes = readFileSync(join(outDir, "package.bin"));
 			const artBytes = readFileSync(join(outDir, "artifact.mjs"));
-			// Codex Pass-10 P1: committed zone-state-v3-artifact.mjs MUST match buildBlueprint() output byte-for-byte!
-			expect(Buffer.compare(committedArtifactBytes, artBytes)).toBe(0);
+			// Pin the complete original JS, including the toolchain-generated export table.
+			expect(createHash("sha256").update(artBytes).digest("hex")).toBe(
+				"0e9b54395140cf2ec83c45c377d45d0459da9b99b67be3b0a262d6fd795cf8d7"
+			);
+			expect(artBytes.toString("utf8")).not.toMatch(/\/\*|\/\//u);
+			expectMatchingArtifact(sourcePath, artBytes);
 			const blueprintDigest = Buffer.from(hashDomain("ts-drp/blueprint-admission/v3", pkgBytes)).toString("hex");
 			const runtime = await prepareBlueprintRuntime({
 				preparedBlueprintAdmission: prepareBlueprintAdmission({
@@ -355,15 +382,20 @@ describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
 				}),
 				canonicalBlueprintPackageBytes: pkgBytes,
 				expectedBlueprintDigest: blueprintDigest,
-				exactArtifactBytes: committedArtifactBytes,
+				exactArtifactBytes: artBytes,
 			});
+			const operation = { action: "placeBlock", id: "cell:01:02", kind: "gold", x: 1, y: 2 };
 			const res = applyPreparedBlueprintOperationShared({
 				executionContext: { author: CREATOR_AUTHOR },
 				expectedBlueprintDigest: blueprintDigest,
-				operation: { action: "placeBlock", id: "cell:01:02", kind: "gold", x: 1, y: 2 },
+				operation,
 				preparedBlueprintRuntime: runtime,
 				state: emptyZoneStateV3(CREATOR_AUTHOR, CREATOR_PEER),
 			});
+			const live = createChunkedZoneStateKernel(CREATOR_AUTHOR, CREATOR_PEER);
+			const applied = live.apply(live.emptyState(), operation, CREATOR_AUTHOR);
+			expect(applied.state).toEqual(res.state);
+			expect(applied.output).toEqual(res.output);
 			expect(materializeZoneBlocks(res.state as ZoneStateV3)).toEqual([{ id: "cell:01:02", kind: "gold", x: 1, y: 2 }]);
 		} finally {
 			rmSync(dir, { force: true, recursive: true });

@@ -58,18 +58,20 @@ import { randomBytes } from "node:crypto";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import type { SqliteAheDurableStoreOptions, NodeNativeReadPort } from "../index.js";
+import type { NodeNativeReadPort, SqliteAheDurableStoreOptions } from "../index.js";
 import { applyNodeBoundedAheReclamation, registerNodeAheReclamationMaintenance } from "./ahe-reclamation.js";
 import { loadNodeBoundedReadRequest } from "./bounded-read.js";
 import { afterBackgroundSlice } from "./host-slice.js";
+import type { LocalSessionLifetime } from "./local-session-lifetime.js";
+import { enforceNativeLocalSessionFile, nativeLocalSessionSchemaExtraRows } from "./local-session-lifetime.js";
 import { captureSqliteReadReservationObject, SqliteNativeReadReservationOwner } from "./native-read-reservation.js";
 import { awaitNativeWriterFree, nativeWriterBusyError, nativeWriterHeld } from "./native-writer-gate.js";
 import {
 	admitNodeRetirementControl,
 	advanceNodeRetirementControl,
+	type NodeRetirementControlRecord,
 	readNodeRetirementControl,
 	readNodeRetirementControlRecord,
-	type NodeRetirementControlRecord,
 } from "./retirement-control.js";
 import {
 	acquireNodeRoomOwnerWriteLock,
@@ -81,8 +83,6 @@ import {
 } from "./room-database.js";
 import { hasExpectedPhysicalSchema, SCHEMA } from "./schema-sqlite.js";
 import { sqliteFilename } from "./sqlite-filename.js";
-import type { LocalSessionLifetime } from "./local-session-lifetime.js";
-import { enforceNativeLocalSessionFile, nativeLocalSessionSchemaExtraRows } from "./local-session-lifetime.js";
 import { connectionRevision, HeldRevision, RevisionReadMemo, sameReadResult } from "./sqlite-revision.js";
 import { cachedStatement } from "./sqlite-statement-cache.js";
 
@@ -365,7 +365,7 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 			});
 			this.connection.exec("COMMIT");
 			active = false;
-			if (!read.ok) return Promise.resolve(read);
+			if (!read.ok) return read;
 			const { control, bytes } = read.value,
 				head = { ok: true as const, value: read.value.head },
 				image = { ok: true as const, value: { imageDigest: read.value.imageDigest } };
@@ -385,7 +385,7 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 				this.#heldRetirementImage = admitted;
 				return this.detachedHeldRetirementImage(admitted);
 			}
-			return Promise.resolve({
+			return {
 				ok: true,
 				value: Object.freeze({
 					control,
@@ -393,7 +393,7 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 					imageDigest: image.value.imageDigest,
 					metadataBytes: bytes?.byteLength ?? 0,
 				}),
-			});
+			};
 		} catch (cause) {
 			if (active)
 				try {
@@ -1796,12 +1796,13 @@ export async function acquireNodeRoomAheRetirement(
 	session: NodeRoomRetirementSession,
 	objectId: StorageObjectId
 ): Promise<StoreResult<AheRetirementControlRead>> {
-	if (typeof store !== "object" || store === null || roomAheStores.get(store)?.roomFilename !== resolve(roomFilename))
+	const registration = typeof store === "object" && store !== null ? roomAheStores.get(store) : undefined;
+	if (registration === undefined || registration.roomFilename !== resolve(roomFilename))
 		throw new TypeError("RETENTION_FOREIGN_OWNER");
 	const prepared = prepareStorageAdapterCommand({ kind: "readHead", objectId });
 	if (!prepared.ok) return prepared;
-	const owner = roomAheStores.get(store)!.store;
-	return session.runWrite(async (database) => {
+	const owner = registration.store;
+	return session.runWrite((database) => {
 		const t = aheTablesFor(database);
 		const headRow = cachedStatement(database, `SELECT head_record FROM ${t.objects} WHERE object_id = ?`).get(
 			objectId
@@ -1846,7 +1847,7 @@ export async function acquireNodeRoomAheRetirement(
 				head,
 				admitted.value.imageDigest,
 				(next, mutation) =>
-					session.runWrite(async (writer) => {
+					session.runWrite((writer) => {
 						const curRecord = readNodeRetirementControlRecord(writer, objectId);
 						const curHeadRow = cachedStatement(writer, `SELECT head_record FROM ${t.objects} WHERE object_id = ?`).get(
 							objectId

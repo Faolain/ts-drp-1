@@ -1,9 +1,9 @@
 import type * as CanonicalModule from "@ts-drp/canonical";
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
 import blueprintPackage from "../../../tests/fixtures/phase-4a-v3/blueprint-package.json" with { type: "json" };
+import { buildArtifact } from "../../../tests/fixtures/phase-4a-v3/build-artifact.js";
 import {
 	prepareBlueprintAdmission,
 	prepareBlueprintRuntime,
@@ -43,9 +43,7 @@ function runtime(): Promise<PreparedBlueprintRuntime> {
 			canonicalBlueprintPackageBytes,
 			expectedBlueprintDigest,
 			preparedBlueprintAdmission,
-			exactArtifactBytes: new Uint8Array(
-				readFileSync(new URL("../../../tests/fixtures/phase-4a-v3/application-blueprint.mjs", import.meta.url))
-			),
+			exactArtifactBytes: buildArtifact(),
 		});
 	})());
 }

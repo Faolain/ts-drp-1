@@ -65,10 +65,10 @@ import {
 	nativeReadonlyTransaction,
 	nativeReadReservationCheck,
 	NativeReadReservationOwner,
-	type RoomRetirementSession,
 	type NativeReadReservationPort,
 	nativeReadReservationTransaction,
 	needsNativeReadReservationTurn,
+	type RoomRetirementSession,
 	runNativeReservedRead,
 } from "./native-read-reservation.js";
 import {
@@ -1111,7 +1111,8 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 				if (released?.()) return { ok: false, reason: "READ_RELEASED" };
 				if (nativeReadReservationTransaction(database) !== transaction) throw new Error("NATIVE_READ_RESERVATION_LOST");
 				captureHeldTransaction?.(transaction);
-				if (facts?.matches(this, transaction, factObjectId!)) this.#heldBoundedReadFacts = facts;
+				if (factObjectId !== undefined && facts?.matches(this, transaction, factObjectId))
+					this.#heldBoundedReadFacts = facts;
 			}
 			return step.value;
 		} catch (cause) {
@@ -1289,8 +1290,7 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 			});
 			if (failed !== undefined) return failed;
 		}
-		for (let index = 0; index < input.blobs.length; index++) {
-			const blob = input.blobs[index]!;
+		for (const [index, blob] of input.blobs.entries()) {
 			const failed = pushStep("putCachedBlob", index, {
 				objectId: input.objectId,
 				generationId: input.generationId,
@@ -1299,8 +1299,7 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 			});
 			if (failed !== undefined) return failed;
 		}
-		for (let index = 0; index < input.promotedDigests.length; index++) {
-			const digest = input.promotedDigests[index]!;
+		for (const [index, digest] of input.promotedDigests.entries()) {
 			const failed = pushStep("promoteReference", index, {
 				objectId: input.objectId,
 				generationId: input.generationId,
@@ -1317,7 +1316,8 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 		}
 		const database = this.lifecycle.startOperation();
 		if (database === undefined) {
-			const first = commands[0]!;
+			const first = commands[0];
+			if (first === undefined) return { ok: false, reason: "STORE_CLOSED" };
 			const closed = evaluateStorageAdapterCommand(first.prepared, [{ kind: "store-closed" }]).result;
 			return closed.ok
 				? { ok: false, reason: "STORE_CLOSED", failedStepKind: first.kind, failedStepIndex: first.stepIndex }

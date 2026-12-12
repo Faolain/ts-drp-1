@@ -75,7 +75,123 @@ type JournalRow = { journalSequence: number; vertexDigest: string } & (
 	| { sourceKind: "received"; exactCanonicalPreimageBytes: Uint8Array; detachedSignature: Uint8Array }
 	| { sourceKind: "local-issued"; author: string; authorSequence: number }
 );
-function fixture(profile = "creator-trusted-v1") {
+function fixture(profile = "creator-trusted-v1"): {
+	api: {
+		authenticate(
+			payload: object,
+			authorization: object,
+			bytes: Uint8Array,
+			signature: Uint8Array,
+			facts?: unknown,
+			retained?: { value?: object }
+		): Authenticated | undefined;
+		retain(
+			vertices: Map<
+				string,
+				{
+					operation?: Operation;
+					kind?: string;
+					objectId?: string;
+					epoch?: number;
+					hash?: string;
+					dependencies?: string[];
+				}
+			>,
+			authors: Map<string, RetainedIdentity>,
+			counts: Map<string, number>,
+			authenticated: object,
+			charges: Map<string, number>,
+			sourceAuthorized?: boolean,
+			signed?: unknown,
+			facts?: { retainVerification(fact: unknown): void }
+		): void;
+		read(
+			registration: object,
+			bytes: Uint8Array,
+			signature: Uint8Array,
+			digest: string,
+			derivative?: Derivative
+		): Authenticated | undefined;
+		copy(authors: Map<string, RetainedIdentity>): Map<string, RetainedIdentity> | undefined;
+		replay(
+			registration: object,
+			sealed?: unknown,
+			accounting?: { charge(bytes: Uint8Array): boolean },
+			retainedOwner?: object,
+			nativeRows?: readonly unknown[],
+			capture?: ReplayCapture,
+			nativeReplay?: { rows: readonly unknown[]; issued: readonly SignedRow[] }
+		): Promise<
+			| {
+					exactCanonicalVertexBytes: Uint8Array;
+					exactCanonicalPreimageBytes: Uint8Array;
+					detachedSignature: Uint8Array;
+			  }[]
+			| undefined
+		>;
+		work(row: SignedRow): boolean;
+	};
+	state: {
+		active: boolean;
+		allowed: boolean;
+		format: string;
+		key: Uint8Array;
+		revoked: boolean;
+		calls: number;
+		keyReads: number;
+		trackEncoding: boolean;
+		reconstructedEncodes: number;
+		retainedGraphEncodes: number;
+		retainedGraphBytes: number;
+	};
+	payload: {
+		admission: object;
+		provenance: { epoch: number; anchorDigest: string };
+		trust: { trust: { profileId: string } };
+	};
+	authorization: object;
+	registration: {
+		payload: {
+			admission: object;
+			provenance: { epoch: number; anchorDigest: string };
+			trust: { trust: { profileId: string } };
+		};
+		authorization: object;
+	};
+	bytes: Uint8Array;
+	signature: Uint8Array;
+	digest: Uint8Array;
+	raw: { anchor: string };
+	author: string;
+	row: SignedRow;
+	keyOf(): string;
+	install(sourceAuthorized?: boolean): {
+		retained: { value?: object };
+		authenticated: ReturnType<
+			(
+				payload: object,
+				authorization: object,
+				bytes: Uint8Array,
+				signature: Uint8Array,
+				facts?: unknown,
+				retained?: { value?: object }
+			) => Authenticated | undefined
+		>;
+	};
+	closeVertices: Map<
+		string,
+		{ operation?: Operation; kind?: string; objectId?: string; epoch?: number; hash?: string; dependencies?: string[] }
+	>;
+	closeAuthors: Map<string, RetainedIdentity>;
+	closeCharges: Map<string, number>;
+	authorVertexCounts: Map<string, number>;
+	rows: JournalRow[];
+	nativeReads: object;
+	charges: Uint8Array[];
+	received(): number;
+	local(): void;
+	accounting: { charge(bytes: Uint8Array): boolean };
+} {
 	const domain = "ts-drp/vertex/v3",
 		suite = "ed25519-registered-digest-v1",
 		pair = generateKeyPairSync("ed25519"),

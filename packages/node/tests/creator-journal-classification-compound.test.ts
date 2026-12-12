@@ -121,7 +121,33 @@ type Hooks = {
 	onCloseCheck?(count: number): void | Promise<void>;
 };
 type Classification = { collectiblePrefixes: { snapshot: unknown }[]; retainedScopes: { reason: string }[] };
-function fixture(protectedCount = 0, hooks: Hooks = {}) {
+function fixture(
+	protectedCount = 0,
+	hooks: Hooks = {}
+): {
+	scope: { objectId: string; epoch: number; anchorDigest: string };
+	protectedScopes: object[];
+	canonicalRows: Uint8Array[];
+	baseline(): Promise<Classification>;
+	read(): Promise<Classification>;
+	release(): Promise<void>;
+	releaseClassified(): Promise<void>;
+	readInput: { objectId: string; image: object; summary: object; floor: object; censusBytes: Uint8Array };
+	counts: { full: number; images: number; readiness: number; pages: number; releases: number };
+	state: { actualImage: object; actualFloor: object; current: boolean; acceptCharge: boolean };
+	charges: Uint8Array[];
+	pendingChecks: Set<Promise<unknown>>;
+	frame: { pending: Set<Promise<unknown>> };
+	lifetime: object;
+	revoke(): void;
+	mutateHeader(): void;
+	replaceObservation(): void;
+	removeHold(): void;
+	replaceDependencies(): void;
+	replaceLifetime(): void;
+	restoreOwner(): void;
+	staleAnchor(): void;
+} {
 	const scope = { objectId: "room", epoch: 0, anchorDigest: "old" };
 	const currentScope = { objectId: "room", epoch: 20, anchorDigest: "current" };
 	const protectedScopes = Array.from({ length: protectedCount }, (_, index) => ({

@@ -31,7 +31,93 @@ type Owner = (...args: unknown[]) => unknown;
 function fixture(
 	operation: unknown = Object.freeze({ action: "app", bytes: Uint8Array.of(7) }),
 	sourcePositive = false
-) {
+): {
+	state: {
+		encodes: number;
+		key: Uint8Array;
+		identity: object;
+		live: boolean;
+		replay: number;
+		resolves: number;
+		onResolve: (() => void) | undefined;
+		beforeEncode: ((value: unknown) => void) | undefined;
+		afterEncode: ((value: unknown) => void) | undefined;
+	};
+	scope: Readonly<{ objectId: "room"; epoch: 3; anchorDigest: "anchor" }>;
+	registration: {
+		index: object;
+		payload: object;
+		authorization: object;
+		closeVertices: Map<string, unknown>;
+		closeAuthors: Map<string, unknown>;
+		closeCharges: Map<string, number>;
+		controlVertices: Set<string>;
+		graphVersion: number;
+	};
+	vertex: Readonly<{
+		kind: string;
+		hash: string;
+		objectId: string;
+		epoch: number;
+		anchor: string;
+		dependencies: readonly string[];
+		operation: unknown;
+	}>;
+	identity: Readonly<{ sourceAuthorized?: true | undefined; author: "alice"; authorSequence: 0 }>;
+	replay: Readonly<{
+		journalSequence: 0;
+		sourceKind: "local-issued";
+		digest: "one";
+		byteCharge: 4;
+		exactCanonicalPreimageBytes: Uint8Array;
+		detachedSignature: Uint8Array;
+		exactCanonicalVertexBytes: Uint8Array;
+	}>;
+	issued: {
+		objectId: string;
+		author: string;
+		authorSequence: number;
+		canonicalPreimageBytes: Uint8Array;
+		digest: Uint8Array;
+		signature: Uint8Array;
+	};
+	native: {
+		lineages: {
+			objectId: string;
+			author: string;
+			next: number;
+			exhausted: boolean;
+			prunedThroughAuthorSequence: null;
+		}[];
+		issued: {
+			objectId: string;
+			author: string;
+			authorSequence: number;
+			canonicalPreimageBytes: Uint8Array;
+			digest: Uint8Array;
+			signature: Uint8Array;
+		}[];
+		outbox: never[];
+		plans: never[];
+	};
+	rows: {
+		scope: Readonly<{ objectId: "room"; epoch: 3; anchorDigest: "anchor" }>;
+		journalSequence: number;
+		sourceKind: string;
+		vertexDigest: string;
+		author: string;
+		authorSequence: number;
+	}[];
+	application: Readonly<{
+		currentSignedPreimagesHaveSettlementSource: boolean;
+		currentJournalMaximumAuthorByteLength: 6;
+		effects: readonly never[];
+		completedNative: readonly never[];
+	}>;
+	functions: Record<string, Owner>;
+	geometry: WeakMap<object, unknown>;
+	prepared: unknown;
+} {
 	const state = {
 		encodes: 0,
 		key: Uint8Array.of(1),

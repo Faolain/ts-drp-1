@@ -17,9 +17,6 @@ for (const name of process.argv.slice(3)) {
 		available = existsSync(actual);
 	const alias = {
 		"@ts-drp/seal/internal/storage-port": join(root, "packages/seal/dist/src/storage-port.js"),
-		"rollback-observer-under-test": available
-			? actual
-			: join(root, "tests/fixtures/rollback-data-observation/missing-api.ts"),
 	};
 	const result = await build({
 		entryPoints: [join(root, "tests/fixtures/rollback-data-observation", name + ".ts")],

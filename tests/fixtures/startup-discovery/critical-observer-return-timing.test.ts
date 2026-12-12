@@ -17,6 +17,41 @@ function gate<T>(): { promise: Promise<T>; resolve(value: T): void; reject(error
 	});
 	return { promise, resolve, reject };
 }
+// Load the actual build helpers without running the bundle CLI.
+const source = readFileSync(new URL("./build.ts", import.meta.url), "utf8");
+const buildAst = ts.createSourceFile("build.ts", source, ts.ScriptTarget.Latest, true);
+function loadHelper(name: string): string {
+	const declaration = buildAst.statements.find(
+		(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
+	);
+	if (!declaration) throw Error("ORIGINAL_INSERTION_OWNER_MISSING:" + name);
+	return declaration.getText(buildAst);
+}
+const { applyObservationInsertions: apply, addCompletionObservation } = new Function(
+	"ts",
+	ts.transpile(
+		[
+			loadHelper("applyObservationInsertions"),
+			loadHelper("addCompletionObservation"),
+			"return {applyObservationInsertions, addCompletionObservation};",
+		].join("\n"),
+		{ target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None }
+	)
+)(ts);
+
+function runCompletion(
+	phase: string,
+	promise: Promise<number>,
+	completion: string,
+	intercept?: () => void
+): Promise<number | undefined> {
+	const raw = `async function run(){try { return promise; } ${completion}}`;
+	const ast = ts.createSourceFile("case.ts", raw, ts.ScriptTarget.Latest, true);
+	const edits: { offset: number; text: string }[] = [];
+	addCompletionObservation(ast, ast.statements[0], "__metric", phase, edits);
+	const code = ts.transpile(apply(raw, edits), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
+	return new Function("promise", "intercept", code + "\nreturn run();")(promise, intercept);
+}
 beforeEach(() => {
 	criticalMetrics.clear();
 	Reflect.set(globalThis, "__r8CriticalProfiling", true);
@@ -95,19 +130,6 @@ describe("existing critical observer returned-promise completion", () => {
 		expect(actual).toMatchObject({ entered: 1, completed: 1, thrown: 1 });
 	});
 	it("nests same-offset sequential closures inside the generic metric owner", async () => {
-		const source = readFileSync(new URL("./build.ts", import.meta.url), "utf8");
-		const ast = ts.createSourceFile("build.ts", source, ts.ScriptTarget.Latest, true);
-		const declaration = ast.statements.find(
-			(node): node is ts.FunctionDeclaration =>
-				ts.isFunctionDeclaration(node) && node.name?.text === "applyObservationInsertions"
-		);
-		if (!declaration) throw Error("ORIGINAL_INSERTION_OWNER_MISSING");
-		const apply = new Function(
-			ts.transpile(declaration.getText(ast) + "\nreturn applyObservationInsertions;", {
-				target: ts.ScriptTarget.ES2022,
-				module: ts.ModuleKind.None,
-			})
-		)();
 		for (const throwing of [false, true]) {
 			const raw = `async function run(){${throwing ? "throw failure;" : "return 7;"}}`,
 				start = raw.indexOf("{") + 1,
@@ -144,23 +166,9 @@ describe("existing critical observer returned-promise completion", () => {
 	it("does not turn an un-awaited rejection into an original try/catch interception", async () => {
 		const g = gate<number>();
 		let intercepted = false;
-		const run = async (): Promise<number> => {
-			const token = begin("rejected-task");
-			try {
-				try {
-					return returned(token, g.promise);
-				} catch (error) {
-					intercepted = true;
-					throw error;
-				}
-			} catch (error) {
-				failed(token);
-				throw error;
-			} finally {
-				finish(token);
-			}
-		};
-		const result = run();
+		const result = runCompletion("rejected-task", g.promise, "catch (error) { intercept(); throw error; }", () => {
+			intercepted = true;
+		});
 		expect(row().completed).toBe(0);
 		g.reject(Error("original-rejection"));
 		await expect(result).rejects.toThrow("original-rejection");
@@ -170,22 +178,8 @@ describe("existing critical observer returned-promise completion", () => {
 	});
 	it("times the selected original finally return, not an overridden pending task", async () => {
 		const g = gate<number>();
-		const run = async (): Promise<number> => {
-			const token = begin("finally-return");
-			try {
-				try {
-					return returned(token, g.promise);
-				} finally {
-					return returned(token, 11);
-				}
-			} catch (error) {
-				failed(token);
-				throw error;
-			} finally {
-				finish(token);
-			}
-		};
-		expect(await run()).toBe(11);
+		const result = runCompletion("finally-return", g.promise, "finally { return 11; }");
+		expect(await result).toBe(11);
 		expect(row()).toMatchObject({ completed: 1, thrown: 0 });
 		g.resolve(7);
 		await g.promise;
@@ -193,45 +187,16 @@ describe("existing critical observer returned-promise completion", () => {
 	});
 	it("retains an original finally throw without waiting for the discarded task", async () => {
 		const g = gate<number>();
-		const run = async (): Promise<number> => {
-			const token = begin("finally-throw");
-			try {
-				try {
-					return returned(token, g.promise);
-				} finally {
-					throw Error("original-finally");
-				}
-			} catch (error) {
-				failed(token);
-				throw error;
-			} finally {
-				finish(token);
-			}
-		};
-		await expect(run()).rejects.toThrow("original-finally");
+		const result = runCompletion("finally-throw", g.promise, 'finally { throw Error("original-finally"); }');
+		await expect(result).rejects.toThrow("original-finally");
 		expect(row()).toMatchObject({ completed: 1, thrown: 1 });
 		g.resolve(7);
 		await g.promise;
 	});
 	it("retains a bare finally return and excludes the discarded task", async () => {
 		const g = gate<number>();
-		const run = async (): Promise<number | undefined> => {
-			const token = begin("finally-bare-return");
-			try {
-				try {
-					return returned(token, g.promise);
-				} finally {
-					returned(token, undefined);
-					return;
-				}
-			} catch (error) {
-				failed(token);
-				throw error;
-			} finally {
-				finish(token);
-			}
-		};
-		expect(await run()).toBeUndefined();
+		const result = runCompletion("finally-bare-return", g.promise, "finally { return; }");
+		expect(await result).toBeUndefined();
 		expect(row().completed).toBe(1);
 		g.resolve(7);
 		await g.promise;

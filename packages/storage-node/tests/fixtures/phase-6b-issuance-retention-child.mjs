@@ -1,47 +1,15 @@
-import { DatabaseSync } from "node:sqlite";
+import { issuanceCrashCheckpoints } from "./issuance-crash-checkpoints.mjs";
 
 const [primaryFilename, target] = process.argv.slice(2);
 if (primaryFilename === undefined || target === undefined) {
 	throw new TypeError("D109B_CHILD_ARGUMENTS_INVALID");
 }
 
-let armed = false;
-
-function checkpoint(edge) {
-	if (!armed || edge !== target) return;
-	process.send?.({ edge, kind: "checkpoint" });
-	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
-}
-
-const originalExec = DatabaseSync.prototype.exec;
-const originalPrepare = DatabaseSync.prototype.prepare;
-
-DatabaseSync.prototype.exec = function d109bExec(sql) {
-	if (/^\s*COMMIT\s*;?\s*$/iu.test(sql)) checkpoint("before-commit");
-	const result = Reflect.apply(originalExec, this, [sql]);
-	if (/^\s*COMMIT\s*;?\s*$/iu.test(sql)) checkpoint("after-commit");
-	return result;
-};
-
-DatabaseSync.prototype.prepare = function d109bPrepare(sql) {
-	const prepared = Reflect.apply(originalPrepare, this, [sql]);
-	return new Proxy(prepared, {
-		get(statement, property) {
-			const value = Reflect.get(statement, property, statement);
-			if (property !== "run" || typeof value !== "function") {
-				return typeof value === "function" ? value.bind(statement) : value;
-			}
-			return (...parameters) => {
-				if (/^\s*DELETE\s+FROM\s+issued_records\b/iu.test(sql)) checkpoint("before-delete");
-				const result = Reflect.apply(value, statement, parameters);
-				if (/^\s*DELETE\s+FROM\s+issued_records\b/iu.test(sql)) checkpoint("after-issued-delete");
-				if (/^\s*DELETE\s+FROM\s+issuance_outbox\b/iu.test(sql)) checkpoint("after-pair-delete");
-				if (/^\s*UPDATE\s+lineages\b/iu.test(sql)) checkpoint("after-watermark-write");
-				return result;
-			};
-		},
-	});
-};
+const checkpoints = issuanceCrashCheckpoints.install(target, [
+	{ pattern: /^\s*DELETE\s+FROM\s+issued_records\b/iu, before: "before-delete", after: "after-issued-delete" },
+	{ pattern: /^\s*DELETE\s+FROM\s+issuance_outbox\b/iu, after: "after-pair-delete" },
+	{ pattern: /^\s*UPDATE\s+lineages\b/iu, after: "after-watermark-write" },
+]);
 
 try {
 	const [{ encodeCanonical }, issuance, maintenanceModule] = await Promise.all([
@@ -81,7 +49,7 @@ try {
 		});
 	}
 	const state = await maintenance.inspectPruningState(scope);
-	armed = true;
+	checkpoints.arm();
 	const receipt = await maintenance.prunePublishedPrefix({
 		closedEpoch: 4,
 		commitQcRef: { byteLength: 32, digest: "e".repeat(64) },

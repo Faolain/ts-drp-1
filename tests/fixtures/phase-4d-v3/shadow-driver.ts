@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import blueprintPackage from "../phase-4a-v3/blueprint-package.json" with { type: "json" };
+import { buildArtifact } from "../phase-4a-v3/build-artifact.js";
 import snapshotContract from "../phase-4b-v3/blueprint-snapshot-contract.json" with { type: "json" };
 import { prepareBlueprintAdmission, prepareBlueprintRuntime, type PreparedBlueprintRuntime } from "@ts-drp/protocol-v3";
 import {
@@ -64,9 +65,8 @@ export interface LivePeerCheckpoint {
 }
 
 const REPOSITORY_ROOT = path.resolve(import.meta.dirname, "../../..");
-const ARTIFACT_PATH = path.join(REPOSITORY_ROOT, "tests/fixtures/phase-4a-v3/application-blueprint.mjs");
 const REFERENCE_DIRECTORY = path.join(REPOSITORY_ROOT, "packages/protocol-v2/conformance/ahe-reference/src");
-const artifactBytes = new Uint8Array(readFileSync(ARTIFACT_PATH));
+const artifactBytes = buildArtifact();
 const exactCanonicalBlueprintPackageBytes = encodeCanonical(blueprintPackage);
 const expectedBlueprintDigest = bytesHex(
 	hashDomain("ts-drp/blueprint-admission/v3", exactCanonicalBlueprintPackageBytes)

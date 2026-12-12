@@ -139,7 +139,56 @@ function kernelFixture(version: "current" | "predecessor" = "current"): {
 	};
 	return { kernel, state, seed };
 }
-function fixture(control = true, version: "current" | "predecessor" = "current") {
+type Capacity = {
+	knownCarriers: Uint8Array[];
+	unknownEncodedLengths: number[];
+	fullFutureProofEnvelopeByteLengths: number[];
+};
+type Delivery = { applicationResource: { candidateNoApplicationEffect?: boolean } };
+function fixture(
+	control = true,
+	version: "current" | "predecessor" = "current"
+): {
+	kernel: ReturnType<typeof createZoneStateKernel>;
+	seed: ReturnType<typeof kernelFixture>["seed"];
+	events: string[];
+	state: {
+		current: boolean;
+		cursorAvailable: boolean;
+		failCheck: number;
+		checks: number;
+		commits: number;
+		omitQuery: boolean;
+		accessorQuery: boolean;
+		mutateInput: boolean;
+		window: boolean;
+		accessorWindow: boolean;
+		extraProjection: boolean;
+		onQuery: (() => void) | undefined;
+	};
+	capacity: {
+		application:
+			| {
+					projection: Pick<
+						NonNullable<ReturnType<ReturnType<typeof createZoneStateKernel>["createPlacementGrowthProjection"]>>,
+						"quoteWindow"
+					>;
+			  }
+			| undefined;
+		template: { delivered: boolean } | undefined;
+		readiness?: object | undefined;
+	};
+	facts: object;
+	reader: object;
+	proof: { accounting: { chargedBytes: number } };
+	frame: { alive: boolean; pending: Set<Promise<unknown>> };
+	current: { runtime: { profileId: string }; candidate: object };
+	runtime: object;
+	unsigned: Uint8Array;
+	api: { prepare(proof: object, bytes: Uint8Array, options: object): Promise<Capacity | undefined> };
+	deliveredFacts: Delivery | undefined;
+	run(): Promise<Capacity | undefined>;
+} {
 	const { kernel, seed } = kernelFixture(version),
 		events: string[] = [],
 		sourceHandle = {},
@@ -287,12 +336,6 @@ function fixture(control = true, version: "current" | "predecessor" = "current")
 		current,
 		chargedBytes: proof.accounting.chargedBytes,
 		unsignedBytes: unsigned,
-	};
-	type Delivery = { applicationResource: { candidateNoApplicationEffect?: boolean } };
-	type Capacity = {
-		knownCarriers: Uint8Array[];
-		unknownEncodedLengths: number[];
-		fullFutureProofEnvelopeByteLengths: number[];
 	};
 	let deliveredFacts: Delivery | undefined;
 	const api = execute<{

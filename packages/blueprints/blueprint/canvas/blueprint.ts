@@ -1,6 +1,13 @@
+type CanvasState = { version: 1; width: number; height: number; counters: number[][] };
+type CanvasOperation = { offset: number[]; rgb: number[] } & (
+	| { action: "paint" }
+	| { action: "splash"; size: number[] }
+);
+type CanvasResult<Output> = { state: CanvasState; output: Output };
+
 // The artifact sees only canonical detached records and dense arrays. The host
 // boundary retains raw prototype/accessor checks before invoking these reducers.
-function denseArray(value, size) {
+function denseArray(value, size): boolean {
 	if (value === null || typeof value !== "object" || value.length !== size) return false;
 	let count = 0;
 	for (const key in value) {
@@ -9,7 +16,7 @@ function denseArray(value, size) {
 	}
 	return count === size;
 }
-function exactKeys(value, keys) {
+function exactKeys(value, keys): boolean {
 	if (value === null || typeof value !== "object" || denseArray(value, value.length)) return false;
 	let count = 0;
 	for (const key in value) {
@@ -18,16 +25,16 @@ function exactKeys(value, keys) {
 	}
 	return count === keys.length;
 }
-function integer(value, minimum, maximum) {
+function integer(value, minimum, maximum): number {
 	if (typeof value !== "number" || value % 1 !== 0 || value < minimum || value > maximum)
 		throw "invalid canvas integer";
 	return value === 0 ? 0 : value;
 }
-function captureRgb(value, maximum) {
+function captureRgb(value, maximum): number[] {
 	if (!denseArray(value, 3)) throw "invalid canvas RGB";
 	return [integer(value[0], 0, maximum), integer(value[1], 0, maximum), integer(value[2], 0, maximum)];
 }
-function captureState(value) {
+function captureState(value): CanvasState {
 	if (!exactKeys(value, ["version", "width", "height", "counters"]) || value.version !== 1)
 		throw "invalid canvas state";
 	const width = integer(value.width, 1, 64), height = integer(value.height, 1, 64);
@@ -36,7 +43,7 @@ function captureState(value) {
 	for (const pixel of value.counters) counters.push(captureRgb(pixel, 9007199254740991));
 	return { version: 1, width, height, counters };
 }
-function captureOperation(value) {
+function captureOperation(value): CanvasOperation {
 	const splash = value && value.action === "splash";
 	if (!exactKeys(value, splash ? ["action", "offset", "rgb", "size"] : ["action", "offset", "rgb"]) ||
 		(!splash && value.action !== "paint") || !denseArray(value.offset, 2)) throw "invalid canvas operation";
@@ -46,7 +53,7 @@ function captureOperation(value) {
 	if (!denseArray(value.size, 2)) throw "invalid canvas splash size";
 	return { action: "splash", offset, rgb, size: [integer(value.size[0], 1, 64), integer(value.size[1], 1, 64)] };
 }
-function apply(stateValue, operationValue) {
+function apply(stateValue, operationValue): CanvasResult<CanvasOperation> {
 	const state = captureState(stateValue), operation = captureOperation(operationValue);
 	const x = operation.offset[0], y = operation.offset[1];
 	const width = operation.action === "splash" ? operation.size[0] : 1;
@@ -69,21 +76,21 @@ function apply(stateValue, operationValue) {
 	}
 	return { state, output: operation };
 }
-function paintReducer(input) {
+function paintReducer(input): CanvasResult<CanvasOperation> {
 	if (!exactKeys(input.operation, ["action", "clientOperationId", "payload"]) || input.operation.action !== "paint" ||
 		typeof input.operation.clientOperationId !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(input.operation.clientOperationId) ||
 		!exactKeys(input.operation.payload, ["offset", "rgb"])) throw "paint action mismatch";
 	return apply(input.state, { action: "paint", offset: input.operation.payload.offset, rgb: input.operation.payload.rgb });
 }
-function splashReducer(input) {
+function splashReducer(input): CanvasResult<CanvasOperation> {
 	if (!exactKeys(input.operation, ["action", "clientOperationId", "payload"]) || input.operation.action !== "splash" ||
 		typeof input.operation.clientOperationId !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(input.operation.clientOperationId) ||
 		!exactKeys(input.operation.payload, ["offset", "rgb", "size"])) throw "splash action mismatch";
 	return apply(input.state, { action: "splash", offset: input.operation.payload.offset, rgb: input.operation.payload.rgb,
 		size: input.operation.payload.size });
 }
-function aclReducer(input) { return { state: input.state, output: input.operation }; }
-function applicationBatchReducer(input) {
+function aclReducer(input): CanvasResult<unknown> { return { state: input.state, output: input.operation }; }
+function applicationBatchReducer(input): CanvasResult<CanvasOperation[]> {
 	const operation = input.operation;
 	if (!exactKeys(operation, ["action", "batch"]) || operation.action !== "applicationBatch" ||
 		!exactKeys(operation.batch, ["entries", "version"]) || operation.batch.version !== 1 ||
@@ -103,14 +110,14 @@ function applicationBatchReducer(input) {
 	}
 	return { state, output };
 }
-function causalJoinReducer(input) { return { state: input.state, output: null }; }
-function migrationActivationReducer(input) {
+function causalJoinReducer(input): CanvasResult<null> { return { state: input.state, output: null }; }
+function migrationActivationReducer(input): CanvasResult<null> {
 	if (!exactKeys(input.operation, ["action", "decision"]) || input.operation.action !== "migrationActivation" ||
 		input.operation.decision === null || typeof input.operation.decision !== "object" ||
 		denseArray(input.operation.decision, input.operation.decision.length)) throw "invalid migration activation";
 	return { state: input.state, output: null };
 }
-function migrationRecordReducer(input) {
+function migrationRecordReducer(input): CanvasResult<null> {
 	const record = input.operation && input.operation.record;
 	if (!exactKeys(input.operation, ["action", "record"]) || input.operation.action !== "migrationRecord" ||
 		!exactKeys(record, ["applicationStateDigest", "archivePolicy", "authorityKind", "exactCanonicalApplicationStateBytes",

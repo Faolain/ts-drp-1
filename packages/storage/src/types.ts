@@ -1,4 +1,4 @@
-import type { AheRetirementControlRead } from "./retirement-control.js";
+import type { AheRetirementControl, AheRetirementControlRead } from "./retirement-control.js";
 
 declare const storageObjectIdBrand: unique symbol;
 declare const generationIdBrand: unique symbol;
@@ -240,9 +240,7 @@ export interface AheBoundedRecoveryRoleStore extends AheDurableStore {
 	/** Reversible native AHE-local reservation only; not cross-store retirement authority. */
 	acquireRetirementControl?(objectId: StorageObjectId): Promise<StoreResult<AheRetirementControlRead>>;
 	/** Observational native metadata only; never births a control or grants mutation. */
-	readRetirementControl?(
-		objectId: StorageObjectId
-	): Promise<StoreResult<import("./retirement-control.js").AheRetirementControl | null>>;
+	readRetirementControl?(objectId: StorageObjectId): Promise<StoreResult<AheRetirementControl | null>>;
 	/** Complete noncreating native point read; a caller-held reservation supplies exclusion. */
 	readRetirementImage?(
 		objectId: StorageObjectId
@@ -255,6 +253,6 @@ export interface AheBoundedRecoveryRoleStore extends AheDurableStore {
 }
 /** A held native read-only view. Neither this handle nor a check grants write authority. */
 export interface NativeReadReservation {
-	check: () => Promise<void>;
-	release: () => Promise<void>;
+	check(): Promise<void>;
+	release(): Promise<void>;
 }

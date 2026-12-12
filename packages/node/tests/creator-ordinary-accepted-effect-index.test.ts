@@ -132,7 +132,73 @@ function numericalLifecycleFixture(): {
 	return { api, numerical, events, frame, join };
 }
 
-function acceptedNumericalFixture(withWindow = false) {
+interface Material {
+	appendAccepted(bytes: Uint8Array[]): Material;
+}
+function acceptedNumericalFixture(withWindow = false): {
+	preimage: Uint8Array;
+	derivative: Uint8Array;
+	dimensions: { candidate: { exactCanonicalEpochVertexBytes: Uint8Array; exactCanonicalOperationBytes: Uint8Array } };
+	registration: { blueprintMachine: object; blueprintMachineIdentity: object };
+	owner: {
+		numerical: {
+			current?:
+				| Readonly<{
+						unsignedBytes: Uint8Array;
+						value: {
+							candidate: {
+								exactCanonicalEpochVertexBytes: Uint8Array;
+								operationCount: number;
+								exactCanonicalOperationBytes: Uint8Array;
+								control: boolean;
+							};
+							parameters: { maxEpochVertices: number; maxEpochBytes: number };
+							currentEpochVertexCount: number;
+							runtime: { graphVersion: number; kind: string; epochBytes: number };
+							blueprint: { baseStateDigest: string; exactCanonicalBaseStateBytes: Uint8Array };
+						};
+				  }>
+				| undefined;
+		};
+	};
+	proof: object;
+	state: {
+		active: boolean;
+		sourceAvailable: boolean;
+		issuanceAvailable: boolean;
+		constructions: number;
+		charges: number;
+		sourceIdentity: object;
+		baseState: Uint8Array;
+	};
+	accepted: Array<Uint8Array[]>;
+	capture(
+		proof: unknown,
+		bytes: Uint8Array
+	):
+		| ((signed: {
+				exactCanonicalPreimageBytes: Uint8Array;
+				detachedSignature: Uint8Array;
+				exactCanonicalEpochVertexBytes: Uint8Array;
+		  }) => void)
+		| undefined;
+	sourceFacts: {
+		capacity: {
+			material: Material;
+			readiness: {
+				window?:
+					| {
+							acceptedActions: number;
+							acceptedOperationBytes: number;
+							acceptedPreimageBytes: number;
+							acceptedEpochVertexBytes: number;
+					  }
+					| undefined;
+				geometry: object;
+			};
+		};
+	};
+} {
 	const preimage = encodeCanonical({ candidate: 3 }),
 		derivative = encodeCanonical({ derivative: 3 }),
 		baseState = encodeCanonical({ base: true }),
@@ -220,9 +286,6 @@ function acceptedNumericalFixture(withWindow = false) {
 		}
 	);
 	const accepted: Uint8Array[][] = [];
-	interface Material {
-		appendAccepted(bytes: Uint8Array[]): Material;
-	}
 	const material: Material = {
 		appendAccepted: (bytes: Uint8Array[]): Material => {
 			accepted.push(bytes.map((value) => value.slice()));

@@ -23,18 +23,86 @@ if (declaration === undefined) throw Error("READINESS_UPGRADE_FACTORY_MISSING");
  * unit fixture. Existing native and exact-bound scenarios verify those owners.
  * @returns The factory, its controlled owner state and hooks for interrupting publication.
  */
-function fixture() {
-	type Source = {
+type Source = {
+	identity: object;
+	currentTrust: object;
+	knownMaterial: Uint8Array[];
+	knownMaterialUses: object[];
+	knownProtectedMaterial: Uint8Array[];
+	runtimeCensusObservation?: object;
+	replaceableJournalObservation?: object;
+	nativeIssuance: { epoch: number; rows?: Uint8Array[] };
+	journal: { epoch: number; rows?: Uint8Array[] };
+};
+type Observation = {
+	newSource: object;
+	preparation: unknown;
+	frame: unknown;
+	actualCapture: unknown;
+	options: unknown;
+};
+function fixture(): {
+	run(value?: object): Promise<object | undefined>;
+	rawRun(proof: object, options: unknown): Promise<object | undefined>;
+	proof: object;
+	source: Readonly<object>;
+	seed: Source & {
 		identity: object;
 		currentTrust: object;
 		knownMaterial: Uint8Array[];
-		knownMaterialUses: object[];
-		knownProtectedMaterial: Uint8Array[];
-		runtimeCensusObservation?: object;
-		replaceableJournalObservation?: object;
-		nativeIssuance: { epoch: number; rows?: Uint8Array[] };
-		journal: { epoch: number; rows?: Uint8Array[] };
+		runtimeCensusObservation: { bytes: Uint8Array };
+		capacity: { readiness: object };
 	};
+	facts: {
+		frame: { accounting: { maxBytes: number; chargedBytes: number } };
+		runtime: {
+			captureReadinessPreparation(
+				book: unknown
+			): Promise<{ preparation: { actualEpoch: number }; commit(): boolean } | undefined>;
+		};
+	};
+	registry: WeakMap<object, Source>;
+	proofFacts: WeakMap<object, object>;
+	capture: { journal: { rows: Uint8Array[] }; nativeIssuance: { rows: Uint8Array[] } };
+	accounting: { maxBytes: number; chargedBytes: number };
+	material: Uint8Array[];
+	uses: Array<
+		| { protected: boolean; nativeReaderRefs: string[]; observation?: undefined }
+		| { protected: boolean; observation: string; nativeReaderRefs?: undefined }
+	>;
+	owner: {
+		captureKnownMaterialUses(): (
+			| { protected: boolean; nativeReaderRefs: string[]; observation?: undefined }
+			| { protected: boolean; observation: string; nativeReaderRefs?: undefined }
+		)[];
+	};
+	materialOwners: Map<
+		{ maxBytes: number; chargedBytes: number },
+		{
+			captureKnownMaterial(): Uint8Array[];
+			captureKnownMaterialUses(): (
+				| { protected: boolean; nativeReaderRefs: string[]; observation?: undefined }
+				| { protected: boolean; observation: string; nativeReaderRefs?: undefined }
+			)[];
+			captureObservationOnlyMaterial(): undefined;
+		}
+	>;
+	events: string[];
+	pending: Set<Promise<unknown>>;
+	options: object;
+	onCheck(fn: ((count: number) => Promise<void> | void) | undefined): void;
+	onCapture(fn: (() => Promise<void> | void) | undefined): void;
+	onPrepare(fn: (() => Promise<void> | void) | undefined): void;
+	commit(value: boolean): void;
+	prepared(value: boolean): void;
+	runtimePrepared(value: boolean): void;
+	identity(value: object): void;
+	observed: Observation | undefined;
+	publishes: number;
+	checks: number;
+	runtimeCommits: number;
+	numericalCommits: number;
+} {
 	const proofFacts = new WeakMap<object, object>(),
 		registry = new WeakMap<object, Source>();
 	const events: string[] = [],
@@ -84,13 +152,6 @@ function fixture() {
 		prepareResult = true,
 		runtimeIdentity = identity;
 	let runtimePrepared = true;
-	type Observation = {
-		newSource: object;
-		preparation: unknown;
-		frame: unknown;
-		actualCapture: unknown;
-		options: unknown;
-	};
 	let observed: Observation | undefined;
 	const proof = { accounting };
 	const facts = {
@@ -438,7 +499,51 @@ const mandatoryContext = {
 	openAuthorFenceOperation,
 	applySettlementPlanEffect,
 };
-function fenceFixture() {
+type Plan = Parameters<typeof applySettlementPlanEffect>[0];
+type Lineage = { objectId: string; author: string } & {
+	next: number;
+	exhausted: boolean;
+	prunedThroughAuthorSequence: null;
+	pendingUnsigned?: object;
+};
+type Mutable<T> = T extends Uint8Array ? T : { -readonly [K in keyof T]: Mutable<T[K]> };
+type FenceRow = {
+	canonicalPreimageBytes: Uint8Array;
+	author: string;
+	authorSequence: number;
+	objectId: string;
+	digest: Uint8Array;
+	signature: Uint8Array;
+};
+type FenceRows = {
+	lineages: Lineage[];
+	plans: Plan[];
+	issued: FenceRow[];
+	outbox: (FenceRow & { publishState: string })[];
+};
+type FenceContext = { objectId: string; currentEpoch: number; currentAnchorDigest: string };
+type FenceHint = { exactCanonicalPreimageBytes: Uint8Array; author: string; authorSequence: number };
+function fenceFixture(): {
+	context: FenceContext;
+	candidate: {
+		kind: string;
+		protocolMajor: number;
+		objectId: string;
+		epoch: number;
+		anchor: string;
+		author: string;
+		authorSequence: number;
+		operation: { action: string; version: number; fenceSequence: number };
+	};
+	prior: FenceRows;
+	present: FenceRows;
+	fence: FenceHint;
+	added: FenceRow;
+	copy<T>(value: T): Mutable<T>;
+	corresponds(...args: unknown[]): boolean;
+	verify(row: unknown): boolean;
+	check(actual?: FenceRows, before?: FenceRows, hint?: FenceHint, current?: FenceContext): boolean;
+} {
 	const context = { objectId: "room", currentEpoch: 4, currentAnchorDigest: "anchor" },
 		authorSequence = 7;
 	const candidate = {
@@ -467,19 +572,7 @@ function fenceFixture() {
 		digest: new Uint8Array(32).fill(7),
 		signature: new Uint8Array(64).fill(7),
 	};
-	type Plan = Parameters<typeof applySettlementPlanEffect>[0];
-	type Lineage = typeof source & {
-		next: number;
-		exhausted: boolean;
-		prunedThroughAuthorSequence: null;
-		pendingUnsigned?: object;
-	};
-	const prior: {
-		lineages: Lineage[];
-		plans: Plan[];
-		issued: (typeof old)[];
-		outbox: (typeof old & { publishState: string })[];
-	} = {
+	const prior: FenceRows = {
 		lineages: [
 			{ ...source, next: authorSequence, exhausted: false, prunedThroughAuthorSequence: null },
 			{ objectId: "room", author: "other", next: 3, exhausted: false, prunedThroughAuthorSequence: null },
@@ -511,7 +604,6 @@ function fenceFixture() {
 		outbox: [...prior.outbox, { ...added, publishState: "pending" }],
 	};
 	const fence = { exactCanonicalPreimageBytes: bytes, author: "writer", authorSequence };
-	type Mutable<T> = T extends Uint8Array ? T : { -readonly [K in keyof T]: Mutable<T[K]> };
 	const copy = <T>(value: T): Mutable<T> => decodeCanonical(encodeCanonical(value)) as Mutable<T>;
 	const issuedCorrespond = executeProduction<(...args: unknown[]) => boolean>(
 		`${productionDeclaration("creatorOrdinaryNativeIssuedCorresponds").getText(ast)}\ncreatorOrdinaryNativeIssuedCorresponds;`,

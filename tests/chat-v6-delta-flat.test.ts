@@ -5,6 +5,7 @@ import {
 	applyPreparedBlueprintOperationShared,
 } from "@ts-drp/protocol-v3/blueprint-application";
 import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { resolve } from "node:path";
 import { createContext, runInContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -45,7 +46,8 @@ interface Reducers {
  */
 function instrumentedReducers(): Reducers {
 	const context = createContext({});
-	runInContext(readFileSync(resolve(ROOT, SOURCE, "blueprint.ts"), "utf8"), context);
+	const source = readFileSync(resolve(ROOT, SOURCE, "blueprint.ts"), "utf8");
+	runInContext(stripTypeScriptTypes(source), context);
 	const counts = { heldRowChecks: 0 };
 	const held = new WeakSet<object>();
 	const scope = context as Record<string, unknown>;

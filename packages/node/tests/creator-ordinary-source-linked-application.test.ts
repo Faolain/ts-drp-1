@@ -129,7 +129,52 @@ function row(
 		detachedSignature: signature,
 	};
 }
-function materialFixture() {
+type ApplicationFacts = {
+	frame: { accounting: object; input: { capturedCatalog: object } };
+	sourceFacts: {
+		catalogDigest: string;
+		blobs: never[];
+		applicationControls: never[];
+		applicationJournalRows: ReturnType<typeof row>[];
+		sourceLinkedApplicationEffects: Effect[];
+	};
+	current: {
+		runtime: { objectId: string };
+		blueprint: {
+			blueprintDigest: string;
+			catalog: {
+				artifactId: string;
+				artifactDigest: string;
+				catalogDigest: string;
+				runtimeProfile: string;
+				exactArtifactBytes: Uint8Array;
+				canonicalBlueprintPackageBytes: Uint8Array;
+			};
+			exactCanonicalBaseStateBytes: Uint8Array;
+			maxApplicationStateBytes: number;
+			maxDepth: number;
+			maxItems: number;
+		};
+		applicationControls: never[];
+		sourceLinkedApplicationEffects: Effect[];
+		currentApplicationPreimageBytes: Uint8Array[];
+		currentSignedPreimagesHaveSettlementSource: boolean;
+		pendingIngress: { roots: never[] };
+		candidate: { exactCanonicalOperationBytes: Uint8Array };
+	};
+	proofFacts: {
+		capture: {
+			nativeIssuance: { rows: { issued: never[]; outbox: never[]; lineages: never[] } };
+			journal: { canonicalRows: Uint8Array[] };
+		};
+	};
+};
+function materialFixture(): {
+	captured: ReturnType<typeof row>;
+	facts: ApplicationFacts;
+	protectedMaterial: Uint8Array[];
+	input(value: ApplicationFacts): Application | undefined;
+} {
 	const captured = row(),
 		accounting = {},
 		protectedMaterial: Uint8Array[] = [],
@@ -253,7 +298,44 @@ describe("original-owner source-linked APP-effect data", () => {
 	}, 60_000);
 });
 
-function captureFixture() {
+function captureFixture(): {
+	state: {
+		portable: boolean;
+		complete: boolean;
+		classify: boolean;
+		budget: boolean;
+		nativeMismatch: boolean;
+		nativeError: boolean;
+		completions: number;
+		reads: number[];
+		charges: Uint8Array[];
+	};
+	native: { issued: object[]; plans: Array<{ entries: object[] }> };
+	source: {
+		scope: { anchorDigest: string };
+		vertexData: Preimage;
+		vertexDigest: string;
+		author: string;
+		profileId: string;
+		exactCanonicalNativeFrameBytes: Uint8Array;
+		exactCanonicalPreimageBytes: Uint8Array;
+		detachedSignature: Uint8Array;
+	};
+	target: {
+		scope: { anchorDigest: string };
+		vertexData: Preimage;
+		vertexDigest: string;
+		author: string;
+		profileId: string;
+		exactCanonicalNativeFrameBytes: Uint8Array;
+		exactCanonicalPreimageBytes: Uint8Array;
+		detachedSignature: Uint8Array;
+	};
+	registration: { closeAuthors: Map<string, { author: string; authorSequence: number; sourceAuthorized: boolean }> };
+	journal: object[];
+	replayCapture: { value: { rows: object[]; vertices: object[] } };
+	run(): Promise<Capture | undefined>;
+} {
 	const source = row(2, false),
 		target = row(3),
 		second = row(4),
@@ -510,7 +592,66 @@ describe("same held invocation source/completion capture", () => {
 	}, 60_000);
 });
 
-function completedFixture() {
+type SettlementRegistration = {
+	payload: {
+		parameters: { maxEpochVertices: number; maxEpochBytes: number };
+		provenance: { blueprintDigest: string };
+		input: { settlementPolicy: { blueprintDigest: string; derive(): { disposition: string; operations: unknown[] } } };
+	};
+	issuanceScope: { objectId: string; author: string };
+	issuanceStore: {
+		readSettlementPlan(): Promise<SettlementPlanFixture>;
+		readIssued(scope: unknown, sequence: number): Promise<SettlementCommit | null>;
+	};
+};
+type SettlementCommit = { envelope: SourceRow; issuedRecord: { sequence: number } };
+type SettlementSelection = {
+	row: SourceRow;
+	authenticated: {
+		digest: string;
+		author: string;
+		authorSequence: number;
+		admitted: { epoch: number };
+		vertex: { operation: unknown };
+	};
+};
+type SettlementPlanFixture = {
+	entries: {
+		sourceSequence: number;
+		sourceDigest: Uint8Array;
+		replacementSequence: number;
+		disposition: string;
+		replacementProgress: {
+			chunks: { replacementSequence: number; throughIntent: number }[];
+			intentDigest: Uint8Array;
+			intentCount: number;
+		};
+	}[];
+};
+type SourceRow = {
+	scope: { objectId: string; author: string };
+	authorSequence: number;
+	digest: Uint8Array;
+	canonicalPreimageBytes: Uint8Array;
+	signature: Uint8Array;
+};
+function completedFixture(): {
+	api(
+		owner: SettlementRegistration,
+		selection: SettlementSelection,
+		current: SettlementPlanFixture,
+		vertexFacts?: unknown,
+		accounting?: { charge(bytes: Uint8Array): boolean }
+	): Promise<boolean>;
+	registration: SettlementRegistration;
+	selected: SettlementSelection;
+	plan: SettlementPlanFixture;
+	state: { budget: boolean; fail: boolean; charges: Uint8Array[]; reads: number[] };
+	book: { charge(bytes: Uint8Array): boolean };
+	sourceRow: SourceRow;
+	targets: SourceRow[];
+	commits: Map<number, SettlementCommit>;
+} {
 	const source = row(2, false),
 		scope = { objectId: "room", author: source.author },
 		intentDigest = "f".repeat(64);

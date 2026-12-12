@@ -17,7 +17,24 @@ function declaration(name: string): ts.FunctionDeclaration {
 // genuine native acceptance and the full snapshot predicate have separate tests.
 type HeldTarget = { check?: unknown; release?: unknown };
 type Parsing = { release(): void };
-function fixture() {
+function fixture(): {
+	events: string[];
+	calls: { owner: number; fresh: number; args: Array<unknown[]>; factories: number };
+	parsing: Parsing;
+	held: HeldTarget[];
+	target: { cut: { stateDigest: string }; successorTrust: { profileId: string } };
+	input: object;
+	payload: Uint8Array;
+	manifest: Uint8Array;
+	check(value: HeldTarget): Promise<void>;
+	release(value: HeldTarget): Promise<void>;
+	read(owner?: Parsing, targets?: HeldTarget[] | undefined): Promise<unknown>;
+	readFresh(): Promise<unknown>;
+	revoke(): void;
+	corrupt(): void;
+	refuse(): void;
+	failReaderRelease(error: Error): void;
+} {
 	const events: string[] = [],
 		payload = Uint8Array.of(1, 2, 3),
 		manifest = Uint8Array.of(4, 5);

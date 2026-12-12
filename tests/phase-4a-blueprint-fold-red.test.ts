@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import contract from "./fixtures/phase-4a-v3/blueprint-fold-contract.json" with { type: "json" };
 import blueprintPackage from "./fixtures/phase-4a-v3/blueprint-package.json" with { type: "json" };
+import { buildArtifact } from "./fixtures/phase-4a-v3/build-artifact.js";
 import { requiredValue } from "./fixtures/required-value.js";
 import { type EpochVertex as CompactionEpochVertex, topologicalOrder } from "../packages/compaction/src/index.js";
 import {
@@ -117,7 +118,6 @@ interface RuntimePreparationSurface {
 
 const CURRENT_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 const REPOSITORY_ROOT = resolve(CURRENT_DIRECTORY, "..");
-const FIXTURE_DIRECTORY = resolve(CURRENT_DIRECTORY, "fixtures/phase-4a-v3");
 const APPLICATION_SOURCE = resolve(REPOSITORY_ROOT, "packages/protocol-v3/src/blueprint-application.ts");
 const FOLD_SOURCE = resolve(REPOSITORY_ROOT, "packages/compaction/src/blueprint-fold.ts");
 const STAGED_TYPE_SOURCE = resolve(REPOSITORY_ROOT, "packages/types/src/staged-state-machine.ts");
@@ -127,7 +127,7 @@ const APPLICATION_MODULE_PATH: string = "../packages/protocol-v3/src/blueprint-a
 const FOLD_MODULE_PATH: string = "../packages/compaction/src/blueprint-fold.js";
 const ORACLE_MODULE_PATH: string = "../packages/test-utils/src/deterministic-state-machine.js";
 const FOREIGN_PROTOCOL_MODULE_PATH: string = "../packages/protocol-v3/src/index.js?phase4a-foreign";
-const artifactBytes = new Uint8Array(readFileSync(resolve(FIXTURE_DIRECTORY, contract.files.artifact)));
+const artifactBytes = buildArtifact();
 const exactCanonicalBlueprintPackageBytes = encodeCanonical(blueprintPackage);
 const expectedBlueprintDigest = hex(hashDomain(contract.domains.blueprint, exactCanonicalBlueprintPackageBytes));
 const exactCanonicalInitialStateBytes = encodeCanonical(contract.initialState);

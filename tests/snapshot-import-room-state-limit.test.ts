@@ -6,6 +6,7 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 import blueprintPackage from "./fixtures/phase-4a-v3/blueprint-package.json" with { type: "json" };
+import { buildArtifact } from "./fixtures/phase-4a-v3/build-artifact.js";
 import contract from "./fixtures/phase-4b-v3/blueprint-snapshot-contract.json" with { type: "json" };
 import { BlueprintStateMachine } from "../packages/compaction/src/blueprint-fold.js";
 import {
@@ -22,7 +23,7 @@ import { prepareBlueprintAdmission, prepareBlueprintRuntime } from "../packages/
 
 const here = dirname(fileURLToPath(import.meta.url));
 const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
-const artifactBytes = new Uint8Array(readFileSync(resolve(here, "fixtures/phase-4a-v3/application-blueprint.mjs")));
+const artifactBytes = buildArtifact();
 const packageBytes = encodeCanonical(blueprintPackage);
 const blueprintDigest = hex(hashDomain(contract.domains.blueprint, packageBytes));
 const aclBytes = encodeCanonical(contract.acl);

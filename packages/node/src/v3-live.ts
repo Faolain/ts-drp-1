@@ -23472,7 +23472,7 @@ async function issueOneVertex(
 	planEffect?: NonNullable<DurableIssueCommit["planEffect"]>,
 	finishingSuffix?: CreatorOrdinaryIssuanceSuffixForSizing
 ): Promise<InternalLocalIssueResult> {
-	const closeDecodeScope = typeof openCanonicalDecodeScope === "function" ? openCanonicalDecodeScope() : undefined;
+	let closeDecodeScope = typeof openCanonicalDecodeScope === "function" ? openCanonicalDecodeScope() : undefined;
 	try {
 		if (registration.receiveOnly) return localIssueFailure("authorization-rejected", "v3 plane is receive-only");
 		if (!currentRegistration(registration)) return localIssueFailure("not-active", "v3 plane is not active");
@@ -23871,7 +23871,11 @@ async function issueOneVertex(
 								`v3 local issue write-behind failed: ${error instanceof Error ? error.message : String(error)}`
 							);
 			}
-			return finishing;
+			// The write-behind commit owns decoding only through the handoff.
+			const closeAtHandoff = closeDecodeScope;
+			closeDecodeScope = undefined;
+			closeAtHandoff?.();
+			return await finishing;
 		}
 		if (isStrictSingleCommitInBlock) {
 			let fallbackToOrdinaryTransact = false;
@@ -26310,7 +26314,7 @@ function replacementCommittedResolution(
  * end (committed, expired, covered, current, open) is live or terminal.
  * @returns True only when every step is proven.
  */
-async function replacementChainLive(
+function replacementChainLive(
 	live: V3PlaneRegistration,
 	registration: CreatorRecoveryCensusContext,
 	source: ClassifiedRebaseRow,
@@ -26318,7 +26322,7 @@ async function replacementChainLive(
 	issued: readonly ReplacementIssuedRow[],
 	vertexFacts?: CreatorCensusVertexFacts
 ): Promise<boolean> {
-	if (plan === null) return false;
+	if (plan === null) return Promise.resolve(false);
 	const scope = source.row.scope;
 	const retainedSources = registration.historicalIssuance?.retainedSources;
 	const bound = plan.entries.length;
@@ -26329,15 +26333,15 @@ async function replacementChainLive(
 	let steps = 0;
 	while (stack.length > 0) {
 		const node = stack.pop();
-		if (node === undefined) return false;
+		if (node === undefined) return Promise.resolve(false);
 		const sequence = node.row.authorSequence;
-		if (visited.has(sequence) || ++steps > bound) return false;
+		if (visited.has(sequence) || ++steps > bound) return Promise.resolve(false);
 		visited.add(sequence);
 		const entry = plan.entries.find(
 			(value) =>
 				value.sourceSequence === sequence && value.sourceObjectId === undefined && value.inheritance === undefined
 		);
-		if (entry === undefined || node.kind !== "displaced") return false;
+		if (entry === undefined || node.kind !== "displaced") return Promise.resolve(false);
 		const custody = retainedSources?.get(sequence);
 		const inCustody =
 			custody !== undefined &&
@@ -26356,11 +26360,12 @@ async function replacementChainLive(
 				sequence,
 				vertexFacts
 			)?.digest === lowerHexDigest(node.row.digest);
-		if (!inCustody && (node === source || custody !== undefined || !classifiedNodes.has(node))) return false;
+		if (!inCustody && (node === source || custody !== undefined || !classifiedNodes.has(node)))
+			return Promise.resolve(false);
 		const proven = proveReplacementLink(live.payload, registration, node, entry, plan, claims, issued, vertexFacts);
-		if (proven === undefined) return false;
+		if (proven === undefined) return Promise.resolve(false);
 		for (const step of proven) {
-			if (visited.has(step.chunk)) return false;
+			if (visited.has(step.chunk)) return Promise.resolve(false);
 			if (step.end !== "completed") {
 				visited.add(step.chunk);
 				continue;
@@ -26369,7 +26374,7 @@ async function replacementChainLive(
 			stack.push(step.replacement);
 		}
 	}
-	return true;
+	return Promise.resolve(true);
 }
 
 /** Protected native completion, not a portable source-membership grant. */

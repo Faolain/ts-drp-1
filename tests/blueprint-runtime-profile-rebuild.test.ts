@@ -1,10 +1,14 @@
 import { openTrustedBlueprintCatalogBytes } from "@ts-drp/blueprint-catalog/bytes";
+import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { runInNewContext } from "node:vm";
 import { afterAll, describe, expect, it } from "vitest";
 
+import { releasedBlueprintSource } from "./fixtures/released-blueprint-source.js";
 import { requiredValue } from "./fixtures/required-value.js";
+import { expectMatchingArtifact } from "./fixtures/typed-blueprint-artifact.js";
 import { readTrustedBlueprintCatalog as readReleasedCatalog } from "../packages/blueprint-catalog/fixtures/released-catalog-validation.js";
 import { buildBlueprint } from "../packages/blueprint-toolchain/src/index.js";
 
@@ -44,9 +48,6 @@ const MATERIALS = [
 /** Committed toolchain outputs outside catalog materials, by kind. */
 const COMMITTED: Readonly<Record<string, readonly string[]>> = {
 	"artifact.mjs": [
-		"examples/grid/src/zone-state-artifact.mjs",
-		"examples/grid/src/zone-state-predecessor-artifact.mjs",
-		"packages/blueprints/src/v3-canvas-artifact.mjs",
 		"tests/fixtures/track-p2-a/forward-counter/artifact.mjs",
 		"tests/fixtures/track-p2-e/message-register/artifact.mjs",
 	],
@@ -91,24 +92,104 @@ function pinned(): Map<Kind, Map<string, string>> {
 }
 
 let builds = 0;
-async function rebuild(directory: string): Promise<Record<Kind, Uint8Array>> {
+async function rebuild(directory: string, sourceOverride?: string): Promise<Record<Kind, Uint8Array>> {
 	// The toolchain reads an authoring directory holding exactly its two sources.
 	const name = `${++builds}-${directory.replaceAll("/", "_")}`;
 	const source = join(scratch, `${name}-src`);
 	mkdirSync(source);
 	for (const name of ["blueprint.json", "blueprint.ts"]) copyFileSync(join(ROOT, directory, name), join(source, name));
+	if (sourceOverride !== undefined) writeFileSync(join(source, "blueprint.ts"), sourceOverride);
 	const out = join(scratch, `${name}-out`);
 	await buildBlueprint(source, out);
 	return Object.fromEntries(KINDS.map((kind) => [kind, readFileSync(join(out, kind))])) as Record<Kind, Uint8Array>;
 }
 
 describe("the parameterized blueprint toolchain (row 183, owner decision #32)", () => {
+	// The editor still ships its released catalog so saved rooms can reopen. Keep
+	// the next build's separator check equivalent to the released reducer.
+	it("accepts the same rich-text author and epoch suffixes as the released editor", async () => {
+		const directory = "examples/richtext-editor";
+		const { assets } = JSON.parse(
+			readFileSync(join(ROOT, directory, "src/richtext-catalog-material.json"), "utf8")
+		) as { assets: Record<string, string> };
+		const [entry] = Object.entries(assets).filter(([name]) => name.endsWith(".artifact.mjs"));
+		const released = Buffer.from(materialBytes(requiredValue(entry)[1])).toString("utf8");
+		const current = Buffer.from((await rebuild(directory + "/blueprint"))["artifact.mjs"]).toString("utf8");
+		const validator = (source: string): ((value: string, expected?: string) => boolean) => {
+			const start = source.indexOf("function validHex64(");
+			const end = source.indexOf("function keysSubsetOf(", start);
+			expect(start).toBeGreaterThan(0);
+			expect(end).toBeGreaterThan(start);
+			return runInNewContext(source.slice(start, end) + "\nvalidCrdtAuthor");
+		};
+		const before = validator(released);
+		const after = validator(current);
+		const author = "a".repeat(64);
+		for (const prefix of [author, author.toUpperCase(), author.slice(1), author + "a"]) {
+			for (const suffix of [
+				"",
+				"\u001fe0",
+				"\u001fe19",
+				"\u001fe",
+				"\u001fe01",
+				"\u001ee1",
+				"\u001fe-1",
+				"\u001fe2\n",
+				"e0",
+			]) {
+				for (const expected of [undefined, author, "b".repeat(64)]) {
+					expect(after(prefix + suffix, expected)).toBe(before(prefix + suffix, expected));
+				}
+			}
+		}
+	});
+
+	it("compiles the typed host reducers to the same JavaScript as the released artifacts", () => {
+		const grid = "examples/grid/src/";
+		const arena = "examples/threejs-arena/src/zone-blueprint/";
+		const pairs = [
+			[
+				"examples/grid/src/zone-catalog-material.json",
+				"a35564f8d7bb4c3c133d1c1d8696b7b21b3029a146c5fe6ac8ef6dbef502acba",
+				[grid + "zone-state-artifact.mts", arena + "zone-state-artifact.mts"],
+			],
+			[
+				"examples/grid/src/zone-catalog-predecessor-material.json",
+				"8134d30e8769f21f65ce34efc008a44fc72e9f60e4d729eee2ca0286f1e60fc2",
+				[grid + "zone-state-predecessor-artifact.mts", arena + "zone-state-predecessor-artifact.mts"],
+			],
+			[
+				"packages/node/src/applications/canvas-catalog-material.json",
+				"15b394df38bf9f2716cca37859d732b565f7310067e86ff59b1716f9881c0ad0",
+				["packages/blueprints/src/v3-canvas-artifact.mts"],
+			],
+		] as const;
+		for (const [catalogPath, sha256, modules] of pairs) {
+			const { assets } = JSON.parse(readFileSync(join(ROOT, catalogPath), "utf8")) as {
+				assets: Record<string, string>;
+			};
+			const artifacts = Object.entries(assets).filter(([name]) => name.endsWith(".artifact.mjs"));
+			expect(artifacts).toHaveLength(1);
+			const bytes = materialBytes(requiredValue(artifacts[0])[1]);
+			expect(createHash("sha256").update(bytes).digest("hex")).toBe(sha256);
+			for (const path of modules) expectMatchingArtifact(join(ROOT, path), bytes);
+		}
+	});
+
 	it("rebuilds every pinned artifact byte for byte, and every pinned package has its source in the tree", async () => {
 		const pins = pinned();
 		const matchedPackages = new Set<string>();
 		const report: Record<string, Record<Kind, string>> = {};
 		for (const directory of AUTHORING) {
-			const built = await rebuild(directory);
+			const current = await rebuild(directory);
+			// Released lint evidence commits to the exact pre-annotation source bytes.
+			// Both versions must pass the toolchain and emit the same pinned executable and package.
+			const original = releasedBlueprintSource(directory, readFileSync(join(ROOT, directory, "blueprint.ts"), "utf8"));
+			const built = original === undefined ? current : await rebuild(directory, original);
+			if (original !== undefined) {
+				for (const kind of ["artifact.mjs", "package.bin"] as const)
+					expect(hex(current[kind]), directory).toBe(hex(built[kind]));
+			}
 			const where = Object.fromEntries(
 				KINDS.map((kind) => [kind, requiredValue(pins.get(kind)).get(hex(built[kind])) ?? "UNPINNED"])
 			) as Record<Kind, string>;

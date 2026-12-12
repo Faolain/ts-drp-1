@@ -48,7 +48,47 @@ function templateKnownBody(): string {
 const equal = (left: unknown, right: unknown): boolean =>
 	compareBytes(encodeCanonical(left), encodeCanonical(right)) === 0;
 describe("original generation source selection after joined OLD journal completion", () => {
-	function fixture() {
+	type GenerationSource = {
+		reclamation: { closedEpoch: number; expectedHead: { id: string } };
+		generations: {
+			recordDigests: string[];
+			identities: { generationId: string; identityDigest: string }[];
+			protectedIndices: number[];
+			retireIndices: never[];
+		};
+		postGenerations: {
+			recordDigests: string[];
+			identities: { generationId: string; identityDigest: string }[];
+			protectedIndices: number[];
+			retireIndices: never[];
+		};
+		resumeBasisDigest: string;
+	};
+	type GenerationPartition = { generationId: string }[];
+	type SelectionInput = {
+		frame: { reader: { generations: GenerationPartition }; authenticatedExcludedGenerations: GenerationPartition };
+		summary: {
+			head: { id: string };
+			floor: { epoch: number; currentAnchorDigest: string };
+			cuts: { epoch: number; successorAnchorDigest: string }[];
+		};
+		control: {
+			active: { preparation: { generationSource: GenerationSource } } | null;
+			completed: { generationDrain: { phase: string; source: GenerationSource } };
+		};
+		unclassified: boolean;
+		resumeCompleted: boolean;
+	};
+	function fixture(): {
+		select(value: SelectionInput): GenerationSource | { fresh: boolean } | undefined;
+		input: SelectionInput;
+		before: GenerationPartition;
+		after: GenerationPartition;
+		prior: GenerationSource;
+		fresh: { fresh: boolean };
+		selected: { generationId: string };
+		calls: unknown[][];
+	} {
 		// Actual selection body; cryptographic eligibility and exact native row
 		// partition capture are controlled premises, verified by the native case.
 		const partition = (
@@ -321,7 +361,40 @@ describe("same-owner original runtime census observation replacement", () => {
 
 	// Controlled nominal source/runtime premises, NOT native or cryptographic
 	// authentication. Original native tests cover the actual producer boundary.
-	function censusFixture(kind: "observation" | "raw" | "native" | "snapshot" = "observation") {
+	function censusFixture(kind: "observation" | "raw" | "native" | "snapshot" = "observation"): {
+		book: {
+			accounting: { chargeUnknownEncodedLength(bytes: number): boolean; chargedBytes: number };
+			owner: MaterialOwner;
+		};
+		identity: object;
+		currentScope: { anchorDigest: string };
+		native: { rows: { lineages: Array<{ author: string }> } };
+		census: { pendingIngress: object; activeUnsettled: object; currentJournal: object; rows: object[]; debt: object[] };
+		exact: Uint8Array;
+		raw: Uint8Array;
+		current: {
+			vertexCount: number;
+			pendingIngressCount: number;
+			pendingIngressBytes: number;
+			drainingPendingIngress: boolean;
+			anchorDigest: string;
+			kind: string;
+		};
+		runtime: { readSourceIdentity(): object };
+		api: {
+			capture(source: object): object | undefined;
+			replaces(capture: object, runtime: object, native: object, rows: object[]): boolean;
+		};
+		input: { trust: { genesisAnchorDigest: string } };
+		captured: {
+			identity: object;
+			currentScope: { objectId: string; epoch: number; anchorDigest: string };
+			runtimeCensusObservation: object | undefined;
+			knownMaterial: readonly Uint8Array[];
+			knownProtectedMaterial: readonly Uint8Array[];
+			knownMaterialUses: readonly MaterialUse[];
+		};
+	} {
 		const book = fixture(),
 			identity = {},
 			currentScope = { objectId: "room", epoch: 3, anchorDigest: "a".repeat(64) },

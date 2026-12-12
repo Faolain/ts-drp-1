@@ -200,7 +200,33 @@ function acquisitionVariable(name: string): string {
 	if (!ts.isVariableStatement(statement)) throw new Error(`invalid original acquisition guard: ${name}`);
 	return statement.getText(tree);
 }
-function guardFixture() {
+function guardFixture(): {
+	state: {
+		aborted: boolean;
+		runtimeClosed: boolean;
+		readPhaseRevoked: boolean;
+		sourceCurrent: boolean;
+		facadeClosed: boolean;
+		ready: boolean;
+		snapshot: object;
+		inventory: object;
+		issuerCurrent: boolean;
+		childFailure: string | undefined;
+		onImage: (() => void) | undefined;
+		onHeldCheck: ((name: string) => Promise<void>) | undefined;
+		onCurrency: (() => Promise<void>) | undefined;
+		onHead: (() => Promise<void>) | undefined;
+		onReadiness: (() => Promise<void>) | undefined;
+	};
+	events: string[];
+	guards: DeliveryOwner & { release(): void };
+	bindings: {
+		runtime: object;
+		owned: Array<{ check(): Promise<void> }>;
+		compareBytes(left: Uint8Array, right: Uint8Array): number;
+	};
+	capturedFrame: { alive: boolean; pending: Set<Promise<unknown>>; adjacentCheck?: AdjacentClaim | undefined };
+} {
 	const events: string[] = [],
 		identity = {},
 		signing = {},
@@ -366,7 +392,11 @@ function guardFixture() {
 	return { state, events, guards, bindings, capturedFrame };
 }
 
-function dimensionFixture() {
+function dimensionFixture(): {
+	accounting: { chargedBytes: number };
+	stamp: { current: boolean; mints: number };
+	proof: { readCurrentDimensions(bytes: Uint8Array): Promise<object | undefined> };
+} & ReturnType<typeof guardFixture> {
 	const fixture = guardFixture(),
 		accounting = { chargedBytes: 10 },
 		current = {},
@@ -433,7 +463,60 @@ function dimensionFixture() {
 
 // Actual proof methods/nominal resolver and begin/release control flow. Native
 // holds and accounting are controlled premises, not minted by this fixture.
-function proofDataFixture() {
+function proofDataFixture(): {
+	state: { runtime: boolean; detachments: number; ended: number };
+	gate: { promise: Promise<void>; finish(): void };
+	frame: { headerConsumersRevoked: boolean };
+	reader: object;
+	accounting: { chargedBytes: number };
+	journal: { value: { canonicalRows: Uint8Array[]; image: { imageDigest: string }; control: object } };
+	nativeIssuance: { control: { revision: number } };
+	proof: {
+		readIssuanceContext(): { expectedIssuanceControlBytes: Uint8Array };
+		readJournalContext(): { imageDigest: string; controlBytes: Uint8Array };
+		readSizingData(): {
+			currentTrust: object;
+			journal: { canonicalRows: Uint8Array[]; image: { imageDigest: string }; control: { revision: number } };
+			blobs: { ref: { digest: string; byteLength: number }; bytes: Uint8Array }[];
+			signingRows: Uint8Array[];
+			sourceMaterial: { bytes: Uint8Array };
+			nativeIssuance: { image: { imageDigest: string }; control: { revision: number }; rows: { issued: never[] } };
+		};
+		beginReceivedAppend(bytes: Uint8Array): Promise<void>;
+		beginWrite(): Promise<void>;
+		release(): Promise<void>;
+	};
+	seed: object;
+	frames: Map<
+		object,
+		{
+			alive: boolean;
+			reader: {
+				generations: { closure: never[] }[];
+				blobs: { ref: { digest: string; byteLength: number }; bytes: Uint8Array }[];
+				release(): Promise<void>;
+			};
+			accounting: { chargedBytes: number };
+			pending: Set<unknown>;
+			headerConsumersRevoked: boolean;
+		}
+	>;
+	ledgers: Map<
+		object,
+		{
+			alive: boolean;
+			reader: {
+				generations: { closure: never[] }[];
+				blobs: { ref: { digest: string; byteLength: number }; bytes: Uint8Array }[];
+				release(): Promise<void>;
+			};
+			accounting: { chargedBytes: number };
+			pending: Set<unknown>;
+			headerConsumersRevoked: boolean;
+		}
+	>;
+	begin(): Promise<void>;
+} {
 	const accounting = { chargedBytes: 1234 },
 		reader = {
 			generations: [{ closure: [] }],

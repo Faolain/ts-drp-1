@@ -1,11 +1,12 @@
 // Small source-proof/native-drain adjunct. Counterexamples require a verifier
 // violation verdict; translation errors and timeouts are never successes.
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { checkerInputs, sha, watchdog } from "./checker-inputs.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const mode = process.argv[2] ?? "all";
@@ -14,16 +15,11 @@ const dir = process.env.SOURCE_PROOF_LOGS ?? mkdtempSync(resolve(tmpdir(), "sour
 mkdirSync(dir, { recursive: true });
 const formal = "packages/protocol-v3/formal/";
 const model = formal + "source-proof-drain.qnt";
-const watchdog = formal + "settlement-replacement-retirement-mutations/run-check.mjs";
 const quint = resolve(root, "node_modules/.bin/quint");
-const sha = (file) =>
-	createHash("sha256")
-		.update(readFileSync(resolve(root, file)))
-		.digest("hex");
 // This model checks an implementation obligation. Final production-source
 // correspondence is separate; an evolving WIP hash is not refinement evidence.
 const sourceHashes = Object.fromEntries(
-	[model, watchdog, formal + "check-source-proof-drain.mjs"].map((file) => [file, sha(file)])
+	[model, ...checkerInputs, formal + "check-source-proof-drain.mjs"].map((file) => [file, sha(file)])
 );
 writeFileSync(resolve(dir, "tlc.json"), JSON.stringify({ workers: 1, maxHeap: "-Xmx1G" }));
 writeFileSync(
@@ -127,7 +123,7 @@ for (const test of selectedCases) {
 						: code === 124
 							? "timeout"
 							: "error";
-	const inputHashes = Object.fromEntries([test.args[0], watchdog].map((file) => [file, sha(file)]));
+	const inputHashes = Object.fromEntries([test.args[0], ...checkerInputs].map((file) => [file, sha(file)]));
 	const result = { ...test, inputHashes, code, got, seconds: Math.round((Date.now() - started) / 1000), log };
 	results.push(result);
 	const unchanged = Object.entries(sourceHashes).every(([file, hash]) => sha(file) === hash);

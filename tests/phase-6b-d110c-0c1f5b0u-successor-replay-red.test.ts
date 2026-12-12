@@ -54,7 +54,8 @@ vi.mock("../packages/node/src/creator-adoption-activate.js", async (importOrigin
 					observed.events.push(`sink:${delivery.vertex.authorSequence}`);
 					if (observed.fault === "sink") throw new Error("D110C_0C1F5B0U_REPLAY_SINK_FAILED");
 				}
-				return await input.onAdmittedVertex(delivery);
+				const disposition = await input.onAdmittedVertex(delivery);
+				return disposition;
 			},
 		});
 		if (result.ok === true) observed.handles.push(result.handle as V3PlaneHandle);

@@ -16,6 +16,16 @@ export function rollbackOwner(root: string): Plugin {
 		name: "one-rollback-owner",
 		setup(context): void {
 			context.onResolve({ filter: /^\..*\.js$/ }, (args) => {
+				// Each fixture declares its own observer surface and missing-API sentinel.
+				if (
+					args.path === "./under-test.js" &&
+					[
+						join(root, "tests/fixtures/rollback-data-observation"),
+						join(root, "tests/fixtures/rollback-same-u"),
+					].includes(args.resolveDir)
+				) {
+					return { path: existsSync(owner) ? owner : join(args.resolveDir, "missing-api.ts") };
+				}
 				const file = resolve(args.resolveDir, args.path).replace(src + "/", dist + "/");
 				if (!file.startsWith(dist + "/")) return;
 				if (file === join(dist, "internal/creator-closed-rollback-data.js") && existsSync(owner))

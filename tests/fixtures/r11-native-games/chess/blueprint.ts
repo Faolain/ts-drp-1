@@ -1,7 +1,20 @@
+type ChessState = {
+	version: 1;
+	kind: "chess";
+	controller: string;
+	board: string;
+	turn: number;
+	ply: number;
+	status: string;
+	winner: number;
+	history: { action: string; ply: number; from: string; to: string }[];
+};
+type ChessResult<Output> = { state: ChessState; output: Output };
+
 // Genuine orthodox board/piece/turn/check/checkmate rules for bounded short
 // hot-seat games. Castling, en passant and draw adjudication are intentionally
 // not supported by this workload; Fool's Mate uses none of those moves.
-function dense(value) {
+function dense(value): boolean {
 	if (value === null || typeof value !== "object") return false;
 	let n = 0;
 	for (const key in value) {
@@ -10,7 +23,7 @@ function dense(value) {
 	}
 	return n === value.length;
 }
-function exact(value, keys) {
+function exact(value, keys): boolean {
 	if (value === null || typeof value !== "object" || dense(value)) return false;
 	let n = 0;
 	for (const key in value) {
@@ -19,22 +32,22 @@ function exact(value, keys) {
 	}
 	return n === keys.length;
 }
-function integer(value, lo, hi) {
+function integer(value, lo, hi): number {
 	if (typeof value !== "number" || value % 1 !== 0 || value < lo || value > hi)
 		throw "chess integer outside declared workload";
 	return value === 0 ? 0 : value;
 }
-function abs(value) {
+function abs(value): number {
 	return value < 0 ? -value : value;
 }
-function color(piece) {
+function color(piece): number {
 	return "PNBRQK".includes(piece) ? 1 : "pnbrqk".includes(piece) ? -1 : 0;
 }
-function square(value) {
+function square(value): number {
 	if (typeof value !== "string" || !/^[a-h][1-8]$/.test(value)) throw "invalid chess square";
 	return "abcdefgh".indexOf(value[0]) + "12345678".indexOf(value[1]) * 8;
 }
-function state(value) {
+function state(value): ChessState {
 	if (
 		!exact(value, ["version", "kind", "controller", "board", "turn", "ply", "status", "winner", "history"]) ||
 		value.version !== 1 ||
@@ -84,7 +97,7 @@ function state(value) {
 		history,
 	};
 }
-function pathClear(board, from, to) {
+function pathClear(board, from, to): boolean {
 	const fx = from % 8,
 		fy = (from - fx) / 8,
 		tx = to % 8,
@@ -101,7 +114,7 @@ function pathClear(board, from, to) {
 	}
 	return false;
 }
-function attacks(board, from, to) {
+function attacks(board, from, to): boolean {
 	if (from === to) return false;
 	const piece = board.at(from),
 		side = color(piece);
@@ -120,13 +133,13 @@ function attacks(board, from, to) {
 	if (kind === "R") return (dx === 0 || dy === 0) && pathClear(board, from, to);
 	return (dx === 0 || dy === 0 || abs(dx) === abs(dy)) && pathClear(board, from, to);
 }
-function inCheck(board, side) {
+function inCheck(board, side): boolean {
 	const king = board.indexOf(side === 1 ? "K" : "k");
 	if (king < 0) throw "chess king missing";
 	for (let from = 0; from < 64; from++) if (color(board.at(from)) === -side && attacks(board, from, king)) return true;
 	return false;
 }
-function ordinaryMove(board, from, to, side) {
+function ordinaryMove(board, from, to, side): string[] | null {
 	if (
 		from === to ||
 		color(board.at(from)) !== side ||
@@ -155,7 +168,7 @@ function ordinaryMove(board, from, to, side) {
 	next[to] = piece.toUpperCase() === "P" && (ty === 0 || ty === 7) ? (side === 1 ? "Q" : "q") : piece;
 	return inCheck(next, side) ? null : next;
 }
-function hasOrdinaryMove(board, side) {
+function hasOrdinaryMove(board, side): boolean {
 	// Fixed board domains bound checkmate search independently of session age.
 	for (let from = 0; from < 64; from++) {
 		if (color(board.at(from)) !== side) continue;
@@ -163,7 +176,7 @@ function hasOrdinaryMove(board, side) {
 	}
 	return false;
 }
-function chessMoveReducer(input) {
+function chessMoveReducer(input): ChessResult<{ from: string; to: string; status: string }> {
 	const current = state(input.state),
 		op = input.operation;
 	if (
@@ -195,6 +208,6 @@ function chessMoveReducer(input) {
 		output: { from: op.from, to: op.to, status },
 	};
 }
-function causalJoinReducer(input) {
+function causalJoinReducer(input): ChessResult<null> {
 	return { state: state(input.state), output: null };
 }

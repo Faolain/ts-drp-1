@@ -1,6 +1,15 @@
+type Message = { clientOperationId: string; text: string; author: string; displayTimeMs: number };
+type Capacity = {
+	version: 1;
+	basisObjectId: string;
+	allocations: [string, number, number][];
+};
+type ChatState = { version: 3; messages: Message[]; capacity: Capacity };
+type ChatResult<Output> = { state: ChatState; output: Output };
+
 // The room owner supplies authenticated executionContext.author. Neither this
 // reducer nor a stored sender field grants membership, Writer or import authority.
-function denseArray(value) {
+function denseArray(value): boolean {
 	if (value === null || typeof value !== "object") return false;
 	let count = 0;
 	for (const key in value) {
@@ -9,7 +18,7 @@ function denseArray(value) {
 	}
 	return count === value.length;
 }
-function exactKeys(value, keys) {
+function exactKeys(value, keys): boolean {
 	if (value === null || typeof value !== "object" || denseArray(value)) return false;
 	let count = 0;
 	for (const key in value) {
@@ -18,7 +27,7 @@ function exactKeys(value, keys) {
 	}
 	return count === keys.length;
 }
-function captureMessage(value) {
+function captureMessage(value): Message {
 	if (
 		!exactKeys(value, ["author", "clientOperationId", "displayTimeMs", "text"]) ||
 		typeof value.author !== "string" ||
@@ -40,7 +49,7 @@ function captureMessage(value) {
 		text: value.text,
 	};
 }
-function compareIdentity(left, right) {
+function compareIdentity(left, right): number {
 	if (left.author !== right.author) return left.author < right.author ? -1 : 1;
 	return left.clientOperationId < right.clientOperationId
 		? -1
@@ -48,7 +57,7 @@ function compareIdentity(left, right) {
 			? 1
 			: 0;
 }
-function captureMessages(value) {
+function captureMessages(value): Message[] {
 	if (!denseArray(value)) throw "invalid shipping chat state";
 	const result = [];
 	let previous = null;
@@ -62,11 +71,11 @@ function captureMessages(value) {
 	return result;
 }
 
-function captureCapacity(value) {
+function captureCapacity(value): Capacity {
 	if (!exactKeys(value, ["version", "basisObjectId", "allocations"]) || value.version !== 1 ||
 		typeof value.basisObjectId !== "string" || value.basisObjectId.length === 0 || value.basisObjectId.length > 1024 || !denseArray(value.allocations))
 		throw "invalid chat capacity";
-	const allocations = [];
+	const allocations: Capacity["allocations"] = [];
 	let previous = "";
 	for (const row of value.allocations) {
 		if (
@@ -90,12 +99,12 @@ function captureCapacity(value) {
 	}
 	return { version: 1, basisObjectId: value.basisObjectId, allocations };
 }
-function captureState(value) {
+function captureState(value): ChatState {
 	if (!exactKeys(value, ["version", "messages", "capacity"]) || value.version !== 3)
 		throw "invalid chat capacity state";
 	return { version: 3, messages: captureMessages(value.messages), capacity: captureCapacity(value.capacity) };
 }
-function capacityAllocationReducer(input) {
+function capacityAllocationReducer(input): ChatResult<null> {
 	const operation = input.operation;
 	if (
 		!exactKeys(operation, ["action", "capacity", "epoch", "aclDigest"]) ||
@@ -116,7 +125,7 @@ function capacityAllocationReducer(input) {
 		output: null,
 	};
 }
-function migrationRecordReducer(input) {
+function migrationRecordReducer(input): ChatResult<null> {
 	const operation = input.operation,
 		record = operation.record;
 	if (
@@ -137,13 +146,13 @@ function migrationRecordReducer(input) {
 	if (state.messages.length !== 0) throw "chat inherited state requires empty target prefix";
 	return { state: captureState(record.applicationState), output: null };
 }
-function migrationActivationReducer(input) {
+function migrationActivationReducer(input): ChatResult<null> {
 	if (!exactKeys(input.operation, ["action", "decision"]) || input.operation.action !== "migrationActivation")
 		throw "invalid chat migration activation";
 	return { state: captureState(input.state), output: null };
 }
 
-function messageReducer(input) {
+function messageReducer(input): ChatResult<Message> {
 	const operation = input.operation,
 		context = input.executionContext;
 	if (
@@ -169,7 +178,7 @@ function messageReducer(input) {
 	state.messages.sort(compareIdentity);
 	return { output: message, state };
 }
-function applicationBatchReducer(input) {
+function applicationBatchReducer(input): ChatResult<Message[]> {
 	const operation = input.operation;
 	if (
 		!exactKeys(operation, ["action", "batch"]) ||
@@ -201,9 +210,9 @@ function applicationBatchReducer(input) {
 	}
 	return { state, output };
 }
-function causalJoinReducer(input) {
+function causalJoinReducer(input): ChatResult<null> {
 	return { state: captureState(input.state), output: null };
 }
-function aclReducer(input) {
+function aclReducer(input): ChatResult<unknown> {
 	return { state: captureState(input.state), output: input.operation };
 }
