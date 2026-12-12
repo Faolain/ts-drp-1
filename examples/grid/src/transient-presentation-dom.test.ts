@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+
 import { createZonePresentation, renderTransientZone, renderZone } from "./render";
-import type { ZoneSnapshot, ZoneTransientSnapshot } from "./v3-zone";
+import type { ZoneSnapshot } from "./v3-zone";
 
 // Exercise the actual renderer with a minimal controlled DOM. Real browser
 // layout, event-loop latency and frame pacing remain the existing browser gate.
@@ -29,7 +30,21 @@ class Element {
 	}
 }
 class Div extends Element {}
-function fixture() {
+function fixture(): {
+	grid: Div;
+	snapshot(
+		positions?: ZoneSnapshot["transientPositions"],
+		blocks?: ZoneSnapshot["blocks"],
+		zoneId?: string,
+		ready?: boolean
+	): ZoneSnapshot;
+	find(key: string, value: string): Element | undefined;
+	presentation: ReturnType<typeof createZonePresentation>;
+	requests: Map<number, FrameRequestCallback>;
+	cancelled: Set<number>;
+	flush(handle?: number): void;
+	last(): number;
+} {
 	const grid = new Div();
 	vi.stubGlobal("HTMLElement", Element);
 	vi.stubGlobal("HTMLDivElement", Div);
@@ -55,7 +70,8 @@ function fixture() {
 			aoiProjection: {},
 			tradeIntent: { status: "absent" },
 		}) as unknown as ZoneSnapshot;
-	const find = (key: string, value: string) => grid.children.find((element) => element.dataset[key] === value);
+	const find = (key: string, value: string): Element | undefined =>
+		grid.children.find((element) => element.dataset[key] === value);
 	const requests = new Map<number, FrameRequestCallback>(),
 		cancelled = new Set<number>();
 	let next = 0;
@@ -68,12 +84,12 @@ function fixture() {
 			cancelled.add(handle);
 		}
 	);
-	const flush = (handle = next) => {
+	const flush = (handle = next): void => {
 		const callback = requests.get(handle);
 		requests.delete(handle);
 		callback?.(0);
 	};
-	return { grid, snapshot, find, presentation, requests, cancelled, flush, last: () => next };
+	return { grid, snapshot, find, presentation, requests, cancelled, flush, last: (): number => next };
 }
 afterEach(() => vi.unstubAllGlobals());
 

@@ -198,7 +198,7 @@ async function readImage(name: string): Promise<DatabaseImage | undefined> {
 				const [keys, values] = await Promise.all([request(store.getAllKeys()), request(store.getAll())]);
 				if (keys.length !== values.length)
 					throw new V3RoomPlayerDatabaseMigrationUnavailable(`${name} changed while read`);
-				for (let index = 0; index < keys.length; index++) rows.push({ key: keys[index]!, value: values[index] });
+				for (let index = 0; index < keys.length; index++) rows.push({ key: keys[index], value: values[index] });
 			}
 		}
 		return Object.freeze({ name, version: database.version, stores: Object.freeze(stores), records });

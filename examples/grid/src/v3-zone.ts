@@ -1674,17 +1674,17 @@ export function createV3ZoneApplication(
 			identityKeys.some(
 				(key) =>
 					fields[key] === undefined ||
-					!Object.hasOwn(fields[key]!, "value") ||
-					fields[key]!.value !== expectedResourceCatalog[key]
+					!Object.hasOwn(fields[key], "value") ||
+					fields[key].value !== expectedResourceCatalog[key]
 			)
 		)
 			return undefined;
 		for (const key of ["exactArtifactBytes", "canonicalBlueprintPackageBytes"] as const) {
 			if (
 				fields[key] === undefined ||
-				!Object.hasOwn(fields[key]!, "value") ||
-				!(fields[key]!.value instanceof Uint8Array) ||
-				!sameBytes(expectedResourceCatalog[key], fields[key]!.value)
+				!Object.hasOwn(fields[key], "value") ||
+				!(fields[key].value instanceof Uint8Array) ||
+				!sameBytes(expectedResourceCatalog[key], fields[key].value)
 			)
 				return undefined;
 		}
@@ -1694,7 +1694,9 @@ export function createV3ZoneApplication(
 		bound === undefined
 			? undefined
 			: Object.freeze({ byteLength: bound.byteLength, items: bound.items, maxDepth: bound.maxDepth });
-	const projectionFacade = (projection: ZonePlacementGrowthProjection | undefined) =>
+	const projectionFacade = (
+		projection: ZonePlacementGrowthProjection | undefined
+	): ReturnType<NonNullable<ResourceReader["createIncrementalProjection"]>> =>
 		projection === undefined
 			? undefined
 			: Object.freeze({
