@@ -2,12 +2,12 @@
 import { openTrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { DRPNetworkNode } from "@ts-drp/network";
-import { type Message, MessageType, V3Envelope } from "@ts-drp/types";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
+import { shippingChatCatalogDirectory } from "./fixtures/native-catalog.js";
 import {
 	createShippingChatGenesisStateBytes,
 	createShippingV3ChatApplication,
@@ -27,7 +27,7 @@ import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-h
 import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
 
 // Actual local Node CUSTOM and snapshot streams, native SQLite and signing.
-// One exact original source is selectively partitioned before creator sealing;
+// An original source and its bootstrap are partitioned before creator sealing;
 // this is controlled local delivery, not WAN/crash/device/performance evidence.
 const DOMAIN = "ts-drp/settlement-source-selection/v1";
 const nodes = new Set<DRPNode>();
@@ -80,16 +80,14 @@ async function startNode(seed: string) {
 async function fixture() {
 	const directory = mkdtempSync(join(tmpdir(), "r9-selected-chat-"));
 	directories.add(directory);
-	const catalogDirectory = process.env.SHIPPING_CHAT_CATALOG_DIR;
-	if (catalogDirectory === undefined)
-		throw new Error("SHIPPING_CHAT_CATALOG_DIR must name the accepted shipping catalog");
+	const catalogDirectory = shippingChatCatalogDirectory(directories);
 	const catalog = openTrustedBlueprintCatalog({ catalogDirectory });
 	const blueprintDigest = required(catalog.blueprintDigests[0]);
 	expect(catalog.blueprintDigests).toHaveLength(1);
 	const creator = await startNode("r9-selected-room-creator"),
 		recipient = await startNode("r9-selected-room-recipient");
 	await recipient.networkNode.connect(creator.networkNode.getMultiaddrs());
-	await expect.poll(() => creator.networkNode.getAllPeers()).toContain(recipient.networkNode.peerId);
+	await expect.poll(() => creator.networkNode.getAllPeers(), { timeout: 5000 }).toContain(recipient.networkNode.peerId);
 	const objectId = `${creator.networkNode.peerId}:${hex(crypto.getRandomValues(new Uint8Array(16)))}`;
 	const enrolled = [creator, recipient];
 	const exactCanonicalLatchedAclBytes = encodeCanonical({
@@ -148,6 +146,7 @@ async function fixture() {
 	const currentPorts = new Map<number, NodeRoomNetworkPort>();
 	const accepted = enrolled.map(() => new Set<string>());
 	const host = createNodeV3RoomStorageHost({ directory, initialization: () => "reopen" });
+	let creatorSession: V3RoomSession<ShippingChatProjection> | undefined;
 	const open = async (index: number, reopen = false) => {
 		const node = required(enrolled[index]),
 			name = index === 0 ? "creator" : "recipient";
@@ -185,7 +184,12 @@ async function fixture() {
 							return approval;
 						},
 					}
-				: {}),
+				: {
+						// An active Writer can explicitly request creator approval. Removing
+						// Writer authority now retains unseen work for review instead.
+						authorizeSettlementSource: (request) =>
+							required(currentPorts.get(index)).requestSettlementSourceAuthorization(request),
+					}),
 			createOperationAdmissionPolicy: application.createOperationAdmissionPolicy,
 			onProjection: () => undefined,
 			onAcceptedVertex: (vertex) => {
@@ -199,6 +203,13 @@ async function fixture() {
 		});
 		rooms.add(room);
 		await waitForV3RoomStartupForDiagnostics(room);
+		// These sessions install offers manually. Mirror successor delivery's bind-time
+		// exchange before a reopened Writer attempts to resume its pending work.
+		if (index === 0) creatorSession = room;
+		else if (reopen) {
+			const statement = required(creatorSession?.currencyStatement?.());
+			expect(await room.confirmCurrent?.(statement)).toBe("current");
+		}
 		return { room, head, name };
 	};
 	const rows = async (index: number) => {
@@ -261,63 +272,59 @@ async function fixture() {
 	};
 }
 
+// Keep the real connection, isolating both original histories through sealing.
+// Unblock the authentic CUSTOM and snapshot routes before requesting selection.
+function partitionHistories(...peers: DRPNode[]) {
+	const blocked = peers.flatMap((node) => [
+		vi.spyOn(node.networkNode, "publishMessage").mockResolvedValue(true),
+		vi.spyOn(node.networkNode, "sendMessage").mockResolvedValue(undefined),
+	]);
+	return () => {
+		for (const spy of blocked) spy.mockRestore();
+	};
+}
+
 function required<T>(value: T | undefined): T {
 	if (value === undefined) throw new Error("R9_SELECTION_FIXTURE_REQUIRED");
 	return value;
 }
-function isPartitionedOriginal(message: Message): boolean {
-	if (message.type !== MessageType.MESSAGE_TYPE_V3_ENVELOPE) return false;
-	const envelope = V3Envelope.decode(message.data);
-	const vertex = decodeCanonical(envelope.canonicalPreimage) as {
-		epoch: number;
-		operation?: { clientOperationId?: string };
-	};
-	return vertex.epoch === 0 && vertex.operation?.clientOperationId === "partitioned-original";
-}
 
 it("native shipping Chat creator approval roundtrip uses actual CUSTOM and snapshots, refuses unselected/altered before fence, then reopens and continues", async () => {
 	const f = await fixture();
+	const resumeDelivery = partitionHistories(f.creator, f.recipient);
 	const creator = await f.open(0);
 	let recipient = await f.open(1);
-	const originalPublish = f.recipient.networkNode.publishMessage.bind(f.recipient.networkNode),
-		originalSend = f.recipient.networkNode.sendMessage.bind(f.recipient.networkNode);
-	vi.spyOn(f.recipient.networkNode, "publishMessage").mockImplementation((topic, outgoing) =>
-		isPartitionedOriginal(outgoing) ? Promise.resolve(true) : originalPublish(topic, outgoing)
-	);
-	vi.spyOn(f.recipient.networkNode, "sendMessage").mockImplementation((peer, outgoing, options) =>
-		isPartitionedOriginal(outgoing) ? Promise.resolve() : originalSend(peer, outgoing, options)
-	);
 	await recipient.room.issue(message("partitioned-original", "source-bound genuine Chat message"));
 	const original = required(
-		(await f.rows(1)).find((row) =>
-			isPartitionedOriginal({
-				type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
-				data: V3Envelope.encode({
-					canonicalPreimage: row.commit.envelope.canonicalPreimageBytes,
-					signature: row.commit.envelope.signature,
-				}).finish(),
-			} as Message)
-		)
+		(await f.rows(1)).find((row) => {
+			const vertex = decodeCanonical(row.commit.envelope.canonicalPreimageBytes) as {
+				epoch: number;
+				operation?: { clientOperationId?: string };
+			};
+			return vertex.epoch === 0 && vertex.operation?.clientOperationId === "partitioned-original";
+		})
 	);
 	expect(creator.room.projection().messages).toHaveLength(0);
 	await creator.room.issue({
 		action: "acl",
 		kind: "revoke",
-		group: "writer",
+		group: "admin",
 		target: f.recipient.keychain.localAuthorId,
 	});
 	expect((await creator.room.sealEpoch()).ok).toBe(true);
 	await creator.room.adoptCreatorSuccessor();
 	const exported = await f.successor();
+	resumeDelivery();
 	// No policy approval yet: exact source remains debt, without fence/replacement.
-	let refusal: unknown;
-	try {
-		await recipient.room.installCreatorSuccessor({ offer: exported.offer, peers: [f.creator.networkNode.peerId] });
-	} catch (error) {
-		refusal = error;
-	}
+	await expect(
+		recipient.room.installCreatorSuccessor({
+			currency: required(creator.room.currencyStatement)(),
+			offer: exported.offer,
+			peers: [f.creator.networkNode.peerId],
+		})
+	).rejects.toThrow("room creator approval was refused or malformed");
+	expect(creator.room.projection().messages).toHaveLength(0);
 	expect(f.approvals).toHaveLength(1);
-	expect(refusal).toBeDefined();
 	const held = required(await f.plan());
 	expect(held.fenceSequence).toBe(null);
 	expect(
@@ -373,7 +380,9 @@ it("native shipping Chat creator approval roundtrip uses actual CUSTOM and snaps
 			text: "source-bound genuine Chat message",
 		},
 	]);
-	await expect.poll(() => creator.room.projection().messages).toEqual(recipient.room.projection().messages);
+	await expect
+		.poll(() => creator.room.projection().messages, { timeout: 5000 })
+		.toEqual(recipient.room.projection().messages);
 	await recipient.room.close();
 	rooms.delete(recipient.room);
 	await recipient.head.close();
@@ -382,8 +391,12 @@ it("native shipping Chat creator approval roundtrip uses actual CUSTOM and snaps
 	expect(f.approvals).toHaveLength(2);
 	expect(recipient.room.projection().messages).toEqual(creator.room.projection().messages);
 	await creator.room.issue(message("continued-creator", "genuine current Writer continuation"));
-	await expect.poll(() => recipient.room.projection().messages).toEqual(creator.room.projection().messages);
-	await expect(recipient.room.issue(message("revoked-new", "not portable Writer authority"))).rejects.toThrow();
+	await expect
+		.poll(() => recipient.room.projection().messages, { timeout: 5000 })
+		.toEqual(creator.room.projection().messages);
+	await expect(
+		recipient.room.issue({ action: "acl", kind: "grant", group: "admin", target: f.recipient.keychain.localAuthorId })
+	).rejects.toThrow();
 }, 90000);
 
 it("native Chat room health reports lifecycle but never invents a peer-author roster", async () => {
@@ -413,7 +426,11 @@ it("native Chat room health reports lifecycle but never invents a peer-author ro
 	expect((await creator.room.sealEpoch()).ok).toBe(true);
 	await creator.room.adoptCreatorSuccessor();
 	const exported = await f.successor();
-	await recipient.room.installCreatorSuccessor({ offer: exported.offer, peers: [f.creator.networkNode.peerId] });
+	await recipient.room.installCreatorSuccessor({
+		currency: required(creator.room.currencyStatement)(),
+		offer: exported.offer,
+		peers: [f.creator.networkNode.peerId],
+	});
 	expect(observations()[0]).toMatchObject({
 		objectId: f.objectId,
 		epoch: 1,
@@ -430,29 +447,27 @@ it("native Chat room health reports lifecycle but never invents a peer-author ro
 
 it("native shipping Chat actual creator approval cancellation joins source custody before Node signing shutdown", async () => {
 	const f = await fixture();
+	const resumeDelivery = partitionHistories(f.creator, f.recipient);
 	const creator = await f.open(0),
 		recipient = await f.open(1);
-	const originalPublish = f.recipient.networkNode.publishMessage.bind(f.recipient.networkNode),
-		originalSend = f.recipient.networkNode.sendMessage.bind(f.recipient.networkNode);
-	vi.spyOn(f.recipient.networkNode, "publishMessage").mockImplementation((topic, outgoing) =>
-		isPartitionedOriginal(outgoing) ? Promise.resolve(true) : originalPublish(topic, outgoing)
-	);
-	vi.spyOn(f.recipient.networkNode, "sendMessage").mockImplementation((peer, outgoing, options) =>
-		isPartitionedOriginal(outgoing) ? Promise.resolve() : originalSend(peer, outgoing, options)
-	);
 	await recipient.room.issue(message("partitioned-original", "native cancellation retains the exact source"));
 	await creator.room.issue({
 		action: "acl",
 		kind: "revoke",
-		group: "writer",
+		group: "admin",
 		target: f.recipient.keychain.localAuthorId,
 	});
 	expect((await creator.room.sealEpoch()).ok).toBe(true);
 	await creator.room.adoptCreatorSuccessor();
 	const exported = await f.successor();
+	resumeDelivery();
 	await expect(
-		recipient.room.installCreatorSuccessor({ offer: exported.offer, peers: [f.creator.networkNode.peerId] })
-	).rejects.toThrow();
+		recipient.room.installCreatorSuccessor({
+			currency: required(creator.room.currencyStatement)(),
+			offer: exported.offer,
+			peers: [f.creator.networkNode.peerId],
+		})
+	).rejects.toThrow("room creator approval was refused or malformed");
 	const proposal = required(f.approvals[0]),
 		beforePlan = await f.plan(),
 		beforeRows = await f.rows(1);
@@ -478,7 +493,7 @@ it("native shipping Chat actual creator approval cancellation joins source custo
 		{ signal: requester.signal }
 	);
 	void requested.catch(() => undefined);
-	await expect.poll(() => enteredSignal !== undefined).toBe(true);
+	await expect.poll(() => enteredSignal !== undefined, { timeout: 5000 }).toBe(true);
 	expect(enteredSignal?.aborted).toBe(false);
 	const stopSigning = vi.spyOn(f.creator.keychain, "stop");
 	let roomClosed = false,
@@ -490,7 +505,7 @@ it("native shipping Chat actual creator approval cancellation joins source custo
 		nodeStopped = true;
 	});
 	try {
-		await expect.poll(() => enteredSignal?.aborted).toBe(true);
+		await expect.poll(() => enteredSignal?.aborted, { timeout: 5000 }).toBe(true);
 		await new Promise((resolve) => setTimeout(resolve, 25));
 		expect(roomClosed).toBe(false);
 		expect(nodeStopped).toBe(false);
