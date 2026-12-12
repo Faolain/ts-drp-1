@@ -33,8 +33,8 @@ const weightsPath = join(import.meta.dirname, "vitest-shard-weights.json");
 const FILE_OVERHEAD_SECONDS = 1;
 // Only shard 1 installs Playwright's three engines in the Test Packages workflow.
 // Keep these suites in the coverage merge on a dedicated single-worker runner.
-// Keep the install and settlement benchmarks off competing workers too.
-// Both retain their coverage settings and their original wall-clock limits.
+// Keep the install, settlement and Writer turnover benchmarks off competing workers too.
+// They retain their coverage settings and their original wall-clock limits.
 const singleWorkerFiles = new Set([
 	"tests/app-rollover-rebase-chain-skip-native.part5.test.ts",
 	"tests/phase-6b-d110c-0c1f5b0u-room-runtime-red.test.ts",
@@ -43,6 +43,7 @@ const singleWorkerFiles = new Set([
 	"tests/track-p2-c-control-selection-corrective-red.test.ts",
 	"tests/track-p2-c-generic-conformance-red.test.ts",
 	"tests/track-p2-e-guide-integration-red.test.ts",
+	"tests/writer-offpath-post-retirement-turnover-native.test.ts",
 ]);
 
 /**

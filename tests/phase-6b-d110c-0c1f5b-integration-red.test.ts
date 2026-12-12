@@ -2024,14 +2024,12 @@ describe("D.110c-0c1f5b parent genuine settlement composition", () => {
 		await Promise.all(fixture.peers.map(fixture.stop));
 	});
 
-	// Independently attributable continuations replace the old aggregate timeout.
-	// The authorized 90s runner watchdog belongs only to the fixed 64-writer
-	// functional fixture; it is NOT a product latency/performance acceptance gate.
-	// No complete GREEN duration is claimed by this pre-codec RED.
+	// Keep the local 90s watchdog. Hosted Actions runners need more time for
+	// all 64 writers across three transitions. This is a functional test.
 	it(
 		"composes 64 active writers with universal plan fence and exact state accounting across three transitions",
 		sixtyFourWriterGoldenPath,
-		90_000
+		process.env.GITHUB_ACTIONS === "true" ? 300_000 : 90_000
 	);
 	it(
 		"case 1 withholds a distinct dependent author sequence until its delayed predecessor is settled",
