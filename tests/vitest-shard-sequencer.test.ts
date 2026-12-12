@@ -47,6 +47,7 @@ it("isolates browser and timing checks on shard 1 and covers each file once acro
 		"tests/track-p2-c-control-selection-corrective-red.test.ts",
 		"tests/track-p2-c-generic-conformance-red.test.ts",
 		"tests/track-p2-e-guide-integration-red.test.ts",
+		"tests/writer-offpath-post-retirement-turnover-native.test.ts",
 	].map((path) => resolve(root, path));
 	expect(shards[0].sort()).toEqual(serial.sort());
 	const local = new DurationShardSequencer({ config: { shard: { index: 1, count: 1 } } });

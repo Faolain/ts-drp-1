@@ -1,4 +1,5 @@
 import { CanonicalEncodingError, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { deepStrictEqual } from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
@@ -193,11 +194,12 @@ describe("a creator's warm source detaches every journal its acquisition charged
 		const carrier = compiled.carriers({ journal, ...rest })[0] as Record<string, unknown>;
 		// The encoded fields are the carrier's, byte for byte: what acquisition charged bounds what the detach encodes.
 		const { exactCanonicalControlCarriers, drainSource, ...encoded } = detached as unknown as Record<string, unknown>;
-		expect(encodeCanonical(encoded, CAP)).toEqual(compiled.carrierBytes(carrier));
+		// Node compares the large typed arrays directly, avoiding a matcher traversal of every byte.
+		deepStrictEqual(encodeCanonical(encoded, CAP), compiled.carrierBytes(carrier));
 		expect(JSON.stringify(detached.control.drain.plan)).not.toContain("authorSequence");
 		// The exact plan stays available as the native carrier (copied, not shared), and drainSource rides in memory.
-		expect(exactCanonicalControlCarriers).toEqual(journal.exactCanonicalControlCarriers);
-		expect((exactCanonicalControlCarriers as Uint8Array[])[1]).not.toBe(journal.exactCanonicalControlCarriers[1]);
+		deepStrictEqual(exactCanonicalControlCarriers, journal.exactCanonicalControlCarriers);
+		expect(Object.is(detached.exactCanonicalControlCarriers[1], journal.exactCanonicalControlCarriers[1])).toBe(false);
 		expect(drainSource).toBe(journal.drainSource);
 	});
 

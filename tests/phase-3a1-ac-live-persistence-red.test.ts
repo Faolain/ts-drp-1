@@ -1090,11 +1090,14 @@ interface ExtractedTokenConsumer {
 	readonly withoutDeleteSource: string;
 }
 
-function privateTokenExportEscapes(input: string | ts.SourceFile, privateNames: readonly string[]): readonly string[] {
-	const source =
-		typeof input === "string"
-			? ts.createSourceFile(IMPLEMENTATION, input, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
-			: input;
+function parseTokenSource(text: string): ts.SourceFile {
+	return ts.createSourceFile(IMPLEMENTATION, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+}
+
+function privateTokenExportEscapes(
+	statements: readonly ts.Statement[],
+	privateNames: readonly string[]
+): readonly string[] {
 	const tainted = new Set(privateNames);
 	const containsTaintedIdentifier = (node: ts.Node): boolean => {
 		let found = false;
@@ -1108,7 +1111,7 @@ function privateTokenExportEscapes(input: string | ts.SourceFile, privateNames: 
 	let changed = true;
 	while (changed) {
 		changed = false;
-		for (const statement of source.statements) {
+		for (const statement of statements) {
 			if (!ts.isVariableStatement(statement)) continue;
 			for (const declaration of statement.declarationList.declarations) {
 				if (
@@ -1124,7 +1127,7 @@ function privateTokenExportEscapes(input: string | ts.SourceFile, privateNames: 
 		}
 	}
 	const escapes: string[] = [];
-	for (const statement of source.statements) {
+	for (const statement of statements) {
 		const exported =
 			ts.canHaveModifiers(statement) &&
 			(ts
@@ -1158,10 +1161,8 @@ function privateTokenExportEscapes(input: string | ts.SourceFile, privateNames: 
 					containsTaintedIdentifier(node.expression) &&
 					!(
 						statement.name?.text === "readV3RuntimeOwnerCensus" &&
-						node.expression
-							.getText(source)
-							.match(/v3PlaneRegistrations\.get\(registration\.networkNode\)\?\.size \?\? 0/u) &&
-						node.expression.getText(source).match(/v3PlaneRegistrations/gu)?.length === 1
+						node.expression.getText().match(/v3PlaneRegistrations\.get\(registration\.networkNode\)\?\.size \?\? 0/u) &&
+						node.expression.getText().match(/v3PlaneRegistrations/gu)?.length === 1
 					)
 				) {
 					escapes.push(`returned-authority:${node.pos}`);
@@ -1187,8 +1188,7 @@ function privateTokenExportEscapes(input: string | ts.SourceFile, privateNames: 
 	return Object.freeze(escapes.sort());
 }
 
-function extractedTokenConsumer(sourceText: string): ExtractedTokenConsumer {
-	const source = ts.createSourceFile(IMPLEMENTATION, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+function extractedTokenConsumer(source: ts.SourceFile): ExtractedTokenConsumer {
 	const owners: Array<{ readonly declaration: ts.VariableDeclaration; readonly name: string }> = [];
 	for (const statement of source.statements) {
 		if (!ts.isVariableStatement(statement)) continue;
@@ -1205,22 +1205,21 @@ function extractedTokenConsumer(sourceText: string): ExtractedTokenConsumer {
 		}
 	}
 	expect(owners, "private WeakMap owners in v3-live").toHaveLength(41);
-	const callsFor = (name: string): ts.CallExpression[] => {
-		const calls: ts.CallExpression[] = [];
-		const visit = (node: ts.Node): void => {
-			if (
-				ts.isCallExpression(node) &&
-				ts.isPropertyAccessExpression(node.expression) &&
-				ts.isIdentifier(node.expression.expression) &&
-				node.expression.expression.text === name
-			) {
-				calls.push(node);
-			}
-			ts.forEachChild(node, visit);
-		};
-		visit(source);
-		return calls;
+	// Index all owner calls in one traversal of the full live implementation.
+	const callsByOwner = new Map<string, ts.CallExpression[]>();
+	for (const { name } of owners) callsByOwner.set(name, []);
+	const visit = (node: ts.Node): void => {
+		if (
+			ts.isCallExpression(node) &&
+			ts.isPropertyAccessExpression(node.expression) &&
+			ts.isIdentifier(node.expression.expression)
+		) {
+			callsByOwner.get(node.expression.expression.text)?.push(node);
+		}
+		ts.forEachChild(node, visit);
 	};
+	visit(source);
+	const callsFor = (name: string): ts.CallExpression[] => callsByOwner.get(name) ?? [];
 	const owner = owners.find(({ name }) => name === "preparedV3LiveAuthority");
 	if (owner === undefined) throw new TypeError("missing private token owner");
 	const registrationOwner = owners.find(({ name }) => {
@@ -1237,7 +1236,9 @@ function extractedTokenConsumer(sourceText: string): ExtractedTokenConsumer {
 	if (registrationOwner === undefined) throw new TypeError("missing private registration owner");
 	// Recovered authority now lives in its own private module.
 	const recovered = readFileSync(path.join(path.dirname(IMPLEMENTATION), "v3-live-recovered-authority.ts"), "utf8");
-	expect(privateTokenExportEscapes(recovered, ["recoveredAuthorities", "recoveredClaims"])).toEqual([]);
+	expect(
+		privateTokenExportEscapes(parseTokenSource(recovered).statements, ["recoveredAuthorities", "recoveredClaims"])
+	).toEqual([]);
 	expect(recovered).toContain("recoveredAuthorities.delete(identity)");
 	const registrationOwners = callsFor(registrationOwner.name)
 		.map((call) => {
@@ -1350,7 +1351,9 @@ function extractedTokenConsumer(sourceText: string): ExtractedTokenConsumer {
 	const helperSource = helper.getText(source);
 	const deleteStart = deleteStatement.getStart(source) - helper.getStart(source);
 	const deleteEnd = deleteStatement.end - helper.getStart(source);
-	expect(privateTokenExportEscapes(source, [owner.name, registrationOwner.name, helper.name.text])).toEqual([]);
+	expect(privateTokenExportEscapes(source.statements, [owner.name, registrationOwner.name, helper.name.text])).toEqual(
+		[]
+	);
 	return Object.freeze({
 		ownerName: owner.name,
 		registrationOwnerName: registrationOwner.name,
@@ -2087,7 +2090,7 @@ describe.sequential("Phase 3a-1A-c preservation, CAS/reopen and token RED", () =
 	});
 
 	it("executes the exact private consumer and kills the delete-only reuse mutant without exposing a B seam", () => {
-		const source = readFileSync(IMPLEMENTATION, "utf8");
+		const source = parseTokenSource(readFileSync(IMPLEMENTATION, "utf8"));
 		const evidence = extractedTokenConsumer(source);
 		const token = Object.freeze({});
 		const payload = Object.freeze({ authority: "sealed" });
@@ -2103,14 +2106,19 @@ describe.sequential("Phase 3a-1A-c preservation, CAS/reopen and token RED", () =
 		expect(noDeleteMutant(token)).toBe(payload);
 		expect(mutantOwner.has(token)).toBe(true);
 		expect(noDeleteMutant(token)).toBe(payload);
+		// These mutations only append top-level statements. Parse each suffix once
+		// and audit it together with the unchanged implementation.
 		for (const mutant of [
-			`${source}\nexport { ${evidence.helperName} };`,
-			`${source}\nconst escapedConsumer = ${evidence.helperName};\nexport { escapedConsumer };`,
-			`${source}\nexport { ${evidence.ownerName} as preparedV3LiveAuthority };`,
-			`${source}\nexport { ${evidence.registrationOwnerName} as v3LiveRegistrations };`,
+			`export { ${evidence.helperName} };`,
+			`const escapedConsumer = ${evidence.helperName};\nexport { escapedConsumer };`,
+			`export { ${evidence.ownerName} as preparedV3LiveAuthority };`,
+			`export { ${evidence.registrationOwnerName} as v3LiveRegistrations };`,
 		]) {
 			expect(
-				privateTokenExportEscapes(mutant, [evidence.ownerName, evidence.registrationOwnerName, evidence.helperName])
+				privateTokenExportEscapes(
+					[...source.statements, ...parseTokenSource(mutant).statements],
+					[evidence.ownerName, evidence.registrationOwnerName, evidence.helperName]
+				)
 			).not.toEqual([]);
 		}
 	});
