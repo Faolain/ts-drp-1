@@ -73,7 +73,11 @@ import {
 	type SnapshotVerificationReceipt,
 } from "@ts-drp/storage/snapshot-transfer";
 
-import { completeCreatorCertifiedArchiveAppend, type CreatorLiveCloseResult, inspectHead } from "./creator-close.js";
+import {
+	completeCreatorCertifiedArchiveAppend,
+	type CreatorLiveCloseResult,
+	type inspectHead,
+} from "./creator-close.js";
 import { createWorkCheckpoint, runInBackgroundLane } from "./internal/cooperative-work.js";
 import {
 	createCreatorAdoptionIntent,
@@ -2290,7 +2294,9 @@ export async function receiveCreatorSuccessorAdoption(
 		manifest.manifest.anchor !== (checkpointRequested ? cut.previousAnchor : source.currentTrust.currentAnchorDigest)
 	)
 		throw new TypeError("creator recipient manifest predecessor scope is invalid");
-	const current = await inspectHead(source.store, source.objectId);
+	// A retained publication can still own the native writer reservation. Inspect
+	// the head on the plane queue before taking the receive hold.
+	const current = await source.inspectQueuedNativeHead();
 	const currentTrust = current.candidates.find(({ ref }) => sameRef(ref, current.trustRef));
 	if (
 		currentTrust === undefined ||

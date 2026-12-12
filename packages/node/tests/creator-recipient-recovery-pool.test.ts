@@ -114,10 +114,10 @@ describe("recipient early recovery-pool maintenance", () => {
 		expect(passBody).toMatch(
 			/resolveCreatorSnapshotRecoveryCloseHold\(\s*sealed\.hold,\s*\{[^}]*currentTrust:\s*source\.currentTrust,?\s*\}\s*\);/u
 		);
-		expect(passBody).toMatch(/input\.settle === true,\s*source\.currentTrust,?\s*\);/u);
+		expect(passBody).toMatch(/input\.settle === true,\s*source\.currentTrust,\s*input\.retirementCheckpoint,?\s*\);/u);
 		const received = data.slice(data.indexOf("export async function reconcileCreatorReceivedSnapshotRecoveryRoles("));
 		const receivedBody = received.slice(0, received.indexOf("\n}\n"));
-		expect(receivedBody).toMatch(/currentTrust,\s*undefined,\s*true,\s*true,?\s*\)\)/u);
+		expect(receivedBody).toMatch(/currentTrust,\s*undefined,\s*true,\s*true,\s*retirementCheckpoint,?\s*\)\)/u);
 		// The received pass stays the recipient for retention although it supplies a trust. Row 257: it says so
 		// itself (receivedTurnover); the creator's maintenance job also drains suppressed journal prefixes and stays
 		// the creator.
@@ -137,7 +137,11 @@ describe("recipient early recovery-pool maintenance", () => {
 		expect(carry).toContain("existing.issuanceScope.author === selectedScope.author");
 		// Receive currency re-reads the native head only after the full initial inspection.
 		const receive = adoption.slice(adoption.indexOf("export async function receiveCreatorSuccessorAdoption("));
-		expect(receive.match(/await inspectHead\(/gu)?.length).toBe(1);
+		expect(receive).not.toMatch(/await inspectHead\(/u);
+		expect(receive.match(/await source\.inspectQueuedNativeHead\(\)/gu)?.length).toBe(1);
+		expect(receive.indexOf("await source.inspectQueuedNativeHead()")).toBeLessThan(
+			receive.indexOf("await source.beginReceived()")
+		);
 		expect(receive.match(/await nativeHeadUnchanged\(/gu)?.length).toBe(3);
 	});
 });
