@@ -1909,8 +1909,11 @@ function decodeUtf8Range(bytes: Uint8Array, start: number, end: number): string 
 	}
 	try {
 		return fatalUtf8Decoder.decode(bytes.subarray(start, end));
-	} catch {
-		throw new CanonicalDecodingError("invalid UTF-8 string");
+	} catch (error) {
+		// A decoder failure alone cannot establish malformed input. Validate the
+		// bytes on this exceptional path and preserve the original failure for valid UTF-8.
+		validateUtf8Range(bytes, start, end);
+		throw error;
 	}
 }
 
