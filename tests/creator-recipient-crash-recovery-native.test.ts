@@ -1,5 +1,4 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Native probe inference. */
-import { decodeCanonical } from "@ts-drp/canonical";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,6 +7,7 @@ import { DatabaseSync, StatementSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
+import { issuanceRetirementWrite } from "./fixtures/native-issuance-read.js";
 import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
 import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 
@@ -102,12 +102,9 @@ it.runIf(INNER)(
 						source.sql === "UPDATE retirement_controls SET record=? WHERE object_id=?" &&
 						args[0] instanceof Uint8Array
 					) {
-						const control = decodeCanonical(args[0]) as {
-							kind?: string;
-							active: { preparation: { throughEpoch: number; protectedRecords: { author: string }[] } } | null;
-						};
+						const control = issuanceRetirementWrite(args[0]);
+						if (control === undefined) return result;
 						if (
-							control.kind === "v3-issuance-retirement-control-1" &&
 							control.active?.preparation.throughEpoch === 3 &&
 							control.active.preparation.protectedRecords.some((hole) => hole.author === armed.author)
 						)

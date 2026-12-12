@@ -1,5 +1,4 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Native room helpers retain fixture types. */
-import { decodeCanonical } from "@ts-drp/canonical";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, expect, it } from "vitest";
 
 import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
+import { issuanceRetirementWrite } from "./fixtures/native-issuance-read.js";
 import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
 
 // A silent Chat Writer (its network publishes nowhere) sends a message in every epoch. The process
@@ -37,10 +37,6 @@ const fixture = (directory: string, localSelectors?: Readonly<Record<number, { s
 		...(localSelectors === undefined ? {} : { localSelectors }),
 		genesisStateBytes: createShippingChatWindowGenesisStateBytes,
 	});
-type Hole = { author: string; authorSequence: number };
-type Preparation = { throughEpoch: number; protectedRecords: Hole[] };
-type Control = { kind?: string; completed: Preparation | null; active: { preparation: Preparation } | null };
-
 const directories: string[] = [];
 afterEach(() => {
 	if (!INNER) for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
@@ -71,7 +67,8 @@ it.runIf(INNER)(
 				source?.sql === "UPDATE retirement_controls SET record=? WHERE object_id=?" &&
 				args[0] instanceof Uint8Array
 			) {
-				const control = decodeCanonical(args[0]) as Control;
+				const control = issuanceRetirementWrite(args[0]);
+				if (control === undefined) return result;
 				const mine = (control.active?.preparation.protectedRecords ?? [])
 					.filter((hole) => hole.author === watch.author)
 					.map((hole) => hole.authorSequence);
@@ -79,7 +76,6 @@ it.runIf(INNER)(
 					.filter((hole) => hole.author === watch.author)
 					.map((hole) => hole.authorSequence);
 				if (
-					control.kind === "v3-issuance-retirement-control-1" &&
 					control.active !== null &&
 					control.completed !== null &&
 					mine.length > 0 &&

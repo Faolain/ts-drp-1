@@ -10,6 +10,7 @@ import { expect, it } from "vitest";
 
 import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 import { durableIssuancePruningMaintenanceForStore } from "../packages/issuance-store/src/maintenance.js";
+import { issuanceRetirementWrite } from "./fixtures/native-issuance-read.js";
 import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
 
 // T9: the mutate fork dies by SIGKILL immediately AFTER a real SQLite COMMIT
@@ -142,10 +143,8 @@ it.runIf(INNER)(
 						source.sql === "UPDATE retirement_controls SET record=? WHERE object_id=?" &&
 						args[0] instanceof Uint8Array
 					) {
-						const control = decodeCanonical(args[0]) as {
-							kind?: string;
-							active: { preparation: { protectedRecords: { author: string; authorSequence: number }[] } } | null;
-						};
+						const control = issuanceRetirementWrite(args[0]);
+						if (control === undefined) return result;
 						// The member's original owner's preparation that no longer protects the abandoned source
 						// (the creator's own issuance owner prepares independently and is ignored). The owner is
 						// named by its file: once the removed author's retained FENCE is released it holds no
@@ -153,7 +152,6 @@ it.runIf(INNER)(
 						const holes = control.active?.preparation.protectedRecords ?? [];
 						const location = (source.database as DatabaseSync & { location(): string | null }).location(); // Node >= 22.16; not in @types/node 22.14.
 						if (
-							control.kind === "v3-issuance-retirement-control-1" &&
 							control.active !== null &&
 							location !== null &&
 							realpathSync(location) === armed.issuance &&
