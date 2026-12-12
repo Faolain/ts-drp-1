@@ -119,7 +119,7 @@ async function replacedSource(opened: Opened, withResolution: boolean) {
 				sourceContexts: [receipt],
 				entries: [
 					{
-						...linked!.entries[0]!,
+						...linked!.entries[0],
 						sourceResolutionDigest: receipt.digest,
 						sourceResolutionKind: "frontier",
 						sourceResolutionScope: "replaced-source",
@@ -152,7 +152,7 @@ async function retirementRows(opened: Opened2) {
 	const plan = await store.readSettlementPlan(F5B0S_SCOPE);
 	// The fixture's row digests are two bytes; the closure validates 32-byte digests, so every digest
 	// (rows and plan entries alike) is widened by one injective map.
-	const wide = (digest: Uint8Array) => hashDomain("replaced-source-parity/v1", digest);
+	const wide = (digest: Uint8Array): Uint8Array<ArrayBufferLike> => hashDomain("replaced-source-parity/v1", digest);
 	return {
 		lineages: [
 			{
@@ -190,7 +190,7 @@ const control = {
 	active: null,
 	completed: null,
 } as const;
-const held = async (opened: Opened2) =>
+const held = async (opened: Opened2): Promise<number[]> =>
 	closeIssuanceRetirementProtectedRecords({
 		control: control as never,
 		rows: (await retirementRows(opened)) as never,

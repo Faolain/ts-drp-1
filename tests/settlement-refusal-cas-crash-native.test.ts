@@ -16,7 +16,8 @@ const INNER = process.env.RUN_REFUSAL_CAS_CRASH === "1";
 const EDGES = ["before-commit", "after-commit"] as const;
 const SCOPE = { objectId: "refusal-cas-crash", author: "a".repeat(64) } as const;
 const SOURCES = [10, 11, 12] as const;
-const digest = (seed: number) => Uint8Array.from({ length: 32 }, (_, index) => (seed + index) & 0xff);
+const digest = (seed: number): Uint8Array<ArrayBuffer> =>
+	Uint8Array.from({ length: 32 }, (_, index) => (seed + index) & 0xff);
 const entry = (sourceSequence: number, refused: boolean) => ({
 	sourceSequence,
 	sourceDigest: digest(sourceSequence),
@@ -55,9 +56,9 @@ it.runIf(INNER)("inner: writes one drain's refusals in one plan CAS and dies at 
 	});
 	const original = DatabaseSync.prototype.exec;
 	let armed = true;
-	DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
+	DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string): void {
 		// The plan write's own COMMIT: its transaction (read on its own connection) holds all three refusals.
-		const pending = () =>
+		const pending = (): number =>
 			(
 				this.prepare("SELECT entries_json FROM settlement_plans WHERE author=?").get(SCOPE.author) as
 					| { entries_json: string }

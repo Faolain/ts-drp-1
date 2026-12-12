@@ -121,7 +121,7 @@ describe("a snapshot import bounds the application state by the room's limit", (
 		const bindings = {
 			latchedAclPreview: () => ({ next: { acl: true } }),
 			liveSnapshotMetadata: () => ({ anchor: "a", archiveIndexRoot: "r", epoch: 2, objectId: "room" }),
-			encodeCanonical: () => new Uint8Array(1),
+			encodeCanonical: (): Uint8Array<ArrayBuffer> => new Uint8Array(1),
 			importBlueprintSnapshotPayload: (input: Record<string, unknown>) => {
 				inputs.push(input);
 				return { machine };
@@ -148,6 +148,6 @@ describe("a snapshot import bounds the application state by the room's limit", (
 		});
 		expect(result).toBe(machine);
 		expect(inputs).toHaveLength(1);
-		expect(inputs[0]!.maxApplicationStateBytes, "the room's authenticated limit").toBe(ROOM_LIMIT);
+		expect(inputs[0].maxApplicationStateBytes, "the room's authenticated limit").toBe(ROOM_LIMIT);
 	});
 });

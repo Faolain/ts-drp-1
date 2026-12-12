@@ -49,7 +49,7 @@ function channelPair(link: Link): [V3RoomSuccessorChannel, V3RoomSuccessorChanne
 	const channel = (index: 0 | 1): V3RoomSuccessorChannel => ({
 		localPeerId: ids[index],
 		peers: () => (index === 1 && !link.memberSeesCreator ? [] : [ids[1 - index] as string]),
-		send: (peer, bytes) => {
+		send: (peer, bytes): Promise<void> => {
 			if (index === 1) {
 				link.memberSends++;
 				if (link.failMemberSends > 0) {
@@ -62,7 +62,7 @@ function channelPair(link: Link): [V3RoomSuccessorChannel, V3RoomSuccessorChanne
 			}
 			const copy = Uint8Array.from(bytes);
 			setTimeout(() => {
-				for (const listener of listeners[1 - index]!) listener(ids[index], copy);
+				for (const listener of listeners[1 - index]) listener(ids[index], copy);
 			}, 5);
 			return Promise.resolve();
 		},
@@ -109,8 +109,8 @@ async function strandedMember(link: Link, withinMs: number) {
 	let epoch = 0;
 	const room = {
 		authority: () => ({ epoch }),
-		connectedPeers: () => ["creator-peer"],
-		installCreatorSuccessor: async () => {
+		connectedPeers: (): string[] => ["creator-peer"],
+		installCreatorSuccessor: async (): Promise<void> => {
 			epoch = 1;
 		},
 	};

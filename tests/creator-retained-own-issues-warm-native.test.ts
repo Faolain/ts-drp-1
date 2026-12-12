@@ -60,7 +60,7 @@ it(`creator issues stay incremental while the creator retains its own issued row
 		if (descriptor === undefined) Reflect.deleteProperty(globalThis, "__warmProofEvent");
 		else Object.defineProperty(globalThis, "__warmProofEvent", descriptor);
 	}
-	const count = (kind: string, phase: string, epoch: number) => tally.get(`${kind}|${phase}|e${epoch}`) ?? 0;
+	const count = (kind: string, phase: string, epoch: number): number => tally.get(`${kind}|${phase}|e${epoch}`) ?? 0;
 	const rows = Array.from({ length: EPOCHS }, (_, epoch) => ({
 		epoch,
 		localHits: count("ordinary-incremental-hit", "local-issuance", epoch),

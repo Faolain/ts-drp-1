@@ -60,7 +60,7 @@ function planState(entriesJson: string): Readonly<{ pendingReplay: boolean; hand
 function snapshotReadinessFault(failures: number) {
 	const fault = { watching: false, armed: false, inside: false, thrown: 0, failures };
 	const exec = DatabaseSync.prototype.exec;
-	DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
+	DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string): void {
 		const result = exec.call(this, sql);
 		if (
 			fault.watching &&

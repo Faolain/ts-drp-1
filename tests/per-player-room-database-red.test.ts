@@ -180,13 +180,13 @@ describe("decision A: the shared database migrates once into per-player database
 				legacyName: "shared",
 				playerName,
 				objectId: f.objectId,
-				author: f.identities[index]!.author,
+				author: f.identities[index].author,
 			});
 		const aliceMigration = await migrate(1, "alice");
 		const bobMigration = await migrate(2, "bob");
 		expect(aliceMigration.kind).toBe("claimed-filtered");
 		expect(bobMigration.kind).toBe("claimed-filtered");
-		expect([...aliceMigration.writers].sort()).toEqual([aliceId!.author, bobId!.author].sort());
+		expect([...aliceMigration.writers].sort()).toEqual([aliceId.author, bobId.author].sort());
 		// Once: a second run changes nothing.
 		expect((await migrate(1, "alice")).kind).toBe("present");
 		// Each player's database holds its own lineage, exactly as it was, and nobody else's.
@@ -236,7 +236,7 @@ describe("decision A: the shared database migrates once into per-player database
 			legacyName: "shared",
 			playerName: "alice",
 			objectId: f.objectId,
-			author: f.identities[1]!.author,
+			author: f.identities[1].author,
 		});
 		expect(aliceMigration.kind).toBe("claimed");
 		expect(
@@ -245,7 +245,7 @@ describe("decision A: the shared database migrates once into per-player database
 					legacyName: "shared",
 					playerName: "bob",
 					objectId: f.objectId,
-					author: f.identities[2]!.author,
+					author: f.identities[2].author,
 				})
 			).kind
 		).toBe("fresh");
@@ -281,7 +281,7 @@ describe("decision A: the shared database migrates once into per-player database
 		await deliver(1, "shared");
 		const aliceShared = await sequences(f, 1, "shared");
 		await f.stop(alice);
-		const input = { legacyName: "shared", playerName: "alice", objectId: f.objectId, author: f.identities[1]!.author };
+		const input = { legacyName: "shared", playerName: "alice", objectId: f.objectId, author: f.identities[1].author };
 		// A crash after the copy committed but before the migration finished leaves its pending mark.
 		await expect(
 			room.migrateV3RoomPlayerDatabase({

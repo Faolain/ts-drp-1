@@ -6,8 +6,8 @@ import assert from "node:assert/strict";
 import { expect, it, vi } from "vitest";
 
 import {
-	type PreparedGenuineCreatorAdoptionFixture,
 	openGenuineCreatorAdoptionFixture,
+	type PreparedGenuineCreatorAdoptionFixture,
 } from "./fixtures/phase-6a-v3/creator-adoption-contract.js";
 import {
 	assertSignedIdentity,

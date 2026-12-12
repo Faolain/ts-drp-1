@@ -133,7 +133,7 @@ async function fetchAs(
 	index: number,
 	guardMs = 3_000
 ) {
-	const member = members[index]!;
+	const member = members[index];
 	const linked = portOf(server, member.peer);
 	const lifetime = new AbortController();
 	controllers.add(lifetime);
@@ -169,24 +169,24 @@ const served = (
 	indices: number[]
 ) =>
 	(server as unknown as { served?(peer: string, indices: readonly number[]): void }).served?.(
-		members[index]!.peer,
+		members[index].peer,
 		indices
 	);
 const authorized = (server: ReturnType<typeof material.createCreatorSuccessorMaterialServer>, index: number) =>
-	server.authorization.authorForPeer(members[index]!.peer);
+	server.authorization.authorForPeer(members[index].peer);
 
 it("four members served to completion give way: a fifth and more connected members are served", async () => {
 	const server = serverFor();
 	for (let index = 0; index < SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS; index++) {
 		expect((await fetchAs(server, index)).outcome).toBe("received");
 		expect(authorized(server, index), "the member's chunk pulls are authorized during its session").toBe(
-			members[index]!.author
+			members[index].author
 		);
 		served(server, index, [0, 1]);
 		served(server, index, [2]);
 		// Decision row 150: served is not received, so the completed session still authorizes its member;
 		// it gives way to the next requester instead (below).
-		expect(authorized(server, index), "a completed session keeps authorizing its member").toBe(members[index]!.author);
+		expect(authorized(server, index), "a completed session keeps authorizing its member").toBe(members[index].author);
 	}
 	for (let index = SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS; index < members.length; index++) {
 		const fifth = await fetchAs(server, index);
@@ -208,7 +208,7 @@ it("with four sessions active a fifth requester is refused, and is served within
 	const fifth = fetchAs(server, SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS, 8_000);
 	await new Promise((resolve) => setTimeout(resolve, 600));
 	for (let index = 0; index < SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS; index++)
-		expect(authorized(server, index), "an active session is never evicted").toBe(members[index]!.author);
+		expect(authorized(server, index), "an active session is never evicted").toBe(members[index].author);
 	const completedAt = performance.now();
 	served(server, 0, [0, 1, 2]);
 	const result = await fifth;
@@ -230,11 +230,11 @@ it("a partially served session is kept; an idle one is evicted for a new request
 	const refused = await fetchAs(server, 4, 600);
 	expect(refused.outcome).not.toBe("received");
 	// Member 1 keeps pulling (its requests are authorized, which is activity); the others go idle.
-	expect(authorized(server, 1)).toBe(members[1]!.author);
+	expect(authorized(server, 1)).toBe(members[1].author);
 	now += 2;
 	const admitted = await fetchAs(server, 4);
 	expect(admitted.outcome).toBe("received");
-	expect(authorized(server, 1), "an active session survives the eviction").toBe(members[1]!.author);
+	expect(authorized(server, 1), "an active session survives the eviction").toBe(members[1].author);
 	const evicted = [0, 2, 3].filter((index) => authorized(server, index) === undefined);
 	expect(evicted.length, "exactly one idle session made room").toBe(1);
 });
@@ -255,7 +255,7 @@ it("a disconnected member's session is released at once (unchanged)", async () =
 	const server = serverFor({ connected: () => connected });
 	for (let index = 0; index < SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS; index++)
 		expect((await fetchAs(server, index)).outcome).toBe("received");
-	connected = connected.filter((peer) => peer !== members[2]!.peer);
+	connected = connected.filter((peer) => peer !== members[2].peer);
 	expect((await fetchAs(server, 4)).outcome).toBe("received");
 });
 
@@ -272,7 +272,7 @@ it("a completed session keeps authorizing its member, and a new requester takes 
 		expect((await fetchAs(server, index)).outcome).toBe("received");
 		served(server, index, [0, 1, 2]);
 		expect(authorized(server, index), "a member whose every chunk was served may ask again").toBe(
-			members[index]!.author
+			members[index].author
 		);
 	}
 	// Four completed sessions, none idle (the clock never moves): the fifth is admitted at its first attempt.
@@ -284,12 +284,12 @@ it("a completed session keeps authorizing its member, and a new requester takes 
 	// A partially served session outranks a completed one: with one partial and three completed
 	// sessions, the next requester evicts a completed one, never the partial.
 	expect(authorized(server, SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS), "the fifth member's session").toBe(
-		members[SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS]!.author
+		members[SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS].author
 	);
 	served(server, SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS, [0]);
 	expect((await fetchAs(server, SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS + 1, 600)).outcome).toBe("received");
 	expect(
 		authorized(server, SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS),
 		"the partial session is never evicted while active"
-	).toBe(members[SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS]!.author);
+	).toBe(members[SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS].author);
 });

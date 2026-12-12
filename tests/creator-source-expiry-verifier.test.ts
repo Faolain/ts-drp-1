@@ -82,7 +82,7 @@ it("authenticates exactly the source author's signed expiry of its own retained 
 	// Forgeries and mismatches.
 	const wrapper = decodeCanonical(genuine.exactCanonicalContextBytes) as Record<string, unknown>;
 	const flipped = Uint8Array.from(wrapper.detachedSignature as Uint8Array);
-	flipped[0]! ^= 1;
+	flipped[0] ^= 1;
 	const rewrap = (value: Record<string, unknown>) => {
 		const bytes = encodeCanonical(value);
 		return { digest: hashDomain("ts-drp/settlement-source-context/v1", bytes), exactCanonicalContextBytes: bytes };

@@ -135,7 +135,7 @@ afterEach(async () => {
 });
 
 /** Issues sequences up to (not including) `through` without effects, so the lineage reaches it. */
-async function advance(store: Store, through: number) {
+async function advance(store: Store, through: number): Promise<void> {
 	for (let next = (await store.readLineage(SCOPE)).next; next < through; next++)
 		await store.transactIssue(SCOPE, (sequence) => {
 			const built = commit(sequence, undefined) as Record<string, unknown>;

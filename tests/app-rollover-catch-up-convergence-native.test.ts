@@ -356,7 +356,7 @@ async function convergesBehind(moves: number, epochs: number) {
 		};
 		try {
 			let epoch = await warmUp(creator, writer, wire, rows, ordinal, issue);
-			const author = rowValue((await writer.published(null))[0]!).author;
+			const author = rowValue((await writer.published(null))[0]).author;
 			// Behind: the member's rows never reach the creator; it follows every two creator epochs.
 			const steps = Math.max(1, Math.floor(epochs / 2));
 			for (let step = 0; step < steps; step++) {

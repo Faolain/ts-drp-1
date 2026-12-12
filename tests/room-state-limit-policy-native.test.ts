@@ -1,5 +1,5 @@
-import { createOutcomeCommitAdmissionPolicy } from "@ts-drp/outcome-commit";
 import type { DurableIssuanceOutboxRecord } from "@ts-drp/issuance-store";
+import { createOutcomeCommitAdmissionPolicy } from "@ts-drp/outcome-commit";
 import { afterEach, expect, it } from "vitest";
 
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";

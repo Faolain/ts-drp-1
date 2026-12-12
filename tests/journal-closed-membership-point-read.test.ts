@@ -12,8 +12,8 @@ import { anchorMaterial } from "./fixtures/journal-anchor-read/material.js";
 
 const request = <T>(value: IDBRequest<T>): Promise<T> =>
 	new Promise((resolve, reject) => {
-		value.onsuccess = () => resolve(value.result);
-		value.onerror = () => reject(value.error);
+		value.onsuccess = (): void => resolve(value.result);
+		value.onerror = (): void => reject(value.error);
 	});
 
 it.each(["sqlite", "indexeddb"] as const)(

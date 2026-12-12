@@ -36,7 +36,7 @@ const objectId = `creator:${"a1".repeat(16)}`;
 
 function inviteInput(parameters: Readonly<Record<string, number>>) {
 	return {
-		blueprintDigest: application.catalog.blueprintDigests[0]!,
+		blueprintDigest: application.catalog.blueprintDigests[0],
 		exactCanonicalApplicationStateBytes: application.migration!.canonicalStateBytes(
 			application.projectAcceptedOperations({ authenticatedBase: undefined, currentEpochOperations: [] })
 		),

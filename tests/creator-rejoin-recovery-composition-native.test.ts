@@ -51,7 +51,7 @@ async function frontierHandBacks(f: Awaited<ReturnType<typeof fixture>>) {
 		initialization: () => "reopen",
 	}).openIssuance("peer-1");
 	try {
-		const plan = await store.readSettlementPlan({ objectId: f.objectId, author: f.identities[1]!.author });
+		const plan = await store.readSettlementPlan({ objectId: f.objectId, author: f.identities[1].author });
 		return {
 			handBacks: (plan?.handBacks ?? [])
 				.filter((record) => record.reissueSequence === null)
@@ -226,7 +226,7 @@ describe("native recovery across ordinary and checkpoint histories", () => {
 			const committed = (await f.issuedAfter(1, null)).at(-1)!;
 			expect(await creator.receive(await f.issuedAfter(1, null), 1, 10_000)).toBe(true);
 			await member.room.issue(message("omitted-before-revocation"));
-			await creator.room.issue({ action: "acl", kind: "revoke", group: "writer", target: f.identities[1]!.author });
+			await creator.room.issue({ action: "acl", kind: "revoke", group: "writer", target: f.identities[1].author });
 			expect((await creator.room.sealEpoch()).ok).toBe(true);
 			await creator.room.adoptCreatorSuccessor();
 			await f.install(member);
@@ -274,7 +274,7 @@ describe("native recovery across ordinary and checkpoint histories", () => {
 				initialization: () => "reopen",
 			}).openIssuance("peer-1");
 			try {
-				const plan = await store.readSettlementPlan({ objectId: f.objectId, author: f.identities[1]!.author });
+				const plan = await store.readSettlementPlan({ objectId: f.objectId, author: f.identities[1].author });
 				const completed = plan?.entries.find((entry) => entry.sourceSequence === committed.commit.authorSequence);
 				expect(completed).toMatchObject({ disposition: "committed", replacementSequence: null });
 				expect(completed?.sourceContextDigest).toHaveLength(32);
@@ -289,7 +289,7 @@ describe("native recovery across ordinary and checkpoint histories", () => {
 			expect(await member.room.unresolvedAcceptedWork()).toEqual(unknown);
 			expect((await frontierHandBacks(f)).handBacks).toEqual(given.handBacks);
 			await expect(member.room.issue(message("revoked-cannot-write"))).rejects.toThrow();
-			await creator.room.issue({ action: "acl", kind: "grant", group: "writer", target: f.identities[1]!.author });
+			await creator.room.issue({ action: "acl", kind: "grant", group: "writer", target: f.identities[1].author });
 			expect((await creator.room.sealEpoch()).ok).toBe(true);
 			await creator.room.adoptCreatorSuccessor();
 			await f.install(member);
@@ -334,7 +334,7 @@ describe("native recovery across ordinary and checkpoint histories", () => {
 			const expectedUnknown = sharedUnknown
 				? [{ commitment: "unknown", operations: [message("unknown-shared-source-at-two")] }]
 				: [];
-			await creator.room.issue({ action: "acl", kind: "revoke", group: "writer", target: f.identities[1]!.author });
+			await creator.room.issue({ action: "acl", kind: "revoke", group: "writer", target: f.identities[1].author });
 			expect((await creator.room.sealEpoch()).ok).toBe(true);
 			await creator.room.adoptCreatorSuccessor();
 			await f.install(member).catch((cause) => {
@@ -379,7 +379,7 @@ describe("native recovery across ordinary and checkpoint histories", () => {
 			const beforeStore = await nativeHost.openIssuance("peer-1");
 			let sourceContext: Uint8Array, completionContext: Uint8Array;
 			try {
-				const plan = await beforeStore.readSettlementPlan({ objectId: f.objectId, author: f.identities[1]!.author });
+				const plan = await beforeStore.readSettlementPlan({ objectId: f.objectId, author: f.identities[1].author });
 				const entry = plan!.entries.find((value) => value.sourceSequence === committed.commit.authorSequence)!;
 				sourceContext = entry.sourceContextDigest!;
 				completionContext = entry.sourceResolutionDigest!;
@@ -394,7 +394,7 @@ describe("native recovery across ordinary and checkpoint histories", () => {
 			expect(member.room.authority()?.epoch).toBe(11);
 			expect(await member.room.unresolvedAcceptedWork()).toMatchObject(expectedUnknown);
 			await expect(member.room.issue(message("removed-committed-only-cannot-write"))).rejects.toThrow();
-			const exactSource = (wire: Message) => {
+			const exactSource = (wire: Message): boolean => {
 				const envelope = V3Envelope.decode(wire.data);
 				return (
 					Buffer.from(envelope.canonicalPreimage).equals(
@@ -451,7 +451,7 @@ describe("native recovery across ordinary and checkpoint histories", () => {
 			await member.republish();
 			expect(sent).toBe(true);
 			expect((await retained()).publishState).toBe("published");
-			await creator.room.issue({ action: "acl", kind: "grant", group: "writer", target: f.identities[1]!.author });
+			await creator.room.issue({ action: "acl", kind: "grant", group: "writer", target: f.identities[1].author });
 			expect((await creator.room.sealEpoch()).ok).toBe(true);
 			await creator.room.adoptCreatorSuccessor();
 			await f.install(member);
@@ -491,7 +491,7 @@ describe("native recovery across ordinary and checkpoint histories", () => {
 				initialization: () => "reopen",
 			}).openIssuance("peer-1");
 			try {
-				const plan = await store.readSettlementPlan({ objectId: f.objectId, author: f.identities[1]!.author });
+				const plan = await store.readSettlementPlan({ objectId: f.objectId, author: f.identities[1].author });
 
 				expect(later.some((row) => row.commit.authorSequence === committed.commit.authorSequence)).toBe(sharedUnknown);
 				expect(plan?.entries.some((entry) => entry.sourceSequence === committed.commit.authorSequence) ?? false).toBe(
@@ -516,7 +516,7 @@ describe("native recovery across ordinary and checkpoint histories", () => {
 			await member.room.issue(message("first-proven-source"));
 			await member.room.issue(message("second-proven-source"));
 			expect(await creator.receive(await f.issuedAfter(1, null), 1, 10_000)).toBe(true);
-			await creator.room.issue({ action: "acl", kind: "revoke", group: "writer", target: f.identities[1]!.author });
+			await creator.room.issue({ action: "acl", kind: "revoke", group: "writer", target: f.identities[1].author });
 			expect((await creator.room.sealEpoch()).ok).toBe(true);
 			await creator.room.adoptCreatorSuccessor();
 			await f.install(member);

@@ -287,7 +287,7 @@ describe("Chat v6 per-move work is flat in the window (row 183 amendment)", () =
 			return { total, byLane };
 		};
 		let seed = 0xc4a7;
-		const next = (bound: number) => {
+		const next = (bound: number): number => {
 			seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0;
 			return (seed >>> 8) % bound;
 		};
@@ -296,14 +296,14 @@ describe("Chat v6 per-move work is flat in the window (row 183 amendment)", () =
 		let updates = 0;
 		for (let step = 0; step < 1000; step++) {
 			const kind = next(12);
-			const author = [A, B, C, D][next(4)]!;
+			const author = [A, B, C, D][next(4)];
 			const operation =
 				kind === 0
 					? {
 							action: "capacityAllocation",
 							capacity: capacityFor(
-								[[A, B], [A, C], [B, C, D], [A], [A, B, C, D]][next(5)]!,
-								[6000, 9000, 12000][next(3)]!
+								[[A, B], [A, C], [B, C, D], [A], [A, B, C, D]][next(5)],
+								[6000, 9000, 12000][next(3)]
 							),
 							epoch: step,
 							aclDigest: "e".repeat(64),

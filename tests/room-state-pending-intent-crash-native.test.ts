@@ -72,7 +72,7 @@ it.runIf(INNER)(
 		const deathFile = join(directory, "death.json");
 		const watch = { armed: false, inside: false };
 		const exec = DatabaseSync.prototype.exec;
-		DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
+		DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string): void {
 			const result = exec.call(this, sql);
 			if (
 				watch.armed &&
@@ -132,7 +132,7 @@ it.skipIf(INNER)(
 		if (!existsSync(join(directory, "death.json"))) throw new Error(`the creator did not die:\n${output.slice(-6000)}`);
 
 		const { creator, writerRows } = await room(directory, true);
-		const ids = () =>
+		const ids = (): string[] =>
 			(creator.room.projection() as { blocks: readonly { id: string }[] }).blocks.map((value) => value.id);
 		const before = ids().length;
 		// The Writer's move reaches the reopened creator.

@@ -21,7 +21,7 @@ import { settlementRoom, settlementTransition } from "./fixtures/track-m/settlem
 //    custody (the refusal's drain, queued behind the close's stage) is held until the seal settles.
 // Mechanism evidence on fake-indexeddb (Track M's settlement room, creator-trusted-settlement-v1).
 
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number): Promise<void> => new Promise<void>((resolve) => setTimeout(resolve, ms));
 let restore: (() => void) | undefined;
 beforeEach(() => {
 	restore = installEnvironment(() => undefined);

@@ -70,7 +70,7 @@ function makeRng(seed: number): () => number {
 function percentile(sorted: readonly number[], p: number): number {
 	if (sorted.length === 0) return 0;
 	const idx = Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * p));
-	return sorted[idx]!;
+	return sorted[idx];
 }
 
 function buildWriterAcl(writerCount: number, epoch: number, objectId: string): LatchedAclSnapshot {
@@ -95,7 +95,7 @@ function buildWriterAcl(writerCount: number, epoch: number, objectId: string): L
 function buildRealisticGridState(authors: readonly string[], epoch: number) {
 	// 24x24 = 576 blocks updated across concurrent writers (matching R10 Grid board shape).
 	const blocks = Array.from({ length: 576 }, (_, i) => ({
-		author: authors[(i + epoch * 7) % authors.length]!,
+		author: authors[(i + epoch * 7) % authors.length],
 		color: (i + epoch) % 16,
 		epoch: Math.max(0, epoch - (i % 3)),
 		seq: epoch * 10 + (i % 12),
@@ -116,7 +116,7 @@ function buildRealisticChatState(authors: readonly string[], epoch: number) {
 	const messages = Array.from({ length: 256 }, (_, i) => {
 		const authorIdx = (i + epoch * 13) % authors.length;
 		return {
-			author: authors[authorIdx]!,
+			author: authors[authorIdx],
 			channel: i % 4 === 0 ? "general" : i % 4 === 1 ? "design" : i % 4 === 2 ? "ops" : "random",
 			epoch,
 			id: detHex32(`chat-msg:${epoch}:${i}`),
@@ -512,11 +512,11 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 
 				// Every writer in the 128/256-writer cohort sees identical authorization & frontier sequence!
 				for (let w = 0; w < writerCount; w++) {
-					const author = authors[w]!;
+					const author = authors[w];
 					expect(
 						authorizeBinaryAclV4({ acl: decodedV2.snapshot.binaryAclV4!, action: "application-write", author })
 					).toEqual({ ok: true, authorized: true });
-					expect(decodedV2.snapshot.compactFrontiers!.entries[w]!.admittedAuthorSequence).toBe(epoch * 20 + w);
+					expect(decodedV2.snapshot.compactFrontiers!.entries[w].admittedAuthorSequence).toBe(epoch * 20 + w);
 				}
 
 				// 5. Node transfer layer rejects zip-bomb declared size in chunk 0 BEFORE completing quarantine!
@@ -572,7 +572,7 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 
 		// ---- Part A: 400 random ACL differential checks against drp-v3-latched-acl ----
 		for (let t = 0; t < 400; t++) {
-			const version = ([1, 2, 3] as const)[Math.floor(rng() * 3)]!;
+			const version = ([1, 2, 3] as const)[Math.floor(rng() * 3)];
 			const maxMembers = version === 3 ? 40 : 16;
 			const count = 1 + Math.floor(rng() * maxMembers);
 			const permissionless = rng() < 0.35;
@@ -627,7 +627,7 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 			expect(deriveBinaryAclV4SignerSet(v4Res.acl)).toEqual(
 				deriveNextLatchedSignerSet({ snapshot: openedV3.snapshot })
 			);
-			const sampleAuthor = authors[Math.floor(rng() * count)]!;
+			const sampleAuthor = authors[Math.floor(rng() * count)];
 			const outsider = detHex32(`fuzz-outsider:${t}`);
 			for (const a of [sampleAuthor, outsider]) {
 				expect(authorizeBinaryAclV4({ acl: v4Res.acl, action: "envelope", author: a })).toEqual(
@@ -673,7 +673,7 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 
 			// Flip a byte in aclDigest (bytes 3..34) -> MUST fail with acl-digest-mismatch
 			const badAcl = encoded.slice();
-			badAcl[3 + (t % 32)]! ^= 0x01;
+			badAcl[3 + (t % 32)] ^= 0x01;
 			expect(decodeCompactFrontiers({ acl, bytes: badAcl })).toEqual({ ok: false, reason: "acl-digest-mismatch" });
 
 			// Append trailing byte -> MUST fail with trailing-bytes
@@ -690,7 +690,7 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 			const authors = acl.members.map((m) => m.author);
 			const rowCount = 2 + Math.floor(rng() * 24);
 			const rows = Array.from({ length: rowCount }, (_, r) => ({
-				author: authors[Math.floor(rng() * writers)]!,
+				author: authors[Math.floor(rng() * writers)],
 				flag: rng() < 0.5,
 				id: detHex32(`item:${t}:${r}`),
 				score: Math.floor((rng() - 0.5) * 10_000),

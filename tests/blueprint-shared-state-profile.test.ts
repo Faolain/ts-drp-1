@@ -87,7 +87,7 @@ describe("condition 2: an older build refuses a v6 room", () => {
 			["catalog.bin", decode(v6Material.catalogBytes)],
 			...Object.entries(v6Material.assets).map(([name, value]) => [name, decode(value)] as const),
 		]);
-		const read = (name: string) => files.get(name)!;
+		const read = (name: string): Uint8Array<ArrayBufferLike> => files.get(name)!;
 		expect(codeOf(() => readReleasedCatalog(read))).toBe("BLUEPRINT_RUNTIME_PROFILE_UNSUPPORTED");
 		// This build opens it, and every older material still opens in both builds.
 		expect(
@@ -294,7 +294,7 @@ describe("a shared-state blueprint answers identically on every path", () => {
 		const runtime = await runtimeOf(catalogs.shared);
 		const digest = catalogs.shared.blueprintDigest;
 		let seed = 0x5eed;
-		const next = (bound: number) => {
+		const next = (bound: number): number => {
 			seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0;
 			return (seed >>> 8) % bound;
 		};
@@ -304,7 +304,7 @@ describe("a shared-state blueprint answers identically on every path", () => {
 		let priorBom = false;
 		let adoptedSteps = 0;
 		for (let step = 0; step < 400; step++) {
-			const author = [A, B, C][next(3)]!;
+			const author = [A, B, C][next(3)];
 			const id = `r-${next(40)}`;
 			const kind = next(10);
 			const operation =
@@ -343,7 +343,7 @@ describe("a shared-state blueprint answers identically on every path", () => {
 			const s = sharedResult! as { state: unknown; output: unknown };
 			const c = clonedResult! as { state: unknown; output: unknown };
 			const b = bytesResult! as { exactCanonicalStateBytes: Uint8Array; output: unknown };
-			const hex = (value: unknown) => Buffer.from(encodeCanonical(value)).toString("hex");
+			const hex = (value: unknown): string => Buffer.from(encodeCanonical(value)).toString("hex");
 			expect(hex(s.state)).toBe(hex(c.state));
 			// The bytes path returns the bytes the clone path's state clone decodes (encodeCanonical of the result), so
 			// it is compared through that decode (they differ in bytes only for a U+FEFF-led string, which decode strips).

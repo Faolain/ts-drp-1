@@ -52,7 +52,7 @@ const fixture = (directory?: string) =>
 		format: "window",
 		genesisStateBytes: createShippingChatWindowGenesisStateBytes,
 	});
-const issuanceFile = (directory: string) =>
+const issuanceFile = (directory: string): string =>
 	join(
 		directory,
 		`${createHash("sha256")
@@ -72,15 +72,15 @@ function deathWatch(directory: string, edge: KillEdge) {
 		throw Error("SIGKILL_DID_NOT_TERMINATE");
 	};
 	return {
-		arm: () => {
+		arm: (): void => {
 			if (edge !== "first-commit") return;
-			DatabaseSync.prototype.exec = function (sql: string) {
+			DatabaseSync.prototype.exec = function (sql: string): void {
 				const result = exec.call(this, sql);
 				if (sql === "COMMIT" || sql.endsWith("COMMIT")) die({ at: "commit", location: this.location() });
 				return result;
 			};
 		},
-		die: (installed: unknown) => die({ at: "after-install", installed }),
+		die: (installed: unknown): never => die({ at: "after-install", installed }),
 	};
 }
 const FENCE = "$drp.author-fence.v1";
@@ -91,9 +91,9 @@ const message = (clientOperationId: string) => ({
 	text: clientOperationId,
 });
 type Preimage = { epoch: number; authorSequence: number; operation?: Record<string, unknown> };
-const preimageOf = (row: DurableIssuanceOutboxRecord) =>
+const preimageOf = (row: DurableIssuanceOutboxRecord): Preimage =>
 	decodeCanonical(row.commit.envelope.canonicalPreimageBytes) as Preimage;
-const describeRow = (row: DurableIssuanceOutboxRecord) => {
+const describeRow = (row: DurableIssuanceOutboxRecord): string => {
 	const value = preimageOf(row);
 	const operation = value.operation ?? {};
 	return `${value.authorSequence}:e${value.epoch}:${String(operation.action ?? "?")}${
@@ -108,7 +108,7 @@ const outcome = async <T>(run: () => Promise<T>) =>
 
 async function probe(loss: Loss, death?: Readonly<{ directory: string; edge: KillEdge }>) {
 	const f = await fixture(death?.directory);
-	const log = (label: string, value: unknown) =>
+	const log = (label: string, value: unknown): boolean =>
 		process.stdout.write(`OWN_FENCE_FRESHNESS ${loss} ${label} ${JSON.stringify(value)}\n`);
 	const plan = () => readPlan(issuanceFile(f.directory));
 	const creator = await f.open(0);

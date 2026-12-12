@@ -68,7 +68,7 @@ const TYPED = {
 async function creatorRoom() {
 	const fixture = await readinessHoldRoom({ writers: 0 });
 	const creator = await fixture.open(0);
-	const projection = () => creator.room.projection() as unknown as Projection;
+	const projection = (): Projection => creator.room.projection() as unknown as Projection;
 	const roll = async (): Promise<void> => {
 		const sealed = await creator.room.sealEpoch();
 		expect((sealed as { ok?: boolean }).ok, JSON.stringify(sealed)).toBe(true);

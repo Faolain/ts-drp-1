@@ -13,7 +13,7 @@ vi.mock("@ts-drp/canonical", async (importOriginal) => {
 			if (canonicalCounter.activeWindow !== null) canonicalCounter.activeWindow.decodes += 1;
 			return actual.decodeCanonical(...args);
 		},
-		encodeCanonical: (...args: Parameters<typeof actual.encodeCanonical>) => {
+		encodeCanonical: (...args: Parameters<typeof actual.encodeCanonical>): Uint8Array<ArrayBufferLike> => {
 			if (canonicalCounter.activeWindow !== null) canonicalCounter.activeWindow.encodes += 1;
 			return actual.encodeCanonical(...args);
 		},
@@ -154,7 +154,7 @@ it("holding the fence quote preserves noAdmissionBeforeReady and cold cross-chec
 	let holdActive = false;
 	let admittedWhileHeld = 0;
 
-	seam.__creatorFenceQuoteHold = async (epoch: number) => {
+	seam.__creatorFenceQuoteHold = async (epoch: number): Promise<void> => {
 		if (epoch !== 4) return;
 		delete seam.__creatorFenceQuoteHold;
 		heldEpochs.push(epoch);

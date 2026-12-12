@@ -92,7 +92,7 @@ it("a drain replacing displaced rows pays its dependency turns once per drain, n
 	expect(
 		[small.work.recoveryCensusReads, large.work.recoveryCensusReads],
 		"complete census reads per drain chunk, 4 rows vs 16"
-	).toSatisfy(([few, many]: number[]) => many! / chunks(16) <= few! / chunks(4) + 2);
+	).toSatisfy(([few, many]: number[]) => many / chunks(16) <= few / chunks(4) + 2);
 }, 1_500_000);
 
 it("a drain's preparation turn classifies its census once: N and 2N rows per chunk", async () => {

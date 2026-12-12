@@ -38,7 +38,7 @@ const message = (clientOperationId: string) => ({
 	displayTimeMs: 1_791_662_400_000,
 	text: clientOperationId,
 });
-const outcome = <T>(task: Promise<T>) =>
+const outcome = <T>(task: Promise<T>): Promise<string> =>
 	task.then(
 		() => "ok",
 		(error: unknown) => String((error as Error)?.message ?? error)
@@ -53,7 +53,7 @@ async function sharedRoom() {
 	const creator = await f.open(0);
 	const sent = new Map<number, number | null>();
 	/** Delivers a writer's new rows (shared database) to the creator. */
-	const deliver = async (index: 1 | 2, timeoutMs = 3_000, name = "shared") => {
+	const deliver = async (index: 1 | 2, timeoutMs = 3_000, name = "shared"): Promise<void> => {
 		const rows: readonly DurableIssuanceOutboxRecord[] = await f.issuedAfter(
 			index,
 			sent.get(index) ?? null,
@@ -63,18 +63,18 @@ async function sharedRoom() {
 		await creator.receive(rows, index, timeoutMs);
 		sent.set(index, rows.at(-1)!.commit.authorSequence);
 	};
-	const close = async () => {
+	const close = async (): Promise<void> => {
 		expect((await creator.room.sealEpoch()).ok).toBe(true);
 		await creator.room.adoptCreatorSuccessor();
 	};
 	/** Alice's native rows in the shared issuance store. */
-	const aliceRows = async () => {
+	const aliceRows = async (): Promise<number[]> => {
 		const store = await createNodeV3RoomStorageHost({
 			directory: f.directory,
 			initialization: () => "reopen",
 		}).openIssuance("shared");
 		try {
-			const scope = { objectId: f.objectId, author: f.identities[1]!.author };
+			const scope = { objectId: f.objectId, author: f.identities[1].author };
 			return (await store.readOutboxPage({ scope, afterKey: null, limit: 128 })).map(
 				(row) => row.commit.authorSequence
 			);

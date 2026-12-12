@@ -213,7 +213,7 @@ it("a slow Writer that follows by skip installs keeps following and every move i
 				// In step: a move the creator receives in the same epoch.
 				await writer.issue(1, next);
 				ids.push(moveId(next++));
-				if (writerAuthor === "") writerAuthor = rowValue((await writer.published(null))[0]!).author;
+				if (writerAuthor === "") writerAuthor = rowValue((await writer.published(null))[0]).author;
 				await rows.toCreator();
 				// Lagging: the creator rolls while the Writer does not follow; its next move is made in the
 				// epoch it is still at, which the creator has closed without it.

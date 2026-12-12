@@ -26,7 +26,7 @@ afterEach(async () => {
 let armed: (() => void) | undefined;
 let writer = false;
 const nativeExec = DatabaseSync.prototype.exec;
-DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
+DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string): void {
 	if (armed !== undefined && sql === "BEGIN IMMEDIATE") writer = true;
 	const result = nativeExec.call(this, sql);
 	if (armed !== undefined && writer && (sql === "COMMIT" || sql === "ROLLBACK")) {
@@ -64,7 +64,7 @@ describe("SQLite journal: another connection's fence and drain between a mutatio
 				});
 				worker.once("error", reject);
 			});
-			armed = () => {
+			armed = (): void => {
 				Atomics.store(flags, 0, 1);
 				Atomics.notify(flags, 0);
 				Atomics.wait(flags, 1, 0, 30_000);

@@ -171,7 +171,7 @@ async function backedUpCreator(members: readonly "genesis"[] = ["genesis"]) {
 	creator = await f.open(0, { reopen: true });
 	const opened = [];
 	for (let peer = 1; peer <= members.length; peer++) opened.push(await f.open(peer));
-	const member = opened[0]!;
+	const member = opened[0];
 	/** Replaces the creator device's files with the backup (the original device is stopped). */
 	const restore = () => {
 		for (const file of files(f.directory).filter(creatorFile)) rmSync(join(f.directory, file));
@@ -395,7 +395,7 @@ describe("creator restore currency: a restored creator checks the members' view 
 		// Only member 3 received the original's moves after the backup.
 		const atBackupSequences = new Set(atBackup.map((row) => row.commit.authorSequence));
 		expect(
-			await members[2]!.receive(
+			await members[2].receive(
 				original.filter((row) => !atBackupSequences.has(row.commit.authorSequence)),
 				0
 			)
@@ -591,7 +591,7 @@ describe("creator restore currency: a restored creator checks the members' view 
 		let creator = await f.open(0);
 		await creator.room.issue(message("creator-1"));
 		await f.stop(creator);
-		const creatorAuthor = f.identities[0]!.author;
+		const creatorAuthor = f.identities[0].author;
 		const limits = { maxBytes: 120 * 1024, maxDepth: 4, maxItems: 64 };
 		const forgedAnchor = encodeCanonical({
 			kind: "drp-epoch-anchor",

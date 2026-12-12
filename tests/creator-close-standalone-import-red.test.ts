@@ -13,7 +13,7 @@ import { expect, it } from "vitest";
 const execFileAsync = promisify(execFile);
 const root = resolve(import.meta.dirname, "..");
 
-const load = (specifiers: readonly string[]) =>
+const load = (specifiers: readonly string[]): Promise<string> =>
 	execFileAsync(
 		process.execPath,
 		[

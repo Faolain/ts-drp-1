@@ -73,7 +73,7 @@ describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch 
 			const writer = await fixture.open(1, {
 				onNetwork: (networkNode) => {
 					const origPublish = networkNode.publishMessage.bind(networkNode);
-					networkNode.publishMessage = async (topic, message) => {
+					networkNode.publishMessage = async (topic, message): Promise<true> => {
 						const meta = decodeEnvelopeAction(message);
 						if (meta !== undefined) {
 							capturedMessages.push(message);
@@ -155,7 +155,7 @@ describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch 
 			const creator = await fixture.open(0, {
 				onNetwork: (networkNode) => {
 					const origPublish = networkNode.publishMessage.bind(networkNode);
-					networkNode.publishMessage = async (topic, message) => {
+					networkNode.publishMessage = async (topic, message): Promise<true> => {
 						const meta = decodeEnvelopeAction(message);
 						if (meta !== undefined && tracking) {
 							sentLog.push({
@@ -238,7 +238,7 @@ describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch 
 			const legacyWriter = await legacyFixture.open(1, {
 				onNetwork: (networkNode) => {
 					const origPublish = networkNode.publishMessage.bind(networkNode);
-					networkNode.publishMessage = async (topic, message) => {
+					networkNode.publishMessage = async (topic, message): Promise<true> => {
 						const meta = decodeEnvelopeAction(message);
 						if (meta?.action === "placeBlock" && tracking) {
 							legacyCommitsBeforeSend.push(activeCommits);

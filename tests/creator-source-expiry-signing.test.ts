@@ -83,7 +83,7 @@ it("refuses non-canonical, open, foreign-author, retyped and completion bytes an
 		"OWNED_SOURCE_EXPIRY_RECEIPT_INVALID"
 	);
 	await expect(
-		(async () =>
+		(async (): Promise<undefined> =>
 			withAuthoredSourceExpirySigningRequest(
 				{ exactCanonicalReceiptBytes: bytes, signerPublicKey: key, digest: new Uint8Array(32) } as never,
 				async () => undefined
@@ -96,7 +96,7 @@ it("verifies the detached receipt signature against its own source author only",
 	const signature = ed25519.sign(hashDomain(CREATOR_SOURCE_EXPIRY_DOMAIN, bytes), seed);
 	expect(verifyCreatorSourceExpiryReceipt(bytes, signature)).toMatchObject({ sourceAuthor: author });
 	const flipped = Uint8Array.from(signature);
-	flipped[0]! ^= 1;
+	flipped[0] ^= 1;
 	expect(verifyCreatorSourceExpiryReceipt(bytes, flipped)).toBeUndefined();
 	const selectionSigned = ed25519.sign(hashDomain("ts-drp/settlement-source-selection/v1", bytes), seed);
 	expect(verifyCreatorSourceExpiryReceipt(bytes, selectionSigned)).toBeUndefined();

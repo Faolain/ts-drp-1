@@ -8,7 +8,6 @@ import { describe, expect, it } from "vitest";
 
 import { shippingChatGenesis } from "./fixtures/shipping-chat-admission.js";
 import { captureShippingChatOperation, SHIPPING_CHAT_STATE_LIMITS } from "../examples/chat/src/v3-chat-application.js";
-
 import {
 	createShippingChatCapacityAdmissionPolicy,
 	restoreShippingChatCapacityState,

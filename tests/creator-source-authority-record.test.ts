@@ -59,10 +59,10 @@ it("authenticates a source-authority record against the current trust and refuse
 	// Another blueprint, a flipped byte anywhere, a forged signature or ACL: nothing opens.
 	expect(openCreatorSourceAuthority(trust, bytes, "f".repeat(64))).toBeUndefined();
 	const wrapper = decodeCanonical(bytes) as Record<string, unknown>;
-	const rewrap = (value: Record<string, unknown>) => encodeCanonical(value);
-	const flipped = (field: string) => {
+	const rewrap = (value: Record<string, unknown>): Uint8Array<ArrayBufferLike> => encodeCanonical(value);
+	const flipped = (field: string): Uint8Array<ArrayBufferLike> => {
 		const value = Uint8Array.from(wrapper[field] as Uint8Array);
-		value[value.byteLength - 1]! ^= 1;
+		value[value.byteLength - 1] ^= 1;
 		return rewrap({ ...wrapper, [field]: value });
 	};
 	for (const field of ["anchorPreimage", "anchorSignature", "aclBytes", "parametersBytes"])

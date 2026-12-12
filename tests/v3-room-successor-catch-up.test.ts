@@ -33,16 +33,16 @@ function channelPair(): [V3RoomSuccessorChannel, V3RoomSuccessorChannel] {
 		send: (_peer, bytes) => {
 			const copy = Uint8Array.from(bytes);
 			setTimeout(() => {
-				for (const listener of listeners[1 - index]!) listener(ids[index], copy);
+				for (const listener of listeners[1 - index]) listener(ids[index], copy);
 			}, 2);
 			return Promise.resolve();
 		},
 		listen: (listener) => {
-			listeners[index]!.add(listener);
-			return () => listeners[index]!.delete(listener);
+			listeners[index].add(listener);
+			return () => listeners[index].delete(listener);
 		},
 		onPeerConnected: () => () => undefined,
-		close: () => listeners[index]!.clear(),
+		close: () => listeners[index].clear(),
 	});
 	return [channel(0), channel(1)];
 }
@@ -191,7 +191,7 @@ it("a member pulling from behind a successor its creator room adopted outside th
 		authority: () => ({ epoch: memberEpoch }),
 		connectedPeers: () => ["creator-peer"],
 		installCreatorSuccessor: async (request: { offer: ReturnType<typeof offerFor> }) => {
-			memberEpoch = request.offer.exactCanonicalCommitQcBytes[0]!;
+			memberEpoch = request.offer.exactCanonicalCommitQcBytes[0];
 		},
 	} as never);
 	await sleep(700);

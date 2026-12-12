@@ -103,8 +103,8 @@ function indexedDbAdapter(): OwedAdapter {
 	): Promise<T | undefined> => {
 		const database = await new Promise<IDBDatabase>((resolve, reject) => {
 			const request = indexedDB.open(name);
-			request.onsuccess = () => resolve(request.result);
-			request.onerror = () => reject(request.error);
+			request.onsuccess = (): void => resolve(request.result);
+			request.onerror = (): void => reject(request.error);
 		});
 		try {
 			const storeName = [...database.objectStoreNames].find((candidate) => candidate.endsWith("retirementControls"));
@@ -112,8 +112,8 @@ function indexedDbAdapter(): OwedAdapter {
 			const transaction = database.transaction(storeName, mode);
 			const request = use(transaction.objectStore(storeName));
 			await new Promise<void>((resolve, reject) => {
-				transaction.oncomplete = () => resolve();
-				transaction.onerror = () => reject(transaction.error);
+				transaction.oncomplete = (): void => resolve();
+				transaction.onerror = (): void => reject(transaction.error);
 			});
 			return request?.result;
 		} finally {
@@ -127,7 +127,7 @@ function indexedDbAdapter(): OwedAdapter {
 			cleanups.push(() => store.close());
 			return store;
 		},
-		writeRawControl: async (objectId, controlBytes) => {
+		writeRawControl: async (objectId, controlBytes): Promise<void> => {
 			await raw("readwrite", (store) => store.put({ objectId, record: controlBytes }));
 		},
 		readRawControl: async (objectId) => {
@@ -434,8 +434,8 @@ describe("cross-adapter conformance", () => {
 		// byte-identical advanced records from the same input.
 		const advanced: Record<string, Uint8Array> = {};
 		for (const [adapter, foreign] of [
-			[sqlite, records.indexeddb!],
-			[browser, records.sqlite!],
+			[sqlite, records.indexeddb],
+			[browser, records.sqlite],
 		] as const) {
 			await adapter.writeRawControl(OLD.scope.objectId, foreign);
 			const store = await adapter.open(true);
@@ -447,14 +447,14 @@ describe("cross-adapter conformance", () => {
 				await adapter.readRawControl(OLD.scope.objectId)
 			).record;
 		}
-		const fromSqlite = decodeJournalRetirementNativeCarriers(records.sqlite!);
+		const fromSqlite = decodeJournalRetirementNativeCarriers(records.sqlite);
 		expect(advanced["indexeddb<-sqlite"]).toEqual(
 			encodeJournalRetirementNativeCarriers({
 				...(({ owedScopes: _o, ...rest }) => rest)(fromSqlite),
 				revision: fromSqlite.revision + 1,
 			}).controlBytes
 		);
-		const fromBrowser = decodeJournalRetirementNativeCarriers(records.indexeddb!);
+		const fromBrowser = decodeJournalRetirementNativeCarriers(records.indexeddb);
 		expect(advanced["sqlite<-indexeddb"]).toEqual(
 			encodeJournalRetirementNativeCarriers({
 				...(({ owedScopes: _o, ...rest }) => rest)(fromBrowser),

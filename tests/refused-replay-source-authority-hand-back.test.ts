@@ -44,7 +44,7 @@ function closure(name: string): string {
 	};
 	visit(parsed);
 	if (found.length !== 1) throw Error(`PRIVATE_CLOSURE_NOT_UNIQUE:${name}:${found.length}`);
-	return found[0]!;
+	return found[0];
 }
 const code = `const handBackRefusedReplay = ${closure("handBackRefusedReplay")};`;
 

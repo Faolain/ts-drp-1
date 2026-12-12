@@ -116,7 +116,7 @@ async function scenario(directory: string, reopen: boolean) {
 		rollover,
 		ids,
 		publishedAfter,
-		delivered: () => delivered,
+		delivered: (): number | null => delivered,
 		setDelivered,
 	};
 }
@@ -134,7 +134,7 @@ it.runIf(INNER)(
 			throw Error("SIGKILL_DID_NOT_TERMINATE");
 		};
 		const exec = DatabaseSync.prototype.exec;
-		DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
+		DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string): void {
 			const commit = sql === "COMMIT" || sql.endsWith("COMMIT");
 			const issuance = this.location()?.endsWith(".drp-issuance-v1.sqlite") === true;
 			const handedBack = (): boolean => {

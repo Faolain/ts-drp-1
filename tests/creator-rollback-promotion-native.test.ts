@@ -309,7 +309,7 @@ describe.each([2, 3, 4, 6])("original creator at floor %i", (floor) => {
 				);
 				original = Uint8Array.from(row.exact_bytes as Uint8Array);
 				const tampered = Uint8Array.from(original);
-				tampered[tampered.length - 1]! ^= 1;
+				tampered[tampered.length - 1] ^= 1;
 				db.prepare(
 					"UPDATE snapshot_chunks_v2 SET exact_bytes=? WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=? AND chunk_index=?"
 				).run(

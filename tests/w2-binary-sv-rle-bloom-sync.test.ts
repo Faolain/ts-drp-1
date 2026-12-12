@@ -95,7 +95,7 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 			// Half at seq 10..100 (1-byte varints), half at seq 130..250 (2-byte varints)
 			const count = i < 32 ? 20 + i : 130 + i;
 			held64.set(
-				authors64[i]!,
+				authors64[i],
 				Array.from({ length: count }, (_, s) => s)
 			);
 		}
@@ -122,7 +122,7 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		const senderVertices: AuthorSvVertexEntry[] = [];
 		const receiverHeld = new Map<string, number[]>();
 		for (let i = 0; i < 128; i++) {
-			const author = authors128[i]!;
+			const author = authors128[i];
 			// Sender holds seq 0..3 for all 128 writers (512 vertices); receiver holds 0..2 (384 vertices), missing 128
 			for (let seq = 0; seq < 4; seq++) {
 				senderVertices.push(makeSyntheticEnvelope(author, seq, anchor));
@@ -309,7 +309,7 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		expect(duplicateReoffers).toBe(0);
 
 		// Inject a forged delta batch on the wire -> authenticated admission MUST reject it (zero bypass)!
-		const forgedEntry = makeSyntheticEnvelope(authors[0]!, 99, anchor, true);
+		const forgedEntry = makeSyntheticEnvelope(authors[0], 99, anchor, true);
 		const forgedBatch = encodeAuthorSvDeltaBatch({
 			version: 2,
 			epochAnchorDigest: anchor,
@@ -320,7 +320,7 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		// Capture controlId from an actual sent message and route forged batch directly to member
 		let capturedControlId = "";
 		const origSend = member.net.sendMessage.bind(member.net);
-		member.net.sendMessage = async (to, msg) => {
+		member.net.sendMessage = async (to, msg): Promise<void> => {
 			capturedControlId = msg.objectId;
 			return origSend(to, msg);
 		};
@@ -351,13 +351,13 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		// Out-of-order gap repair: receiver has [0, 1, 5, 6] (missing 2, 3, 4)
 		const senderVerts: AuthorSvVertexEntry[] = [];
 		for (let seq = 0; seq < 8; seq++) {
-			senderVerts.push(makeSyntheticEnvelope(authors[0]!, seq, anchor1));
+			senderVerts.push(makeSyntheticEnvelope(authors[0], seq, anchor1));
 		}
 		const svWithGap = buildAuthorSequenceVector({
 			epochAnchorDigest: anchor1,
 			authors,
-			heldSequencesByAuthor: new Map([[authors[0]!, [0, 1, 5, 6]]]),
-			coveredDigests: [0, 1, 5, 6].map((seq) => senderVerts[seq]!.digest),
+			heldSequencesByAuthor: new Map([[authors[0], [0, 1, 5, 6]]]),
+			coveredDigests: [0, 1, 5, 6].map((seq) => senderVerts[seq].digest),
 		});
 		expect(svWithGap.highSeqs).toEqual([7]);
 		expect(svWithGap.gaps).toEqual([{ authorIndex: 0, startSeq: 2, length: 3 }]);
@@ -379,11 +379,11 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		// while `heldVertices` computes exact clamped-prefix fingerprint parity!
 		const alternatingHeld = Array.from({ length: 300 }, (_, i) => i * 2);
 		const heldSet = new Set(alternatingHeld);
-		const bigSenderVerts = Array.from({ length: 600 }, (_, seq) => makeSyntheticEnvelope(authors[0]!, seq, anchor1));
+		const bigSenderVerts = Array.from({ length: 600 }, (_, seq) => makeSyntheticEnvelope(authors[0], seq, anchor1));
 		const clampedSv = buildAuthorSequenceVector({
 			epochAnchorDigest: anchor1,
 			authors,
-			heldSequencesByAuthor: new Map([[authors[0]!, alternatingHeld]]),
+			heldSequencesByAuthor: new Map([[authors[0], alternatingHeld]]),
 			heldVertices: bigSenderVerts.filter((v) => heldSet.has(v.authorSequence)),
 		});
 		expect(clampedSv.gaps.length).toBeLessThanOrEqual(AUTHOR_SV_V2_MAX_GAP_RANGES);
@@ -418,7 +418,7 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		const equivocatingVerts = [
 			...senderVerts,
 			{
-				...makeSyntheticEnvelope(authors[0]!, 3, anchor1),
+				...makeSyntheticEnvelope(authors[0], 3, anchor1),
 				digest: shaHex("fork-equivocation-alt-digest"),
 			},
 		];
@@ -507,7 +507,7 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		const validSv = buildAuthorSequenceVector({
 			epochAnchorDigest: anchor,
 			authors,
-			heldSequencesByAuthor: new Map([[authors[0]!, [0, 1, 4]]]),
+			heldSequencesByAuthor: new Map([[authors[0], [0, 1, 4]]]),
 		});
 		const validBytes = encodeAuthorSequenceVector(validSv);
 		expect(decodeAuthorSequenceVector(validBytes)).toEqual(validSv);
@@ -642,11 +642,11 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		const authors = makeAuthors(2);
 
 		// 1. Exact remoteAhead detection: local [0, 2, 3] vs remote [1, 2, 3] (same count=3 and same max=3!)
-		const localVerts = [0, 2, 3].map((seq) => makeSyntheticEnvelope(authors[0]!, seq, anchor));
+		const localVerts = [0, 2, 3].map((seq) => makeSyntheticEnvelope(authors[0], seq, anchor));
 		const remoteSvMissingLocalSeq1 = buildAuthorSequenceVector({
 			epochAnchorDigest: anchor,
 			authors,
-			heldSequencesByAuthor: new Map([[authors[0]!, [1, 2, 3]]]),
+			heldSequencesByAuthor: new Map([[authors[0], [1, 2, 3]]]),
 		});
 		const diffSkewed = diffAuthorSequenceVector({
 			localAnchorDigest: anchor,
@@ -663,11 +663,11 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 
 		// 2. Cross-peer equivocation detection via 8-byte coveredDigestFingerprint:
 		// Both peers hold sequences [0, 1, 2] for author 0, but peer B holds a conflicting digest at seq 1!
-		const honestVerts = [0, 1, 2].map((seq) => makeSyntheticEnvelope(authors[0]!, seq, anchor));
+		const honestVerts = [0, 1, 2].map((seq) => makeSyntheticEnvelope(authors[0], seq, anchor));
 		const honestSvWithFp = buildAuthorSequenceVector({
 			epochAnchorDigest: anchor,
 			authors,
-			heldSequencesByAuthor: new Map([[authors[0]!, [0, 1, 2]]]),
+			heldSequencesByAuthor: new Map([[authors[0], [0, 1, 2]]]),
 			coveredDigests: honestVerts.map((v) => v.digest),
 		});
 		const encodedHonestWithFp = encodeAuthorSequenceVector(honestSvWithFp);
@@ -686,7 +686,7 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		const noFpEqualSv = buildAuthorSequenceVector({
 			epochAnchorDigest: anchor,
 			authors,
-			heldSequencesByAuthor: new Map([[authors[0]!, [0, 1, 2]]]),
+			heldSequencesByAuthor: new Map([[authors[0], [0, 1, 2]]]),
 		});
 		const missingFpEquiv = diffAuthorSequenceVector({
 			localAnchorDigest: anchor,
@@ -704,8 +704,8 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		const conflictingRemoteSv = buildAuthorSequenceVector({
 			epochAnchorDigest: anchor,
 			authors,
-			heldSequencesByAuthor: new Map([[authors[0]!, [0, 1, 2]]]),
-			coveredDigests: [honestVerts[0]!.digest, shaHex("equivocating-seq-1-digest"), honestVerts[2]!.digest],
+			heldSequencesByAuthor: new Map([[authors[0], [0, 1, 2]]]),
+			coveredDigests: [honestVerts[0].digest, shaHex("equivocating-seq-1-digest"), honestVerts[2].digest],
 		});
 		const crossPeerEquiv = diffAuthorSequenceVector({
 			localAnchorDigest: anchor,
@@ -721,7 +721,7 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 
 		// Subset divergence: local holds [0, 1, 2, 3] while remote covers [0, 1, 2] with conflicting seq 1 digest ->
 		// subset fingerprint comparison detects divergence immediately instead of only shipping seq 3!
-		const localAheadVerts = [...honestVerts, makeSyntheticEnvelope(authors[0]!, 3, anchor)];
+		const localAheadVerts = [...honestVerts, makeSyntheticEnvelope(authors[0], 3, anchor)];
 		const subsetDivergence = diffAuthorSequenceVector({
 			localAnchorDigest: anchor,
 			localAuthors: authors,
@@ -786,7 +786,7 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 				buildAuthorSequenceVector({
 					epochAnchorDigest: anchor,
 					authors,
-					heldSequencesByAuthor: new Map([[authors[0]!, [0, 1]]]),
+					heldSequencesByAuthor: new Map([[authors[0], [0, 1]]]),
 					kind,
 				}),
 			diff: (remoteSv) =>
@@ -802,7 +802,7 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 				buildAuthorSequenceVector({
 					epochAnchorDigest: anchorOther,
 					authors,
-					heldSequencesByAuthor: new Map([[authors[1]!, [0]]]),
+					heldSequencesByAuthor: new Map([[authors[1], [0]]]),
 					kind,
 				}),
 			diff: (remoteSv) =>
@@ -830,12 +830,12 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		const fragmentedRemoteWithFp = buildAuthorSequenceVector({
 			epochAnchorDigest: anchor,
 			authors,
-			heldSequencesByAuthor: new Map([[authors[0]!, [0, 2, 4, 6]]]),
+			heldSequencesByAuthor: new Map([[authors[0], [0, 2, 4, 6]]]),
 			heldVertices: [
-				honestVerts[0]!,
-				honestVerts[2]!,
-				makeSyntheticEnvelope(authors[0]!, 4, anchor),
-				makeSyntheticEnvelope(authors[0]!, 6, anchor),
+				honestVerts[0],
+				honestVerts[2],
+				makeSyntheticEnvelope(authors[0], 4, anchor),
+				makeSyntheticEnvelope(authors[0], 6, anchor),
 			],
 			maxGapRanges: 1, // only [1,1) fits; seq 4 & 6 are clamped away -> truncated=true!
 		});
@@ -856,7 +856,7 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		const fragmentedRemoteNoFp = buildAuthorSequenceVector({
 			epochAnchorDigest: anchor,
 			authors,
-			heldSequencesByAuthor: new Map([[authors[0]!, [0, 2, 4, 6]]]),
+			heldSequencesByAuthor: new Map([[authors[0], [0, 2, 4, 6]]]),
 			maxGapRanges: 1,
 		});
 		const fragNoFpFallback = diffAuthorSequenceVector({
@@ -927,7 +927,7 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 				buildAuthorSequenceVector({
 					epochAnchorDigest: anchor,
 					authors,
-					heldSequencesByAuthor: new Map([[authors[0]!, [0, 1]]]),
+					heldSequencesByAuthor: new Map([[authors[0], [0, 1]]]),
 					kind,
 				}),
 			diff: () => ({ mode: "delta", missingVertices: [], batches: [], remoteAhead: false }),
@@ -987,19 +987,19 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 			if (target === "peer-inc-b") exactFallbackPubA++;
 		});
 		const vertsA = [
-			{ ...makeSyntheticEnvelope(authors[0]!, 0, anchor), digest: shaHex("incomp-X") },
-			makeSyntheticEnvelope(authors[0]!, 1, anchor),
+			{ ...makeSyntheticEnvelope(authors[0], 0, anchor), digest: shaHex("incomp-X") },
+			makeSyntheticEnvelope(authors[0], 1, anchor),
 		];
 		const vertsB = [
-			{ ...makeSyntheticEnvelope(authors[0]!, 0, anchor), digest: shaHex("incomp-Y") },
-			makeSyntheticEnvelope(authors[0]!, 2, anchor),
+			{ ...makeSyntheticEnvelope(authors[0], 0, anchor), digest: shaHex("incomp-Y") },
+			makeSyntheticEnvelope(authors[0], 2, anchor),
 		];
 		peerA.port.setAuthorSequenceVectorSync?.({
 			read: (kind) =>
 				buildAuthorSequenceVector({
 					epochAnchorDigest: anchor,
 					authors,
-					heldSequencesByAuthor: new Map([[authors[0]!, [0, 1]]]),
+					heldSequencesByAuthor: new Map([[authors[0], [0, 1]]]),
 					heldVertices: vertsA,
 					kind,
 				}),
@@ -1016,7 +1016,7 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 				buildAuthorSequenceVector({
 					epochAnchorDigest: anchor,
 					authors,
-					heldSequencesByAuthor: new Map([[authors[0]!, [0, 2]]]),
+					heldSequencesByAuthor: new Map([[authors[0], [0, 2]]]),
 					heldVertices: vertsB,
 					kind,
 				}),

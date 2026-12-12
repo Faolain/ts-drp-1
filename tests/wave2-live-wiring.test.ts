@@ -334,7 +334,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 			expect(sb).toBeDefined();
 			const state = await sb!.inspectSequenceBlockState({
 				objectId: fixture.objectId,
-				author: fixture.identities[0]!.author,
+				author: fixture.identities[0].author,
 			});
 			expect(state.issuedThrough).toBeLessThan(state.lineage.next);
 			issuedBefore = state.issuedThrough;
@@ -359,7 +359,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 			const sb = durableIssuanceSequenceBlocksForStore(inspectStore2);
 			const state2 = await sb!.inspectSequenceBlockState({
 				objectId: fixture.objectId,
-				author: fixture.identities[0]!.author,
+				author: fixture.identities[0].author,
 			});
 			expect(state2.issuedThrough).toBeGreaterThan(issuedBefore);
 			expect(state2.issuedThrough).toBeLessThan(state2.lineage.next);
@@ -494,7 +494,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 				const badChunks = new Map(genuine.chunks);
 				const firstKey = badChunks.keys().next().value as string;
 				const badBytes = new Uint8Array(badChunks.get(firstKey)!);
-				badBytes[0] = (badBytes[0]! ^ 0xff) & 0xff;
+				badBytes[0] = (badBytes[0] ^ 0xff) & 0xff;
 				badChunks.set(firstKey, badBytes);
 				return Object.freeze({ ...genuine, chunks: badChunks });
 			},
@@ -673,8 +673,8 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		heads.add(creatorFloor);
 		heads.add(writerFloor);
 
-		const creatorId = fixture.identities[0]!;
-		const writerId = fixture.identities[1]!;
+		const creatorId = fixture.identities[0];
+		const writerId = fixture.identities[1];
 		const creatorRoom = await createV3RoomSession({
 			application: fixture.application,
 			storageHost,
@@ -868,7 +868,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		expect(receivedB.length).toBe(1);
 		expect(receivedB[0]?.mode).toBe("bloom-sync");
 		expect(receivedB[0]?.protocol).toBe(DRP_BLOOM_SYNC_PROTOCOL);
-		const decodedFilter = decodeBloomSyncRequest(receivedB[0]!.data);
+		const decodedFilter = decodeBloomSyncRequest(receivedB[0].data);
 		expect(decodedFilter.itemCount).toBe(64);
 
 		// (b) <=32 heads to bloom_sync:true peer stays on heads-chunk!
@@ -1201,7 +1201,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 			limits,
 			maxCachePages: 4,
 			extract: (record) => {
-				const firstByte = record.exactCanonicalPreimageBytes[0]!;
+				const firstByte = record.exactCanonicalPreimageBytes[0];
 				// Adversarial extractor tries to mutate the passed preimage in-place!
 				record.exactCanonicalPreimageBytes[0] = (firstByte ^ 0xaa) & 0xff;
 				return { key: record.vertexDigest, value: firstByte };
@@ -1216,23 +1216,23 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		});
 		expect(pinRes.ok).toBe(true);
 
-		const originalFirstByte = records[0]!.exactCanonicalPreimageBytes[0]!;
+		const originalFirstByte = records[0].exactCanonicalPreimageBytes[0];
 		const first = await pager.getPage(0);
 		expect(first.ok).toBe(true);
 		if (!first.ok) return;
 		expect(first.fromCache).toBe(false);
-		expect(first.page.records[0]!.exactCanonicalPreimageBytes[0]).toBe(originalFirstByte);
-		expect(first.items[0]!.value).toBe(originalFirstByte);
+		expect(first.page.records[0].exactCanonicalPreimageBytes[0]).toBe(originalFirstByte);
+		expect(first.items[0].value).toBe(originalFirstByte);
 
 		// Adversarial caller mutates returned page preimage in-place!
-		first.page.records[0]!.exactCanonicalPreimageBytes[0] = (originalFirstByte ^ 0xff) & 0xff;
+		first.page.records[0].exactCanonicalPreimageBytes[0] = (originalFirstByte ^ 0xff) & 0xff;
 
 		const second = await pager.getPage(0);
 		expect(second.ok).toBe(true);
 		if (!second.ok) return;
 		expect(second.fromCache).toBe(true);
-		expect(second.page.records[0]!.exactCanonicalPreimageBytes[0]).toBe(originalFirstByte);
-		expect(second.items[0]!.value).toBe(originalFirstByte);
+		expect(second.page.records[0].exactCanonicalPreimageBytes[0]).toBe(originalFirstByte);
+		expect(second.items[0].value).toBe(originalFirstByte);
 	});
 
 	it("9 (Codex Pass 7 regressions): SV v2 delta sends enforce acknowledged backpressure, originating-epoch abort + release, and receiver <=8 paced unpacking", async () => {
@@ -1357,8 +1357,8 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		await senderPort.close();
 
 		expect(sentMeta.length).toBe(1);
-		expect(sentMeta[0]!.acknowledged).toBe(true);
-		expect(sentMeta[0]!.abortedDuringSend).toBe(true);
+		expect(sentMeta[0].acknowledged).toBe(true);
+		expect(sentMeta[0].abortedDuringSend).toBe(true);
 		expect(releaseCount).toBe(1);
 
 		// Part (b) & (c): receiver paces unpacked envelopes through `admitEnvelope` at <= 8 in-flight
@@ -1419,7 +1419,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 			admitEnvelope: async (msg: Message) => {
 				inflight++;
 				peakInflight = Math.max(peakInflight, inflight);
-				admittedOrder.push(msg.data[1]!);
+				admittedOrder.push(msg.data[1]);
 				await new Promise<void>((resolve) => {
 					pendingResolvers.push(resolve);
 				});
@@ -1436,7 +1436,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 					(_, idx) => new Uint8Array([0x0a, (b * 30 + idx + 1) & 0xff, 0x12, 0x01, b])
 				),
 				maxVerticesPerBatch: 30,
-			})[0]!;
+			})[0];
 			expect(
 				recvAdapter.route(
 					Message.create({
@@ -1605,7 +1605,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		const creator = await fixture.open(0);
 		const writer1 = await fixture.open(1);
 		const baseStatement = creator.room.currencyStatement!();
-		const writerAuthor = fixture.identities[1]!.author;
+		const writerAuthor = fixture.identities[1].author;
 
 		await writer1.room.issue({ action: "placeBlock", id: "p19-0", kind: "wood", x: 0, y: 0 });
 		await writer1.room.issue({ action: "placeBlock", id: "p19-1", kind: "wood", x: 1, y: 0 });

@@ -15,7 +15,7 @@ it.each([
 		process.execPath,
 		["--input-type=module", "--eval", `await import(${JSON.stringify(specifier)});`],
 		{
-			cwd: resolve(process.cwd(), "packages", packageName!),
+			cwd: resolve(process.cwd(), "packages", packageName),
 			encoding: "utf8",
 			timeout: 10_000,
 		}

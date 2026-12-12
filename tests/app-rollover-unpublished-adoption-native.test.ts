@@ -21,8 +21,8 @@ import {
 import { toCanvasWireOperation } from "../packages/blueprints/src/v3-canvas.js";
 import { type CanvasProjection, createV3CanvasApplication } from "../packages/node/src/applications/canvas.js";
 import { DRPNode } from "../packages/node/src/index.js";
-import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
 import type * as RollbackData from "../packages/node/src/internal/creator-closed-rollback-data.js";
+import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
 
 // The browser's seal failure, injected: the next sealed source acquisition inside a creator close
 // fails as the browser's did ("creator recovery role transfer source failed ... SUBSTRATE_FAILURE"),

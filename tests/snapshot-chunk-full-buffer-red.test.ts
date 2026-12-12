@@ -20,7 +20,8 @@ const DIGEST = "a".repeat(64);
 
 function encoded(payloadBytes: number) {
 	// A canonical byte-string payload of the requested total size.
-	const bytesOf = (length: number) => encodeCanonical(new Uint8Array(length).map((_, index) => index % 251));
+	const bytesOf = (length: number): Uint8Array<ArrayBufferLike> =>
+		encodeCanonical(new Uint8Array(length).map((_, index) => index % 251));
 	const header = bytesOf(payloadBytes).byteLength - payloadBytes;
 	const payload = bytesOf(payloadBytes - header);
 	expect(payload.byteLength).toBe(payloadBytes);

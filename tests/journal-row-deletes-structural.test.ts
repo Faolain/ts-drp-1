@@ -85,7 +85,7 @@ describe("journal entries and headers leave only by retirement", () => {
 		expect(hits.map(({ file, text }) => [file, text])).toEqual([
 			["packages/storage-node/src/internal/local-session-catalog.ts", "unlinkSync("],
 		]);
-		expect(inside(hits[0]!.before, "#removePrimary(filename: string): void {", 1)).not.toBeNull();
+		expect(inside(hits[0].before, "#removePrimary(filename: string): void {", 1)).not.toBeNull();
 	});
 
 	it("IndexedDB: the only journal store deletes are the drain's and the room retention section's", () => {
@@ -106,12 +106,12 @@ describe("journal entries and headers leave only by retirement", () => {
 			expect(hit.before.slice(-2500)).toMatch(/write\.deletions\.map\(\(selected\) =>[\s\S]*$/u);
 		// The room retention section: the rows and empty headers its prepare step verified.
 		const section = inside(
-			journalStoreDeletes[2]!.before,
+			journalStoreDeletes[2].before,
 			"const journalRetentionSection: RoomRetentionSection = Object.freeze<RoomRetentionSection>({",
 			0
 		);
 		expect(section).not.toBeNull();
-		expect(inside(journalStoreDeletes[2]!.before, "for (const row of deletes) {", 6)).not.toBeNull();
+		expect(inside(journalStoreDeletes[2].before, "for (const row of deletes) {", 6)).not.toBeNull();
 		// No IndexedDB store or database is dropped anywhere.
 		expect(find(/\b(?:deleteObjectStore|deleteDatabase)\(/gu, PACKAGE_SOURCES)).toEqual([]);
 	});
@@ -149,7 +149,7 @@ describe("the next journal sequence never goes down; installs and imports write 
 	it("IndexedDB: header writes carry an installed zero or advance from the stored sequence", () => {
 		const source = read(BROWSER_JOURNAL);
 		// Value positions only (the header type's `readonly nextJournalSequence: number;` member is not a write).
-		const writes = [...source.matchAll(/(?<!readonly )nextJournalSequence: ([^,\n}]+)/gu)].map((m) => m[1]!.trim());
+		const writes = [...source.matchAll(/(?<!readonly )nextJournalSequence: ([^,\n}]+)/gu)].map((m) => m[1].trim());
 		expect(source.match(/readonly nextJournalSequence: number;/gu)).toHaveLength(1);
 		expect(writes).toEqual([
 			"input.nextJournalSequence", // rawScope: the captured install/import header (captured at zero)

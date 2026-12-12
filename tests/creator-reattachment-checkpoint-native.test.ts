@@ -62,7 +62,7 @@ describe("native current-checkpoint reattachment proof", () => {
 		const identity = {
 			author: recipient.author,
 			sign: (digest: Uint8Array) => Promise.resolve(ed25519.sign(digest, recipient.seed)),
-			isAuthorizedAuthor: (author: string) => author === sender.author,
+			isAuthorizedAuthor: (author: string): boolean => author === sender.author,
 		};
 		const common = { identity, peers: delivery.peers, manifestDigest: sealed.declaration.scope.manifestDigest };
 		expect(
@@ -273,7 +273,7 @@ describe("native current-checkpoint reattachment proof", () => {
 					(row) => Reflect.get(decodeCanonical(row.bytes) as object, "kind") === "v3-live-generation-2"
 				)
 			);
-		const retainedCandidates = [...boundPoint.proofCandidates, remoteProjection, reconstructed[1]!];
+		const retainedCandidates = [...boundPoint.proofCandidates, remoteProjection, reconstructed[1]];
 		const retained = { candidates: retainedCandidates, closure: retainedCandidates.map((row) => row.ref) };
 		expect(
 			openCreatorSnapshotRecoverySourceTrust({
@@ -517,10 +517,7 @@ describe("native current-checkpoint reattachment proof", () => {
 			},
 			{ exactCanonicalSettlementBytes: encodeCanonical({ ...settlement, frontiers: [] }) },
 			{
-				exactCanonicalSnapshotPayloadBytes: Uint8Array.from([
-					...payload.slice(0, -1),
-					payload[payload.length - 1]! ^ 1,
-				]),
+				exactCanonicalSnapshotPayloadBytes: Uint8Array.from([...payload.slice(0, -1), payload[payload.length - 1] ^ 1]),
 			},
 			{ localTrust: required(resolveCreatorCheckpointAttachment(attachment.capability)).target.trust },
 		])

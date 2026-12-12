@@ -56,7 +56,7 @@ function randomOperation(random: () => number, pool: number): Record<string, unk
 	};
 }
 
-const signer = (digit: string) => digit.repeat(64);
+const signer = (digit: string): string => digit.repeat(64);
 function outcome(random: () => number, id: string, sorted: boolean): Record<string, unknown> {
 	const approvals = [
 		{ signature: Uint8Array.from({ length: 64 }, () => Math.floor(random() * 256)), signer: signer("1") },

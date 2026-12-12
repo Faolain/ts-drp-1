@@ -33,7 +33,7 @@ const cases = (process.env.EXPLORE_CASES ?? "6:5")
 			expect((await creator.room.sealEpoch()).ok).toBe(true);
 			await creator.room.adoptCreatorSuccessor();
 		}
-		const log = (label: string, value: unknown) => console.log(`CENSUS ${label} ${JSON.stringify(value)}`);
+		const log = (label: string, value: unknown): void => console.log(`CENSUS ${label} ${JSON.stringify(value)}`);
 		log("live", {
 			target,
 			epoch: creator.room.authority()?.epoch,
@@ -82,7 +82,7 @@ const cases = (process.env.EXPLORE_CASES ?? "6:5")
 it.runIf(process.env.EXPLORE_REOPEN_ISSUE === "1")(
 	"explores issue after epoch-2 promotion across a cold reopen",
 	async () => {
-		const log = (label: string, value: unknown) => console.log(`CENSUS ${label} ${JSON.stringify(value)}`);
+		const log = (label: string, value: unknown): void => console.log(`CENSUS ${label} ${JSON.stringify(value)}`);
 		const f = await chatSharesRoomFixture({
 			members: ["genesis"],
 			format: "window",
@@ -127,7 +127,7 @@ it.runIf(process.env.EXPLORE_REOPEN_ISSUE === "1")(
 it.runIf(process.env.EXPLORE_REPLICA === "1")(
 	"explores a second same-creator replica installing genuine exports",
 	async () => {
-		const log = (label: string, value: unknown) => console.log(`CENSUS ${label} ${JSON.stringify(value)}`);
+		const log = (label: string, value: unknown): void => console.log(`CENSUS ${label} ${JSON.stringify(value)}`);
 		const f = await chatSharesRoomFixture({
 			members: ["genesis"],
 			format: "window",
@@ -168,7 +168,7 @@ it.runIf(process.env.EXPLORE_BUSY === "1")(
 		};
 		const original = prototype.acquire;
 		const holders = new Map<object, string>();
-		const frames = (stack: string | undefined) =>
+		const frames = (stack: string | undefined): string[] =>
 			(stack ?? "")
 				.split("\n")
 				.filter((line) => /creator-|v3-room|live-journal|room-head|issuance/u.test(line))
@@ -223,7 +223,7 @@ const continueCases = (process.env.EXPLORE_CONTINUE ?? "2:1")
 (process.env.EXPLORE_CONTINUE === undefined ? it.skip : it).each(continueCases)(
 	"explores epochs after promoting floor %i slot %i",
 	async (target, selected) => {
-		const log = (label: string, value: unknown) => console.log(`CENSUS ${label} ${JSON.stringify(value)}`);
+		const log = (label: string, value: unknown): void => console.log(`CENSUS ${label} ${JSON.stringify(value)}`);
 		const shape = (native: Awaited<ReturnType<typeof nativeCensus>>) => ({
 			head: native.head.generationId?.slice(0, 12),
 			rows: native.generations.map(

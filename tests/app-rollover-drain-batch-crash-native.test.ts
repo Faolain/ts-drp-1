@@ -20,7 +20,6 @@ import {
 } from "./fixtures/track-m-apps/long-room-driver.js";
 import { readV3RoomSettlementBatchCounts } from "../packages/node/src/v3-room.js";
 import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-head.js";
-
 import {
 	takeDurableWorkerCommit,
 	watchDurableWorkerCommits,
@@ -434,7 +433,7 @@ it.runIf(INNER)(
 				await writer.issue(epoch, k);
 				ids.push(`block-1-${k}`);
 			}
-			watch.author = rowValue((await writer.published(null))[0]!).author;
+			watch.author = rowValue((await writer.published(null))[0]).author;
 			writeFileSync(
 				setupFile,
 				JSON.stringify({ writerAuthor: watch.author, ids, ordinal: ordinal.next } satisfies Setup)

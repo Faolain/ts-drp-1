@@ -57,7 +57,10 @@ const operationOf = (value: ShippingChatMessage) => ({
 });
 
 /** A version-4 state with explicit ceilings (rows sorted by author). */
-function windowState(ceilings: readonly (readonly [string, number])[], messages: readonly ShippingChatMessage[] = []) {
+function windowState(
+	ceilings: readonly (readonly [string, number])[],
+	messages: readonly ShippingChatMessage[] = []
+): Uint8Array<ArrayBufferLike> {
 	return shippingChatWindowStateBytes({
 		version: 4,
 		messages,
@@ -103,7 +106,11 @@ function project(
 		})),
 	});
 }
-const windowIdentities = (application: ShippingChatApplication, base: Uint8Array, messages: ShippingChatMessage[]) =>
+const windowIdentities = (
+	application: ShippingChatApplication,
+	base: Uint8Array,
+	messages: ShippingChatMessage[]
+): string[] =>
 	project(
 		application,
 		base,
@@ -211,7 +218,7 @@ describe("Track W: Chat's new-room window format", () => {
 
 	it("a member's new message pushes out only that member's own oldest messages", async () => {
 		const application = await windowApplication();
-		const pad = (index: number) => String(index).padStart(2, "0");
+		const pad = (index: number): string => String(index).padStart(2, "0");
 		const a = Array.from({ length: 12 }, (_, index) => message(A, `a-${pad(index)}`, `alpha ${pad(index)}`));
 		const b = Array.from({ length: 3 }, (_, index) => message(B, `b-${pad(index)}`, `bravo ${pad(index)}`));
 		const share = 4 * size(required(a[0]));
@@ -275,7 +282,7 @@ describe("Track W: Chat's new-room window format", () => {
 		});
 		const base = windowState(ceilings, old);
 		const sent = Array.from({ length: 120 }, (_, index) => message(A, `new-${index}`, `new message ${index}`));
-		const admit = (rows: readonly ShippingChatMessage[], input: Parameters<typeof policy>[0]) => {
+		const admit = (rows: readonly ShippingChatMessage[], input: Parameters<typeof policy>[0]): string[] => {
 			const admission = policy(input);
 			return rows.map((row) => {
 				const reservation = admission.reserve(operationOf(row), { author: A });
@@ -341,11 +348,11 @@ describe("Track W: Chat's new-room window format", () => {
 				[C, []],
 			]);
 			for (let index = 0; index < 60; index++) {
-				const author = [A, B, C][Math.floor(next() * 3)]!;
+				const author = [A, B, C][Math.floor(next() * 3)];
 				const text = "m".repeat(1 + Math.floor(next() * 400));
 				const candidate =
 					next() < 0.1 && admitted.get(author)!.length > 0
-						? admitted.get(author)![Math.floor(next() * admitted.get(author)!.length)]!
+						? admitted.get(author)![Math.floor(next() * admitted.get(author)!.length)]
 						: message(author, `r${round}-${index}`, text, T + index);
 				const reservation = admission.reserve(operationOf(candidate), { author });
 				if (reservation.kind !== "fresh") continue;
@@ -358,7 +365,7 @@ describe("Track W: Chat's new-room window format", () => {
 				const out: (readonly [string, Record<string, unknown>])[] = [];
 				while (queues.some((queue) => queue.length > 0)) {
 					const open = queues.filter((queue) => queue.length > 0);
-					const queue = open[Math.floor(next() * open.length)]!;
+					const queue = open[Math.floor(next() * open.length)];
 					const row = queue.shift()!;
 					out.push([row.author, operationOf(row)]);
 				}

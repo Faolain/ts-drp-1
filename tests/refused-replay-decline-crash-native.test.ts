@@ -117,7 +117,17 @@ async function scenario(directory: string, reopen: boolean) {
 	};
 	const ids = (room: typeof creator): string[] =>
 		(room.room.projection() as { blocks: readonly { id: string }[] }).blocks.map((value) => value.id).sort();
-	return { creator, writer, deliver, rollover, ids, publishedAfter, records, delivered: () => delivered, setDelivered };
+	return {
+		creator,
+		writer,
+		deliver,
+		rollover,
+		ids,
+		publishedAfter,
+		records,
+		delivered: (): number | null => delivered,
+		setDelivered,
+	};
 }
 
 it.runIf(INNER)(
@@ -133,7 +143,7 @@ it.runIf(INNER)(
 			throw Error("SIGKILL_DID_NOT_TERMINATE");
 		};
 		const exec = DatabaseSync.prototype.exec;
-		DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
+		DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string): void {
 			const commit = sql === "COMMIT" || sql.endsWith("COMMIT");
 			const issuance = this.location()?.endsWith(".drp-issuance-v1.sqlite") === true;
 			// The connection sees its own uncommitted write: a handed-back plan with its record dropped.

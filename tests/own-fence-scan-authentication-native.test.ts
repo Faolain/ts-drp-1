@@ -148,7 +148,7 @@ it.each([
 			const outbox = database.prepare(
 				"UPDATE issuance_outbox SET digest=? WHERE object_id=? AND author=? AND author_sequence=?"
 			);
-			const write = (sequence: number, preimage: Uint8Array, digest: Uint8Array, signature: Uint8Array) => {
+			const write = (sequence: number, preimage: Uint8Array, digest: Uint8Array, signature: Uint8Array): void => {
 				issued.run(preimage, digest, signature, scope.objectId, scope.author, sequence);
 				outbox.run(digest, scope.objectId, scope.author, sequence);
 			};

@@ -24,7 +24,10 @@ afterEach(async () => {
 // transaction itself commits or aborts on its own; only the adapter's continuation after it waits.
 let armed: (() => Promise<void>) | undefined;
 const nativeTransaction = IDBDatabase.prototype.transaction;
-IDBDatabase.prototype.transaction = function (this: IDBDatabase, ...args: Parameters<IDBDatabase["transaction"]>) {
+IDBDatabase.prototype.transaction = function (
+	this: IDBDatabase,
+	...args: Parameters<IDBDatabase["transaction"]>
+): IDBTransaction {
 	const transaction = nativeTransaction.apply(this, args);
 	if (armed === undefined || args[1] !== "readwrite") return transaction;
 	const inject = armed;
@@ -68,7 +71,7 @@ describe("IndexedDB journal: a fence and drain between a mutation's writer and i
 			const store = await seeded();
 			const mutate = await make(store);
 			let injected = false;
-			armed = async () => {
+			armed = async (): Promise<void> => {
 				await gap(store, kind);
 				injected = true;
 			};

@@ -1,14 +1,13 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Native room helpers retain fixture types. */
 import { decodeCanonical } from "@ts-drp/canonical";
 import type { SnapshotChunkProtocolPort } from "@ts-drp/network/snapshot-transfer";
+import type * as V3LiveModule from "@ts-drp/node/v3-live";
+import type * as FrontiersModule from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
-import type * as FrontiersModule from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
-import type * as V3LiveModule from "@ts-drp/node/v3-live";
-import type * as AdvanceModule from "../packages/node/src/internal/creator-transition-advance.js";
 import { installEnvironment, nodeHostFor } from "./fixtures/track-m-apps/app-long-room.js";
 import { openRole } from "./fixtures/track-m-apps/long-room-core.js";
 import {
@@ -17,6 +16,7 @@ import {
 	successorWire,
 	type WireRow,
 } from "./fixtures/track-m-apps/long-room-driver.js";
+import type * as AdvanceModule from "../packages/node/src/internal/creator-transition-advance.js";
 import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-head.js";
 
 // SAFETY question (catch-up dumps: the member's plan marks seq 5, epoch 2, "expire" resolved by the
@@ -211,7 +211,7 @@ async function committedRowsAreNeverHandedBack(moves: number, epochs: number) {
 				await issue();
 				await rows.toCreator();
 			}
-			const writerAuthor = rowValue((await writer.published(null))[0]!).author;
+			const writerAuthor = rowValue((await writer.published(null))[0]).author;
 			const steps = Math.max(1, Math.floor(epochs / 2));
 			const records = new Map<string, readonly [number, number, number | null]>();
 			const plans: PlanDump[] = [];

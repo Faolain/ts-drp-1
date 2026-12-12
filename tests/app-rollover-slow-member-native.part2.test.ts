@@ -64,7 +64,7 @@ it("a move made straight to the room while the member's install runs lands after
 				await writer.issue(epoch, n);
 				await rows.toCreator();
 			}
-			const writerAuthor = rowValue((await writer.published(null))[0]!).author;
+			const writerAuthor = rowValue((await writer.published(null))[0]).author;
 			// The next install holds at its material fetch.
 			gate = newGate();
 			epoch = await rollCreator(creator, rows.toWriter, ordinal);
@@ -211,7 +211,7 @@ it("a member whose install outlasts the creator's epoch carries its held moves o
 				await writer.issue(epoch, n);
 				await serial(rows.toCreator);
 			}
-			const writerAuthor = rowValue((await writer.published(null))[0]!).author;
+			const writerAuthor = rowValue((await writer.published(null))[0]).author;
 			await readOwn();
 			// Successor frames are carried by hand from here (the creator's announcement must reach the
 			// member's delivery before the install it rolled during has ended).
@@ -336,7 +336,7 @@ it("a member whose install outlasts the creator's epoch carries its held moves o
 				.map(installMs)
 				.sort((left, right) => left - right);
 			expect(later[Math.floor(later.length / 2)], "median later install vs the first install (ms)").toBeLessThan(
-				installMs(installs[0]!)
+				installMs(installs[0])
 			);
 			// Each move made during the installs was signed once.
 			const rowsPerMove = moves.map((move) => own.filter((row) => row.id === move.id).length);

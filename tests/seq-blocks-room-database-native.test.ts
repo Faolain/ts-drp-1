@@ -249,7 +249,7 @@ describe.runIf(!INNER)("Cross-feature: Slice 14b room-database x Reserved Sequen
 		// Verify ONE room SQLite file exists with the prefixed sequence-block tables populated.
 		const sqliteFiles = readdirSync(dir).filter((f) => f.endsWith(".sqlite"));
 		expect(sqliteFiles).toHaveLength(1);
-		const rawDb = new DatabaseSync(join(dir, sqliteFiles[0]!), { readOnly: true });
+		const rawDb = new DatabaseSync(join(dir, sqliteFiles[0]), { readOnly: true });
 		try {
 			const sbRow = rawDb
 				.prepare(
@@ -344,7 +344,7 @@ describe.runIf(!INNER)("Cross-feature: Slice 14b room-database x Reserved Sequen
 
 		const creator = await fixture.open(0);
 		// Deliver one escaped wire envelope (seq 1st crashed move) directly to Creator BEFORE writer reopens.
-		const escapedEnv = crashed.envelopes[0]!;
+		const escapedEnv = crashed.envelopes[0];
 		const escapedMsg = Message.create({
 			data: new Uint8Array(Buffer.from(escapedEnv.wireHex, "hex")),
 			objectId: escapedEnv.topic,

@@ -49,7 +49,7 @@ function countIdbTransactions(): Readonly<{
 	const counts = { readwriteStrict: 0, readwriteRelaxed: 0, readonly: 0 };
 	const proto = IDBDatabase.prototype;
 	const original = proto.transaction;
-	proto.transaction = function (this: IDBDatabase, ...args: Parameters<IDBDatabase["transaction"]>) {
+	proto.transaction = function (this: IDBDatabase, ...args: Parameters<IDBDatabase["transaction"]>): IDBTransaction {
 		const mode = args[1] ?? "readonly";
 		const opts = args[2];
 		if (mode === "readwrite") {
@@ -64,16 +64,16 @@ function countIdbTransactions(): Readonly<{
 		proto.transaction = original;
 	});
 	return {
-		get readwriteStrict() {
+		get readwriteStrict(): number {
 			return counts.readwriteStrict;
 		},
-		get readwriteRelaxed() {
+		get readwriteRelaxed(): number {
 			return counts.readwriteRelaxed;
 		},
-		get readonly() {
+		get readonly(): number {
 			return counts.readonly;
 		},
-		reset() {
+		reset(): void {
 			counts.readwriteStrict = 0;
 			counts.readwriteRelaxed = 0;
 			counts.readonly = 0;
@@ -335,8 +335,8 @@ describe("Wave 1 Step B Live Wiring: Shared Room HeldReadView & 1-of-1 Solo Seal
 		const heldJournal = await journal.acquireNativeReadReservation({ objectId });
 		const rawDb = await new Promise<IDBDatabase>((resolve, reject) => {
 			const req = indexedDB.open(databaseName);
-			req.onsuccess = () => resolve(req.result);
-			req.onerror = () => reject(req.error);
+			req.onsuccess = (): void => resolve(req.result);
+			req.onerror = (): void => reject(req.error);
 		});
 		closers.push(() => {
 			rawDb.close();
@@ -345,11 +345,11 @@ describe("Wave 1 Step B Live Wiring: Shared Room HeldReadView & 1-of-1 Solo Seal
 		let writerStarted = false;
 		const queuedJournalWrite = new Promise<void>((resolve, reject) => {
 			const tx = rawDb.transaction(["journal:acceptedEntries"], "readwrite");
-			tx.oncomplete = () => resolve();
-			tx.onerror = () => reject(tx.error);
-			tx.onabort = () => reject(tx.error ?? new Error("aborted"));
+			tx.oncomplete = (): void => resolve();
+			tx.onerror = (): void => reject(tx.error);
+			tx.onabort = (): void => reject(tx.error ?? new Error("aborted"));
 			const req = tx.objectStore("journal:acceptedEntries").getKey("");
-			req.onsuccess = () => {
+			req.onsuccess = (): void => {
 				writerStarted = true;
 			};
 		});

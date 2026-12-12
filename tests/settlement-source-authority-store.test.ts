@@ -27,7 +27,7 @@ import { createNodeDurableIssuanceStore } from "../packages/storage-node/src/iss
 // and Node reopen. The store checks only shape and digest; Node authenticates the bytes on every open.
 
 const SCOPE = Object.freeze({ author: "author:source-authority-store", objectId: "room:source-authority-store" });
-const authorityBytes = (fill: number, length = 512) => new Uint8Array(length).fill(fill);
+const authorityBytes = (fill: number, length = 512): Uint8Array<ArrayBuffer> => new Uint8Array(length).fill(fill);
 const record = (sourceEpoch: number, sources: readonly number[], fill = sourceEpoch, length = 512) => {
 	const bytes = authorityBytes(fill, length);
 	return Object.freeze({
@@ -53,7 +53,10 @@ const ENTRIES = Object.freeze([
 	entry(4, { replacementSequence: 9 }),
 	entry(5, { disposition: "expire" }),
 ]);
-const plan = (revision: number, input: Readonly<{ entries?: readonly unknown[]; records?: readonly unknown[] }> = {}) =>
+const plan = (
+	revision: number,
+	input: Readonly<{ entries?: readonly unknown[]; records?: readonly unknown[] }> = {}
+): SettlementPlan =>
 	Object.freeze({
 		entries: Object.freeze([...(input.entries ?? ENTRIES)]),
 		fenceSequence: null,
@@ -168,7 +171,7 @@ describe("settlement source-authority record contract", () => {
 			maxNativeReadByteLength: 786_432,
 			minSourceEpoch: 4,
 		});
-		const size = (prior: SettlementPlan | null, count: number, minSourceEpoch = 4) =>
+		const size = (prior: SettlementPlan | null, count: number, minSourceEpoch = 4): number =>
 			issuanceSourceCustodyPlanResourceForSizing(SCOPE, prior, count, { ...geometry, minSourceEpoch }).byteLength;
 		const bare = plan(0);
 		const stored = plan(0, { records: RECORDS });
@@ -192,7 +195,7 @@ describe("settlement source-authority record contract", () => {
 	for (const kind of ["memory", "node", "browser"] as const) {
 		it(`${kind}: records keep their bytes while owed and leave only with their rows`, async () => {
 			const store = await openStore(kind);
-			const refused = async (candidate: unknown, revision: number) =>
+			const refused = async (candidate: unknown, revision: number): Promise<void> =>
 				expect(
 					code(
 						await failure(

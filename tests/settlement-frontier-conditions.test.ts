@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { runFrontierScenario, type FrontierScenarioResult } from "./fixtures/phase-3f-b/frontier-reduction-fixture.js";
+import { type FrontierScenarioResult, runFrontierScenario } from "./fixtures/phase-3f-b/frontier-reduction-fixture.js";
 import { deriveCreatorAuthorSettlementFrontier } from "../packages/node/src/creator-close.js";
 
 // The two conditions the frontier-classification path (departed-carrier pin) rests on. The creator's

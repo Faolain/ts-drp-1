@@ -21,7 +21,7 @@ function worker(directory: string, epoch: number, mode: "seal" | "reopen") {
 	);
 	let output = "",
 		ended = false;
-	const capture = (bytes: Buffer) => {
+	const capture = (bytes: Buffer): void => {
 		output = (output + bytes.toString()).slice(-65536);
 	};
 	child.stdout.on("data", capture);
@@ -33,7 +33,7 @@ function worker(directory: string, epoch: number, mode: "seal" | "reopen") {
 			resolve(code);
 		});
 	});
-	return { child, result, output: () => output, ended: () => ended };
+	return { child, result, output: (): string => output, ended: (): boolean => ended };
 }
 
 it.each([0, 2])(

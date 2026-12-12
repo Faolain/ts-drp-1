@@ -391,7 +391,7 @@ it.runIf(INNER)(
 				await rows.toWriter();
 				await writer.issue(1, epoch);
 				ids.push(moveId(epoch));
-				if (watch.author === "") watch.author = rowValue((await writer.published(null))[0]!).author;
+				if (watch.author === "") watch.author = rowValue((await writer.published(null))[0]).author;
 				save(false);
 				const status = (await writer.rolloverStatus?.()) as Status;
 				process.stdout.write(

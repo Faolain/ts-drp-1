@@ -17,8 +17,8 @@ import {
 	restoreShippingChatSharesState,
 	shippingChatSharesStateBytes,
 } from "../examples/chat/src/v3-chat-shares.js";
-import type { V3RoomAcceptedOperation, V3RoomApplication } from "../packages/node/src/v3-room.js";
 import { NodeEphemeralAdapter } from "../packages/node/src/ephemeral.js";
+import type { V3RoomAcceptedOperation, V3RoomApplication } from "../packages/node/src/v3-room.js";
 import { adoptSharedState, isAdoptedSharedState } from "../packages/protocol-v3/src/internal/shared-state.js";
 
 const A = "a".repeat(64);
@@ -200,11 +200,11 @@ describe("Chat v6 zero-copy continuation & shared-state fast-path differential c
 		// 3. Nested kept node inside <= 48: inner node MUST be copied so result remains a tree
 		const nested = adoptSharedState({
 			outer: base.items[0],
-			inner: base.items[0]!.nested,
+			inner: base.items[0].nested,
 		})!.state as { outer: { nested: object }; inner: object };
 		expect(nested.outer).toBe(base.items[0]);
-		expect(nested.inner).not.toBe(base.items[0]!.nested);
-		expect(nested.inner).toEqual(base.items[0]!.nested);
+		expect(nested.inner).not.toBe(base.items[0].nested);
+		expect(nested.inner).toEqual(base.items[0].nested);
 
 		// 4. > 64 kept nodes: falls back cleanly to O(K log K) path ("dup" sorts before "kept" in canonical key order)
 		const largeSiblings = adoptSharedState({
@@ -291,35 +291,35 @@ describe("Chat v6 zero-copy continuation & shared-state fast-path differential c
 
 		const fakeNetworkNode = {
 			peerId: "peer-a",
-			getAllPeers: () => [...peers],
-			getGroupPeers: () => [...peers],
-			subscribe: () => undefined,
-			unsubscribe: () => undefined,
+			getAllPeers: (): string[] => [...peers],
+			getGroupPeers: (): string[] => [...peers],
+			subscribe: (): undefined => undefined,
+			unsubscribe: (): undefined => undefined,
 			subscribeToPeerDisconnects: (cb: (peerId: string) => void) => {
 				peerDisconnectListeners.push(cb);
-				return () => undefined;
+				return (): undefined => undefined;
 			},
-			gossipTopicFor: () => undefined,
-			sendMessage: async () => undefined,
+			gossipTopicFor: (): undefined => undefined,
+			sendMessage: async (): Promise<undefined> => undefined,
 		};
 		const fakeRawOwner = {
 			openUnreliableWebRtcRoute: () => ({
 				maxPayloadBytes: 65_536,
 				onMessage: (cb: (ingress: { bytes: Uint8Array; sender: string }) => void) => {
 					rawIngress = cb;
-					return () => {
+					return (): void => {
 						rawIngress = undefined;
 					};
 				},
-				reconcile: async (targetPeers: readonly string[]) => {
+				reconcile: async (targetPeers: readonly string[]): Promise<void> => {
 					reconcileCalls.push([...targetPeers]);
 				},
-				send: async () => true,
+				send: async (): Promise<boolean> => true,
 				snapshot: () => ({ links: peers.map((peerId) => ({ peerId })) }),
-				restart: async () => undefined,
-				close: () => undefined,
+				restart: async (): Promise<undefined> => undefined,
+				close: (): undefined => undefined,
 			}),
-			close: () => undefined,
+			close: (): undefined => undefined,
 		};
 
 		const adapter = new NodeEphemeralAdapter(fakeNetworkNode as never, fakeRawOwner as never);
@@ -475,7 +475,7 @@ describe("Chat v6 zero-copy continuation & shared-state fast-path differential c
 			const afterLanes = projection.lanes!;
 			let reusedCount = 0;
 			for (let laneIdx = 0; laneIdx < afterLanes.length; laneIdx += 1) {
-				const lane = afterLanes[laneIdx]!;
+				const lane = afterLanes[laneIdx];
 				if (lane[0] !== touchedAuthor) {
 					const beforeLane = beforeLanes[laneIdx];
 					if (beforeLane !== undefined && beforeLane[0] === lane[0] && beforeLane[1] === lane[1]) {
@@ -502,7 +502,7 @@ describe("Chat v6 zero-copy continuation & shared-state fast-path differential c
 		const mutableRow: [string, number, string, number] = ["m1", 1000, "aaaa", 1];
 		const mutableChunk = [mutableRow];
 		const mutableChunks = [mutableChunk];
-		const laneHash = (() => {
+		const laneHash = ((): number => {
 			let h = 2166136261;
 			for (let idx = 0; idx < 2; idx += 1) {
 				h ^= "m1".charCodeAt(idx);
@@ -511,9 +511,9 @@ describe("Chat v6 zero-copy continuation & shared-state fast-path differential c
 			return h;
 		})();
 		const indexBuckets: number[][] = Array.from({ length: 8 }, () => []);
-		indexBuckets[laneHash & 7]!.push(laneHash);
+		indexBuckets[laneHash & 7].push(laneHash);
 		const charge = 119 + 1 + 2 + 2 + 1 + 4; // flatRecordBytes("m1", 1000, "aaaa")
-		const shallowFrozenLane = Object.freeze([writers[0]!, charge, mutableChunks, indexBuckets]);
+		const shallowFrozenLane = Object.freeze([writers[0], charge, mutableChunks, indexBuckets]);
 		const s1 = continueShippingChatSharesCapture(genState, {
 			version: 6,
 			capacity: genState.capacity,
@@ -521,7 +521,7 @@ describe("Chat v6 zero-copy continuation & shared-state fast-path differential c
 			lanes: [shallowFrozenLane],
 			seq: 2,
 		});
-		expect(s1.messages[0]!.text).toBe("aaaa");
+		expect(s1.messages[0].text).toBe("aaaa");
 		// Mutate the nested row inside the shallow-frozen lane to same-length "bbbb" and recapture!
 		mutableRow[2] = "bbbb";
 		const s2 = restoreShippingChatSharesState(
@@ -537,7 +537,7 @@ describe("Chat v6 zero-copy continuation & shared-state fast-path differential c
 			),
 			6
 		);
-		expect(s2.messages[0]!.text).toBe("bbbb");
+		expect(s2.messages[0].text).toBe("bbbb");
 		// Continuing from s2 with the mutated shallowFrozenLane must see "bbbb" (never stale "aaaa"!).
 		const s3 = continueShippingChatSharesCapture(s2, {
 			version: 6,
@@ -546,7 +546,7 @@ describe("Chat v6 zero-copy continuation & shared-state fast-path differential c
 			lanes: [shallowFrozenLane],
 			seq: 2,
 		});
-		expect(s3.messages[0]!.text).toBe("bbbb");
+		expect(s3.messages[0].text).toBe("bbbb");
 
 		const sortedPre = [...preSamplesUs].sort((a, b) => a - b);
 		const sortedPost = [...postSamplesUs].sort((a, b) => a - b);

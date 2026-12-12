@@ -136,7 +136,7 @@ it.each([
 		const bytes = encodeCanonical(substituted),
 			digest = hashDomain("ts-drp/vertex/v3", bytes);
 		const signature = ed25519.sign(digest, required(f.fixture.identities[change === "author" ? 0 : 1]).seed);
-		if (change === "signature") signature[0] = signature[0]! ^ 1;
+		if (change === "signature") signature[0] = signature[0] ^ 1;
 		const address = createHash("sha256")
 			.update(JSON.stringify(["issuance", f.recipient.name]))
 			.digest("hex");

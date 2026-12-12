@@ -1,5 +1,5 @@
-import { createOutcomeCommitAdmissionPolicy } from "@ts-drp/outcome-commit";
 import type { DurableIssuanceOutboxRecord } from "@ts-drp/issuance-store";
+import { createOutcomeCommitAdmissionPolicy } from "@ts-drp/outcome-commit";
 import { afterEach, expect, it } from "vitest";
 
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
@@ -135,7 +135,7 @@ it("concurrent Writers whose moves together pass 32 KiB: the creator refuses the
 				continue;
 			}
 			const refused = new Promise<"refused">((resolve) => {
-				onCreatorRefusal = () => resolve("refused");
+				onCreatorRefusal = (): void => resolve("refused");
 			});
 			receiving = true;
 			const received = to.receive([row], from);

@@ -23,7 +23,7 @@ const message = (clientOperationId: string) => ({
 	displayTimeMs: 1_791_662_400_000,
 	text: clientOperationId,
 });
-const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
+const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
 
 /** Device A issues and is admitted through two closes; device B is Bob's pre-issue backup, reopened. */
 async function restoredDevice() {
@@ -156,7 +156,7 @@ describe("D.108d1b: a restored same-author device never re-signs an admitted slo
 		for (const file of bobFiles) copyFileSync(join(backup, file), join(f.directory, file));
 		member = await f.open(1, { reopen: true, promote: true, currency: false });
 		const admitted = new Map(issued.map((row) => [row.commit.authorSequence, hex(row.commit.envelope.digest)]));
-		const conflictingRows = async () =>
+		const conflictingRows = async (): Promise<DurableIssuanceOutboxRecord[]> =>
 			(await f.issuedAfter(1, null)).filter((row) => {
 				const original = admitted.get(row.commit.authorSequence);
 				return original !== undefined && original !== hex(row.commit.envelope.digest);

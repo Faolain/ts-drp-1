@@ -3,16 +3,16 @@ import { CausalityIndex, type EpochVertex, linearizeEpoch, topologicalOrder } fr
 import {
 	computeEphemeralContextTag,
 	createEphemeralChannel,
-	EPHEMERAL_COMPACT_WIRE_VERSION,
-	inspectEphemeralDeliveryClass,
 	type DeliveredEphemeralFrame,
+	EPHEMERAL_COMPACT_WIRE_VERSION,
 	type EphemeralIngress,
+	inspectEphemeralDeliveryClass,
 } from "@ts-drp/ephemeral";
 import {
 	coalesceSequenceRanges,
+	type DurableIssuanceGapRange,
 	findCoveringGapRange,
 	PackedSequenceGapRanges,
-	type DurableIssuanceGapRange,
 } from "@ts-drp/issuance-store/maintenance";
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
@@ -25,10 +25,10 @@ import {
 	encodeZoneStateV3Canonical,
 	materializeZoneBlocks,
 	ZONE_STATE_V3_CHUNK_MAX,
-	zoneStateV2ToV3,
-	zoneStateV3ToV2,
 	type ZoneState,
+	zoneStateV2ToV3,
 	type ZoneStateV3,
+	zoneStateV3ToV2,
 } from "../examples/grid/src/zone-state.js";
 import { adoptSharedState } from "../packages/protocol-v3/src/internal/shared-state.js";
 
@@ -210,7 +210,7 @@ describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
 		const adoptedState = initialAdopted!.state as ZoneStateV3;
 
 		// Apply 1 single block update on the adopted 576-block state through the pure blueprint reducer
-		const nextResult = v3Kernel.blueprint.reducers.placeBlock!({
+		const nextResult = v3Kernel.blueprint.reducers.placeBlock({
 			state: adoptedState,
 			operation: { action: "placeBlock", id: "cell:12:12", kind: "gold", x: 12, y: 12 },
 			executionContext: { author: CREATOR_AUTHOR },
@@ -521,7 +521,7 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 	const ROOM_B = "room-beta-v4";
 
 	function auth(objectId: string, epoch: number, salt = 0) {
-		const hex = (n: number) => ((n + epoch * 17 + salt * 31) & 0xff).toString(16).padStart(2, "0").repeat(32);
+		const hex = (n: number): string => ((n + epoch * 17 + salt * 31) & 0xff).toString(16).padStart(2, "0").repeat(32);
 		return Object.freeze({
 			aclDigest: hex(3),
 			anchorDigest: hex(5),
@@ -533,7 +533,7 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 	it("matches OpenSSL node:crypto SHA-256 bit-for-bit for computeEphemeralContextTag and isolates room/epoch/anchor/ACL", () => {
 		const encoder = new TextEncoder();
 		const domain = encoder.encode("ts-drp-ephemeral-context-v4\u0000");
-		const hexToBytes = (h: string) => Uint8Array.from(Buffer.from(h, "hex"));
+		const hexToBytes = (h: string): Uint8Array<ArrayBuffer> => Uint8Array.from(Buffer.from(h, "hex"));
 
 		for (const [obj, epoch, salt] of [
 			[ROOM_A, 0, 0],
@@ -574,7 +574,7 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 
 	it("shrinks 32 B pose frame from 125 B (v2) to exact 73 B (v4) and supports dual-mode v3/v4 + rollover continuity", async () => {
 		expect(EPHEMERAL_COMPACT_WIRE_VERSION).toBe(4);
-		const writers = (epoch: number) =>
+		const writers = (epoch: number): Set<string> =>
 			new Set(epoch === 0 ? ["author-c", "author-a", "author-x"] : ["author-c", "author-a"]);
 		const roster = new Map([
 			["peer-c", "author-c"],
@@ -614,9 +614,9 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 					maxEnvelopeBytes: () => 1_200,
 					onMessage: (cb: (ingress: EphemeralIngress) => void) => {
 						listeners.set(peerId, cb);
-						return () => listeners.delete(peerId);
+						return (): boolean => listeners.delete(peerId);
 					},
-					onPeerDisconnect: () => () => undefined,
+					onPeerDisconnect: () => (): undefined => undefined,
 					send: (input: { bytes: Uint8Array; recipients: "all" | readonly string[] }) => {
 						const cur = authorities.get(peerId)!;
 						const targets =
@@ -670,7 +670,7 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 
 			// 3. Unordered 32 B v4 frame = 67 bytes (vs 121 B in v2)
 			expect(await chC.publish({ class: "unreliable-unordered", key: null, payload: pose32 })).toBe(true);
-			const v4Unordered = sentFrames[sentFrames.length - 1]!.bytes;
+			const v4Unordered = sentFrames[sentFrames.length - 1].bytes;
 			expect(v4Unordered.byteLength).toBe(67);
 			expect(inspectEphemeralDeliveryClass(v4Unordered)).toBe("unreliable-unordered");
 
@@ -803,11 +803,11 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 	it("validates wireVersion option strictly in createEphemeralChannel and NodeEphemeralAdapter", async () => {
 		const dummyPort = {
 			localPeerId: "peer-a",
-			authorizedPeers: () => [],
-			isAuthorized: () => false,
-			maxEnvelopeBytes: () => 1200,
-			onMessage: () => () => undefined,
-			send: () => Promise.resolve(false),
+			authorizedPeers: (): never[] => [],
+			isAuthorized: (): boolean => false,
+			maxEnvelopeBytes: (): number => 1200,
+			onMessage: () => (): undefined => undefined,
+			send: (): Promise<boolean> => Promise.resolve(false),
 		};
 		expect(() =>
 			createEphemeralChannel(dummyPort, {
@@ -830,9 +830,9 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 		} as unknown as ConstructorParameters<typeof NodeEphemeralAdapter>[0];
 		const adapter = new NodeEphemeralAdapter(fakeNetwork, null);
 		const provider = {
-			authorForPeer: () => "author-local",
+			authorForPeer: (): string => "author-local",
 			currentAuthority: () => auth(ROOM_A, 0),
-			isCurrentWriter: () => true,
+			isCurrentWriter: (): boolean => true,
 		};
 		try {
 			const ch4 = adapter.openAuthorized(ROOM_A, provider, {
@@ -883,12 +883,12 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 			},
 		});
 		const fakeChannel = {
-			authorizedPeers: () => [],
-			close: () => undefined,
-			publish: () => Promise.resolve(true),
-			publishTo: () => Promise.resolve(true),
-			resetReliable: () => Promise.resolve(),
-			restartUnreliable: () => Promise.resolve(),
+			authorizedPeers: (): never[] => [],
+			close: (): undefined => undefined,
+			publish: (): Promise<boolean> => Promise.resolve(true),
+			publishTo: (): Promise<boolean> => Promise.resolve(true),
+			resetReliable: (): Promise<void> => Promise.resolve(),
+			restartUnreliable: (): Promise<void> => Promise.resolve(),
 			stats: () => ({
 				authorityMismatch: 0,
 				delivered: 0,
@@ -907,7 +907,7 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 				unauthorized: 0,
 				writerBuckets: 0,
 			}),
-			subscribe: () => () => undefined,
+			subscribe: () => (): undefined => undefined,
 		};
 		manager.openEphemeralChannel({
 			openEphemeral: (opts) => {
@@ -991,9 +991,9 @@ describe("Wave 2 Rank 9 — Flat-slab CausalityIndex & CSR topologicalOrder diff
 			const chosen: string[] = [];
 			// First parent: either anchor (to fork new concurrent branches) or a random existing vertex
 			const firstIdx = i <= Math.min(writerCount, 6) && rand() < 0.65 ? 0 : Math.floor(rand() * allHashes.length);
-			chosen.push(allHashes[firstIdx]!);
+			chosen.push(allHashes[firstIdx]);
 			for (let attempt = 0; attempt < 16 && chosen.length < targetParents; attempt += 1) {
-				const cand = allHashes[Math.floor(rand() * allHashes.length)]!;
+				const cand = allHashes[Math.floor(rand() * allHashes.length)];
 				if (chosen.every((existing) => !isRelated(existing, cand))) {
 					chosen.push(cand);
 				}
@@ -1019,7 +1019,7 @@ describe("Wave 2 Rank 9 — Flat-slab CausalityIndex & CSR topologicalOrder diff
 			// Track concurrency width via count of vertices unrelated to the latest vertex
 			let concurrent = 1;
 			for (let j = 1; j < allHashes.length - 1; j += 1) {
-				if (!isRelated(allHashes[j]!, hash)) concurrent += 1;
+				if (!isRelated(allHashes[j], hash)) concurrent += 1;
 			}
 			if (concurrent > maxConcurrentWidth) maxConcurrentWidth = concurrent;
 		}
@@ -1027,7 +1027,7 @@ describe("Wave 2 Rank 9 — Flat-slab CausalityIndex & CSR topologicalOrder diff
 		const entries = [...vertices.entries()];
 		for (let i = entries.length - 1; i > 0; i -= 1) {
 			const j = Math.floor(rand() * (i + 1));
-			[entries[i], entries[j]] = [entries[j]!, entries[i]!];
+			[entries[i], entries[j]] = [entries[j], entries[i]];
 		}
 		return { anchorHash, vertices: new Map(entries), allHashes, maxConcurrentWidth, mergeCount };
 	}
@@ -1053,7 +1053,7 @@ describe("Wave 2 Rank 9 — Flat-slab CausalityIndex & CSR topologicalOrder diff
 			// Also verify incremental append produces identical ancestry across word boundaries!
 			const inc = new CausalityIndex(new Map([[anchorHash, vertices.get(anchorHash)!]]));
 			for (let i = 1; i < gotOrder.length; i += 1) {
-				const h = gotOrder[i]!;
+				const h = gotOrder[i];
 				inc.append(h, vertices.get(h)!);
 			}
 			expect(inc.tips()).toEqual(index.tips());
@@ -1103,13 +1103,13 @@ describe("Wave 2 Rank 9 — Flat-slab CausalityIndex & CSR topologicalOrder diff
 		const bulk = new CausalityIndex(vertices, order);
 		const inc = new CausalityIndex(new Map([[anchorHash, vertices.get(anchorHash)!]]));
 		for (let i = 1; i < order.length; i += 1) {
-			inc.append(order[i]!, vertices.get(order[i]!)!);
+			inc.append(order[i], vertices.get(order[i])!);
 		}
 		expect(inc.size).toBe(210);
 		expect(inc.tips()).toEqual(bulk.tips());
 		for (let i = 0; i < order.length; i += 7) {
 			for (let j = 0; j < order.length; j += 11) {
-				expect(inc.isAncestor(order[i]!, order[j]!)).toBe(bulk.isAncestor(order[i]!, order[j]!));
+				expect(inc.isAncestor(order[i], order[j])).toBe(bulk.isAncestor(order[i], order[j]));
 			}
 		}
 
@@ -1152,11 +1152,11 @@ describe("Wave 2 Rank 9 — PackedSequenceGapRanges & binary-search findCovering
 		const runs = packed.toInclusiveRanges();
 		let counted = 0;
 		for (let i = 0; i < runs.length; i += 1) {
-			const r = runs[i]!;
+			const r = runs[i];
 			expect(r.startSeq).toBeLessThanOrEqual(r.endSeq);
 			if (i > 0) {
 				// Maximally coalesced: strict gap of at least 1 missing sequence between adjacent runs!
-				expect(runs[i - 1]!.endSeq + 1).toBeLessThan(r.startSeq);
+				expect(runs[i - 1].endSeq + 1).toBeLessThan(r.startSeq);
 			}
 			counted += r.endSeq - r.startSeq + 1;
 		}

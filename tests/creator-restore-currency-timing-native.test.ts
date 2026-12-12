@@ -289,7 +289,7 @@ describe.skipIf(!enabled)("creator restore currency timing (measurement)", () =>
 					pollMs: 600_000,
 				});
 				deliveries.add(delivery);
-				delivery.bind(rooms[peer - 1]!.room as never);
+				delivery.bind(rooms[peer - 1].room as never);
 				net.link(CREATOR_PEER, peerId);
 			}
 			const delivery = createV3RoomSuccessorDelivery({

@@ -148,7 +148,7 @@ describe("settlement member frontier and completed-entry custody contract", () =
 	for (const kind of ["memory", "node", "browser"] as const) {
 		it(`${kind}: the frontier and a completed entry's context are written once, never changed or cleared`, async () => {
 			const store = await openStore(kind);
-			const refused = async (candidate: unknown, revision: number) =>
+			const refused = async (candidate: unknown, revision: number): Promise<void> =>
 				expect(
 					code(
 						await failure(
