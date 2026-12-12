@@ -389,12 +389,19 @@ async function gridFixture(
 									// native capture, not a second semantic page. Alter only
 									// the actual acquisition read while the fault is enabled;
 									// keep the original seal/census page injector below.
-									if (
+									const issuanceReplay =
 										method === "readRetirementImage" &&
 										original.ok &&
-										replayFault?.enabled &&
-										stack.includes("acquireCreatorOrdinaryIssuanceMaintenanceProof")
-									) {
+										(stack.includes("acquireCreatorOrdinaryIssuanceMaintenanceProof") ||
+											stack.includes("acquireCreatorIssuanceMaintenanceProof"));
+									if (
+										issuanceReplay &&
+										replayFault !== undefined &&
+										!replayFault.enabled &&
+										original.value.image.rowCount > 0
+									)
+										replayFault.sealedReads += 1;
+									if (issuanceReplay && replayFault?.enabled) {
 										const frames: [string, [string, number, string, number?], Record<string, unknown>][] =
 											original.value.canonicalRows.map(
 												(bytes: Uint8Array) =>

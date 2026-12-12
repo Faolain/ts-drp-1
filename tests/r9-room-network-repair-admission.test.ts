@@ -43,12 +43,13 @@ it("retained repair scheduler refuses extra fresh schedules and retains capacity
 	await vi.advanceTimersByTimeAsync(0);
 	expect(() => port.requestRetainedHistory()).not.toThrow();
 	expect(vi.getTimerCount()).toBe(7);
-	port.close();
+	const closed = port.close();
 	expect(vi.getTimerCount()).toBe(0);
 	expect(() => port.requestRetainedHistory()).toThrow("closed");
+	await closed;
 });
 
-it("retained repair close revokes schedules and a reopened transport receives fresh capacity", () => {
+it("retained repair close revokes schedules and a reopened transport receives fresh capacity", async () => {
 	vi.useFakeTimers();
 	const network = fakeNetwork("repair-reopen", false);
 	const adapter = new NodeRoomNetworkAdapter(network, new NodeEphemeralAdapter(network, () => undefined, null));
@@ -60,9 +61,10 @@ it("retained repair close revokes schedules and a reopened transport receives fr
 		() => undefined
 	);
 	for (let i = 0; i < 32; i++) port.requestRetainedHistory();
-	port.close();
+	const closed = port.close();
 	expect(vi.getTimerCount()).toBe(0);
 	expect(() => port.requestRetainedHistory()).toThrow("closed");
+	await closed;
 	const reopened = adapter.open(
 		id,
 		undefined,
@@ -72,6 +74,7 @@ it("retained repair close revokes schedules and a reopened transport receives fr
 	for (let i = 0; i < 32; i++) reopened.requestRetainedHistory();
 	expect(vi.getTimerCount()).toBe(224);
 	expect(() => reopened.requestRetainedHistory()).toThrow("capacity exhausted");
-	reopened.close();
+	const reopenedClosed = reopened.close();
 	expect(vi.getTimerCount()).toBe(0);
+	await reopenedClosed;
 });
