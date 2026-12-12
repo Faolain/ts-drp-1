@@ -108,7 +108,10 @@ function fixture(profile = "creator-trusted-v1") {
 		charges: Uint8Array[] = [],
 		rows: any[] = [];
 	const issued = new Map<number, SignedRow>();
-	const observedEncode = (value: unknown, limits?: Parameters<typeof encodeCanonical>[1]) => {
+	const observedEncode = (
+		value: unknown,
+		limits?: Parameters<typeof encodeCanonical>[1]
+	): Uint8Array<ArrayBufferLike> => {
 		const encoded = encodeCanonical(value, limits);
 		if (
 			state.trackEncoding &&
@@ -133,7 +136,7 @@ function fixture(profile = "creator-trusted-v1") {
 		closeVertices,
 		closeAuthors,
 		closeCharges,
-		index: { has: (value: string) => value === anchor || closeVertices.has(value) },
+		index: { has: (value: string): boolean => value === anchor || closeVertices.has(value) },
 		liveJournalStore: {
 			readiness: async () => {
 				nativeReads.readiness++;
@@ -151,7 +154,7 @@ function fixture(profile = "creator-trusted-v1") {
 			},
 		},
 		issuanceStore: {
-			readIssued: async (_scope: unknown, sequence: number) => {
+			readIssued: async (_scope: unknown, sequence: number): Promise<SignedRow | null> => {
 				nativeReads.issued++;
 				return issued.get(sequence) ?? null;
 			},
@@ -250,7 +253,7 @@ function fixture(profile = "creator-trusted-v1") {
 		]
 			.map(declaration)
 			.join("\n")}
-		const lifetime = {checkCurrentOrdinaryWork: ${properties[0]!.initializer.getText(tree)}};
+		const lifetime = {checkCurrentOrdinaryWork: ${properties[0].initializer.getText(tree)}};
 		return {authenticate: authenticateRecoveryVertex, retain: retainCloseVertex, read: readRetainedCloseSignedCurrentAdmission,
 			copy: copyCloseAuthors, replay: readCreatorReplayRows, work: row => lifetime.checkCurrentOrdinaryWork(row)};`,
 		{
@@ -335,8 +338,8 @@ function fixture(profile = "creator-trusted-v1") {
 		);
 		return { retained, authenticated };
 	};
-	const keyOf = () => Buffer.from(digest).toString("hex");
-	const received = () =>
+	const keyOf = (): string => Buffer.from(digest).toString("hex");
+	const received = (): number =>
 		rows.push({
 			sourceKind: "received",
 			journalSequence: rows.length,
@@ -344,7 +347,7 @@ function fixture(profile = "creator-trusted-v1") {
 			exactCanonicalPreimageBytes: bytes,
 			detachedSignature: signature,
 		});
-	const local = () => {
+	const local = (): void => {
 		issued.set(0, row);
 		rows.push({
 			sourceKind: "local-issued",
@@ -378,7 +381,7 @@ function fixture(profile = "creator-trusted-v1") {
 		received,
 		local,
 		accounting: {
-			charge: (bytes: Uint8Array) => {
+			charge: (bytes: Uint8Array): boolean => {
 				charges.push(bytes.slice());
 				return true;
 			},
@@ -446,7 +449,7 @@ describe("original ordinary captured journal book DATA", () => {
 			owners.get(book).bindOrdinaryJournalCapture({ runtime, rows, nativeImageDigest: "image", available: () => true })
 		).toThrow("already captured");
 		const interrupted = api.create([]);
-		let stop = () => {};
+		let stop = (): void => {};
 		stop = owners.get(interrupted).bindOrdinaryJournalCapture({
 			runtime,
 			rows,
@@ -469,11 +472,11 @@ describe("original retained-close signed provenance (no native authority)", () =
 		expect(authenticated).toBeDefined();
 		expect(f.state.calls).toBe(1);
 		const facts = {
-			retainVerification: (fact: unknown) => {
+			retainVerification: (fact: unknown): void => {
 				captured.push(fact);
 			},
 		};
-		const retain = (signed: unknown, source = false) =>
+		const retain = (signed: unknown, source = false): void =>
 			f.api.retain(
 				f.closeVertices,
 				f.closeAuthors,

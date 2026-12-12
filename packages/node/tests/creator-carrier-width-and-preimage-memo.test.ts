@@ -149,10 +149,10 @@ describe("exact-bytes preimage settlement-capacity memo (G5/G10/G11)", () => {
 		expect(decodes).toBe(11);
 		expect(first[0]?.epoch).toBe(1);
 		expect(first[0]?.anchor).toBe(anchor);
-		expect(Object.hasOwn(first[0]!, "settlementSource")).toBe(false);
+		expect(Object.hasOwn(first[0], "settlementSource")).toBe(false);
 		expect((first[5]?.operation as Record<string, unknown> | undefined)?.action).toBe("$drp.author-fence.v1");
 		expect((first[5]?.operation as Record<string, unknown> | undefined)?.fenceSequence).toBe(5);
-		expect(Object.hasOwn(first[10]!, "settlementSource")).toBe(true);
+		expect(Object.hasOwn(first[10], "settlementSource")).toBe(true);
 
 		// Second pass over identical bytes (even fresh copied Uint8Array instances): 0 decodes!
 		const second = [...validRows, withSettlementSource].map(
@@ -160,10 +160,10 @@ describe("exact-bytes preimage settlement-capacity memo (G5/G10/G11)", () => {
 		);
 		expect(decodes, "repeat pass over unchanged bytes must hit exact-bytes memo (0 decodes)").toBe(11);
 		expect(second[5]?.operation).toEqual(first[5]?.operation);
-		expect(Object.hasOwn(second[10]!, "settlementSource")).toBe(true);
+		expect(Object.hasOwn(second[10], "settlementSource")).toBe(true);
 
 		// Mutate bytes in place on the original buffer: MUST miss cache and fail closed!
-		const mutable = validRows[0]!.slice();
+		const mutable = validRows[0].slice();
 		expect((readFacts!(mutable) as Record<string, unknown>).epoch).toBe(1);
 		expect(decodes).toBe(11);
 		// Corrupt canonical bytes in place -> must throw CanonicalDecodingError, NOT return cached epoch=1!
@@ -194,7 +194,7 @@ describe("exact-bytes preimage settlement-capacity memo (G5/G10/G11)", () => {
 			expect(facts.epoch).toBe(i % 7);
 		}
 		// Original row 0 was evicted -> re-reading still returns exact facts!
-		const reloaded = readFacts!(validRows[0]!) as Record<string, unknown>;
+		const reloaded = readFacts!(validRows[0]) as Record<string, unknown>;
 		expect(reloaded.epoch).toBe(1);
 	});
 });

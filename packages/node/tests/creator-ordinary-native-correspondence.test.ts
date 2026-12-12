@@ -67,8 +67,8 @@ describe("ordinary fresh native exact-address correspondence", () => {
 			const f = fixture(),
 				prior = image(),
 				present = image([row(0)]);
-			if (field === "extra-field") Reflect.set(present.issued[0]!, "extra", "changed");
-			else present.issued[0]![field][0] = 99;
+			if (field === "extra-field") Reflect.set(present.issued[0], "extra", "changed");
+			else present.issued[0][field][0] = 99;
 			expect(f.corresponds(present, prior, "room", f.checkNew)).toBe(false);
 			expect(f.checkNew).not.toHaveBeenCalled();
 		}
@@ -79,7 +79,7 @@ describe("ordinary fresh native exact-address correspondence", () => {
 			present = image();
 		if (which === "old") prior.issued.push(row(0));
 		if (which === "current") present.issued.push(row(0));
-		if (which === "outbox") present.outbox.push({ ...present.outbox[0]! });
+		if (which === "outbox") present.outbox.push({ ...present.outbox[0] });
 		expect(f.corresponds(present, prior, "room", f.checkNew)).toBe(false);
 	});
 	it("refuses missing history, foreign contexts and malformed addresses", () => {
@@ -88,9 +88,9 @@ describe("ordinary fresh native exact-address correspondence", () => {
 				prior = image(),
 				present = image();
 			if (change === "missing") present.issued.length = 0;
-			if (change === "object") present.issued[0]!.objectId = "foreign";
-			if (change === "author") present.issued[0]!.author = "";
-			if (change === "sequence") present.issued[0]!.authorSequence = NaN;
+			if (change === "object") present.issued[0].objectId = "foreign";
+			if (change === "author") present.issued[0].author = "";
+			if (change === "sequence") present.issued[0].authorSequence = NaN;
 			expect(f.corresponds(present, prior, "room", f.checkNew), change).toBe(false);
 			expect(f.checkNew).not.toHaveBeenCalled();
 		}
@@ -102,9 +102,9 @@ describe("ordinary fresh native exact-address correspondence", () => {
 		f.checkNew.mockReturnValue(false);
 		expect(f.corresponds(present, prior, "room", f.checkNew)).toBe(false);
 		f.checkNew.mockReturnValue(true);
-		present.outbox[1]!.digest[0] = 99;
+		present.outbox[1].digest[0] = 99;
 		expect(f.corresponds(present, prior, "room", f.checkNew)).toBe(false);
-		present.outbox[1]!.digest = present.issued[1]!.digest.slice();
+		present.outbox[1].digest = present.issued[1].digest.slice();
 		expect(f.corresponds(present, prior, "room", f.checkNew)).toBe(true);
 	});
 });

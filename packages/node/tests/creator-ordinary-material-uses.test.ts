@@ -13,7 +13,7 @@ function declaration(name: string): string {
 		(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 	);
 	if (nodes.length !== 1) throw new Error(`missing original owner:${name}:${nodes.length}`);
-	return nodes[0]!.getText(tree).replace(/^export /, "");
+	return nodes[0].getText(tree).replace(/^export /, "");
 }
 function evaluate<T>(body: string, bindings: Record<string, unknown>): T {
 	const js = ts.transpileModule(body, {
@@ -29,7 +29,7 @@ function warmReplayBody(): string {
 	}
 	visit(tree);
 	if (nodes.length !== 1) throw new Error(`missing original source-use replay:${nodes.length}`);
-	return nodes[0]!.getText(tree);
+	return nodes[0].getText(tree);
 }
 function templateKnownBody(): string {
 	const nodes: ts.ForOfStatement[] = [];
@@ -39,9 +39,10 @@ function templateKnownBody(): string {
 	}
 	visit(tree);
 	if (nodes.length !== 1) throw new Error(`missing original template material selection:${nodes.length}`);
-	return nodes[0]!.getText(tree);
+	return nodes[0].getText(tree);
 }
-const equal = (left: unknown, right: unknown) => compareBytes(encodeCanonical(left), encodeCanonical(right)) === 0;
+const equal = (left: unknown, right: unknown): boolean =>
+	compareBytes(encodeCanonical(left), encodeCanonical(right)) === 0;
 describe("original generation source selection after joined OLD journal completion", () => {
 	function fixture() {
 		// Actual selection body; cryptographic eligibility and exact native row
@@ -216,7 +217,7 @@ describe("same-owner proof union rejects unequal lengths before byte comparison"
 		expect(accounting.chargedBytes).toBe(actualBytes);
 		expect(comparisons).toHaveLength(carriers.length);
 		expect(comparisons.every(([left, right]) => left === right)).toBe(true);
-		const different = carriers[0]!.slice();
+		const different = carriers[0].slice();
 		different[different.length - 1] = 8;
 		expect(accounting.charge(different)).toBe(true);
 		expect(accounting.chargedBytes).toBe(actualBytes + different.byteLength);
@@ -305,7 +306,7 @@ describe("same-owner original runtime census observation replacement", () => {
 		const runtime = {
 			readSourceIdentity: () => identity,
 			readRuntime: () => current,
-			readReceivedAppend: () => undefined,
+			readReceivedAppend: (): undefined => undefined,
 		};
 		const api = evaluate<any>(
 			`${declaration("captureCreatorOrdinaryRuntimeCensusObservation")}
@@ -342,7 +343,7 @@ describe("same-owner original runtime census observation replacement", () => {
 				ts.isFunctionDeclaration(node) && node.name?.text === "acquireCreatorOrdinaryIssuanceMaintenanceProof"
 		)!;
 		let statement: ts.VariableStatement | undefined, following: ts.Statement | undefined;
-		const visit = (node: ts.Node) => {
+		const visit = (node: ts.Node): void => {
 			if (
 				ts.isVariableStatement(node) &&
 				node.declarationList.declarations.some(
@@ -426,16 +427,16 @@ describe("same-owner original runtime census observation replacement", () => {
 	});
 	it("unsupported or stale replacement pays the old observation and final currency failure publishes no completed fact", async () => {
 		for (const alter of [
-			(f: ReturnType<typeof censusFixture>) => {
+			(f: ReturnType<typeof censusFixture>): void => {
 				f.current.vertexCount++;
 			},
-			(f: ReturnType<typeof censusFixture>) => {
+			(f: ReturnType<typeof censusFixture>): void => {
 				f.current.pendingIngressCount = 1;
 			},
-			(f: ReturnType<typeof censusFixture>) => {
+			(f: ReturnType<typeof censusFixture>): void => {
 				f.native.rows.lineages[0].author = "foreign";
 			},
-			(f: ReturnType<typeof censusFixture>) => {
+			(f: ReturnType<typeof censusFixture>): void => {
 				f.runtime.readSourceIdentity = () => ({});
 			},
 		]) {
@@ -470,7 +471,7 @@ describe("same-owner original runtime census observation replacement", () => {
 				ts.isFunctionDeclaration(node) && node.name?.text === "creatorOrdinarySuffixCapacityForSizing"
 		)!;
 		let projection: ts.CallExpression | undefined;
-		const findProjection = (node: ts.Node) => {
+		const findProjection = (node: ts.Node): void => {
 			if (
 				ts.isCallExpression(node) &&
 				node.expression.getText(tree) === "source.capacity.material.projectCurrentProtected"
@@ -564,7 +565,7 @@ const scope = (epoch: number) => ({
 	anchor: "a".repeat(64),
 	manifestDigest: String(epoch).repeat(64),
 });
-const bytes = (name: string) => encodeCanonical({ material: name });
+const bytes = (name: string): Uint8Array<ArrayBufferLike> => encodeCanonical({ material: name });
 function seed(f: ReturnType<typeof fixture>) {
 	return {
 		knownMaterial: f.owner.captureKnownMaterial(),
@@ -623,8 +624,8 @@ describe("ordinary finishing template isolates retained source bytes", () => {
 		expect(first[0]).toEqual(original);
 		expect(first[0]).not.toBe(captured.knownMaterial[0]);
 		expect(first[0]).not.toBe(first[1]);
-		first[0]!.fill(0);
-		structuredClone(first[1]!, { transfer: [first[1]!.buffer] });
+		first[0].fill(0);
+		structuredClone(first[1], { transfer: [first[1].buffer] });
 		expect(captured.knownMaterial).toEqual([original]);
 		expect(index.project()).toEqual(before);
 		const second = select(captured);

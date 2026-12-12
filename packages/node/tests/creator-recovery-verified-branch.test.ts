@@ -19,7 +19,7 @@ function declaration(name: string): ts.FunctionDeclaration {
 		(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 	);
 	if (found.length !== 1) throw Error(`VERIFIED_BRANCH_PRODUCTION_DECLARATION:${name}`);
-	return found[0]!;
+	return found[0];
 }
 function execute<T>(source: string, context: Record<string, unknown>): T {
 	const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
@@ -32,7 +32,8 @@ const candidate = (value: unknown) => {
 	return { bytes, ref: { digest: digest.value, byteLength: bytes.byteLength } };
 };
 const copy = <T>(value: T): T => decodeCanonical(encodeCanonical(value)) as T;
-const equal = (left: unknown, right: unknown) => compareBytes(encodeCanonical(left), encodeCanonical(right)) === 0;
+const equal = (left: unknown, right: unknown): boolean =>
+	compareBytes(encodeCanonical(left), encodeCanonical(right)) === 0;
 
 /** The real capture and semantic dispatch bodies execute here. Protocol
  * signature/checkpoint results and native retired custody are explicit controlled
@@ -77,7 +78,7 @@ function fixture(cold = false, bounds = AHE_BOUNDED_READ_LIMITS) {
 		retired = 0;
 	const charged: Uint8Array[] = [];
 	const proofCharges: Uint8Array[][] = [];
-	const charge = (bytes: Uint8Array) => {
+	const charge = (bytes: Uint8Array): boolean => {
 		charged.push(bytes.slice());
 		return true;
 	};
@@ -116,7 +117,7 @@ function fixture(cold = false, bounds = AHE_BOUNDED_READ_LIMITS) {
 		anchor: cut.previousAnchor,
 		manifestDigest: cut.snapshotManifestDigest,
 	});
-	const classified = materials.map((m) => scope(decodeCanonical(m.closure.candidates[1]!.bytes)));
+	const classified = materials.map((m) => scope(decodeCanonical(m.closure.candidates[1].bytes)));
 	const captured: any = { anchorChain: envelopes, nativeRetirementCustody: custody };
 	const bindings: Record<string, unknown> = {
 		compareBytes,
@@ -144,7 +145,7 @@ function fixture(cold = false, bounds = AHE_BOUNDED_READ_LIMITS) {
 			const charges: Uint8Array[] = [];
 			proofCharges.push(charges);
 			return {
-				charge: (bytes: Uint8Array) => {
+				charge: (bytes: Uint8Array): boolean => {
 					charges.push(bytes.slice());
 					return bytes.byteLength <= AHE_BOUNDED_READ_LIMITS.maxUnionBytes;
 				},
@@ -296,7 +297,7 @@ function fixture(cold = false, bounds = AHE_BOUNDED_READ_LIMITS) {
 		open: (patch: any = {}) =>
 			owner.open({
 				currentTrust: trust,
-				closure: materials[1]!.closure,
+				closure: materials[1].closure,
 				anchorChain: envelopes,
 				exactCanonicalPinnedGenesisTrustStateRecordBytes: pinBytes,
 				...patch,
@@ -304,7 +305,7 @@ function fixture(cold = false, bounds = AHE_BOUNDED_READ_LIMITS) {
 		warmOpen: (patch: any = {}) =>
 			job.sourceTrust({
 				currentTrust: trust,
-				closure: materials[1]!.closure,
+				closure: materials[1].closure,
 				anchorChain: envelopes,
 				exactCanonicalPinnedGenesisTrustStateRecordBytes: pinBytes,
 				...patch,
@@ -371,7 +372,7 @@ describe("recovery source invocation-local verified branch", () => {
 		expect(f.counts().pins).toBe(2);
 		expect(f.open({ currentTrust: { ...f.trust } }).ok).toBe(false);
 		const changed = copy(f.envelopes);
-		changed[0]!.detachedAnchorSignature[0] = 1;
+		changed[0].detachedAnchorSignature[0] = 1;
 		expect(f.open({ anchorChain: changed }).ok).toBe(false);
 		expect(f.open({ anchorChain: [...f.envelopes].reverse() }).ok).toBe(false);
 		expect(f.open({ anchorChain: [...f.envelopes, f.envelopes[0]] }).ok).toBe(false);
@@ -381,7 +382,7 @@ describe("recovery source invocation-local verified branch", () => {
 		for (const change of ["signature", "reorder", "foreign", "retired"] as const) {
 			const f = fixture();
 			expect(f.read().ok).toBe(true);
-			if (change === "signature") f.envelopes[0]!.detachedAnchorSignature[0] = 1;
+			if (change === "signature") f.envelopes[0].detachedAnchorSignature[0] = 1;
 			if (change === "reorder") f.envelopes.reverse();
 			if (change === "foreign") f.trust.objectId = "foreign";
 			if (change === "retired") f.captured.nativeRetirementCustody = {};
@@ -392,7 +393,7 @@ describe("recovery source invocation-local verified branch", () => {
 	it("keeps per-source Cut/QC verification and exact same-epoch identity/closure membership", () => {
 		for (const change of ["qc", "fork", "duplicate", "missing"] as const) {
 			const f = fixture(),
-				c = f.materials[1]!.closure;
+				c = f.materials[1].closure;
 			if (change === "qc")
 				c.candidates[2] = candidate({ kind: "drp-seal-qc", epoch: 1, phase: "commit", valid: false });
 			if (change === "fork")
@@ -402,7 +403,7 @@ describe("recovery source invocation-local verified branch", () => {
 					currentEpoch: 2,
 					currentAnchorDigest: "fork",
 				});
-			if (change === "duplicate") c.candidates.push(c.candidates[0]!);
+			if (change === "duplicate") c.candidates.push(c.candidates[0]);
 			if (change === "missing") c.candidates.pop();
 			if (change === "qc" || change === "fork") c.closure = c.candidates.map((v) => v.ref);
 			expect(f.read().ok).toBe(false);
@@ -451,8 +452,8 @@ describe("one acquisition owns exact immutable recovery evidence", () => {
 		const warm = fixture(),
 			cold = fixture();
 		for (let index = 0; index < warm.materials.length; index++) {
-			expect(warm.warmOpen({ closure: warm.materials[index]!.closure })).toEqual(
-				cold.open({ closure: cold.materials[index]!.closure })
+			expect(warm.warmOpen({ closure: warm.materials[index].closure })).toEqual(
+				cold.open({ closure: cold.materials[index].closure })
 			);
 		}
 		await Promise.resolve();
@@ -471,9 +472,9 @@ describe("one acquisition owns exact immutable recovery evidence", () => {
 		expect(f.warmOpen().derivedPredecessorTrustStateRecordBytes).toEqual(original);
 		expect(f.counts().sources).toBe(1);
 		await Promise.resolve();
-		f.envelopes[0]!.detachedAnchorSignature[0] = 1;
+		f.envelopes[0].detachedAnchorSignature[0] = 1;
 		expect(f.warmOpen().ok).toBe(false);
-		f.envelopes[0]!.detachedAnchorSignature[0] = 0;
+		f.envelopes[0].detachedAnchorSignature[0] = 0;
 		expect(f.warmOpen().ok).toBe(true);
 		expect(f.counts().sources).toBe(2);
 	});
@@ -492,7 +493,7 @@ describe("one acquisition owns exact immutable recovery evidence", () => {
 			const f = fixture();
 			expect(f.warmOpen().ok).toBe(true);
 			await Promise.resolve();
-			const c = f.materials[1]!.closure;
+			const c = f.materials[1].closure;
 			if (change === "qc")
 				c.candidates[2] = candidate({ kind: "drp-seal-qc", epoch: 1, phase: "commit", valid: false });
 			if (change === "fork")
@@ -503,9 +504,9 @@ describe("one acquisition owns exact immutable recovery evidence", () => {
 					currentAnchorDigest: "fork",
 				});
 			if (change === "qc" || change === "fork") c.closure = c.candidates.map((v) => v.ref);
-			if (change === "duplicate") c.candidates.push(c.candidates[0]!);
+			if (change === "duplicate") c.candidates.push(c.candidates[0]);
 			if (change === "missing") c.candidates.pop();
-			if (change === "key") f.envelopes[0]!.detachedAnchorSignature[0] = 1;
+			if (change === "key") f.envelopes[0].detachedAnchorSignature[0] = 1;
 			if (change === "pin") f.pinBytes[0] = 255;
 			if (change === "reorder") f.envelopes.reverse();
 			if (change === "context") f.trust.objectId = "foreign";

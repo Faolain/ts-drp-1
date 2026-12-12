@@ -178,7 +178,7 @@ describe("WebCrypto Ed25519 strict non-malleable parity (E1)", () => {
 
 		for (let i = 0; i < 64; i++) {
 			const flipped = new Uint8Array(sig);
-			flipped[i]! ^= 0x01 << i % 8;
+			flipped[i] ^= 0x01 << i % 8;
 			const expected = nobleStrict(flipped, message, pub);
 			const traced = await verifyEd25519StrictAsyncTraced(flipped, message, pub, { forceWebCrypto: true });
 			expect(traced.answer).toBe(expected);
@@ -186,10 +186,10 @@ describe("WebCrypto Ed25519 strict non-malleable parity (E1)", () => {
 		}
 		for (let i = 0; i < 32; i++) {
 			const flippedMsg = new Uint8Array(message);
-			flippedMsg[i]! ^= 0x80;
+			flippedMsg[i] ^= 0x80;
 			expect((await verifyEd25519StrictAsyncTraced(sig, flippedMsg, pub, { forceWebCrypto: true })).answer).toBe(false);
 			const flippedPub = new Uint8Array(pub);
-			flippedPub[i]! ^= 0x40;
+			flippedPub[i] ^= 0x40;
 			expect((await verifyEd25519StrictAsyncTraced(sig, message, flippedPub, { forceWebCrypto: true })).answer).toBe(
 				false
 			);
@@ -275,7 +275,7 @@ describe("WebCrypto Ed25519 strict non-malleable parity (E1)", () => {
 		const msg = new Uint8Array(32).fill(0xab);
 		const validSig = ed25519.sign(msg, seed);
 		const badSig = new Uint8Array(validSig);
-		badSig[10]! ^= 0xff;
+		badSig[10] ^= 0xff;
 
 		const faultyEngines: readonly (SubtleCrypto | null)[] = [
 			null,
@@ -320,7 +320,7 @@ describe("WebCrypto Ed25519 strict non-malleable parity (E1)", () => {
 		const sig1 = ed25519.sign(msg1, seed);
 		const sig2 = ed25519.sign(msg2, seed);
 		const badSig = new Uint8Array(sig2);
-		badSig[0]! ^= 0x01;
+		badSig[0] ^= 0x01;
 
 		await prewarmEd25519Verify(sig1, msg1, pub);
 		await prewarmEd25519VerifyBatch([

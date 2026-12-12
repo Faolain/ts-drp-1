@@ -61,7 +61,7 @@ it("the capture journal detach encodes only the charged carrier fields and carri
 	// as copied bytes and the in-memory drainSource is never encoded.
 	const encoded: unknown[] = [],
 		projected: unknown[] = [];
-	const closedWarmSourceBytes = (value: unknown) => {
+	const closedWarmSourceBytes = (value: unknown): Uint8Array<ArrayBufferLike> => {
 		encoded.push(value);
 		return encodeCanonical(value, CAP);
 	};

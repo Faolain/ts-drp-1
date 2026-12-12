@@ -27,7 +27,7 @@ function declaration(name: string): string {
 	};
 	visit(parsed);
 	if (found.length !== 1) throw Error(`PRIVATE_STATEMENT_NOT_UNIQUE:${name}:${found.length}`);
-	return found[0]!.getText(parsed);
+	return found[0].getText(parsed);
 }
 const classifierCode = [
 	"closedNativeJournalScopes",
@@ -57,9 +57,10 @@ function execute<T>(code: string, context: Record<string, unknown>): T {
 		closedRetirementEqual: equal,
 		closedJournalNativeObservationEqual: equal,
 		journalRetirementFrameDigest,
-		closedRetirementHex: (value: string) => Uint8Array.from(value.match(/../gu)!, (pair) => Number.parseInt(pair, 16)),
-		bindMethod: (owner: Record<string, (...args: any[]) => unknown>, name: string) => owner[name]!.bind(owner),
-		requireLaw: (ok: unknown, reason = "chain-invalid") => {
+		closedRetirementHex: (value: string): Uint8Array<ArrayBuffer> =>
+			Uint8Array.from(value.match(/../gu)!, (pair) => Number.parseInt(pair, 16)),
+		bindMethod: (owner: Record<string, (...args: any[]) => unknown>, name: string) => owner[name].bind(owner),
+		requireLaw: (ok: unknown, reason = "chain-invalid"): void => {
 			if (!ok) throw Error(reason);
 		},
 		...context,
@@ -172,12 +173,12 @@ function boundary(canonicalRows: readonly Uint8Array[]) {
 		protectedRoleScopes: [],
 		authenticatedScopes: [scope],
 		journalMembershipAuthorities: [],
-		accounting: { charge: () => true },
+		accounting: { charge: (): boolean => true },
 	};
-	const held = { ...data, journal, physical: image, check: async () => {} };
+	const held = { ...data, journal, physical: image, check: async (): Promise<void> => {} };
 	return {
 		counts,
-		canPrepare: () => execute<boolean>(`${classifierCode} canPrepareClosedJournalDetails(data);`, { data }),
+		canPrepare: (): boolean => execute<boolean>(`${classifierCode} canPrepareClosedJournalDetails(data);`, { data }),
 		detached: () => execute<Promise<any>>(`${classifierCode} prepareClosedJournalDetails(data);`, { data }),
 		held: () => execute<Promise<any>>(`${classifierCode} classifyClosedJournalDetails(held);`, { held }),
 	};

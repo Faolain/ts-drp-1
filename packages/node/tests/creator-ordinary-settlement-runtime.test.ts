@@ -66,7 +66,7 @@ const common = {
 	canonicalValuesEqual,
 	AUTHOR_FENCE_ACTION: "$drp.author-fence.v1",
 	copySettlementPlan,
-	sameBytes: (a: Uint8Array, b: Uint8Array) => compareBytes(a, b) === 0,
+	sameBytes: (a: Uint8Array, b: Uint8Array): boolean => compareBytes(a, b) === 0,
 };
 const shared = execute<{ frontier: Function; preview: Function }>(
 	`${declaration("deriveCreatorAuthorSettlementFrontier")}
@@ -76,7 +76,12 @@ const shared = execute<{ frontier: Function; preview: Function }>(
 );
 const scope = { objectId: "room", author: "f".repeat(64) },
 	anchor = "a".repeat(64);
-function preimage(sequence: number, epoch = 0, author = scope.author, operation: object = { action: "placeBlock" }) {
+function preimage(
+	sequence: number,
+	epoch = 0,
+	author = scope.author,
+	operation: object = { action: "placeBlock" }
+): Uint8Array<ArrayBufferLike> {
 	return encodeCanonical({
 		kind: "drp-vertex",
 		protocolMajor: 3,
@@ -309,37 +314,37 @@ describe("same-owner V1 ordinary settlement scalar preparation", () => {
 	});
 	it("refuses foreign/mutated/no-longer-current candidate, unrepresented issued work and pending/source debt", () => {
 		for (const change of [
-			(f: any) => {
+			(f: any): void => {
 				f.enrolled.sourceIdentity = {};
 			},
-			(f: any) => {
+			(f: any): void => {
 				f.registration.graphVersion++;
 			},
-			(f: any) => {
+			(f: any): void => {
 				f.api.revokeSourceData();
 			},
-			(f: any) => {
+			(f: any): void => {
 				f.rows.lineages[0].pendingUnsigned = {};
 			},
-			(f: any) => {
+			(f: any): void => {
 				f.rows.issued.push({ ...scope, authorSequence: 9, canonicalPreimageBytes: preimage(9, 1) });
 			},
-			(f: any) => {
+			(f: any): void => {
 				f.rows.issued[0].author = "e".repeat(64);
 			},
-			(f: any) => {
+			(f: any): void => {
 				f.rows.plans[0].entries = [{ disposition: "rebase", replacementSequence: null }];
 			},
-			(f: any) => {
+			(f: any): void => {
 				f.rows.plans.push({
 					scope: { ...scope, author: "e".repeat(64) },
 					entries: [{ disposition: "manual-review", replacementSequence: null }],
 				});
 			},
-			(f: any) => {
+			(f: any): void => {
 				f.native.control = { active: {}, revision: 0 };
 			},
-			(f: any) => {
+			(f: any): void => {
 				f.native.control = { active: null, revision: Number.MAX_SAFE_INTEGER };
 			},
 		]) {
@@ -496,7 +501,7 @@ describe("same-owner V1 ordinary settlement scalar preparation", () => {
 						const inherited = {
 							...rows,
 							lineages: [
-								{ ...rows.lineages[0]!, pendingUnsigned: { ...intent, incarnation: control.incarnation, phase } },
+								{ ...rows.lineages[0], pendingUnsigned: { ...intent, incarnation: control.incarnation, phase } },
 							],
 						};
 						expect(issuanceUnsignedSuccessorFenceWidths(inherited, scope, intent, control, successor)).toEqual(

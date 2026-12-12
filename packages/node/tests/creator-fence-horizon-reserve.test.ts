@@ -25,7 +25,7 @@ function find<T extends ts.Node>(test: (node: ts.Node) => node is T): T {
 	};
 	visit(parsed);
 	if (found.length !== 1) throw new TypeError(`expected one node, found ${found.length}`);
-	return found[0]!;
+	return found[0];
 }
 
 it("an ordinary admission whose own phases fit but whose successor fence's horizon does not is refused (j22 widths)", () => {
@@ -65,8 +65,9 @@ it("an ordinary admission whose own phases fit but whose successor fence's horiz
 		capacityDimensions: undefined,
 		// The carrier's control owner (C1: a drain plan rides by digest); these controls hold no drain.
 		closedJournalObservationControl: (control: unknown) => control,
-		maintenanceEncodedWidth: (width: number) => new Uint8Array(width),
-		maintenanceCanonicalWidth: (value: unknown) => encodeCanonical(value, { maxBytes: 4 * 1024 * 1024 }).byteLength,
+		maintenanceEncodedWidth: (width: number): Uint8Array<ArrayBuffer> => new Uint8Array(width),
+		maintenanceCanonicalWidth: (value: unknown): number =>
+			encodeCanonical(value, { maxBytes: 4 * 1024 * 1024 }).byteLength,
 		LIVE_JOURNAL_RETIREMENT_LIMITS: { maxImageBytes: 2_097_152 },
 		CLOSED_RETIREMENT_BYTES: { maxBytes: CARRIER_CAP, maxItems: 65_536, maxDepth: 128 },
 	};

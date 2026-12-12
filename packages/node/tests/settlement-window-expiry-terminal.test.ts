@@ -33,9 +33,9 @@ function closure(name: string): string {
 		ts.forEachChild(node, visit);
 	};
 	visit(parsed);
-	if (found.length !== 1 || found[0]!.initializer === undefined)
+	if (found.length !== 1 || found[0].initializer === undefined)
 		throw Error(`PRIVATE_CLOSURE_NOT_UNIQUE:${name}:${found.length}`);
-	return `const ${name} = ${found[0]!.initializer.getText(parsed)};`;
+	return `const ${name} = ${found[0].initializer.getText(parsed)};`;
 }
 const code = ["settlementWindowExpired", "completedSettlementSourcesPruned", "mergedSettlementPlan"]
 	.map(closure)
@@ -85,18 +85,18 @@ async function merge(
 		V3_SETTLEMENT_OWN_WINDOW_EPOCHS: WINDOW,
 		settlementScope: scope,
 		sourceMaterial: undefined,
-		migrationInviteAuthority: () => {
+		migrationInviteAuthority: (): never => {
 			throw Error("no migration in this room");
 		},
 		settlementDisposition: (displaced: { intents: readonly unknown[] }) =>
 			displaced.intents.length === 0 ? undefined : "rebase",
-		bytes: (value: Uint8Array) => value,
+		bytes: (value: Uint8Array): Uint8Array<ArrayBufferLike> => value,
 		sameBytes,
 		encodeCanonical,
 		canonicalWidth,
 		canonicalValuesEqual,
 		decodeCanonical,
-		sameSettlementEntry: (left: Entry, right: Entry) => left === right,
+		sameSettlementEntry: (left: Entry, right: Entry): boolean => left === right,
 		settlementSourceContextsForEntries,
 		normalizeSettlementSourceAuthorities,
 		issuanceStore: { readIssued: async (_scope: unknown, sequence: number) => issued(sequence) },

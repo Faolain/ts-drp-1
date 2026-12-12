@@ -30,10 +30,10 @@ const declarations = [
 			(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 		);
 		if (matches.length !== 1) throw Error(`SNAPSHOT_OWNER_NOT_UNIQUE:${name}`);
-		return matches[0]!.getText(source).replace(/^export /u, "");
+		return matches[0].getText(source).replace(/^export /u, "");
 	})
 	.join("\n");
-const digest = (domain: string, bytes: Uint8Array) => Buffer.from(hashDomain(domain, bytes)).toString("hex");
+const digest = (domain: string, bytes: Uint8Array): string => Buffer.from(hashDomain(domain, bytes)).toString("hex");
 function fixture(
 	bounds: Readonly<{
 		maxObjectGenerations: number;
@@ -42,7 +42,7 @@ function fixture(
 	}> = AHE_BOUNDED_READ_LIMITS
 ) {
 	const counts = { decodes: new Map<string, number>(), encodes: 0, acl: 0 };
-	const key = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
+	const key = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
 	const context = {
 		compareBytes,
 		hashDomain,
@@ -58,7 +58,7 @@ function fixture(
 			counts.decodes.set(k, (counts.decodes.get(k) ?? 0) + 1);
 			return decodeCanonicalExactness(bytes);
 		},
-		encodeCanonical: (value: unknown) => {
+		encodeCanonical: (value: unknown): Uint8Array<ArrayBufferLike> => {
 			counts.encodes++;
 			return encodeCanonical(value as Parameters<typeof encodeCanonical>[0]);
 		},
@@ -256,7 +256,7 @@ describe("same-owner canonical snapshot syntax", () => {
 			reader = f.api.reader(),
 			bytes = f.payloadBytes.slice();
 		expect(reader.snapshot(bytes, f.manifestBytes, f.cut, f.profile)).toBeDefined();
-		bytes[bytes.length - 1] = bytes[bytes.length - 1]! ^ 1;
+		bytes[bytes.length - 1] = bytes[bytes.length - 1] ^ 1;
 		expect(reader.snapshot(bytes, f.manifestBytes, f.cut, f.profile)).toBeUndefined();
 		expect(reader.snapshot(Uint8Array.of(255), f.manifestBytes, f.cut, f.profile)).toBeUndefined();
 		expect(reader.snapshot(f.payloadBytes, Uint8Array.of(255), f.cut, f.profile)).toBeUndefined();

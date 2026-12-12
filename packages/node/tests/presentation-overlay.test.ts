@@ -106,7 +106,7 @@ function harness(localAuthor = "local", remotePendingTimeoutMilliseconds = 1_000
 			onSpeculativeProjection: (view) => views.push(view),
 		},
 		batchableOperationActions: ["place"],
-		durable: () => ({ projection, epoch, rows: () => durable.flatMap((row) => row.rows) }),
+		durable: () => ({ projection, epoch, rows: (): PresentationRow[] => durable.flatMap((row) => row.rows) }),
 		project: (rows) => fold(base, rows),
 		now: () => clock,
 		setTimer: (callback, milliseconds) => {
@@ -122,10 +122,10 @@ function harness(localAuthor = "local", remotePendingTimeoutMilliseconds = 1_000
 		overlay,
 		events,
 		views,
-		durableProjection: () => projection,
-		durableVertices: () => durable,
-		base: () => base,
-		epoch: () => epoch,
+		durableProjection: (): State => projection,
+		durableVertices: (): Vertex[] => durable,
+		base: (): State => base,
+		epoch: (): number => epoch,
 		advance(milliseconds: number): void {
 			clock += milliseconds;
 			for (const timer of timers.splice(0)) {
@@ -440,7 +440,7 @@ describe("speculative presentation overlay", () => {
 						hookCalls.set(id, calls);
 					}
 				} else if (action === 1 && locals.length > 0) {
-					const local = locals[random(locals.length)]!;
+					const local = locals[random(locals.length)];
 					if (local.bound === undefined) {
 						local.bound = logical;
 						logical += 2;
@@ -448,7 +448,7 @@ describe("speculative presentation overlay", () => {
 					}
 				} else if (action === 2 && locals.some((local) => local.bound !== undefined)) {
 					const index = locals.findIndex((local) => local.bound !== undefined);
-					const local = locals.splice(index, 1)[0]!;
+					const local = locals.splice(index, 1)[0];
 					const issued = vertex("local", local.bound!, local.operation, h.epoch());
 					h.admit([issued], random(h.durableVertices().length + 1));
 					const refused = !h.durableVertices().includes(issued);
@@ -462,7 +462,7 @@ describe("speculative presentation overlay", () => {
 						refused ? { ok: false, reason: "projection-refused", error: new TypeError("refused") } : { ok: true }
 					);
 				} else if (action === 3 && locals.length > 0) {
-					const local = locals.splice(random(locals.length), 1)[0]!;
+					const local = locals.splice(random(locals.length), 1)[0];
 					h.overlay.settleLocal(local.id, { ok: false, reason: "refused", error: new TypeError("refused") });
 				} else if (action === 4) {
 					const remote = vertex(`peer${random(2)}`, logical + random(4), operation, h.epoch());
@@ -484,7 +484,7 @@ describe("speculative presentation overlay", () => {
 							operation,
 						});
 				} else if (action === 5 && remotes.length > 0) {
-					const remote = remotes.splice(random(remotes.length), 1)[0]!;
+					const remote = remotes.splice(random(remotes.length), 1)[0];
 					if (remote.epoch === h.epoch()) h.admit([remote], random(h.durableVertices().length + 1));
 				} else if (action === 6) {
 					h.seal();
@@ -548,7 +548,7 @@ describe("speculative presentation overlay", () => {
 
 describe("presentation isolation", () => {
 	it("never writes to the durable snapshot it reads", () => {
-		const durableRows = Object.freeze([vertex("peer", 2, op("d", 1)).rows[0]!]);
+		const durableRows = Object.freeze([vertex("peer", 2, op("d", 1)).rows[0]]);
 		const projection = fold(EMPTY, durableRows);
 		let reads = 0;
 		const overlay = createPresentationOverlay<State>({
@@ -710,13 +710,13 @@ describe("presentation isolation", () => {
 			.outputText.replace(/^export /gmu, "");
 		const guard = <T extends object>(value: T): T =>
 			new Proxy(value, {
-				set: () => {
+				set: (): never => {
 					throw new Error("write");
 				},
-				defineProperty: () => {
+				defineProperty: (): never => {
 					throw new Error("write");
 				},
-				deleteProperty: () => {
+				deleteProperty: (): never => {
 					throw new Error("write");
 				},
 				get: (target, key, receiver) => {
@@ -747,26 +747,26 @@ describe("presentation isolation", () => {
 		const bindings = {
 			ObjectFreeze: Object.freeze,
 			v3HandleRegistrations: new Map([["plane", registration]]),
-			currentRegistration: () => true,
+			currentRegistration: (): boolean => true,
 			MessageType: { MESSAGE_TYPE_V3_ENVELOPE: 9 },
 			isInstanceOf: (value: unknown) => value instanceof Uint8Array,
 			Uint8ArrayConstructor: Uint8Array,
-			copyDetachedBytes: (value: Uint8Array) => new Uint8Array(value),
+			copyDetachedBytes: (value: Uint8Array): Uint8Array<ArrayBuffer> => new Uint8Array(value),
 			V3Envelope: {
 				decode: () => ({ canonicalPreimage: Uint8Array.of(1), signature: Uint8Array.of(2) }),
-				encode: () => ({ finish: () => Uint8Array.of(3) }),
+				encode: () => ({ finish: (): Uint8Array<ArrayBuffer> => Uint8Array.of(3) }),
 			},
-			sameBytes: () => true,
+			sameBytes: (): boolean => true,
 			extractAuthorizedV3Vertex: () => {
 				extracted += 1;
 				return { ok: true, vertex: admitted };
 			},
-			digestReceivedVertexPreimage: () => new Uint8Array(32).fill(7),
+			digestReceivedVertexPreimage: (): Uint8Array<ArrayBuffer> => new Uint8Array(32).fill(7),
 			resolveV3AuthorizedAuthor: () => ({ bytes: new Uint8Array(32), format: "raw" }),
-			lowerHexDigest: () => "07".repeat(32),
-			isControlOperation: () => false,
-			aclOperation: () => null,
-			isV3ApplicationAuthorAuthorized: () => true,
+			lowerHexDigest: (): string => "07".repeat(32),
+			isControlOperation: (): boolean => false,
+			aclOperation: (): null => null,
+			isV3ApplicationAuthorAuthorized: (): boolean => true,
 			sealIngressKeeps: new WeakMap(),
 		};
 		const speculate = new Function("bindings", `const {${Object.keys(bindings).join(",")}}=bindings;${js}`)(bindings);
@@ -797,7 +797,7 @@ describe("presentation isolation", () => {
 			localAuthor: "local",
 			options: {},
 			batchableOperationActions: ["place"],
-			durable: () => ({ projection, epoch: 0, rows: () => durableRows }),
+			durable: () => ({ projection, epoch: 0, rows: (): readonly PresentationRow[] => durableRows }),
 			project: (rows) => fold(EMPTY, rows),
 			now: () => 0,
 			setTimer: () => 0,
@@ -824,7 +824,7 @@ describe("presentation isolation", () => {
 				},
 				subscribe: (listener) => {
 					deliver = listener as typeof deliver;
-					return () => (deliver = undefined);
+					return (): undefined => (deliver = undefined);
 				},
 			},
 			key: "intent",
@@ -903,7 +903,7 @@ describe("closed-epoch display", () => {
 			...(closedEpoch ? { closedEpoch: true as const } : {}),
 		});
 	const replacementOf = (source: Vertex, logicalTime: number, epoch: number): Vertex =>
-		vertex(source.author, logicalTime, source.rows[0]!.operation, epoch, 9);
+		vertex(source.author, logicalTime, source.rows[0].operation, epoch, 9);
 
 	it("[RED] keeps a closed-epoch row across the epoch change and confirms it by its replacement, never counting it twice", () => {
 		const kept = harness("local", 10_000);

@@ -36,10 +36,11 @@ export function compileClosedJournalObservationOwner(
 	) => Readonly<{ plan: unknown; observed: unknown }>;
 	closedJournalObservationRowsDigest: (items: unknown) => string;
 }> {
-	const closedRetirementBytes = (value: unknown) => encodeCanonical(value, CLOSED_RETIREMENT_BYTES);
-	const closedRetirementDigest = (domain: string, ...bytes: readonly Uint8Array[]) =>
+	const closedRetirementBytes = (value: unknown): Uint8Array<ArrayBufferLike> =>
+		encodeCanonical(value, CLOSED_RETIREMENT_BYTES);
+	const closedRetirementDigest = (domain: string, ...bytes: readonly Uint8Array[]): string =>
 		[...hashDomain(domain, ...bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-	const requireLaw = (ok: boolean, reason = "internal-invariant") => {
+	const requireLaw = (ok: boolean, reason = "internal-invariant"): void => {
 		if (!ok) throw new TypeError(reason);
 	};
 	return new Function(

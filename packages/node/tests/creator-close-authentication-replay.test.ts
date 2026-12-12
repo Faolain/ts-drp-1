@@ -44,10 +44,10 @@ function createOpener() {
 		return Object.freeze({
 			ok: true as const,
 			trust: mintTrust(7),
-			derived: Uint8Array.from(input.closure.candidates[0]!.bytes),
+			derived: Uint8Array.from(input.closure.candidates[0].bytes),
 		});
 	};
-	return { open, calls: () => calls };
+	return { open, calls: (): number => calls };
 }
 
 describe("creator close authentication replay", () => {
@@ -75,7 +75,7 @@ describe("creator close authentication replay", () => {
 		const again = third.open("recovery-source-trust", opener.open, { trust, closure: sourceRows(1) });
 		third.end(true);
 		expect(opener.calls()).toBe(1);
-		expect(again.ok && again.derived).toEqual(sourceRows(1).candidates[0]!.bytes);
+		expect(again.ok && again.derived).toEqual(sourceRows(1).candidates[0].bytes);
 	});
 
 	it("a source row mutated between the two acquisitions is a miss and is authenticated afresh", () => {
@@ -88,7 +88,7 @@ describe("creator close authentication replay", () => {
 		first.end(true);
 		expect(before.ok).toBe(true);
 		// One byte of one stored row changes (its reference is unchanged): the same caller objects, mutated in place.
-		rows.candidates[1]!.bytes[17] ^= 0x01;
+		rows.candidates[1].bytes[17] ^= 0x01;
 		const second = replay.begin("recovery role transfer:5");
 		const after = second.open("recovery-source-trust", opener.open, { trust, closure: rows });
 		second.end(true);
@@ -99,7 +99,7 @@ describe("creator close authentication replay", () => {
 	it("misses for an equal-looking but different capability, another opener, another lane, and after a failure or the close", () => {
 		const opener = createOpener();
 		const trust = mintTrust(6);
-		const run = (setup: (replay: ReturnType<typeof createCreatorCloseAuthenticationReplay>) => void) => {
+		const run = (setup: (replay: ReturnType<typeof createCreatorCloseAuthenticationReplay>) => void): void => {
 			const replay = createCreatorCloseAuthenticationReplay(nominal);
 			const first = replay.begin("recovery role transfer:5");
 			first.open("recovery-source-trust", opener.open, { trust, closure: sourceRows(3) });
@@ -230,9 +230,9 @@ describe("creator close authentication replay", () => {
 		for (let round = 0; round < 400; round++) {
 			const replay = createCreatorCloseAuthenticationReplay(nominal);
 			const opener = createOpener();
-			const left = { trust: trusts[random(2)]!, closure: sourceRows(random(3)) };
-			const right = { trust: trusts[random(2)]!, closure: sourceRows(random(3)) };
-			if (random(2) === 0) right.closure.candidates[random(3)]!.bytes[random(48)] ^= 1 << random(8);
+			const left = { trust: trusts[random(2)], closure: sourceRows(random(3)) };
+			const right = { trust: trusts[random(2)], closure: sourceRows(random(3)) };
+			if (random(2) === 0) right.closure.candidates[random(3)].bytes[random(48)] ^= 1 << random(8);
 			const first = replay.begin("lane");
 			const expected = opener.open(right);
 			const calls = opener.calls();
@@ -245,8 +245,8 @@ describe("creator close authentication replay", () => {
 				left.trust === right.trust &&
 				left.closure.candidates.every(
 					(candidate, index) =>
-						Buffer.compare(candidate.bytes, right.closure.candidates[index]!.bytes) === 0 &&
-						candidate.ref.digest === right.closure.candidates[index]!.ref.digest
+						Buffer.compare(candidate.bytes, right.closure.candidates[index].bytes) === 0 &&
+						candidate.ref.digest === right.closure.candidates[index].ref.digest
 				);
 			expect(opener.calls() - calls).toBe(identical ? 1 : 2);
 			expect(answered.ok).toBe(expected.ok);

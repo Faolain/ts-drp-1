@@ -203,7 +203,7 @@ describe("existing ordinary prepared-capacity DATA owner", () => {
 			settlementSelectionControllers: [],
 			releaseTerminalBarrier: undefined,
 			vertexFacts: {
-				release() {
+				release(): void {
 					releasedParsingFacts++;
 				},
 			},
@@ -212,8 +212,8 @@ describe("existing ordinary prepared-capacity DATA owner", () => {
 			pendingIngressBytes: 0,
 			topic: "room",
 			queueId: "queue",
-			networkNode: { unsubscribe() {} },
-			messageQueueManager: { close() {} },
+			networkNode: { unsubscribe(): void {} },
+			messageQueueManager: { close(): void {} },
 		};
 		const heldCapture = { bytes: Uint8Array.of(1), nativeReleased: false };
 		const geometry = new WeakMap<object, unknown>([[registration, heldCapture]]);
@@ -325,7 +325,7 @@ describe("existing ordinary prepared-capacity DATA owner", () => {
 	it("re-resolves after the authorization object is replaced within a pass", () => {
 		const { f, current } = sameAuthorTwice();
 		f.state.resolves = 0;
-		f.state.onResolve = () => {
+		f.state.onResolve = (): void => {
 			f.state.onResolve = undefined;
 			f.registration.authorization = {};
 			f.state.key = Uint8Array.of(2);
@@ -340,9 +340,9 @@ describe("existing ordinary prepared-capacity DATA owner", () => {
 			if (change === "preimage") f.issued.canonicalPreimageBytes[0] = 8;
 			if (change === "signature") f.issued.signature[0] = 8;
 			if (change === "digest") f.issued.digest[0] = 8;
-			if (change === "provenance") Reflect.set(f.rows[0]!, "sourceKind", "received");
-			if (change === "ordinal") f.rows[0]!.journalSequence = 1;
-			if (change === "scope") Reflect.set(f.rows[0]!, "scope", { ...f.scope, epoch: 4 });
+			if (change === "provenance") Reflect.set(f.rows[0], "sourceKind", "received");
+			if (change === "ordinal") f.rows[0].journalSequence = 1;
+			if (change === "scope") Reflect.set(f.rows[0], "scope", { ...f.scope, epoch: 4 });
 			expect(
 				f.functions.creatorOrdinaryPreparedNativeCurrent(f.registration, f.prepared, f.rows, f.native),
 				change
@@ -352,10 +352,10 @@ describe("existing ordinary prepared-capacity DATA owner", () => {
 	it("rejects foreign/headless debt, pending native intent and native-only progress", () => {
 		for (const change of ["foreign", "pending", "issued", "lineage"] as const) {
 			const f = fixture();
-			if (change === "foreign") f.native.lineages.push({ ...f.native.lineages[0]!, author: "foreign" });
-			if (change === "pending") Reflect.set(f.native.lineages[0]!, "pendingUnsigned", {});
+			if (change === "foreign") f.native.lineages.push({ ...f.native.lineages[0], author: "foreign" });
+			if (change === "pending") Reflect.set(f.native.lineages[0], "pendingUnsigned", {});
 			if (change === "issued") f.native.issued.push({ ...f.issued, authorSequence: 1 });
-			if (change === "lineage") f.native.lineages[0]!.next++;
+			if (change === "lineage") f.native.lineages[0].next++;
 			expect(
 				f.functions.creatorOrdinaryPreparedNativeCurrent(f.registration, f.prepared, f.rows, f.native),
 				change
@@ -368,7 +368,7 @@ describe("existing ordinary prepared-capacity DATA owner", () => {
 			{ ...f.issued, author: "foreign", authorSequence: 0 },
 			{ ...f.issued, author: "foreign", authorSequence: 1 }
 		);
-		f.native.lineages.push({ ...f.native.lineages[0]!, author: "foreign", next: 2 });
+		f.native.lineages.push({ ...f.native.lineages[0], author: "foreign", next: 2 });
 		const prepared = f.functions.captureCreatorOrdinaryPreparedAdmission(
 			f.registration,
 			[f.replay],
@@ -376,17 +376,17 @@ describe("existing ordinary prepared-capacity DATA owner", () => {
 			f.application
 		);
 		expect(f.functions.creatorOrdinaryPreparedNativeCurrent(f.registration, prepared, f.rows, f.native)).toBe(true);
-		f.native.issued[2] = { ...f.native.issued[1]! };
+		f.native.issued[2] = { ...f.native.issued[1] };
 		expect(f.functions.creatorOrdinaryPreparedNativeCurrent(f.registration, prepared, f.rows, f.native)).toBe(false);
 		const g = fixture();
-		g.native.lineages.push({ ...g.native.lineages[0]!, author: "foreign" });
+		g.native.lineages.push({ ...g.native.lineages[0], author: "foreign" });
 		const baseline = g.functions.captureCreatorOrdinaryPreparedAdmission(
 			g.registration,
 			[g.replay],
 			g.native,
 			g.application
 		);
-		g.native.lineages[1] = { ...g.native.lineages[0]! };
+		g.native.lineages[1] = { ...g.native.lineages[0] };
 		expect(g.functions.creatorOrdinaryPreparedNativeCurrent(g.registration, baseline, g.rows, g.native)).toBe(false);
 	});
 	it("does not advance the existing geometry without native postimage and graph acceptance", () => {
@@ -433,9 +433,9 @@ describe("existing ordinary prepared-capacity DATA owner", () => {
 		const native = {
 			...f.native,
 			issued: [...f.native.issued, issued],
-			lineages: [{ ...f.native.lineages[0]!, next: 2 }],
+			lineages: [{ ...f.native.lineages[0], next: 2 }],
 		};
-		const rows = [...f.rows, { ...f.rows[0]!, journalSequence: 1, vertexDigest: "two", authorSequence: 1 }];
+		const rows = [...f.rows, { ...f.rows[0], journalSequence: 1, vertexDigest: "two", authorSequence: 1 }];
 		expect(f.functions.creatorOrdinaryPreparedNativeCurrent(f.registration, next, rows, native)).toBe(true);
 		issued.signature[0] = 9;
 		expect(f.functions.creatorOrdinaryPreparedNativeCurrent(f.registration, next, rows, native)).toBe(false);
@@ -813,7 +813,7 @@ describe("same ordinary integrity owner with mutable plain DATA", () => {
 			target = { count: 1 };
 		let armed = false;
 		const value = new Proxy(target, {
-			getPrototypeOf(object) {
+			getPrototypeOf(object): object | null {
 				if (armed) {
 					armed = false;
 					object.count = 2;
@@ -821,7 +821,7 @@ describe("same ordinary integrity owner with mutable plain DATA", () => {
 				return Reflect.getPrototypeOf(object);
 			},
 		});
-		f.state.afterEncode = (input) => {
+		f.state.afterEncode = (input): void => {
 			if (input === value) armed = true;
 		};
 		const intact = f.functions.captureCreatorOrdinaryDimensionIntegrity(value) as () => boolean;

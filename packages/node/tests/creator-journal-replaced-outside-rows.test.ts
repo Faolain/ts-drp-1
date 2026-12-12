@@ -21,7 +21,7 @@ function declaration(name: string): string {
 	};
 	visit(parsed);
 	if (found.length !== 1) throw Error(`PRIVATE_FUNCTION_NOT_UNIQUE:${name}:${found.length}`);
-	return found[0]!.getText(parsed);
+	return found[0].getText(parsed);
 }
 const classifierCode = [
 	"closedJournalMembershipPrefix",
@@ -59,7 +59,11 @@ const digestOf = new Map([
 	[Buffer.from(outsidePreimage).toString("hex"), digests.outside],
 ]);
 
-const carrier = (at: typeof scope, members: readonly string[], witnesses: readonly Record<string, unknown>[]) =>
+const carrier = (
+	at: typeof scope,
+	members: readonly string[],
+	witnesses: readonly Record<string, unknown>[]
+): Uint8Array<ArrayBufferLike> =>
 	encodeCanonical({
 		scope: at,
 		exactCanonicalLatchedAclBytes: Uint8Array.of(1),
@@ -71,13 +75,13 @@ const memberWitness = {
 	exactCanonicalPreimageBytes: memberPreimage,
 	detachedSignature: signature,
 };
-const header = (at: typeof scope, next: number, bytes?: Uint8Array) =>
+const header = (at: typeof scope, next: number, bytes?: Uint8Array): Uint8Array<ArrayBufferLike> =>
 	encodeCanonical([
 		"scopes",
 		[objectId, at.epoch, at.anchorDigest],
 		{ next_journal_sequence: next, ...(bytes === undefined ? {} : { closed_membership_bytes: bytes }) },
 	]);
-const entry = (ordinal: number, row: Record<string, unknown>) =>
+const entry = (ordinal: number, row: Record<string, unknown>): Uint8Array<ArrayBufferLike> =>
 	encodeCanonical(["accepted_entries", [objectId, scope.epoch, scope.anchorDigest, ordinal], row]);
 const received = entry(0, {
 	vertex_digest: digests.creator,
@@ -159,7 +163,7 @@ async function classify(input: Case = {}) {
 		closedRetirementHex: hexBytes,
 		journalRetirementFrameDigest,
 		LIVE_JOURNAL_RETIREMENT_LIMITS: { maxScopes: input.maxScopes ?? 7 },
-		requireLaw: (ok: unknown, reason = "chain-invalid") => {
+		requireLaw: (ok: unknown, reason = "chain-invalid"): void => {
 			if (!ok) throw Error(reason);
 		},
 		registry: {
@@ -186,14 +190,14 @@ async function classify(input: Case = {}) {
 				authority(scope),
 				...(input.laterAuthority === false ? [] : (input.laterAuthorities ?? [later]).map(authority)),
 			],
-			check: async () => {
+			check: async (): Promise<void> => {
 				calls.push("check");
 			},
 			...(input.reader === false ? {} : { readSettledLocalSource: read }),
-			...(input.capture === true ? { captureApplicationRows: () => calls.push("capture") } : {}),
+			...(input.capture === true ? { captureApplicationRows: (): number => calls.push("capture") } : {}),
 			...(input.installedThroughEpoch === undefined
 				? {}
-				: { installedThroughEpoch: () => input.installedThroughEpoch }),
+				: { installedThroughEpoch: (): number | undefined => input.installedThroughEpoch }),
 		},
 	};
 	const js = ts.transpileModule(`${classifierCode} closedJournalMembershipPrefix(data);`, {
@@ -230,9 +234,9 @@ describe("journal Done: own outside rows with terminal coverage and local settle
 	it("retains when the owner cannot prove both terminal coverage and exact local settlement", async () => {
 		for (const input of [
 			{ reader: false as const },
-			{ read: async () => undefined },
+			{ read: async (): Promise<undefined> => undefined },
 			{
-				read: async () => {
+				read: async (): Promise<never> => {
 					throw new TypeError("close hold unavailable");
 				},
 			},
@@ -257,7 +261,7 @@ describe("journal Done: own outside rows with terminal coverage and local settle
 
 	it("retains a received outside row until its successor installation is durable", async () => {
 		const reads: unknown[] = [];
-		const read = async (request: Record<string, unknown>) => {
+		const read = async (request: Record<string, unknown>): Promise<undefined> => {
 			reads.push(request);
 			return undefined;
 		};

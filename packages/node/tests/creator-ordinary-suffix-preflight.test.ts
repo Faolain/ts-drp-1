@@ -17,12 +17,12 @@ import { describe, expect, it } from "vitest";
 // original constructor controls test the actual producer laws separately.
 const text = readFileSync(new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url), "utf8");
 const tree = ts.createSourceFile("original.ts", text, ts.ScriptTarget.Latest, true);
-function declaration(name: string) {
+function declaration(name: string): string {
 	const found = tree.statements.filter(
 		(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 	);
 	if (found.length !== 1) throw Error(`missing actual owner:${name}:${found.length}`);
-	return found[0]!.getText(tree).replace(/^export /u, "");
+	return found[0].getText(tree).replace(/^export /u, "");
 }
 function actual<T>(names: readonly string[], name: string, bindings: Record<string, unknown>): T {
 	const code = ts.transpileModule(`${names.map(declaration).join("\n")}\nreturn ${name};`, {
@@ -30,7 +30,7 @@ function actual<T>(names: readonly string[], name: string, bindings: Record<stri
 	}).outputText;
 	return new Function("bindings", `const {${Object.keys(bindings).join(",")}}=bindings;\n${code}`)(bindings) as T;
 }
-const equal = (a: unknown, b: unknown) => compareBytes(encodeCanonical(a), encodeCanonical(b)) === 0;
+const equal = (a: unknown, b: unknown): boolean => compareBytes(encodeCanonical(a), encodeCanonical(b)) === 0;
 const resource = (value: unknown) =>
 	canonicalValueResourceForSizing(value, 128, { maxBytes: 4194304, maxItems: 65536 }, "exact");
 const anchor = "a".repeat(64),
@@ -65,7 +65,7 @@ function fixture() {
 		projectByteLengths: (known: readonly Uint8Array[]) => ({
 			whole: 10000 + known.reduce((n, raw) => n + raw.byteLength, 0),
 		}),
-		captureKnownProtectedMaterial: () => [preimage.slice()],
+		captureKnownProtectedMaterial: (): Uint8Array<ArrayBuffer>[] => [preimage.slice()],
 	};
 	const proof = { accounting: { maxBytes: 1310720, chargedBytes: 10000 } };
 	const proofMaterialOwners = new WeakMap([[proof.accounting, owner]]);
@@ -134,7 +134,7 @@ function fixture() {
 		image: { rowCount: 1, scopeCount: 1, byteCharge: 4200, imageDigest: digest },
 		control: null,
 	};
-	const reader = () => undefined,
+	const reader = (): undefined => undefined,
 		identity = {},
 		profile = {
 			kind: "ordinary-resource-program",
@@ -252,12 +252,16 @@ function fixture() {
 				unknownEncodedLengths: [123, 456],
 				fullFutureProofEnvelopeByteLengths: [100000, 200000, 300000, 400000],
 			},
-			commit: () => {
+			commit: (): never => {
 				throw Error("not committed by pure preflight");
 			},
 		};
 	let excessM = false;
-	const evaluate = (_program: unknown, parameters: ReadonlyMap<string, number>, through?: number) => {
+	const evaluate = (
+		_program: unknown,
+		parameters: ReadonlyMap<string, number>,
+		through?: number
+	): Map<string, number> => {
 		evaluated.push(new Map(parameters));
 		return new Map([
 			["artifacts.chunkCount", 1],
@@ -381,7 +385,7 @@ function fixture() {
 		calls,
 		evaluated,
 		proof,
-		excess: () => {
+		excess: (): void => {
 			excessM = true;
 		},
 	};
@@ -471,7 +475,7 @@ describe("same-proof first-genuine-join resource preflight", () => {
 		f.facts.current.currentEpochVertexCount = 5;
 		f.facts.current.nativeCounts.currentJournalRows = 4;
 		f.facts.current.currentSignedPreimageByteLengths.push(...Array(3).fill(acceptedPreimage.byteLength));
-		state.runtimeWidths.project = () => {
+		state.runtimeWidths.project = (): never => {
 			throw Error("obsolete boundary geometry must not be used");
 		};
 		const exactBefore = capture.journal.canonicalRows.map((raw: Uint8Array) => raw.slice()),
@@ -563,33 +567,33 @@ describe("same-proof first-genuine-join resource preflight", () => {
 	});
 	it("refuses stale/unqualified/unseen native work before a suffix can receive a resource result", () => {
 		for (const change of [
-			(f: any) => {
+			(f: any): void => {
 				f.source.capacity.readiness = undefined;
 			},
-			(f: any) => {
+			(f: any): void => {
 				f.facts.current.runtime.kind = "received-append";
 			},
-			(f: any) => {
+			(f: any): void => {
 				f.suffix.graphVersion++;
 			},
-			(f: any) => {
+			(f: any): void => {
 				f.facts.current.candidate.control = false;
 			},
-			(f: any) => {
+			(f: any): void => {
 				f.facts.current.currentEpochVertexCount++;
 			},
-			(f: any) => {
+			(f: any): void => {
 				f.facts.proofFacts.capture.nativeIssuance.rows.issued.push({ unseen: true });
 			},
-			(f: any) => {
+			(f: any): void => {
 				f.facts.proofFacts.capture.journal.image.rowCount++;
 			},
-			(f: any) => {
-				f.facts.proofFacts.runtime.readCapacityWidths = () => {
+			(f: any): void => {
+				f.facts.proofFacts.runtime.readCapacityWidths = (): never => {
 					throw Error("fresh geometry unavailable");
 				};
 			},
-			(f: any) => {
+			(f: any): void => {
 				f.suffix.additionalLocalVertices = 0;
 			},
 		]) {

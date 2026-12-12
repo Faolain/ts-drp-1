@@ -21,7 +21,7 @@ function declaration(name: string): string {
 	};
 	visit(parsed);
 	if (found.length !== 1) throw Error(`PRIVATE_FUNCTION_NOT_UNIQUE:${name}:${found.length}`);
-	return found[0]!.getText(parsed);
+	return found[0].getText(parsed);
 }
 const code = [
 	"creatorReceivedFrontierCandidate",
@@ -86,8 +86,9 @@ const graph = (included: readonly string[] = rows.map(([digest]) => digest)) => 
 		rows.filter(([digest]) => included.includes(digest)).map(([digest], index) => [digest, 100 + index])
 	),
 });
-const through = (entries: readonly (readonly [string, number | null])[]) => new Map(entries);
-const settlement = (fields: Record<string, unknown> = {}) =>
+const through = (entries: readonly (readonly [string, number | null])[]): Map<string, number | null> =>
+	new Map(entries);
+const settlement = (fields: Record<string, unknown> = {}): Uint8Array<ArrayBufferLike> =>
 	encodeCanonical({
 		kind: "drp-creator-author-settlement-state",
 		objectId: scope.objectId,

@@ -118,7 +118,7 @@ describe("private issuance hole selection", () => {
 					`${ownClass!.getText(ast)}\n${selected.map((n) => `const ${n.getText(ast)};`).join("\n")}\nterminallyCovered;`,
 					context
 				),
-				authenticated: () => authenticated,
+				authenticated: (): number => authenticated,
 			};
 		};
 		expect(run().covered).toBe(true);
@@ -128,7 +128,7 @@ describe("private issuance hole selection", () => {
 			{ row: { publishState: "pending", authorSequence: 7 } },
 			{ scope: { author: "foreign" } },
 			{ vertex: { epoch: 3 } },
-			{ settlementFrontierFromHistory: () => undefined },
+			{ settlementFrontierFromHistory: (): undefined => undefined },
 			{ settlementFrontierFromHistory: () => ({ currentEpoch: 4, admissionEpoch: 0, terminalThrough: 6 }) },
 		]) {
 			const result = run(changes);
@@ -309,7 +309,7 @@ describe("bounded syntax retention replaces cold parse facts without changing va
 			visit(helper);
 			if (reads.length !== 1) throw Error(`PRIVATE_SYNTAX_READ_NOT_UNIQUE:${reads.length}`);
 			code = code.replace(
-				reads[0]!.getText(ast),
+				reads[0].getText(ast),
 				`read = (bytes: Uint8Array) => {
 				const previous = entries.get(bytes);
 				if (previous !== undefined && compareBytes(previous.bytes, bytes) === 0) return previous;
@@ -326,18 +326,18 @@ describe("bounded syntax retention replaces cold parse facts without changing va
 		}
 		const stats = { parses: 0, roundtrips: 0, entries: 0, bytes: 0, peakEntries: 0, peakBytes: 0 };
 		class ObservedEntries extends Map<unknown, { bytes: Uint8Array }> {
-			refresh() {
+			refresh(): void {
 				stats.entries = this.size;
 				stats.bytes = [...this.values()].reduce((sum, value) => sum + value.bytes.length, 0);
 				stats.peakEntries = Math.max(stats.peakEntries, stats.entries);
 				stats.peakBytes = Math.max(stats.peakBytes, stats.bytes);
 			}
-			override set(key: unknown, value: { bytes: Uint8Array }) {
+			override set(key: unknown, value: { bytes: Uint8Array }): this {
 				super.set(key, value);
 				this.refresh();
 				return this;
 			}
-			override delete(key: unknown) {
+			override delete(key: unknown): boolean {
 				const existed = super.delete(key);
 				this.refresh();
 				return existed;
@@ -502,7 +502,7 @@ describe("bounded syntax retention replaces cold parse facts without changing va
 			after = owner();
 		const bytes = encodeCanonical({ kind: "drp-hard-epoch-cut", epoch: 3 });
 		const candidates = [{ bytes, ref: { digest: "a".repeat(64) as BlobDigest, byteLength: bytes.length } }];
-		for (const set of [candidates, [...candidates, candidates[0]!]])
+		for (const set of [candidates, [...candidates, candidates[0]]])
 			expect(uniqueCreatorTransitionCandidate(set, "drp-hard-epoch-cut", 3, undefined, after.reader)).toEqual(
 				uniqueCreatorTransitionCandidate(set, "drp-hard-epoch-cut", 3, undefined, before.reader)
 			);
@@ -1063,7 +1063,7 @@ describe("incremental application resource projection owner controls", () => {
 			}
 		);
 		const proof = {
-			check: async () => {
+			check: async (): Promise<void> => {
 				checks++;
 			},
 		};
@@ -1073,7 +1073,7 @@ describe("incremental application resource projection owner controls", () => {
 			proofFacts: {
 				runtime: {
 					captureApplicationResourceCursor: () => cursor,
-					readApplicationResourceDelta: () => delta,
+					readApplicationResourceDelta: (): readonly Uint8Array<ArrayBufferLike>[] | undefined => delta,
 				},
 			},
 			current: {
@@ -1121,13 +1121,13 @@ describe("incremental application resource projection owner controls", () => {
 			pending,
 			advanced,
 			capacity,
-			setDelta: (value: typeof delta) => {
+			setDelta: (value: typeof delta): void => {
 				delta = value;
 			},
-			failAdvance: () => {
+			failAdvance: (): void => {
 				advanceFails = true;
 			},
-			failSeed: () => {
+			failSeed: (): void => {
 				seedFails = true;
 			},
 			stats: () => ({ checks, seeds, fullInputs, callbacks }),
@@ -1319,8 +1319,8 @@ describe("synchronous maintenance syntax ownership", () => {
 		const arrays = first.arrays as Array<Float32Array | Float64Array | Int32Array | Uint32Array | Uint8Array>;
 		const originalArrays = decoded.arrays as typeof arrays;
 		for (let index = 0; index < arrays.length; index++) {
-			expect(arrays[index]!.constructor).toBe(originalArrays[index]!.constructor);
-			arrays[index]!.fill(0);
+			expect(arrays[index].constructor).toBe(originalArrays[index].constructor);
+			arrays[index].fill(0);
 		}
 		expect(syntax.record(bytes)).toEqual(decoded);
 	});
@@ -1669,7 +1669,10 @@ describe("single immutable journal plan native proof charges", () => {
 		})
 	);
 	const native = controls.map(encodeJournalRetirementNativeCarriers);
-	const raw = (control: LiveJournalRetirementControl, carriers: readonly Uint8Array[]) =>
+	const raw = (
+		control: LiveJournalRetirementControl,
+		carriers: readonly Uint8Array[]
+	): readonly Uint8Array<ArrayBufferLike>[] =>
 		execute<readonly Uint8Array[]>(
 			`${declaration("closedJournalNativeControlCarriers")} closedJournalNativeControlCarriers(value);`,
 			{
@@ -1894,7 +1897,7 @@ describe("scoped maintenance and measured ordinary entitlements", () => {
 				}
 			);
 		const preimages = preimageLengths.map((length, index) => new Uint8Array(length).fill(index + 1));
-		const seed = (owner: ReturnType<typeof makeOwner>) => {
+		const seed = (owner: ReturnType<typeof makeOwner>): void => {
 			for (const bytes of [new Uint8Array(known - minimumNativeUnknown), ...preimages])
 				expect(owner.accounting.charge(bytes)).toBe(true);
 			expect(owner.accounting.chargedBytes).toBe(known);
@@ -1915,7 +1918,7 @@ describe("scoped maintenance and measured ordinary entitlements", () => {
 		expect(before).toEqual({ knownBytes: known, protectedBytes: known, unknownEncodedBytes: 0 });
 		// UNKNOWN is an independent occurrence even when its width equals raw
 		// bytes already present. Original refusal leaves the admitted book intact.
-		expect(owner.accounting.chargeUnknownEncodedLength(unknownEncodedLengths[0]!)).toBe(false);
+		expect(owner.accounting.chargeUnknownEncodedLength(unknownEncodedLengths[0])).toBe(false);
 		expect(owner.accounting.chargedBytes).toBe(known);
 		expect(owner.totals()).toEqual(before);
 		const below = makeOwner(exactCapacity - 1);
@@ -1950,7 +1953,7 @@ describe("scoped maintenance and measured ordinary entitlements", () => {
 		for (const bytes of [...preimages, ...candidateCarriers]) expect(boundary.accounting.charge(bytes)).toBe(true);
 		expect(boundary.accounting.chargedBytes).toBe(exactCapacity);
 		expect(boundary.accounting.chargeUnknownEncodedLength(1)).toBe(false);
-		expect(boundary.accounting.chargeUnknownEncodedLength(unknownEncodedLengths[0]!)).toBe(false);
+		expect(boundary.accounting.chargeUnknownEncodedLength(unknownEncodedLengths[0])).toBe(false);
 		expect(boundary.accounting.chargedBytes).toBe(exactCapacity);
 	});
 	it("reserves native35's full measured vectors under a finite workload class, without changing AHE or row limits", () => {
@@ -2055,7 +2058,7 @@ describe("scoped maintenance and measured ordinary entitlements", () => {
 		const unknown = [23077, 75421, 0];
 		const historical = sourceProofAccounting(false, 655360);
 		expect(historical.charge(new Uint8Array(initialAndDistinctKnown))).toBe(true);
-		expect(historical.chargeUnknownEncodedLength(unknown[0]!)).toBe(false);
+		expect(historical.chargeUnknownEncodedLength(unknown[0])).toBe(false);
 		expect(historical.chargedBytes).toBe(634056);
 		const current = sourceProofAccounting();
 		expect(current.maxBytes).toBe(786432);
@@ -2101,11 +2104,11 @@ describe("scoped maintenance and measured ordinary entitlements", () => {
 
 describe("whole-prefix native nonlocal refusal", () => {
 	const scope = { objectId: "room", epoch: 0, anchorDigest: "old" };
-	const equal = (a: unknown, b: unknown) =>
+	const equal = (a: unknown, b: unknown): boolean =>
 		Buffer.compare(Buffer.from(encodeCanonical(a)), Buffer.from(encodeCanonical(b))) === 0;
-	const frame = (kind: string, row: unknown, selected = scope) =>
+	const frame = (kind: string, row: unknown, selected = scope): Uint8Array<ArrayBufferLike> =>
 		encodeCanonical([kind, [selected.objectId, selected.epoch, selected.anchorDigest, 0], row]);
-	const hasNonlocal = (frames: Uint8Array[]) =>
+	const hasNonlocal = (frames: Uint8Array[]): boolean =>
 		execute<boolean>(
 			`${declaration("closedJournalScopeHasNonLocalRows")} closedJournalScopeHasNonLocalRows(frames, scope);`,
 			{ frames, scope, decodeCanonical, closedRetirementEqual: equal }
@@ -2115,9 +2118,9 @@ describe("whole-prefix native nonlocal refusal", () => {
 			["acceptedEntries", "sourceKind"],
 			["accepted_entries", "source_kind"],
 		]) {
-			expect(hasNonlocal([frame(kind!, { [field!]: "received" })])).toBe(true);
-			expect(hasNonlocal([frame(kind!, { [field!]: "local-issued" })])).toBe(false);
-			expect(hasNonlocal([frame(kind!, { [field!]: "received" }, { ...scope, anchorDigest: "fork" })])).toBe(false);
+			expect(hasNonlocal([frame(kind, { [field]: "received" })])).toBe(true);
+			expect(hasNonlocal([frame(kind, { [field]: "local-issued" })])).toBe(false);
+			expect(hasNonlocal([frame(kind, { [field]: "received" }, { ...scope, anchorDigest: "fork" })])).toBe(false);
 		}
 		expect(hasNonlocal([frame("scopes", { sourceKind: "received" })])).toBe(false);
 		expect(hasNonlocal([frame("acceptedEntries", {})])).toBe(true);
@@ -2187,12 +2190,12 @@ describe("whole-prefix native nonlocal refusal", () => {
 			protectedRoleScopes: [],
 			authenticatedScopes: [scope],
 			accounting: {
-				charge: (bytes: Uint8Array) => {
+				charge: (bytes: Uint8Array): boolean => {
 					charged.push(bytes);
 					return true;
 				},
 			},
-			check: async () => {
+			check: async (): Promise<void> => {
 				checks++;
 			},
 			journal: {
@@ -2200,7 +2203,7 @@ describe("whole-prefix native nonlocal refusal", () => {
 					readiness++;
 					return { ok: false };
 				},
-				readPage: async () => {
+				readPage: async (): Promise<never> => {
 					pages++;
 					throw new Error("unexpected page");
 				},
@@ -2233,7 +2236,7 @@ describe("whole-prefix native nonlocal refusal", () => {
 				requireLaw: (ok: boolean, reason: string) => {
 					if (!ok) throw new Error(reason);
 				},
-				bindMethod: (owner: Record<string, (...args: unknown[]) => unknown>, name: string) => owner[name]!.bind(owner),
+				bindMethod: (owner: Record<string, (...args: unknown[]) => unknown>, name: string) => owner[name].bind(owner),
 			}
 		);
 		expect(frames).toEqual(before);
@@ -2492,8 +2495,8 @@ describe("closed membership synchronous validation and fresh delivery currency",
 		f: MembershipFixture,
 		ordinal: number,
 		change: (row: Record<string, unknown>, frame: unknown[]) => void
-	) {
-		const frame = decodeCanonical(f.canonicalRows[ordinal + 1]!) as unknown[];
+	): void {
+		const frame = decodeCanonical(f.canonicalRows[ordinal + 1]) as unknown[];
 		change(frame[2] as Record<string, unknown>, frame);
 		f.canonicalRows[ordinal + 1] = encodeCanonical(frame);
 	}
@@ -2525,7 +2528,7 @@ describe("closed membership synchronous validation and fresh delivery currency",
 							calls.finish++;
 							return capture.finish();
 						},
-						release: () => {
+						release: (): void => {
 							calls.release++;
 							capture.release();
 						},
@@ -2572,13 +2575,13 @@ describe("closed membership synchronous validation and fresh delivery currency",
 			expect(result).toEqual({ scope: f.scope, snapshot: null, highWatermark: 16, rows: f.expected });
 			expect({ decodes, checks, signatures }).toEqual({ decodes: f.canonicalRows.length, checks: 2, signatures: 16 });
 			for (const change of [
-				(value: MembershipFixture) => {
-					value.canonicalRows[2]![0]! ^= 1;
+				(value: MembershipFixture): void => {
+					value.canonicalRows[2][0] ^= 1;
 				},
-				(value: MembershipFixture) => {
-					value.canonicalRows[2] = value.canonicalRows[1]!.slice();
+				(value: MembershipFixture): void => {
+					value.canonicalRows[2] = value.canonicalRows[1].slice();
 				},
-				(value: MembershipFixture) => {
+				(value: MembershipFixture): void => {
 					value.canonicalRows.pop();
 				},
 			]) {
@@ -2626,7 +2629,7 @@ describe("closed membership synchronous validation and fresh delivery currency",
 			expect(captures).toHaveLength(1);
 			expect(result).toEqual({ scope: f.scope, snapshot: null, highWatermark: 8, rows: f.expected });
 			expect(captures[0]).toHaveLength(8);
-			for (const [index, row] of captures[0]!.entries()) {
+			for (const [index, row] of captures[0].entries()) {
 				expect({
 					scope: row.scope,
 					journalSequence: row.journalSequence,
@@ -2637,9 +2640,9 @@ describe("closed membership synchronous validation and fresh delivery currency",
 				}).toEqual({
 					scope: f.scope,
 					journalSequence: index,
-					vertexDigest: f.expected[index]!.vertexDigest,
-					author: f.expected[index]!.author,
-					authorSequence: f.expected[index]!.authorSequence,
+					vertexDigest: f.expected[index].vertexDigest,
+					author: f.expected[index].author,
+					authorSequence: f.expected[index].authorSequence,
 					profileId: "creator-trusted-settlement-v1",
 				});
 				expect(row.exactCanonicalNativeFrameBytes).toEqual(before[index + 1]);
@@ -2679,7 +2682,7 @@ describe("closed membership synchronous validation and fresh delivery currency",
 			}
 			expect(newBook.chargedBytes).toBe(oldBook.chargedBytes);
 			const exactPrefix = encodeCanonical(result);
-			for (const row of captures[0]!) {
+			for (const row of captures[0]) {
 				row.exactCanonicalNativeFrameBytes.fill(0);
 				row.exactCanonicalPreimageBytes.fill(0);
 				row.detachedSignature.fill(0);
@@ -2740,8 +2743,8 @@ describe("closed membership synchronous validation and fresh delivery currency",
 					rows.filter((row) => row.journalSequence !== 0)
 				)
 			).toBe(false);
-			expect(geometry({ canonicalRows: f.canonicalRows }, { rows: { issued: [] } }, [...rows, rows[0]!])).toBe(false);
-			const original = rows[0]!,
+			expect(geometry({ canonicalRows: f.canonicalRows }, { rows: { issued: [] } }, [...rows, rows[0]])).toBe(false);
+			const original = rows[0],
 				wrong = { ...original, sourceKind: "received" as const };
 			expect(geometry({ canonicalRows: f.canonicalRows }, { rows: { issued: [] } }, [wrong, ...rows.slice(1)])).toBe(
 				false
@@ -2764,7 +2767,7 @@ describe("closed membership synchronous validation and fresh delivery currency",
 			`${declaration("creatorOrdinaryCapturedEpochGeometryFits")}\ncreatorOrdinaryCapturedEpochGeometryFits;`,
 			{}
 		);
-		const original = rows[0]!;
+		const original = rows[0];
 		// Preserve the original whole-record boundary's leading-BOM refusal;
 		// the reuse path must not invent a parsed record for those bytes.
 		expect(
@@ -2811,7 +2814,7 @@ describe("closed membership synchronous validation and fresh delivery currency",
 					})
 				).not.toThrow();
 				const changed = preimage.slice();
-				changed[changed.length - 1]! ^= 1;
+				changed[changed.length - 1] ^= 1;
 				expect(fits(row, changed, row.vertexDigest)).toBe(false);
 				expect(fits(row, preimage, "foreign")).toBe(false);
 				expect(fits({ ...row, scope: { ...row.scope, epoch: row.scope.epoch + 1 } }, preimage, row.vertexDigest)).toBe(
@@ -2870,7 +2873,7 @@ describe("closed membership synchronous validation and fresh delivery currency",
 				},
 			};
 			let oldPreimageParses = 0;
-			const known = (raw: Uint8Array) =>
+			const known = (raw: Uint8Array): boolean =>
 				rows.some((row) => Buffer.compare(Buffer.from(raw), Buffer.from(row.exactCanonicalPreimageBytes)) === 0);
 			const material = execute<(input: unknown) => any>(
 				`${declaration("creatorOrdinaryClosedJournalApplicationRowForSizing")}\n` +
@@ -2882,7 +2885,7 @@ describe("closed membership synchronous validation and fresh delivery currency",
 						[
 							frame.accounting,
 							{
-								captureKnownProtectedMaterial: () =>
+								captureKnownProtectedMaterial: (): Uint8Array<ArrayBuffer>[] =>
 									rows.flatMap((row) => [row.exactCanonicalPreimageBytes.slice(), row.detachedSignature.slice()]),
 							},
 						],
@@ -2913,8 +2916,8 @@ describe("closed membership synchronous validation and fresh delivery currency",
 			const callback = decodeCanonical(encodeCanonical(result)) as typeof result;
 			callback.material.protectedOperations[0].action = "caller-mutated";
 			expect(material(input)).toEqual(result);
-			expect(rows[0]!.vertexData.operation).toEqual(operations[0]);
-			const local = rows[0]!;
+			expect(rows[0].vertexData.operation).toEqual(operations[0]);
+			const local = rows[0];
 			issued.push({
 				objectId: local.scope.objectId,
 				author: local.author,
@@ -2924,10 +2927,10 @@ describe("closed membership synchronous validation and fresh delivery currency",
 				signature: local.detachedSignature.slice(),
 			});
 			expect(material(input)).toBeDefined();
-			(issued[0]!.signature as Uint8Array)[0]! ^= 1;
+			(issued[0].signature as Uint8Array)[0] ^= 1;
 			expect(material(input)).toBeUndefined();
 			issued.splice(0);
-			source.applicationJournalRows = [...rows, rows[0]!];
+			source.applicationJournalRows = [...rows, rows[0]];
 			expect(material(input)).toBeUndefined();
 			source.applicationJournalRows = rows;
 			editRow(f, 0, (row) => {
@@ -2950,7 +2953,7 @@ describe("closed membership synchronous validation and fresh delivery currency",
 					proceed = resolve;
 				});
 			const read = {
-				release: async () => {
+				release: async (): Promise<void> => {
 					released = true;
 				},
 			};
@@ -3003,50 +3006,50 @@ describe("closed membership synchronous validation and fresh delivery currency",
 	});
 	it("never delivers application row data for missing, corrupt, foreign-context or duplicate membership coverage", async () => {
 		const changes: Array<(f: MembershipFixture) => void> = [
-			(f) => {
+			(f): void => {
 				f.canonicalRows.pop();
 			},
-			(f) => {
-				const header = decodeCanonical(f.canonicalRows[0]!) as unknown[];
+			(f): void => {
+				const header = decodeCanonical(f.canonicalRows[0]) as unknown[];
 				const row = header[2] as Record<string, unknown>;
 				const membership = decodeCanonical(row.closedMembershipBytes as Uint8Array) as Record<string, unknown>;
 				membership.localVertexWitnesses = [];
 				row.closedMembershipBytes = encodeCanonical(membership);
 				f.canonicalRows[0] = encodeCanonical(header);
 			},
-			(f) =>
+			(f): void =>
 				editRow(f, 1, (row) => {
-					(row.detachedSignature as Uint8Array)[0]! ^= 1;
+					(row.detachedSignature as Uint8Array)[0] ^= 1;
 				}),
-			(f) =>
+			(f): void =>
 				editRow(f, 1, (row) => {
 					row.vertexDigest = "ff".repeat(32);
 				}),
-			(f) =>
+			(f): void =>
 				editRow(f, 1, (row) => {
 					const preimage = decodeCanonical(row.exactCanonicalPreimageBytes as Uint8Array) as Record<string, unknown>;
 					preimage.dependencies = ["ff".repeat(32)];
 					row.exactCanonicalPreimageBytes = encodeCanonical(preimage);
 				}),
-			(f) =>
+			(f): void =>
 				editRow(f, 1, (row) => {
 					const preimage = decodeCanonical(row.exactCanonicalPreimageBytes as Uint8Array) as Record<string, unknown>;
 					preimage.epoch = 9;
 					row.exactCanonicalPreimageBytes = encodeCanonical(preimage);
 				}),
-			(f) =>
+			(f): void =>
 				editRow(f, 1, (row) => {
 					delete row.exactCanonicalPreimageBytes;
 				}),
-			(f) =>
+			(f): void =>
 				editRow(f, 2, (row) => {
 					row.localAuthorSequence = 7;
 				}),
-			(f) => {
-				f.authorities[0]!.closedAclDigest = "ff".repeat(32);
+			(f): void => {
+				f.authorities[0].closedAclDigest = "ff".repeat(32);
 			},
-			(f) => {
-				f.authorities.push({ ...f.authorities[0]!, suiteId: "foreign-suite" });
+			(f): void => {
+				f.authorities.push({ ...f.authorities[0], suiteId: "foreign-suite" });
 			},
 		];
 		for (const change of changes) {
@@ -3122,8 +3125,8 @@ describe("closed membership synchronous validation and fresh delivery currency",
 						},
 					});
 				},
-				accounting: { charge: () => true },
-				check: async () => {
+				accounting: { charge: (): boolean => true },
+				check: async (): Promise<void> => {
 					checks++;
 				},
 				journal: {
@@ -3165,7 +3168,7 @@ describe("closed membership synchronous validation and fresh delivery currency",
 						closedRetirementHex: (value: string) =>
 							Uint8Array.from(value.match(/../gu)!, (pair) => Number.parseInt(pair, 16)),
 						bindMethod: (owner: Record<string, (...args: unknown[]) => unknown>, name: string) =>
-							owner[name]!.bind(owner),
+							owner[name].bind(owner),
 						requireLaw: (ok: boolean, reason: string) => {
 							if (!ok) throw Error(reason);
 						},
@@ -3184,7 +3187,7 @@ describe("closed membership synchronous validation and fresh delivery currency",
 			expect(reads).toBe(2);
 			stale = false;
 			editRow(f, 1, (row) => {
-				(row.detachedSignature as Uint8Array)[0]! ^= 1;
+				(row.detachedSignature as Uint8Array)[0] ^= 1;
 			});
 			await expect(run()).rejects.toThrow("chain-invalid");
 		});
@@ -3212,7 +3215,7 @@ describe("closed membership synchronous validation and fresh delivery currency",
 				};
 				visit(resolver);
 				if (found.length !== 1) throw Error(`PRIVATE_SOURCE_VARIABLE:${name}:${found.length}`);
-				return `const ${found[0]!.getText(parsed)};`;
+				return `const ${found[0].getText(parsed)};`;
 			};
 			const properties = (name: string): string => {
 				const found: ts.PropertyAssignment[] = [];
@@ -3232,7 +3235,7 @@ describe("closed membership synchronous validation and fresh delivery currency",
 				};
 				visit(resolver);
 				if (found.length !== 1) throw Error(`PRIVATE_SOURCE_PROPERTY:${name}:${found.length}`);
-				return found[0]!.initializer.getText(parsed);
+				return found[0].initializer.getText(parsed);
 			};
 			const image = { canonicalRows: fixtures.flatMap((f) => f.canonicalRows.map((bytes) => bytes.slice())) };
 			const counts = {
@@ -3566,46 +3569,46 @@ describe("closed membership synchronous validation and fresh delivery currency",
 		});
 		it("retains original signature, context, duplicate, order and authority refusals and missing-detail behavior", async () => {
 			const changes: Array<(f: MembershipFixture) => void> = [
-				(f) =>
+				(f): void =>
 					editRow(f, 1, (row) => {
-						(row.detachedSignature as Uint8Array)[0]! ^= 1;
+						(row.detachedSignature as Uint8Array)[0] ^= 1;
 					}),
-				(f) =>
+				(f): void =>
 					editRow(f, 1, (row) => {
 						delete row.exactCanonicalPreimageBytes;
 					}),
-				(f) =>
+				(f): void =>
 					editRow(f, 1, (row) => {
 						const vertex = decodeCanonical(row.exactCanonicalPreimageBytes as Uint8Array) as Record<string, unknown>;
 						vertex.epoch = 9;
 						row.exactCanonicalPreimageBytes = encodeCanonical(vertex);
 					}),
-				(f) => {
-					[f.canonicalRows[1], f.canonicalRows[2]] = [f.canonicalRows[2]!, f.canonicalRows[1]!];
+				(f): void => {
+					[f.canonicalRows[1], f.canonicalRows[2]] = [f.canonicalRows[2], f.canonicalRows[1]];
 				},
-				(f) => {
-					f.authorities.push({ ...f.authorities[0]!, suiteId: "foreign-suite" });
+				(f): void => {
+					f.authorities.push({ ...f.authorities[0], suiteId: "foreign-suite" });
 				},
-				(f) => {
-					f.authorities[0]!.closedAclDigest = "ff".repeat(32);
+				(f): void => {
+					f.authorities[0].closedAclDigest = "ff".repeat(32);
 				},
-				(f) => {
-					const header = decodeCanonical(f.canonicalRows[0]!) as unknown[];
+				(f): void => {
+					const header = decodeCanonical(f.canonicalRows[0]) as unknown[];
 					(header[2] as Record<string, unknown>).closedMembershipBytes = Uint8Array.of(0x05, 2, 0xc0, 0x80);
 					f.canonicalRows[0] = encodeCanonical(header);
 				},
 			];
 			for (const change of changes) {
 				const fixtures = await four();
-				change(fixtures[0]!);
+				change(fixtures[0]);
 				await expect(owner(fixtures).read()).rejects.toThrow("chain-invalid");
 			}
 			await expect(owner([await membershipFixture(4, false, true)]).read()).rejects.toThrow("chain-invalid");
 			const incomplete = await four();
-			incomplete[0]!.canonicalRows.pop();
+			incomplete[0].canonicalRows.pop();
 			expect((await owner(incomplete).read())!.length).toBe(3);
 			const noAuthority = await four();
-			noAuthority[0]!.authorities = [];
+			noAuthority[0].authorities = [];
 			expect((await owner(noAuthority).read())!.length).toBe(3);
 		});
 		it("owns captured input and detached output through the final awaited source check", async () => {
@@ -3613,7 +3616,7 @@ describe("closed membership synchronous validation and fresh delivery currency",
 				expected = await Promise.all(fixtures.map((f) => runPrefix(f, async () => {})));
 			const actual = owner(fixtures, {
 				onCurrent: (count) => {
-					if (count === 2) fixtures[0]!.canonicalRows[2]!.fill(0);
+					if (count === 2) fixtures[0].canonicalRows[2].fill(0);
 				},
 			});
 			const result = await actual.read();
@@ -3624,7 +3627,7 @@ describe("closed membership synchronous validation and fresh delivery currency",
 				expect(Object.isFrozen(prefix.rows)).toBe(true);
 			}
 			const encoded = encodeCanonical(actual.state.actualImage);
-			(result![0]!.rows[1]!.exactCanonicalNativeFrameBytes as Uint8Array).fill(0);
+			(result![0].rows[1].exactCanonicalNativeFrameBytes as Uint8Array).fill(0);
 			expect(encodeCanonical(actual.state.actualImage)).toEqual(encoded);
 		});
 		it("treats unsupported/rebound collection as fallback, never fabricated empty authority", async () => {
@@ -3652,7 +3655,7 @@ describe("closed membership synchronous validation and fresh delivery currency",
 				accounting,
 				maintenanceCapture: { journal: image, closeHold: {} },
 				input: {
-					objectId: fixtures[0]!.scope.objectId,
+					objectId: fixtures[0].scope.objectId,
 					store: {},
 					snapshotStore: {},
 					liveJournalStore: {
@@ -3682,11 +3685,11 @@ describe("closed membership synchronous validation and fresh delivery currency",
 					resolveCreatorPostAdoptionCensusSizing: () => postAdoptionCensusSizing,
 					readProspectiveCreatorSnapshotTurnoverForSizing: () => ({ ok: true, required: false }),
 					resolveCreatorForwardPromotionSource: () => ({
-						readClosedJournalMembershipPrefixes: async () => {
+						readClosedJournalMembershipPrefixes: async (): Promise<undefined> => {
 							collections++;
 							return undefined;
 						},
-						checkCurrent: async () => {
+						checkCurrent: async (): Promise<void> => {
 							checks++;
 						},
 					}),
@@ -3795,7 +3798,7 @@ describe("closed membership synchronous validation and fresh delivery currency",
 			if (++checks === 2) {
 				// Simulate mutation of a caller-visible carrier while final currency
 				// awaits. Real native mutation separately refuses in the next case.
-				f.canonicalRows[2]!.fill(0);
+				f.canonicalRows[2].fill(0);
 				await Promise.resolve();
 			}
 		});
@@ -3828,32 +3831,32 @@ describe("closed membership synchronous validation and fresh delivery currency",
 	});
 	it("refuses altered signatures, identities, target context, row order and missing received bytes", async () => {
 		const changes: Array<(f: MembershipFixture) => void> = [
-			(f) =>
+			(f): void =>
 				editRow(f, 1, (row) => {
-					(row.detachedSignature as Uint8Array)[0]! ^= 1;
+					(row.detachedSignature as Uint8Array)[0] ^= 1;
 				}),
-			(f) =>
+			(f): void =>
 				editRow(f, 1, (row) => {
 					const vertex = decodeCanonical(row.exactCanonicalPreimageBytes as Uint8Array) as Record<string, unknown>;
 					vertex.epoch = 9;
 					row.exactCanonicalPreimageBytes = encodeCanonical(vertex);
 				}),
-			(f) =>
+			(f): void =>
 				editRow(f, 1, (row) => {
 					delete row.exactCanonicalPreimageBytes;
 				}),
-			(f) =>
+			(f): void =>
 				editRow(f, 2, (row) => {
 					row.localAuthorSequence = 7;
 				}),
-			(f) => {
-				[f.canonicalRows[1], f.canonicalRows[2]] = [f.canonicalRows[2]!, f.canonicalRows[1]!];
+			(f): void => {
+				[f.canonicalRows[1], f.canonicalRows[2]] = [f.canonicalRows[2], f.canonicalRows[1]];
 			},
-			(f) => {
-				f.authorities[0]!.closedAclDigest = "ff".repeat(32);
+			(f): void => {
+				f.authorities[0].closedAclDigest = "ff".repeat(32);
 			},
-			(f) => {
-				f.authorities.push({ ...f.authorities[0]!, suiteId: "foreign-suite" });
+			(f): void => {
+				f.authorities.push({ ...f.authorities[0], suiteId: "foreign-suite" });
 			},
 		];
 		for (const change of changes) {
@@ -3888,7 +3891,7 @@ describe("closed membership synchronous validation and fresh delivery currency",
 		async (sql) => {
 			const f = await membershipFixture(8, sql);
 			f.canonicalRows.pop(); // Last member was never received; all native rows remain present.
-			const header = decodeCanonical(f.canonicalRows[0]!) as unknown[];
+			const header = decodeCanonical(f.canonicalRows[0]) as unknown[];
 			(header[2] as Record<string, unknown>)[sql ? "next_journal_sequence" : "nextJournalSequence"] = 7;
 			f.canonicalRows[0] = encodeCanonical(header);
 			const run = (installed?: number, capture?: (rows: readonly ApplicationRow[]) => void) =>
@@ -3899,7 +3902,7 @@ describe("closed membership synchronous validation and fresh delivery currency",
 					openCreatorCloseMembership,
 					capture,
 					decodeCanonical,
-					installed === undefined ? undefined : () => installed
+					installed === undefined ? undefined : (): number => installed
 				);
 			expect(await run()).toBeUndefined();
 			expect(await run(f.scope.epoch)).toBeUndefined();
@@ -3925,7 +3928,7 @@ describe("closed membership synchronous validation and fresh delivery currency",
 		missingDetail.canonicalRows.pop();
 		expect(await runPrefix(missingDetail, async () => undefined)).toBeUndefined();
 		const missingWitness = await membershipFixture();
-		const header = decodeCanonical(missingWitness.canonicalRows[0]!) as unknown[];
+		const header = decodeCanonical(missingWitness.canonicalRows[0]) as unknown[];
 		const row = header[2] as Record<string, unknown>,
 			member = decodeCanonical(row.closedMembershipBytes as Uint8Array) as Record<string, unknown>;
 		member.localVertexWitnesses = [];
@@ -3935,7 +3938,7 @@ describe("closed membership synchronous validation and fresh delivery currency",
 	});
 	it("retains canonical malformed membership and missing native scope refusals", async () => {
 		const corrupt = await membershipFixture(),
-			header = decodeCanonical(corrupt.canonicalRows[0]!) as unknown[];
+			header = decodeCanonical(corrupt.canonicalRows[0]) as unknown[];
 		(header[2] as Record<string, unknown>).closedMembershipBytes = Uint8Array.of(0x05, 2, 0xc0, 0x80);
 		corrupt.canonicalRows[0] = encodeCanonical(header);
 		await expect(runPrefix(corrupt, async () => undefined)).rejects.toThrow("chain-invalid");
@@ -3956,7 +3959,7 @@ describe("closed membership synchronous validation and fresh delivery currency",
 			continueCheck = resolve;
 		});
 		const read = {
-			release: async () => {
+			release: async (): Promise<void> => {
 				expect(checking).toBe(false);
 				released = true;
 			},
@@ -4029,12 +4032,12 @@ describe("optional native borrowing describes captured replacement custody", () 
 			beforeCheck: undefined as (() => void | Promise<void>) | undefined,
 		};
 		const reservation = (name: string): Reservation => ({
-			check: async () => {
+			check: async (): Promise<void> => {
 				counts.native++;
 				events.push("native-check:" + name);
 				if (state.nativeStale) throw Error("native-stale");
 			},
-			release: async () => {
+			release: async (): Promise<void> => {
 				counts.releases++;
 				events.push("release:" + name);
 			},
@@ -4096,7 +4099,7 @@ describe("optional native borrowing describes captured replacement custody", () 
 						},
 					}
 				: {}),
-			check: async () => {
+			check: async (): Promise<void> => {
 				counts.census++;
 				events.push("fresh-census");
 				await state.beforeCheck?.();
@@ -4105,13 +4108,13 @@ describe("optional native borrowing describes captured replacement custody", () 
 			},
 			borrowSigning: async () => ({
 				dependencyAnchors: [],
-				readExactCanonicalRows: () => Object.freeze([Uint8Array.of(1, 2)]),
-				checkWhile: async (read: () => Promise<void>) => {
+				readExactCanonicalRows: (): readonly Uint8Array<ArrayBuffer>[] => Object.freeze([Uint8Array.of(1, 2)]),
+				checkWhile: async (read: () => Promise<void>): Promise<void> => {
 					events.push("signing-before");
 					await read();
 					events.push("signing-after");
 				},
-				release: async () => {
+				release: async (): Promise<void> => {
 					events.push("signing-release");
 				},
 			}),
@@ -4157,7 +4160,7 @@ describe("optional native borrowing describes captured replacement custody", () 
 			reader = {
 				generations: [],
 				blobs: [],
-				release: async () => {
+				release: async (): Promise<void> => {
 					f.events.push("reader-release");
 				},
 			};
@@ -4300,7 +4303,7 @@ describe("optional native borrowing describes captured replacement custody", () 
 			gate = new Promise<void>((resolve) => {
 				resume = resolve;
 			});
-		f.state.beforeCheck = async () => {
+		f.state.beforeCheck = async (): Promise<void> => {
 			entered();
 			await gate;
 		};
@@ -4361,7 +4364,7 @@ describe("optional native borrowing describes captured replacement custody", () 
 			await pending.release();
 		}
 		const reentrant = fixture();
-		reentrant.state.beforeAcquire = () => reentrant.lifetime.release();
+		reentrant.state.beforeAcquire = (): Promise<void> => reentrant.lifetime.release();
 		await expect(proof(reentrant)).rejects.toThrow("unavailable");
 		expect(reentrant.events).not.toContain("write-effect");
 		expect(reentrant.counts.source).toBe(0);
@@ -4418,7 +4421,7 @@ describe("same-hold joined dependency currency boundaries", () => {
 			dependencyAnchors: [{ epoch: 4, anchorDigest: "anchor" }],
 			sourceTrust: undefined,
 			exactCanonicalCensusBytes: censusBytes,
-			check: async () => {
+			check: async (): Promise<void> => {
 				events.push("complete-context");
 				state.censusChecks++;
 				if (state.revoked) throw new Error("complete-census-stale");
@@ -4426,8 +4429,8 @@ describe("same-hold joined dependency currency boundaries", () => {
 			},
 			borrowSigning: async () => ({
 				dependencyAnchors: [{ epoch: 4, anchorDigest: "anchor" }],
-				readExactCanonicalRows: () => Object.freeze([Uint8Array.of(1, 2)]),
-				checkWhile: async (read: () => Promise<void>) => {
+				readExactCanonicalRows: (): readonly Uint8Array<ArrayBuffer>[] => Object.freeze([Uint8Array.of(1, 2)]),
+				checkWhile: async (read: () => Promise<void>): Promise<void> => {
 					events.push("native-before");
 					state.nativeChecks++;
 					state.beforeNative?.();
@@ -4436,7 +4439,7 @@ describe("same-hold joined dependency currency boundaries", () => {
 					state.nativeChecks++;
 					state.afterNative?.();
 				},
-				release: async () => {
+				release: async (): Promise<void> => {
 					events.push("native-release");
 					state.nativeReleases++;
 				},
@@ -4464,7 +4467,7 @@ describe("same-hold joined dependency currency boundaries", () => {
 			events,
 			accounting,
 			censusBytes,
-			reset: () => {
+			reset: (): void => {
 				state.censusChecks = 0;
 				state.nativeChecks = 0;
 				events.length = 0;
@@ -4482,7 +4485,7 @@ describe("same-hold joined dependency currency boundaries", () => {
 			const f = fixture(),
 				{ close, signing } = await children(f);
 			const before = close.readExactCanonicalCensus();
-			const read = async () => {
+			const read = async (): Promise<void> => {
 				f.events.push("read");
 				expect(close.readExactCanonicalCensus()).toEqual(before);
 			};
@@ -4543,7 +4546,7 @@ describe("same-hold joined dependency currency boundaries", () => {
 				{ close, signing } = await children(f);
 			let reads = 0;
 			if (when === "before")
-				f.state.beforeNative = () => {
+				f.state.beforeNative = (): void => {
 					f.state.revoked = true;
 				};
 			await expect(
@@ -4647,7 +4650,7 @@ describe("same-hold joined dependency currency boundaries", () => {
 	it("preserves the original native after-check refusal and joins the failure before release", async () => {
 		const f = fixture(),
 			{ close, signing } = await children(f);
-		f.state.afterNative = () => {
+		f.state.afterNative = (): never => {
 			throw new Error("native-currency-stale");
 		};
 		let entered!: () => void, finish!: () => void;
@@ -4832,7 +4835,7 @@ describe("snapshot retirement fact fields shared with prospective sizing", () =>
 			same(value, decodeCanonical(encodeCanonical(value, { maxBytes: LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes })))
 		).toBe(true);
 		const altered = rows.map((r) => r.slice());
-		altered[17]![5] ^= 1;
+		altered[17][5] ^= 1;
 		expect(same(value, { ...value, canonicalRows: altered })).toBe(false);
 		// drainSource is the adapter's reconstruction from this same (control, image, rows): those compare.
 		expect(same(value, { ...value, drainSource: { ...value.drainSource, canonicalRows: altered } })).toBe(true);
@@ -4842,7 +4845,7 @@ describe("snapshot retirement fact fields shared with prospective sizing", () =>
 		// The reconstruction's presence follows control.drain, compared above; it is not compared itself.
 		expect(same(value, { ...value, drainSource: undefined })).toBe(true);
 		const reordered = [...rows];
-		[reordered[0], reordered[1]] = [reordered[1]!, reordered[0]!];
+		[reordered[0], reordered[1]] = [reordered[1], reordered[0]];
 		expect(same(value, { ...value, canonicalRows: reordered })).toBe(false);
 		let invoked = false;
 		expect(
@@ -4875,12 +4878,12 @@ describe("snapshot retirement fact fields shared with prospective sizing", () =>
 						captureClassificationMetadataOwners: () => ({
 							signing: {
 								acquireEvidence: async () => ({
-									readExactCanonicalRows: () => bytes,
-									check: async () => {
+									readExactCanonicalRows: (): Uint8Array<ArrayBufferLike>[] => bytes,
+									check: async (): Promise<void> => {
 										checked = true;
 										if (failure) throw Error(failure);
 									},
-									release: async () => {
+									release: async (): Promise<void> => {
 										released = true;
 									},
 								}),
@@ -4990,7 +4993,8 @@ describe("snapshot retirement fact fields shared with prospective sizing", () =>
 		expect(fields).toHaveLength(3); // Both header selectors and the returned source, one owner.
 	});
 	it("keeps exact received generation consumers protected without treating receipt syntax as authority", () => {
-		const equal = (a: unknown, b: unknown) => Buffer.from(encodeCanonical(a)).equals(Buffer.from(encodeCanonical(b)));
+		const equal = (a: unknown, b: unknown): boolean =>
+			Buffer.from(encodeCanonical(a)).equals(Buffer.from(encodeCanonical(b)));
 		const objectId = `creator:${"0".repeat(32)}`;
 		const scope = { objectId, epoch: 3, anchor: "a".repeat(64), manifestDigest: "b".repeat(64) };
 		const candidate = (value: unknown) => {
@@ -5119,7 +5123,7 @@ describe("snapshot retirement fact fields shared with prospective sizing", () =>
 			retired: [{ scope: scope(0), incarnation: "i0" }],
 		};
 		const inventory = { scopes: [row(1), { ...row(2), retirement: receipt }, row(3)], owner: {} };
-		const ledger = { charge: () => true };
+		const ledger = { charge: (): boolean => true };
 		const invoke = (i = inventory, r = roles, p: any = prior) =>
 			capture(i, r, trust, "certificate4", ledger, undefined, p);
 		expect([...invoke().retired]).toEqual([JSON.stringify(["room", 0, "a0", "m0"])]);
@@ -5357,8 +5361,8 @@ describe("original retirement source and decision carrier widths", () => {
 				signingDetails: width(signingDetails),
 				...(prefixes === undefined ? {} : { journalPrefixes: width(prefixes) }),
 			});
-			expect(larger[1]).toBe(measured[1]! + 1);
-			expect(larger[3]).toBe(measured[3]! + 1);
+			expect(larger[1]).toBe(measured[1] + 1);
+			expect(larger[3]).toBe(measured[3] + 1);
 		}
 	});
 	it("covers complete enclosing fields and the simultaneous journal/evidence branch without synthetic bytes", () => {
@@ -5473,7 +5477,7 @@ function unique<T extends ts.Node>(predicate: (node: ts.Node) => node is T): T {
 	}
 	visit(parsed);
 	if (found.length !== 1) throw Error(`PRIVATE_STATEMENT_NOT_UNIQUE:${found.length}:${predicate.toString()}`);
-	return found[0]!;
+	return found[0];
 }
 // The source is read and parsed once, so an extracted declaration's text is fixed for the run. Each
 // lookup walks the whole owner file (26k lines, ~18 ms per walk on the sandbox), and harnesses that
@@ -5523,8 +5527,8 @@ const recursion = unique(
 		ts.isIdentifier(node.expression) &&
 		node.expression.text === "composeProspectiveCreatorMaintenancePrefixesForSizing" &&
 		node.arguments.length === 9 &&
-		ts.isIdentifier(node.arguments[3]!) &&
-		node.arguments[3]!.getText(parsed) === "continuation"
+		ts.isIdentifier(node.arguments[3]) &&
+		node.arguments[3].getText(parsed) === "continuation"
 );
 const continuationDeclaration = unique(
 	(node): node is ts.VariableDeclaration =>
@@ -5532,8 +5536,8 @@ const continuationDeclaration = unique(
 		ts.isIdentifier(node.name) &&
 		node.name.text === "continuation" &&
 		ts.isCallExpression(node.initializer!) &&
-		ts.isPropertyAccessExpression(node.initializer!.expression) &&
-		node.initializer!.expression.getText(parsed) === "Object.freeze"
+		ts.isPropertyAccessExpression(node.initializer.expression) &&
+		node.initializer.expression.getText(parsed) === "Object.freeze"
 );
 const branch = unique(
 	(node): node is ts.IfStatement =>
@@ -5570,11 +5574,12 @@ const detachClosedCaptureJournal = Function(
  */
 function exactStandIns(imports: Record<string, unknown>, context: Record<string, unknown>): Record<string, unknown> {
 	type Encode = (value: unknown, limits?: unknown) => Uint8Array;
-	const encode = (value: unknown, limits?: unknown) => (imports.encodeCanonical as Encode)(value, limits);
-	const closed = (value: unknown) => (imports.closedRetirementBytes as Encode)(value);
+	const encode = (value: unknown, limits?: unknown): Uint8Array<ArrayBufferLike> =>
+		(imports.encodeCanonical as Encode)(value, limits);
+	const closed = (value: unknown): Uint8Array<ArrayBufferLike> => (imports.closedRetirementBytes as Encode)(value);
 	// A body that names the close's cap (closedRetirementEqual) measures through this harness's closedRetirementBytes.
 	const CLOSED_RETIREMENT_BYTES = Object.freeze({});
-	const run = (value: unknown, limits?: unknown) =>
+	const run = (value: unknown, limits?: unknown): Uint8Array<ArrayBufferLike> =>
 		limits === CLOSED_RETIREMENT_BYTES ? closed(value) : encode(value, limits);
 	return {
 		CLOSED_RETIREMENT_BYTES,
@@ -5682,7 +5687,7 @@ describe("cold source factory compound read and deferred enrollment", () => {
 			let holdAvailable = true;
 			const actual = execute<{ guard(): void; revoke(kind: string): void }>(
 				`let released = false, writeStarted = false, beginTask;
-				const guard = ${found[0]!.initializer.getText(parsed)};
+				const guard = ${found[0].initializer.getText(parsed)};
 				({guard, revoke: kind => {if(kind === "released") released = true; if(kind === "write") writeStarted = true; if(kind === "begin") beginTask = Promise.resolve();}});`,
 				{
 					capturedFrame,
@@ -5746,7 +5751,7 @@ describe("cold source factory compound read and deferred enrollment", () => {
 			accounting: {
 				maxBytes: CREATOR_ORDINARY_PROOF_MAX_BYTES,
 				chargedBytes: (hooks.material ?? []).reduce((sum, raw) => sum + raw.byteLength, 0),
-				charge: () => true,
+				charge: (): boolean => true,
 			},
 			currentTrust: {},
 		};
@@ -5790,7 +5795,7 @@ describe("cold source factory compound read and deferred enrollment", () => {
 				exactCanonicalPinnedGenesisTrustStateRecordBytes: Uint8Array.of(0),
 				capturedCatalog: { catalogDigest: "catalog" },
 				snapshotStore: {
-					lookupReceivedRecoveryCertificate: async () => {
+					lookupReceivedRecoveryCertificate: async (): Promise<null> => {
 						events.push("witness");
 						state.lookups++;
 						await hooks.witness?.();
@@ -5824,10 +5829,10 @@ describe("cold source factory compound read and deferred enrollment", () => {
 		const custody = {
 			kind: "terminal",
 			snapshotInventory,
-			checkAvailable: () => {
+			checkAvailable: (): void => {
 				if (!state.available || !frame.alive) throw Error("source-revoked");
 			},
-			check: async () => {
+			check: async (): Promise<void> => {
 				events.push(`full-${++state.checks}`);
 				if (state.checks === 2) await hooks.final?.();
 				if (!state.available) throw Error("source-revoked");
@@ -5845,7 +5850,7 @@ describe("cold source factory compound read and deferred enrollment", () => {
 			ts.ScriptTarget.Latest,
 			true
 		);
-		const runtimeProducer = (name: string) => {
+		const runtimeProducer = (name: string): string => {
 			const node = runtimeTree.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === name);
 			if (!node) throw Error(`missing composed runtime producer:${name}`);
 			return node.getText(runtimeTree);
@@ -5857,7 +5862,7 @@ describe("cold source factory compound read and deferred enrollment", () => {
 			releasing: false,
 			pending: new Set(),
 			exactCanonicalCensusBytes: capture.censusBytes,
-			check: async () => {
+			check: async (): Promise<void> => {
 				state.runtimeChecks++;
 				custody.checkAvailable();
 			},
@@ -5893,7 +5898,7 @@ describe("cold source factory compound read and deferred enrollment", () => {
 				},
 				captureOrdinaryReadinessPreparationForSizing: async () => ({
 					preparation: {},
-					commit: () => {
+					commit: (): boolean => {
 						custody.checkAvailable();
 						events.push("runtime-enroll");
 						state.runtimeEnrollments++;
@@ -5902,19 +5907,19 @@ describe("cold source factory compound read and deferred enrollment", () => {
 				}),
 				journalHeaderHolds: new WeakMap([[headerHold, {}]]),
 				captureCreatorOrdinaryClosedJournalApplicationRows: async () => [],
-				bindMethod: (owner: Record<string, (...args: unknown[]) => unknown>, name: string) => owner[name]!.bind(owner),
+				bindMethod: (owner: Record<string, (...args: unknown[]) => unknown>, name: string) => owner[name].bind(owner),
 				snapshotCall: (read: () => Promise<unknown>) => read(),
 				creatorOrdinaryReadinessJournalGeometryIsCompleteForSizing: () => true,
 				proofMaterialOwners: new WeakMap([
 					[
 						proof.accounting,
 						{
-							captureKnownMaterial: () => (hooks.material ?? []).map((raw) => raw.slice()),
-							captureKnownProtectedMaterial: () => {
+							captureKnownMaterial: (): Uint8Array<ArrayBuffer>[] => (hooks.material ?? []).map((raw) => raw.slice()),
+							captureKnownProtectedMaterial: (): never => {
 								throw Error("PROTECTED_CORPUS_MUST_NOT_BE_COPIED_AGAIN");
 							},
 							captureKnownMaterialUses: () => hooks.uses ?? [],
-							captureObservationOnlyMaterial: () => undefined,
+							captureObservationOnlyMaterial: (): undefined => undefined,
 						},
 					],
 				]),
@@ -5957,7 +5962,7 @@ describe("cold source factory compound read and deferred enrollment", () => {
 					hooks.staged?.();
 					await check();
 					return state.preparation
-						? () => {
+						? (): void => {
 								events.push("enroll");
 								state.enrollments++;
 								source.capacity.readiness = { prepared: true };
@@ -5969,7 +5974,7 @@ describe("cold source factory compound read and deferred enrollment", () => {
 				},
 			}
 		);
-		return { frame, state, events, run: () => run(proof, { reader: {}, identity }) };
+		return { frame, state, events, run: (): Promise<object | undefined> => run(proof, { reader: {}, identity }) };
 	}
 	it("brackets private witness work with complete checks and enrolls only after final currency", async () => {
 		const f = factory();
@@ -6008,7 +6013,7 @@ describe("cold source factory compound read and deferred enrollment", () => {
 		expect(captured.knownProtectedMaterial).toHaveLength(1);
 		expect(captured.knownProtectedMaterial[0]).toBe(captured.knownMaterial[0]);
 		expect(captured.knownMaterial[0]).not.toBe(material[0]);
-		material[0]!.fill(9);
+		material[0].fill(9);
 		expect(captured.knownProtectedMaterial[0]).toEqual(Uint8Array.of(1));
 	});
 	it("refuses misaligned material annotations before source or readiness enrollment", async () => {
@@ -6208,7 +6213,7 @@ describe("readiness-local journal geometry ownership", () => {
 		const footprint = { byteLength: 16384, items: 4096, maxDepth: 8 };
 		const reader = Object.assign(() => undefined, {
 			createIncrementalProjection: () => ({
-				advance: () => true,
+				advance: (): true => true,
 				quote: () => footprint,
 				quoteWithoutApplicationCandidate: () => footprint,
 			}),
@@ -6253,7 +6258,7 @@ describe("readiness-local journal geometry ownership", () => {
 					expect(sourceFacts.capacity).toEqual({});
 					return {
 						program: {},
-						commit: () => {
+						commit: (): void => {
 							state.programCommitted = true;
 						},
 					};
@@ -6336,7 +6341,7 @@ describe("readiness-local journal geometry ownership", () => {
 				expect(input.capture.journalFrames).toHaveLength(2);
 				return {
 					program,
-					commit: () => {
+					commit: (): void => {
 						events.push("commit");
 					},
 				};
@@ -6490,12 +6495,12 @@ describe("acquisition-job exact parsing reuse is never current authority", () =>
 			true,
 			ts.ScriptKind.TS
 		);
-		const extract = (file: ts.SourceFile, name: string) => {
+		const extract = (file: ts.SourceFile, name: string): string => {
 			const nodes = file.statements.filter(
 				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 			);
 			if (nodes.length !== 1) throw Error(`PRIVATE_ACQUISITION_HELPER:${name}:${nodes.length}`);
-			return nodes[0]!.getText(file).replace(/^export /, "");
+			return nodes[0].getText(file).replace(/^export /, "");
 		};
 		const selector = extract(transitionFile, "uniqueCreatorTransitionCandidate").replace(
 			"record(candidate)",
@@ -6562,7 +6567,7 @@ describe("acquisition-job exact parsing reuse is never current authority", () =>
 				},
 			}
 		);
-		return { owner, decodes: () => decodes, objectCopies: () => objectCopies };
+		return { owner, decodes: (): number => decodes, objectCopies: (): number => objectCopies };
 	}
 	function closure() {
 		const candidates = [
@@ -6596,7 +6601,7 @@ describe("acquisition-job exact parsing reuse is never current authority", () =>
 				expect(f.owner.unique(c, "drp-anchor-trust-state", 3)).toBe(c.candidates[0]);
 				expect(f.owner.unique(c, "drp-hard-epoch-cut", 2)).toBe(c.candidates[1]);
 				expect(f.owner.unique(c, "drp-seal-qc", 2)).toBe(c.candidates[2]);
-				f.owner.record(c.candidates[1]!.bytes);
+				f.owner.record(c.candidates[1].bytes);
 			}
 			await Promise.resolve();
 		}
@@ -6607,14 +6612,14 @@ describe("acquisition-job exact parsing reuse is never current authority", () =>
 		expect(accounting.chargedBytes).toBe(c.candidates.reduce((sum, candidate) => sum + candidate.bytes.length, 34));
 		f.owner.release();
 		const before = f.decodes();
-		f.owner.record(c.candidates[1]!.bytes);
-		f.owner.record(c.candidates[1]!.bytes);
+		f.owner.record(c.candidates[1].bytes);
+		f.owner.record(c.candidates[1].bytes);
 		expect(f.decodes() - before).toBe(2); // Deferred currency consumers fall back, not retain a job cache.
 	});
 	it("detaches parsed outputs and reparses exact mutable-byte changes across an await", async () => {
 		const f = acquisitionOwner(),
 			c = closure(),
-			candidate = c.candidates[0]!;
+			candidate = c.candidates[0];
 		const value = f.owner.record(candidate.bytes);
 		(value.floor as Record<string, unknown>).current = "tampered-output";
 		expect(f.owner.record(candidate.bytes).floor).toEqual({ current: "anchor", pending: null });
@@ -6631,7 +6636,7 @@ describe("acquisition-job exact parsing reuse is never current authority", () =>
 		const f = acquisitionOwner(),
 			c = closure();
 		for (let i = 0; i < 32; i++) {
-			const selected = f.owner.canonicalSelection(c.candidates[1]!.bytes)!;
+			const selected = f.owner.canonicalSelection(c.candidates[1].bytes)!;
 			expect(Object.isFrozen(selected)).toBe(true);
 			expect(selected.kind).toBe("drp-hard-epoch-cut");
 			expect(selected.PRE).toBeUndefined();
@@ -6640,10 +6645,10 @@ describe("acquisition-job exact parsing reuse is never current authority", () =>
 		}
 		expect(f.decodes()).toBe(3);
 		expect(f.objectCopies()).toBe(0);
-		const full = f.owner.record(c.candidates[1]!.bytes);
+		const full = f.owner.record(c.candidates[1].bytes);
 		expect(f.objectCopies()).toBeGreaterThan(0);
 		(full.PRE as Uint8Array).fill(99);
-		expect((f.owner.record(c.candidates[1]!.bytes).PRE as Uint8Array)[0]).toBe(0);
+		expect((f.owner.record(c.candidates[1].bytes).PRE as Uint8Array)[0]).toBe(0);
 		f.owner.release();
 	});
 	it("canonical scalar selection preserves whole-record validity rather than decode-only labels", () => {
@@ -6692,9 +6697,9 @@ describe("acquisition-job exact parsing reuse is never current authority", () =>
 			c = closure();
 		expect(f.owner.unique(c, "drp-anchor-trust-state", 3)).toBe(c.candidates[0]);
 		expect(() => f.owner.unique(c, "drp-anchor-trust-state", 4)).toThrow("chain-invalid");
-		const duplicate = { ...c, closure: [...c.closure, c.closure[0]!] };
+		const duplicate = { ...c, closure: [...c.closure, c.closure[0]] };
 		expect(() => f.owner.unique(duplicate, "drp-anchor-trust-state", 3)).toThrow("chain-invalid");
-		const other = closure().candidates[0]!;
+		const other = closure().candidates[0];
 		expect(() =>
 			f.owner.unique(
 				{ closure: [...c.closure, other.ref], candidates: [...c.candidates, other] },
@@ -6812,7 +6817,7 @@ describe("same sizing owner eliminates repeated canonical primitive and evidence
 		expect(after.encodes.filter((value) => value === "sourceProofDigest")).toHaveLength(1);
 		const first = widths([shared]),
 			changed = widths([{ ...shared, PRE: Uint8Array.of(7, 9, 11) }]);
-		expect(changed.widths[0]).toBe(first.widths[0]! + 1); // No object/byte-carrier cache or cross-call fact.
+		expect(changed.widths[0]).toBe(first.widths[0] + 1); // No object/byte-carrier cache or cross-call fact.
 		expect(changed.encodes).toContain("sourceProofDigest");
 	});
 	it("preserves codec/refusal/node-depth-item rules and uses bounded overflow fallback without byte credit", () => {
@@ -6854,12 +6859,12 @@ describe("same sizing owner eliminates repeated canonical primitive and evidence
 			true,
 			ts.ScriptKind.TS
 		);
-		const extract = (name: string) => {
+		const extract = (name: string): string => {
 			const matches = transitionSource.statements.filter(
 				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 			);
 			if (matches.length !== 1) throw Error(`PRIVATE_TRANSITION_DECLARATION:${name}:${matches.length}`);
-			return matches[0]!.getText(transitionSource).replace(/^export /, "");
+			return matches[0].getText(transitionSource).replace(/^export /, "");
 		};
 		const syntaxPath = new URL("../src/internal/creator-snapshot-data.ts", import.meta.url);
 		const syntaxSource = ts.createSourceFile(
@@ -6902,7 +6907,7 @@ describe("same sizing owner eliminates repeated canonical primitive and evidence
 				},
 			}
 		);
-		return { read, decodes: () => decodes };
+		return { read, decodes: (): number => decodes };
 	}
 	const evidenceClosure = () => {
 		const records = [
@@ -6924,17 +6929,17 @@ describe("same sizing owner eliminates repeated canonical primitive and evidence
 		for (let signer = 0; signer < 64; signer++) expect(after.read(closure, 2)).toEqual(before.read(closure, 2));
 		expect(before.decodes()).toBe(64 * 3 * closure.candidates.length);
 		expect(after.decodes()).toBe(closure.candidates.length);
-		const duplicate = { ...closure, candidates: [...closure.candidates, closure.candidates[0]!] };
+		const duplicate = { ...closure, candidates: [...closure.candidates, closure.candidates[0]] };
 		expect(after.read(duplicate, 2)).toBeUndefined();
 		expect(after.read(duplicate, 2)).toEqual(before.read(duplicate, 2));
 		expect(after.read(closure, 1)).toEqual(before.read(closure, 1));
-		closure.candidates[1]!.bytes[0] = 255;
+		closure.candidates[1].bytes[0] = 255;
 		expect(after.read(closure, 2)).toBeUndefined();
 		expect(after.read(closure, 2)).toEqual(before.read(closure, 2));
-		closure.candidates[1]!.bytes = encodeCanonical({ kind: "drp-seal-qc", epoch: 2, phase: "prepare" });
+		closure.candidates[1].bytes = encodeCanonical({ kind: "drp-seal-qc", epoch: 2, phase: "prepare" });
 		expect(after.read(closure, 2)).toBeUndefined();
 		expect(after.read(closure, 2)).toEqual(before.read(closure, 2));
-		closure.candidates[0]!.bytes = encodeCanonical({ kind: "\ufeffdrp-hard-epoch-cut", epoch: 2 });
+		closure.candidates[0].bytes = encodeCanonical({ kind: "\ufeffdrp-hard-epoch-cut", epoch: 2 });
 		expect(after.read(closure, 2)).toEqual(before.read(closure, 2)); // BOM remains part of the kind, not stripped.
 	});
 	it("threads the same bounded owner only through sizing support and retains original authenticated consumers and branch charges", () => {
@@ -6950,20 +6955,20 @@ describe("same sizing owner eliminates repeated canonical primitive and evidence
 		};
 		walk(parsed);
 		expect(
-			calls.filter((call) => call.arguments.length === 3).map((call) => call.arguments[2]!.getText(parsed))
+			calls.filter((call) => call.arguments.length === 3).map((call) => call.arguments[2].getText(parsed))
 		).toEqual(["syntax"]);
 		expect(calls.filter((call) => call.arguments.length === 2)).toHaveLength(2); // Real content/signature consumers unchanged.
 		const declarationNode = unique(
 			(node): node is ts.FunctionDeclaration =>
 				ts.isFunctionDeclaration(node) && node.name?.text === "composeProspectiveCreatorMaintenancePrefixesForSizing"
 		);
-		expect(declarationNode.parameters[7]!.initializer!.getText(parsed)).toBe("createCreatorMaintenanceSizingSyntax()");
-		expect(recursion.arguments[7]!.getText(parsed)).toBe("syntax");
+		expect(declarationNode.parameters[7].initializer!.getText(parsed)).toBe("createCreatorMaintenanceSizingSyntax()");
+		expect(recursion.arguments[7].getText(parsed)).toBe("syntax");
 		const bytes = encodeCanonical({ fullPRE: "preserved" }),
 			accounting = createCreatorClosedRollbackProofAccounting([]);
 		expect(accounting.charge(bytes)).toBe(true);
 		for (let occurrence = 0; occurrence < 8; occurrence++)
-			expect(accounting.chargeUnknownEncodedLength(widths(["same"]).widths[0]!)).toBe(true);
+			expect(accounting.chargeUnknownEncodedLength(widths(["same"]).widths[0])).toBe(true);
 		expect(accounting.chargedBytes - bytes.length).toBe(8 * encodeCanonical("same").length);
 	});
 });
@@ -7066,13 +7071,13 @@ describe("actual CURRENT/FUTURE journal recipe freshly validates complete native
 				node.name.text === "journal" &&
 				node.initializer !== undefined &&
 				ts.isCallExpression(node.initializer) &&
-				node.initializer!.expression.getText(parsed) === "journalFutureAppendPostimageWidths" &&
-				node.initializer!.getText(parsed).includes("successorJournalAppend")
+				node.initializer.expression.getText(parsed) === "journalFutureAppendPostimageWidths" &&
+				node.initializer.getText(parsed).includes("successorJournalAppend")
 		).getText(parsed);
 		const reader = createCreatorCanonicalSyntaxReader();
 		return {
 			reader,
-			calls: () => calls,
+			calls: (): number => calls,
 			run: (f: ReturnType<typeof fixture>, preclose = false) =>
 				execute<ReturnType<typeof journalFutureAppendPostimageWidths>>(`const ${recipe}; journal;`, {
 					capture: { journal: { canonicalRows: f.args[0], control: f.args[5]?.control } },
@@ -7138,34 +7143,34 @@ describe("actual CURRENT/FUTURE journal recipe freshly validates complete native
 	});
 	it("invalidates exact byte, option, source, census, order and incarnation changes without changing original outcomes", () => {
 		const mutations: ((f: ReturnType<typeof fixture>) => void)[] = [
-			(f) => {
+			(f): void => {
 				f.args[0][0]![0] = 255;
 			},
-			(f) => {
-				f.sourceBytes[0]![0] = f.sourceBytes[0]![0]! ^ 1;
+			(f): void => {
+				f.sourceBytes[0][0] = f.sourceBytes[0][0] ^ 1;
 			},
-			(f) => {
+			(f): void => {
 				f.args[5] = { control: null, closedMembershipByteLength: 127 };
 			},
-			(f) => {
+			(f): void => {
 				f.args[5] = { control: undefined };
 			},
-			(f) => {
+			(f): void => {
 				f.census.nested.order.reverse();
 			},
-			(f) => {
+			(f): void => {
 				f.census = { ...f.census };
 			},
-			(f) => {
+			(f): void => {
 				f.capture = {};
 			},
-			(f) => {
+			(f): void => {
 				f.input = {};
 			},
-			(f) => {
+			(f): void => {
 				f.args[4] = [...f.args[4]!].reverse();
 			},
-			(f) => {
+			(f): void => {
 				f.args[3] = { author: "foreign", authorSequence: 3 };
 			},
 		];
@@ -7289,7 +7294,7 @@ describe("actual CURRENT/FUTURE journal recipe freshly validates complete native
 					recurseCalls++;
 					expect(shared).toBe(o.reader);
 					const widths = o.run(f);
-					const charges = [controls.signingPhysicalRows[0]!.byteLength, 64, 64, widths.afterSuccessor.nativeImageBytes];
+					const charges = [controls.signingPhysicalRows[0].byteLength, 64, 64, widths.afterSuccessor.nativeImageBytes];
 					phaseCharges.push(charges);
 					observations.push(widths);
 					return {
@@ -7312,7 +7317,7 @@ describe("actual CURRENT/FUTURE journal recipe freshly validates complete native
 
 describe("CURRENT job phases reuse only identical same-schedule journal widths", () => {
 	const variables = new Map<string, ts.VariableDeclaration>();
-	const variable = (name: string) => {
+	const variable = (name: string): ts.VariableDeclaration => {
 		let found = variables.get(name);
 		if (found === undefined) {
 			found = unique(
@@ -7404,7 +7409,7 @@ describe("CURRENT job phases reuse only identical same-schedule journal widths",
 					input: { exactCanonicalUnsignedVertexBytes: Uint8Array.of(7) },
 					materialOwner: {
 						projectByteLengths: (bytes: Uint8Array[]) => {
-							projections.push(bytes[0]!.byteLength);
+							projections.push(bytes[0].byteLength);
 							return { protected: 101 };
 						},
 					},
@@ -7474,8 +7479,8 @@ describe("CURRENT job phases reuse only identical same-schedule journal widths",
 				"nativeImageByteLength",
 			] as const) {
 				const input = phases();
-				if (field === "phase") input[index]![field] = "foreign";
-				else input[index]![field] = 0;
+				if (field === "phase") input[index][field] = "foreign";
+				else input[index][field] = 0;
 				const before = exercise(input, true),
 					after = exercise(input);
 				expect(after.error).toBe(before.error);
@@ -7509,7 +7514,7 @@ describe("AHE metadata width reuses the same synchronous complete control measur
 		const calls: unknown[] = [],
 			widths: number[] = [],
 			nativeImages: { width: number; maxBytes: number }[] = [];
-		const variable = (name: string) =>
+		const variable = (name: string): string =>
 			unique(
 				(node): node is ts.VariableDeclaration =>
 					ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name
@@ -7593,7 +7598,7 @@ describe("AHE metadata width reuses the same synchronous complete control measur
 			Array.from({ length: 65_536 }, () => null),
 			Array.from({ length: 65_527 }, () => null),
 		]) {
-			const reason = (original: boolean) => {
+			const reason = (original: boolean): string | null => {
 				try {
 					exercise(control, original);
 					return null;
@@ -7610,7 +7615,7 @@ describe("AHE metadata width reuses the same synchronous complete control measur
 		const changed = { revision: 128, completed: { protected: ["one", "two"], fullPRE: Uint8Array.of(7, 9) } };
 		const first = exercise(original),
 			second = exercise(changed);
-		expect(second.widths[0]).toBeGreaterThan(first.widths[0]!);
+		expect(second.widths[0]).toBeGreaterThan(first.widths[0]);
 		expect(second.widths).toEqual(exercise(changed, true).widths);
 		expect(second.calls.filter((value) => value === changed)).toHaveLength(1);
 	});
@@ -7779,10 +7784,10 @@ describe("healthy row-only journal drain header currency", () => {
 		expect(equal(accessor, selection)).toBe(false);
 		expect(getterCalls).toBe(0);
 		const changed = structuredClone(selection);
-		changed.retiredEmptyHeaders[0]!.exactCanonicalNativeFrameBytes[0] = 9;
+		changed.retiredEmptyHeaders[0].exactCanonicalNativeFrameBytes[0] = 9;
 		expect(equal(changed, selection)).toBe(false);
-		changed.retiredEmptyHeaders[0]!.exactCanonicalNativeFrameBytes[0] = 1;
-		changed.protectedHeaderScopes[0]!.anchorDigest = "b".repeat(64);
+		changed.retiredEmptyHeaders[0].exactCanonicalNativeFrameBytes[0] = 1;
+		changed.protectedHeaderScopes[0].anchorDigest = "b".repeat(64);
 		expect(equal(changed, selection)).toBe(false);
 	});
 	it("uses the same presence-aware comparison at all three original drain currency guards", () => {
@@ -7807,7 +7812,7 @@ describe("healthy row-only journal drain header currency", () => {
 describe("prospective summary schedules perform each distinct branch once", () => {
 	it("retains exact bounded width diagnostics without increasing the proof entitlement", () => {
 		const limit = maintenanceProofMaxBytes();
-		const sum = (values: number[]) =>
+		const sum = (values: number[]): number =>
 			execute<number>(`${declaration("maintenanceWidthSum")}\nmaintenanceWidthSum(values, "test-envelope");`, {
 				values,
 			});
@@ -7919,27 +7924,27 @@ describe("prepared maintenance common facts keep branch ownership", () => {
 		};
 		const common = copySeed(seed, atom),
 			first = copySeed(common, atom);
-		expect(first.maintenanceParticipants[0]!.drain.plan).toBe(first.aheOriginal.completed.generationDrain.source);
-		expect(first.maintenanceParticipants[0]!.drain.plan).not.toBe(plan);
-		expect(first.maintenanceParticipants[0]!.drain.plan.unknownWidth).toBe(unknownWidth);
+		expect(first.maintenanceParticipants[0].drain.plan).toBe(first.aheOriginal.completed.generationDrain.source);
+		expect(first.maintenanceParticipants[0].drain.plan).not.toBe(plan);
+		expect(first.maintenanceParticipants[0].drain.plan.unknownWidth).toBe(unknownWidth);
 		first.unknown.splice(0, 1);
 		first.immediate.push(99);
 		first.closeAdoptTransitions.push(99);
-		first.nativeObservations[0]!.width = 1;
-		first.known[0]!.fill(0);
-		first.preparations[0]!.protectedEpochs.pop();
-		first.maintenanceParticipants[0]!.revision = 99;
-		first.maintenanceParticipants[0]!.drain.plan.rows[0]!.pre.fill(0);
+		first.nativeObservations[0].width = 1;
+		first.known[0].fill(0);
+		first.preparations[0].protectedEpochs.pop();
+		first.maintenanceParticipants[0].revision = 99;
+		first.maintenanceParticipants[0].drain.plan.rows[0].pre.fill(0);
 		first.maintenanceFloor.revision = 99;
 		first.maintenanceFloor.completed.protectedEpochs.pop();
-		first.retainedSigningData[0]!.fill(0);
+		first.retainedSigningData[0].fill(0);
 		first.futureSnapshotTurnoverPending = false;
 		const second = copySeed(common, atom);
 		expect(second).toEqual(seed);
 		expect(common).toEqual(seed);
 		expect(second.unknown).toEqual([17, 17, 23]); // Unknown occurrences are not deduplicated.
-		expect(second.maintenanceParticipants[0]!.drain.plan).toBe(second.aheOriginal.completed.generationDrain.source);
-		expect(second.maintenanceParticipants[0]!.drain.plan).not.toBe(first.maintenanceParticipants[0]!.drain.plan);
+		expect(second.maintenanceParticipants[0].drain.plan).toBe(second.aheOriginal.completed.generationDrain.source);
+		expect(second.maintenanceParticipants[0].drain.plan).not.toBe(first.maintenanceParticipants[0].drain.plan);
 	});
 	it("does not copy callbacks, accessors, or prototype-bearing owners into private sizing state", () => {
 		const atom = Symbol("private-test-width");
@@ -7947,7 +7952,7 @@ describe("prepared maintenance common facts keep branch ownership", () => {
 			readonly authority = true;
 		}
 		for (const value of [
-			{ callback: () => 1 },
+			{ callback: (): number => 1 },
 			{ owner: new Owner() },
 			Object.defineProperty({}, "held", {
 				get: () => {
@@ -8498,33 +8503,33 @@ function lifecycle(schedule: readonly number[], generationOnly = false, brokenCa
 		authenticatedMembershipPrefixes: [],
 		syntax: createCreatorCanonicalSyntaxReader(),
 		SIGNING_DETAIL_RETIREMENT_BATCH_ROWS: 16,
-		maintenanceCanonicalWidth: (value: unknown) => encodeCanonical(value).byteLength,
-		sourcePhysicalWidths: (physical: readonly Uint8Array[]) => {
+		maintenanceCanonicalWidth: (value: unknown): number => encodeCanonical(value).byteLength,
+		sourcePhysicalWidths: (physical: readonly Uint8Array[]): number[] => {
 			mutableBefore.push([...physical]);
 			events.push("BEFORE");
 			return physical.map((bytes) => bytes.byteLength);
 		},
 		signingRetirementStorageMetaRow: (_: string, control: unknown) => ({ key: "control", control }),
 		currentMaintenanceDomains: () => ({ capturedBefore: true }),
-		advanceMaintenanceParticipants: () => {
+		advanceMaintenanceParticipants: (): void => {
 			events.push("OLD/PREP/COMP");
-			participants[3] = { revision: participants[3]!.revision + 2 };
+			participants[3] = { revision: participants[3].revision + 2 };
 			unknown.push(101);
 		},
-		add: (value: unknown) => {
+		add: (value: unknown): void => {
 			events.push("full-carrier");
 			unknown.push(encodeCanonical(value).byteLength);
 		},
 		completeAhe: (control: { revision: number }) => ({ ...control, revision: control.revision + 2 }),
-		aheStorageMetaWidth: () => 109,
-		signingAheStorageMetaWidth: () => 109,
+		aheStorageMetaWidth: (): number => 109,
+		signingAheStorageMetaWidth: (): number => 109,
 		signingRetirementDrainFields: (
 			control: Record<string, unknown>,
 			plan: unknown,
 			cursor: number,
 			batches: number
 		) => ({ ...control, drain: { plan, cursor, batches } }),
-		signingControls: (control: unknown) => {
+		signingControls: (control: unknown): void => {
 			events.push("terminal/readback");
 			unknown.push(encodeCanonical(control).byteLength);
 		},
@@ -8586,7 +8591,7 @@ describe("R8 selected SUMMARY postimage affected private runtime controls", () =
 		expect(result.before[1]).toEqual([rows[0], rows[4], rows[5]]);
 		expect(result.retainedSigningData).toEqual([rows[0]]);
 		expect(result.summaryFrames).toHaveLength(2);
-		expect(result.summaryFrames[0]!.slice(0, rows.length)).toEqual(rows.map((bytes) => bytes.byteLength));
+		expect(result.summaryFrames[0].slice(0, rows.length)).toEqual(rows.map((bytes) => bytes.byteLength));
 		expect(result.summaryFrames[0]).toContain(
 			encodeCanonical([
 				"storageMeta",
@@ -9372,7 +9377,7 @@ function snapshotSelection75(
 		{ roles, protectedScopes: [snapshotRoles75.currentClose, snapshotRoles75.previousClose], inventory, sourceTrust }
 	);
 }
-function snapshotGate75(overrides: Record<string, unknown> = {}) {
+function snapshotGate75(overrides: Record<string, unknown> = {}): boolean {
 	return execute<boolean>(`const ${futureSnapshotGate.getText(parsed)}; canProjectFutureSnapshotTurnover;`, {
 		preclose: false,
 		precloseControls: {},
@@ -9637,7 +9642,7 @@ describe("R8 FUTURE snapshot turnover affected controls", () => {
 			freshNativeRefs: undefined,
 			futureUnknownMaterialWidths: [7, 7],
 			unknown: [],
-			maintenanceWidthSum: (values: number[]) => values.reduce((sum, value) => sum + value, 0),
+			maintenanceWidthSum: (values: number[]): number => values.reduce((sum, value) => sum + value, 0),
 		};
 		const before = owner.accounting.chargedBytes;
 		expect(execute(serialSnapshotEnvelope.getText(parsed), context)).toEqual([29, 22]);
@@ -9681,7 +9686,7 @@ async function captureReceipts79(input: {
 		alive: true,
 		reader: {},
 		accounting: {
-			charge: (bytes: Uint8Array) => {
+			charge: (bytes: Uint8Array): boolean => {
 				charges.push(bytes.byteLength);
 				return true;
 			},
@@ -9713,7 +9718,7 @@ async function captureReceipts79(input: {
 			snapshotCall: (fn: () => Promise<unknown>) => fn(),
 			reservations: [
 				{
-					check: async () => {
+					check: async (): Promise<void> => {
 						checks.push(1);
 						if (input.stale) throw Error("STALE_ORIGINAL_RESERVATION");
 					},
@@ -10010,7 +10015,7 @@ describe("conservative CURRENT to FUTURE capacity envelope", () => {
 		signingPhysicalRows: readonly Uint8Array[];
 		signingProtection: { throughEpoch: number; protectedEpochs: number[] };
 	};
-	function fields(path: string, names: readonly string[]) {
+	function fields(path: string, names: readonly string[]): string {
 		const file = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 		return names
 			.map((name) => {
@@ -10018,13 +10023,13 @@ describe("conservative CURRENT to FUTURE capacity envelope", () => {
 					(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 				);
 				if (found.length !== 1) throw Error(`CAPACITY_FIELD_NOT_UNIQUE:${name}:${found.length}`);
-				return found[0]!.getText(file).replace(/^export /, "");
+				return found[0].getText(file).replace(/^export /, "");
 			})
 			.join("\n");
 	}
 	function arithmetic(mutant: "none" | "minimum-child" | "drop-PRE" | "flatten-child" = "none") {
 		let widen = declaration("widenProspectiveMaintenanceCapacityControls");
-		const replace = (from: string, to: string) => {
+		const replace = (from: string, to: string): void => {
 			if (widen.split(from).length !== 2) throw Error(`CAPACITY_MUTANT_NOT_UNIQUE:${mutant}`);
 			widen = widen.replace(from, to);
 		};
@@ -10043,7 +10048,7 @@ describe("conservative CURRENT to FUTURE capacity envelope", () => {
 			visit(file);
 			if (children.length !== 1) throw Error(`CAPACITY_CHILD_MUTANT_NOT_UNIQUE:${children.length}`);
 			replace(
-				children[0]!.getText(file),
+				children[0].getText(file),
 				"child = (a: unknown, b: unknown) => maintenanceEncodedWidth(Math.max(maintenanceCanonicalWidth(a), maintenanceCanonicalWidth(b)))"
 			);
 		}
@@ -10272,8 +10277,8 @@ describe("conservative CURRENT to FUTURE capacity envelope", () => {
 			child = 0;
 			for (let depth = 0; depth < 125; depth++) child = [child];
 		}
-		const base = tuples().contexts[0]!,
-			signing = base.participants[3]!,
+		const base = tuples().contexts[0],
+			signing = base.participants[3],
 			completed = signing.completed as Record<string, unknown>;
 		return {
 			...base,
@@ -10292,7 +10297,7 @@ describe("conservative CURRENT to FUTURE capacity envelope", () => {
 			const exact = owner.vector(context);
 			expect(vector).toHaveLength(exact.length);
 			for (let component = 0; component < exact.length; component++)
-				expect(vector[component]).toBeGreaterThanOrEqual(exact[component]!);
+				expect(vector[component]).toBeGreaterThanOrEqual(exact[component]);
 			expect(vector.reduce((sum, width) => sum + width, 0)).toBeGreaterThanOrEqual(
 				exact.reduce((sum, width) => sum + width, 0)
 			);
@@ -10311,7 +10316,7 @@ describe("conservative CURRENT to FUTURE capacity envelope", () => {
 		const owner = arithmetic(),
 			input = tuples(),
 			contexts = input.contexts.map((tuple, index) => {
-				const old = tuple.participants[3]!,
+				const old = tuple.participants[3],
 					completion = old.completed as Record<string, unknown>;
 				const signing = owner.signingCompletion(
 					old,
@@ -10324,19 +10329,15 @@ describe("conservative CURRENT to FUTURE capacity envelope", () => {
 		const before = input.contexts.map((tuple) => encodeCanonical(tuple.signingProtection));
 		const bound = widened(owner, { pre: input.pre, contexts }),
 			vector = owner.vector(bound);
-		expect(bound.signingProtection).toBe(contexts[0]!.signingProtection);
+		expect(bound.signingProtection).toBe(contexts[0].signingProtection);
 		expect(bound.signingProtection).toEqual({ throughEpoch: 3, protectedEpochs: [3] });
 		for (const [index, context] of contexts.entries()) {
 			const exact = owner.vector(context);
-			expect(vector.every((width, ordinal) => width >= exact[ordinal]!)).toBe(true);
+			expect(vector.every((width, ordinal) => width >= exact[ordinal])).toBe(true);
 			expect(encodeCanonical(context.signingProtection)).toEqual(before[index]);
 		}
 		expect(
-			owner.widen(
-				bound,
-				{ ...contexts[0]!, signingProtection: { throughEpoch: 3, protectedEpochs: [2, 3] } },
-				input.pre
-			)
+			owner.widen(bound, { ...contexts[0], signingProtection: { throughEpoch: 3, protectedEpochs: [2, 3] } }, input.pre)
 		).toBeUndefined();
 	});
 	it("rejects intentional full-child/PRE underbounds rather than accepting a merely smaller number", () => {
@@ -10346,7 +10347,7 @@ describe("conservative CURRENT to FUTURE capacity envelope", () => {
 			const broken = arithmetic(mutant),
 				vector = broken.vector(widened(broken, input));
 			const exact = input.contexts.map((context) => reference.vector({ ...context, signingPhysicalRows: input.pre }));
-			expect(exact.some((row) => row.some((width, index) => vector[index]! < width))).toBe(true);
+			expect(exact.some((row) => row.some((width, index) => vector[index] < width))).toBe(true);
 		}
 	});
 	it("retains known child depth and item shape when a valid CURRENT control cannot fit a FUTURE wrapper", () => {
@@ -10369,8 +10370,8 @@ describe("conservative CURRENT to FUTURE capacity envelope", () => {
 	it("falls back for different generation/source/floor/protection bases, foreign PRE and malformed or oversized controls", () => {
 		const owner = arithmetic(),
 			input = tuples(),
-			first = owner.widen(undefined, input.contexts[0]!, input.pre)!;
-		const next = input.contexts[1]!;
+			first = owner.widen(undefined, input.contexts[0], input.pre)!;
+		const next = input.contexts[1];
 		for (const changed of [
 			{ ...next, generations: [{ ...(next.generations[0] as object), generationId: "foreign" }] },
 			{ ...next, signingProtection: { throughEpoch: 2, protectedEpochs: [2] } },
@@ -10423,7 +10424,7 @@ describe("conservative CURRENT to FUTURE capacity envelope", () => {
 							? shapeLimitedTuple(mode)
 							: (input.contexts.find(
 									(_context, ordinal) => ["", "1", "2", "1,2", "3", "1,2,3"][ordinal] === schedule.join(",")
-								) ?? input.contexts[5]!);
+								) ?? input.contexts[5]);
 					const tuple =
 						mode === "basis" && schedule.join(",") === "2"
 							? { ...original, floor: { ...original.floor, incarnation: "rebound" } }
@@ -10512,7 +10513,7 @@ describe("conservative CURRENT to FUTURE capacity envelope", () => {
 				ts.isFunctionDeclaration(node) && node.name?.text === "creatorNextEpochAdmissionForecast"
 		);
 		if (forecast.length !== 1) throw Error(`CAPACITY_NEXT_EPOCH_FORECAST_NOT_UNIQUE:${forecast.length}`);
-		const bytes = (length: number) => new Uint8Array(length).fill(length),
+		const bytes = (length: number): Uint8Array<ArrayBuffer> => new Uint8Array(length).fill(length),
 			known = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(bytes),
 			carrier = bytes(10);
 		// Existing known cut is deduplicated; existing unknown three bytes are
@@ -10524,7 +10525,7 @@ describe("conservative CURRENT to FUTURE capacity envelope", () => {
 					`${declaration("projectCreatorProofMaterialByteLengths")}\n${declaration("createCreatorClosedRollbackProofAccounting").replace(/^export /, "")}\ncreateCreatorClosedRollbackProofAccounting([]);`,
 					{ AHE_BOUNDED_READ_LIMITS, CREATOR_ORDINARY_PROOF_MAX_BYTES: capacity, proofMaterialOwners: materials }
 				);
-			expect(book.charge(known[0]!)).toBe(true);
+			expect(book.charge(known[0])).toBe(true);
 			expect(book.chargeUnknownEncodedLength(3)).toBe(true);
 			const reader = {},
 				observation = {},
@@ -10573,9 +10574,9 @@ describe("conservative CURRENT to FUTURE capacity envelope", () => {
 			};
 			const running = execute<Promise<void>>(
 				`${declaration("readProspectiveCreatorMaintenancePrefixesForSizing").replace(/^export /, "")}
-				${sizing[0]!.getText(closeFile)}
-				${forecast[0]!.getText(closeFile)}
-				${charge[0]!.getText(closeFile)}\nchargeCreatorIssuanceMaintenanceQuote(quote,unsigned);`,
+				${sizing[0].getText(closeFile)}
+				${forecast[0].getText(closeFile)}
+				${charge[0].getText(closeFile)}\nchargeCreatorIssuanceMaintenanceQuote(quote,unsigned);`,
 				{
 					CREATOR_NEXT_EPOCH_FIXED_CUSTODY_BYTES: 4096,
 					quote,
@@ -10623,7 +10624,7 @@ describe("conservative CURRENT to FUTURE capacity envelope", () => {
 			(node): node is ts.VariableDeclaration =>
 				ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === "conservativeCurrentFuture"
 		);
-		const select = (input: object, forward: object) =>
+		const select = (input: object, forward: object): boolean =>
 			execute<boolean>(`const ${flag.getText(parsed)}; conservativeCurrentFuture;`, { input, facts: { forward } });
 		const original = { installed: [], certificates: [{ roles: { operationalSources: [] } }] };
 		const basis = { ordinaryChargeBasis: { known: [], unknown: [] } };
@@ -10684,12 +10685,12 @@ function rollbackScalarSizingFixture(oldKindCensus = false) {
 		true,
 		ts.ScriptKind.TS
 	);
-	const extract = (file: ts.SourceFile, name: string) => {
+	const extract = (file: ts.SourceFile, name: string): string => {
 		const nodes = file.statements.filter(
 			(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 		);
 		if (nodes.length !== 1) throw Error(`ROLLBACK_SCALAR_HELPER_NOT_UNIQUE:${name}:${nodes.length}`);
-		return nodes[0]!.getText(file).replace(/^export /, "");
+		return nodes[0].getText(file).replace(/^export /, "");
 	};
 	const composer = unique(
 		(node): node is ts.FunctionDeclaration =>
@@ -10700,7 +10701,7 @@ function rollbackScalarSizingFixture(oldKindCensus = false) {
 	for (const statement of composer.body.statements.filter(ts.isTryStatement))
 		for (const row of statement.tryBlock.statements.filter(ts.isVariableStatement))
 			locals.push(...row.declarationList.declarations);
-	const local = (name: string) => {
+	const local = (name: string): string => {
 		const selected = locals.filter((node) => node.name.getText(parsed) === name);
 		if (selected.length !== 1 || selected[0]?.initializer === undefined || !ts.isArrowFunction(selected[0].initializer))
 			throw Error("ROLLBACK_SCALAR_LOCAL_NOT_UNIQUE:" + name);
@@ -10834,7 +10835,7 @@ describe("R8 composer scalar kind census affected controls", () => {
 		expect(old.stats.recordReads).toBeGreaterThan(0);
 		expect(old.stats.fullObjectCopies).toBeGreaterThan(0);
 		expect(fast.stats.decodes).toBe(3);
-		const cut = candidates[1]!;
+		const cut = candidates[1];
 		const extraRef: RollbackScalarClosure = { candidates, closure: [...closure.closure, cut.ref] };
 		const missingRef: RollbackScalarClosure = { candidates, closure: closure.closure.filter((ref) => ref !== cut.ref) };
 		for (const [refused, kind] of [
@@ -10944,7 +10945,7 @@ describe("R8 composer source-priority scalar syntax affected controls", () => {
 					{ id: "fallback", epoch: value, live: true },
 					{ id: "peer", epoch: 1, live: false },
 				]),
-				row = f.reader.generations[0]!;
+				row = f.reader.generations[0];
 			const fast = rollbackScalarSizingFixture(),
 				old = rollbackScalarSizingFixture();
 			const actual = fast.owner.priority(f, row),
@@ -10974,11 +10975,11 @@ describe("R8 composer source-priority scalar syntax affected controls", () => {
 			]),
 			native = rollbackScalarSizingFixture();
 		for (let turn = 0; turn < 2; turn++)
-			expect(native.owner.nativeCompare(f, f.reader.generations[0]!, f.reader.generations[1]!)).toBe(-1);
+			expect(native.owner.nativeCompare(f, f.reader.generations[0], f.reader.generations[1])).toBe(-1);
 		expect(native.stats.scalarReads).toBe(0);
 		expect(native.stats.recordReads).toBe(0);
 		const before = native.stats.decodes;
-		native.owner.nativeCompare(f, f.reader.generations[0]!, f.reader.generations[1]!);
+		native.owner.nativeCompare(f, f.reader.generations[0], f.reader.generations[1]);
 		expect(native.stats.decodes).toBeGreaterThan(before);
 		const calls: ts.CallExpression[] = [];
 		const collect = (node: ts.Node): void => {
@@ -11036,11 +11037,11 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 			};
 			visit(root);
 			if (found.length !== 1) throw Error(`HELD_ISSUANCE_SEAM_NOT_UNIQUE:${found.length}`);
-			return found[0]!;
+			return found[0];
 		};
 		const functions = new Map<string, ts.FunctionDeclaration>(),
 			variables = new Map<ts.Node, Map<string, string>>();
-		const fn = (name: string) => {
+		const fn = (name: string): ts.FunctionDeclaration => {
 			let found = functions.get(name);
 			if (found === undefined)
 				functions.set(
@@ -11054,7 +11055,7 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 		};
 		const seal = fn("sealCreatorRecoveryDependencies"),
 			census = fn("readCreatorRecoveryDependencyCensus");
-		const variable = (root: ts.Node, name: string) => {
+		const variable = (root: ts.Node, name: string): string => {
 			let byName = variables.get(root);
 			if (byName === undefined) variables.set(root, (byName = new Map()));
 			let text = byName.get(name);
@@ -11191,7 +11192,7 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 		const f = fixture(),
 			acquired = deferred(),
 			resume = deferred();
-		f.state.acquire = async () => {
+		f.state.acquire = async (): Promise<void> => {
 			acquired.resolve();
 			await resume.promise;
 		};
@@ -11227,7 +11228,7 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 			child = await f.lifetime.acquireNativeIssuanceReservation(),
 			entered = deferred(),
 			resume = deferred();
-		f.state.release = async () => {
+		f.state.release = async (): Promise<void> => {
 			entered.resolve();
 			await resume.promise;
 		};
@@ -11255,7 +11256,7 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 			child = await f.lifetime.acquireNativeIssuanceReservation(),
 			entered = deferred(),
 			resume = deferred();
-		f.state.capture = async () => {
+		f.state.capture = async (): Promise<void> => {
 			entered.resolve();
 			await resume.promise;
 		};
@@ -11346,15 +11347,15 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 			return {
 				read,
 				value,
-				reads: () => reads,
-				revoke: () => {
+				reads: (): number => reads,
+				revoke: (): void => {
 					available = false;
 				},
 			};
 		};
 		const held = planOwner("held"),
 			first = await held.read(scope);
-		first!.entries[0]!.sourceDigest.fill(9);
+		first!.entries[0].sourceDigest.fill(9);
 		first!.scope.author = "tampered";
 		const next = await held.read(scope);
 		expect(next).toEqual(raw);
@@ -11435,7 +11436,7 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 				: {
 						store: mode === "foreign-store" ? {} : store,
 						objectId: mode === "foreign-object" ? "another-room" : scope.objectId,
-						available: () => available,
+						available: (): boolean => available,
 					};
 		const text = s.census.getText(s.file),
 			begin = text.indexOf("const nativeIssued = nativeRows.issued.find("),
@@ -11506,8 +11507,8 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 			read,
 			row,
 			nativeRows,
-			reads: () => reads,
-			revoke: () => {
+			reads: (): number => reads,
+			revoke: (): void => {
 				available = false;
 			},
 		};
@@ -11521,9 +11522,9 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 		first!.digest.fill(9);
 		first!.signature.fill(9);
 		expect(await f.read()).toEqual(f.row);
-		expect(f.nativeRows.issued[0]!.canonicalPreimageBytes).toEqual(Uint8Array.of(1, 2));
+		expect(f.nativeRows.issued[0].canonicalPreimageBytes).toEqual(Uint8Array.of(1, 2));
 		f.row.canonicalPreimageBytes[0] = 8;
-		f.nativeRows.issued[0]!.canonicalPreimageBytes[0] = 8;
+		f.nativeRows.issued[0].canonicalPreimageBytes[0] = 8;
 		expect((await f.read())!.canonicalPreimageBytes).toEqual(Uint8Array.of(8, 2)); // Fresh capture, not retained pairing.
 		expect(f.reads()).toBe(0);
 	});
@@ -11542,11 +11543,11 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 		for (const mutation of ["missing", "foreign", "preimage", "signature", "outbox-digest", "outbox-state"] as const) {
 			const f = censusPairing();
 			if (mutation === "missing") f.nativeRows.issued.length = 0;
-			if (mutation === "foreign") f.nativeRows.issued[0]!.objectId = "foreign";
-			if (mutation === "preimage") f.nativeRows.issued[0]!.canonicalPreimageBytes[0] ^= 1;
-			if (mutation === "signature") f.nativeRows.issued[0]!.signature[0] ^= 1;
-			if (mutation === "outbox-digest") f.nativeRows.outbox[0]!.digest[0] ^= 1;
-			if (mutation === "outbox-state") f.nativeRows.outbox[0]!.publishState = "pending";
+			if (mutation === "foreign") f.nativeRows.issued[0].objectId = "foreign";
+			if (mutation === "preimage") f.nativeRows.issued[0].canonicalPreimageBytes[0] ^= 1;
+			if (mutation === "signature") f.nativeRows.issued[0].signature[0] ^= 1;
+			if (mutation === "outbox-digest") f.nativeRows.outbox[0].digest[0] ^= 1;
+			if (mutation === "outbox-state") f.nativeRows.outbox[0].publishState = "pending";
 			expect(await f.read(), mutation).toBeUndefined();
 			expect(f.reads()).toBe(0);
 		}
@@ -11558,11 +11559,11 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 			resumeRead = deferred(),
 			cleanupEntered = deferred(),
 			resumeCleanup = deferred();
-		f.state.capture = async () => {
+		f.state.capture = async (): Promise<void> => {
 			entered.resolve();
 			await resumeRead.promise;
 		};
-		f.state.release = async () => {
+		f.state.release = async (): Promise<void> => {
 			cleanupEntered.resolve();
 			await resumeCleanup.promise;
 		};
@@ -11771,7 +11772,7 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 			resolveV3AuthorizedAuthor: () => state.key,
 			captureCreatorOrdinaryDimensionIntegrity: (value: unknown) => {
 				const bytes = encodeCanonical(value);
-				return () => {
+				return (): boolean => {
 					try {
 						return Buffer.compare(encodeCanonical(value), bytes) === 0;
 					} catch {
@@ -11779,7 +11780,7 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 					}
 				};
 			},
-			sameBytes: (a: Uint8Array, b: Uint8Array) => Buffer.compare(a, b) === 0,
+			sameBytes: (a: Uint8Array, b: Uint8Array): boolean => Buffer.compare(a, b) === 0,
 		};
 		return {
 			sealed: encodeCanonical({ nativeIssuance: native }),
@@ -11824,7 +11825,7 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 			byProbe: new Map<object, number>(),
 		};
 		// Each storage read enrolls a fresh probe object; byProbe counts each one's currency checks.
-		const newProbe = () => {
+		const newProbe = (): object => {
 			const value: object = Object.freeze({
 				checkCurrent: async () => {
 					state.probes++;
@@ -11934,7 +11935,7 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 	it("a changed input between leases, or without a lease, makes the next check the complete census", async () => {
 		const changes: Record<string, (hold: ReturnType<typeof holdLeases>) => void> = {
 			"native census bytes": (hold) => {
-				(hold.cell.native.rows.issued[0]!.preimage as Uint8Array)[0] ^= 1;
+				(hold.cell.native.rows.issued[0].preimage as Uint8Array)[0] ^= 1;
 			},
 			"outbox page bytes": (hold) => {
 				hold.cell.pages.push({ foreign: 1 });
@@ -12147,7 +12148,7 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 			const nodes = found(
 				(node) => ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name
 			);
-			return nodes.length === 1 ? nodes[0]!.getText(s.file) : undefined;
+			return nodes.length === 1 ? nodes[0].getText(s.file) : undefined;
 		};
 		const eligibility = declaration("censusBytesEligible"),
 			keyedRows = declaration("activeSourceRows");
@@ -12155,14 +12156,14 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 			(node) => ts.isIfStatement(node) && node.expression.getText(s.file) === "sealInputs !== undefined"
 		);
 		if (eligibility === undefined || postSeal.length !== 1) throw Error("ACTIVE_TURN_SEAM_NOT_UNIQUE");
-		const keyFunction = (() => {
+		const keyFunction = ((): string => {
 			try {
 				return s.fn("creatorCellKeyedActiveSources").getText(s.file);
 			} catch {
 				return "";
 			}
 		})();
-		const bytes = (seed: number, length: number) =>
+		const bytes = (seed: number, length: number): Uint8Array<ArrayBuffer> =>
 			Uint8Array.from({ length }, (_, index) => (seed * 31 + index) & 0xff);
 		const sources = Array.from({ length: rows }, (_, index) => {
 			const objectId = foreignSource && index === 0 ? "displaced-object" : "room";
@@ -12260,7 +12261,7 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 			const sealInputs = censusBytesEligible ? emptyCensusInputs() : undefined;
 			const sealed = await census(sealInputs);
 			if (sealed === undefined) throw new TypeError("creator recovery dependency hold unavailable:seal");
-			${postSeal[0]!.getText(s.file)}
+			${postSeal[0].getText(s.file)}
 			let mayPrepareUnchanged = censusBytesEligible;
 			const facts = {kind: "full-census", context: registration, pending: new Set(), releasing: false, dependencyAnchors: [], exactCanonicalCensusBytes: sealed, ${s.check}, ${s.factory}};
 			recoveryCloseHolds.set(capability, facts);
@@ -12317,7 +12318,7 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 		return { open, state, cell, sources, pending };
 	}
 	// The five checks after the seal: the borrow, the turn's checkWhile pair, the preparation's nested pair.
-	const turnChecks = async (facts: { check(): Promise<void> }) => {
+	const turnChecks = async (facts: { check(): Promise<void> }): Promise<void> => {
 		for (let k = 0; k < 5; k++) await facts.check();
 	};
 	it("a drain's preparation turn classifies its census once, for N and 2N active sources", async () => {
@@ -12333,9 +12334,7 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 			// Each complete classification authenticates every active source again.
 			work.push(turn.state.captures * rows);
 		}
-		expect(work[1]! - work[0]!, "active-source authentications per further row: one, at the seal").toBeLessThanOrEqual(
-			4
-		);
+		expect(work[1] - work[0], "active-source authentications per further row: one, at the seal").toBeLessThanOrEqual(4);
 	});
 	it("a revocation between classification and the preparation turn refuses at the seal; within the turn it forces the complete census, which refuses", async () => {
 		// Between the drain's classification and its preparation turn: the seal is always the complete census.
@@ -12354,8 +12353,8 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 		expect(within.state.captures - captures, "the next check is the complete census").toBe(1);
 	});
 	it("one changed byte in one outbox page between the seal and a later check forces the complete census", async () => {
-		const flip = (turn: ReturnType<typeof activeTurn>) => {
-			(turn.cell.pages[0] as { rows: { digest: Uint8Array }[] }).rows[1]!.digest[3] ^= 1;
+		const flip = (turn: ReturnType<typeof activeTurn>): void => {
+			(turn.cell.pages[0] as { rows: { digest: Uint8Array }[] }).rows[1].digest[3] ^= 1;
 		};
 		// The first check after the seal reads every classified page again and compares it byte for byte.
 		const first = activeTurn(4),
@@ -12380,7 +12379,7 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 	it("an active source's changed row bytes, rebase state or a foreign-object source keep the complete census", async () => {
 		const changes: Record<string, (turn: ReturnType<typeof activeTurn>) => void> = {
 			"active source preimage byte": (turn) => {
-				turn.sources[2]!.row.canonicalPreimageBytes[0] ^= 1;
+				turn.sources[2].row.canonicalPreimageBytes[0] ^= 1;
 			},
 			"native issued row byte (the held store moved)": (turn) => {
 				(turn.cell.native.rows.issued[1] as unknown as { signature: Uint8Array }).signature[5] ^= 1;
@@ -12428,7 +12427,7 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 	});
 	it("a pending entry changed, replaced, added or removed between the seal and a later check forces the complete census", async () => {
 		type Turn = ReturnType<typeof activeTurn>;
-		const first = (turn: Turn) => turn.pending[0]!;
+		const first = (turn: Turn) => turn.pending[0];
 		const changes: Record<string, (turn: Turn) => void> = {
 			"pending preimage byte": (turn) => {
 				first(turn)[1].evidence.exactCanonicalPreimageBytes[2] ^= 1;
@@ -12485,7 +12484,7 @@ describe("transition inspect-tree synchronous syntax reuse affected controls", (
 		settlementAcl?: { current: Uint8Array; successor: Uint8Array };
 	};
 	type Result = { ok: boolean; reason?: string; proposed?: Closure };
-	const digest = (domain: string, bytes: Uint8Array) => Buffer.from(hashDomain(domain, bytes)).toString("hex");
+	const digest = (domain: string, bytes: Uint8Array): string => Buffer.from(hashDomain(domain, bytes)).toString("hex");
 	async function fixture(cold = false) {
 		const controls = await import("@ts-drp/protocol-v3/creator-author-issuance-frontiers");
 		const { CREATOR_ISSUANCE_RETIREMENT_KIND } = await import("@ts-drp/protocol-v3/creator-issuance-retirement");
@@ -12497,12 +12496,12 @@ describe("transition inspect-tree synchronous syntax reuse affected controls", (
 			true,
 			ts.ScriptKind.TS
 		);
-		const extract = (name: string) => {
+		const extract = (name: string): string => {
 			const found = file.statements.filter(
 				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 			);
 			if (found.length !== 1) throw Error(`TRANSITION_INSPECT_HELPER_NOT_UNIQUE:${name}:${found.length}`);
-			return found[0]!.getText(file).replace(/^export /, "");
+			return found[0].getText(file).replace(/^export /, "");
 		};
 		const syntaxPath = new URL("../src/internal/creator-snapshot-data.ts", import.meta.url);
 		const syntaxFile = ts.createSourceFile(
@@ -12638,7 +12637,7 @@ describe("transition inspect-tree synchronous syntax reuse affected controls", (
 				},
 			}
 		);
-		const acl = (epoch: number) =>
+		const acl = (epoch: number): Uint8Array<ArrayBufferLike> =>
 			encodeCanonical({ kind: "drp-v3-latched-acl", epoch, objectId: "room", members: ["writer"] });
 		const a0 = acl(0),
 			a1 = acl(1),
@@ -12783,29 +12782,29 @@ describe("transition inspect-tree synchronous syntax reuse affected controls", (
 	});
 	it("retains ambiguity, exact occurrences, changed refs and trust/context/floor refusals rather than caching authority", async () => {
 		const changes: ((f: Awaited<ReturnType<typeof fixture>>) => void)[] = [
-			(f) => {
+			(f): void => {
 				f.input.proposed.candidates.push(f.s1);
 			},
-			(f) => {
+			(f): void => {
 				f.input.proposed.closure.push(f.s1.ref);
 			},
-			(f) => {
+			(f): void => {
 				f.input.proposed.closure = f.input.proposed.closure.filter((ref) => ref.digest !== f.s1.ref.digest);
 			},
-			(f) => {
+			(f): void => {
 				f.c1.ref = { ...f.c1.ref, byteLength: f.c1.ref.byteLength + 1 };
 				f.input.proofRefs[0] = f.c1.ref;
 			},
-			(f) => {
+			(f): void => {
 				f.input.currentTrust.objectId = "foreign";
 			},
-			(f) => {
+			(f): void => {
 				f.input.currentTrust.currentAnchorDigest = "f".repeat(64);
 			},
-			(f) => {
+			(f): void => {
 				f.input.successorTrust.currentEpoch = 3;
 			},
-			(f) => {
+			(f): void => {
 				f.input.successorTrust.currentAnchorDigest = "f".repeat(64);
 			},
 		];
@@ -12824,7 +12823,7 @@ describe("transition inspect-tree synchronous syntax reuse affected controls", (
 		const fast = await fixture(),
 			cold = await fixture(true);
 		for (const f of [fast, cold]) {
-			f.state.afterOpen = () => {
+			f.state.afterOpen = (): void => {
 				f.state.afterOpen = undefined;
 				const changed = encodeCanonical({ ...(decodeCanonical(f.trust.bytes) as object), currentEpoch: 2 });
 				expect(changed.length).toBe(f.trust.bytes.length);
@@ -12919,16 +12918,16 @@ describe("recovery-role readback metadata syntax affected controls", () => {
 			true,
 			ts.ScriptKind.TS
 		);
-		const fn = (name: string) => {
+		const fn = (name: string): ts.FunctionDeclaration => {
 			const found = file.statements.filter(
 				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 			);
 			if (found.length !== 1) throw Error(`READBACK_METADATA_HELPER:${name}:${found.length}`);
-			return found[0]!;
+			return found[0];
 		};
 		const readback = fn("openCreatorSnapshotRecoveryRoleReadbackOwned"),
 			body = readback.body!.statements.find(ts.isTryStatement)!.tryBlock;
-		const statement = (name: string) => {
+		const statement = (name: string): string => {
 			const found = body.statements.filter(
 				(node): node is ts.VariableStatement =>
 					ts.isVariableStatement(node) &&
@@ -12937,7 +12936,7 @@ describe("recovery-role readback metadata syntax affected controls", () => {
 					)
 			);
 			if (found.length !== 1) throw Error(`READBACK_METADATA_STATEMENT:${name}:${found.length}`);
-			return found[0]!.getText(file);
+			return found[0].getText(file);
 		};
 		const lineage = body.statements.find(
 			(node): node is ts.IfStatement =>
@@ -13023,7 +13022,7 @@ describe("recovery-role readback metadata syntax affected controls", () => {
 			({read: (current, predecessor, live, n, pinBytes) => {
 				${statement("carrier")} ${lineage.getText(file)} ${statement("cutRecord")} ${statement("projection")} ${statement("projectionRecord")}
 				return {ok: true, carrier, cut, qc, priorCarrier, priorCut, cutRecord, priorRecord, pinRecord, projectionRecord,
-					liveProjections: ${filters[0]!.getText(file)}.length, currentProjections: ${filters[1]!.getText(file)}.length};
+					liveProjections: ${filters[0].getText(file)}.length, currentProjections: ${filters[1].getText(file)}.length};
 			}, capture: value => capturePromotionClosure(value, () => true), record: candidate => record(candidate, syntax),
 			context: (c, cRecord, original, closedIdentity, currentTrust) => !(${context.expression.getText(file)}),
 			epoch: n => !(${epoch.expression.getText(file)}), genuine: genuineRecoveryTrust});`,
@@ -13042,7 +13041,7 @@ describe("recovery-role readback metadata syntax affected controls", () => {
 				},
 			}
 		);
-		return { ...result, decodes: () => decodes, source: readback.getText(file) };
+		return { ...result, decodes: (): number => decodes, source: readback.getText(file) };
 	}
 	function material() {
 		const trust = rollbackScalarCandidate({
@@ -13120,7 +13119,7 @@ describe("recovery-role readback metadata syntax affected controls", () => {
 		);
 		expect(fast.read(duplicate.current, duplicate.predecessor, duplicate.live, 4, duplicate.pin).ok).toBe(false);
 		const projections = material();
-		projections.live.candidates.push(projections.live.candidates[0]!);
+		projections.live.candidates.push(projections.live.candidates[0]);
 		const counted = fast.read(projections.current, projections.predecessor, projections.live, 4, projections.pin);
 		expect(counted).toEqual(
 			cold.read(projections.current, projections.predecessor, projections.live, 4, projections.pin)
@@ -13138,7 +13137,7 @@ describe("recovery-role readback metadata syntax affected controls", () => {
 		const clean = material(),
 			captured = fast.capture(clean.current)!;
 		clean.cut.bytes.fill(255);
-		expect(fast.record(captured.candidates[1]!)).toEqual(decodeCanonical(material().cut.bytes));
+		expect(fast.record(captured.candidates[1])).toEqual(decodeCanonical(material().cut.bytes));
 	});
 	it("preserves strict pin versus decode-only metadata, actual context/floor predicates and genuine nominal trust admission", async () => {
 		const f = await owner(),
@@ -13235,7 +13234,7 @@ describe("nominal historical frontier batch affected controls", () => {
 		expect(
 			openSealAuthority({
 				trust: opened.trust,
-				signerPublicKey: Uint8Array.from(Buffer.from(String(genesis.signerSet[0]!.publicKey), "hex")),
+				signerPublicKey: Uint8Array.from(Buffer.from(String(genesis.signerSet[0].publicKey), "hex")),
 			}).ok
 		).toBe(true);
 		const source: Context = {
@@ -13297,12 +13296,12 @@ describe("nominal historical frontier batch affected controls", () => {
 			true,
 			ts.ScriptKind.TS
 		);
-		const extract = (name: string) => {
+		const extract = (name: string): string => {
 			const found = file.statements.filter(
 				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 			);
 			if (found.length !== 1) throw Error(`FRONTIER_BATCH_HELPER:${name}:${found.length}`);
-			return found[0]!.getText(file).replace(/^export /, "");
+			return found[0].getText(file).replace(/^export /, "");
 		};
 		const calls = { acl: 0, frontiers: [] as string[] };
 		// Actual registry resolvers and real canonical ACL opener. Only historical
@@ -13353,7 +13352,7 @@ describe("nominal historical frontier batch affected controls", () => {
 			rows,
 			calls,
 			oldLoop,
-			reset: () => {
+			reset: (): void => {
 				calls.acl = 0;
 				calls.frontiers.length = 0;
 			},
@@ -13361,7 +13360,7 @@ describe("nominal historical frontier batch affected controls", () => {
 	}
 	it("matches the original per-author resolver values and requested order without coalescing authors or opening ACL per member", async () => {
 		const f = await fixture(),
-			requested = [f.authors[3]!, "f".repeat(64), ...f.authors.slice().reverse(), f.authors[3]!];
+			requested = [f.authors[3], "f".repeat(64), ...f.authors.slice().reverse(), f.authors[3]];
 		const original = f.oldLoop(requested);
 		expect(original).toHaveLength(66);
 		expect(f.calls.acl).toBe(requested.length);
@@ -13375,7 +13374,7 @@ describe("nominal historical frontier batch affected controls", () => {
 		expect(actual![0]).not.toBe(actual!.at(-1));
 		expect(Object.isFrozen(actual)).toBe(true);
 		expect(actual!.every(Object.isFrozen)).toBe(true);
-		expect(Reflect.set(actual![0]!, "1", 99)).toBe(false);
+		expect(Reflect.set(actual![0], "1", 99)).toBe(false);
 		f.reset();
 		expect(f.owner.batch(f.capability, f.source, f.target, [])).toEqual([]);
 		expect(f.calls.acl).toBe(1);
@@ -13387,7 +13386,7 @@ describe("nominal historical frontier batch affected controls", () => {
 		const foreign = new Proxy(
 			{},
 			{
-				get: () => {
+				get: (): never => {
 					propertiesRead++;
 					throw Error("FOREIGN_PROPERTY_READ");
 				},
@@ -13412,7 +13411,7 @@ describe("nominal historical frontier batch affected controls", () => {
 			expect(f.owner.batch(f.capability, f.source, changed, f.authors)).toBeUndefined();
 		expect(f.calls.acl).toBe(0);
 		const sparse = new Array<string>(2),
-			accessor = [f.authors[0]!];
+			accessor = [f.authors[0]];
 		Object.defineProperty(accessor, "0", {
 			get: () => {
 				propertiesRead++;
@@ -13436,9 +13435,9 @@ describe("nominal historical frontier batch affected controls", () => {
 	it("reopens each original context freshly, preserves scope separation and retains the caller's two contexts and cold fallback", async () => {
 		const first = await fixture(),
 			second = await fixture();
-		const request = [first.authors[9]!, first.authors[2]!];
+		const request = [first.authors[9], first.authors[2]];
 		const before = first.owner.batch(first.capability, first.source, first.target, request)!;
-		first.rows[9] = [first.authors[9]!, 0, 999];
+		first.rows[9] = [first.authors[9], 0, 999];
 		const refreshed = first.owner.batch(first.capability, first.source, first.target, request);
 		expect(first.calls.acl).toBe(2);
 		expect(refreshed).toEqual(first.oldLoop(request));
@@ -13498,11 +13497,11 @@ describe("nominal historical frontier batch affected controls", () => {
 		};
 		visit(live);
 		if (properties.length !== 1) throw Error("PROFILE_FRONTIER_CONSUMER_NOT_UNIQUE");
-		const initializer = properties[0]!.initializer;
+		const initializer = properties[0].initializer;
 		if (
 			!ts.isCallExpression(initializer) ||
 			initializer.arguments.length !== 1 ||
-			!ts.isConditionalExpression(initializer.arguments[0]!)
+			!ts.isConditionalExpression(initializer.arguments[0])
 		)
 			throw Error("PROFILE_FRONTIER_GUARD_MISSING");
 		const conditional = initializer.arguments[0] as ts.ConditionalExpression;
@@ -13515,12 +13514,12 @@ describe("nominal historical frontier batch affected controls", () => {
 				true,
 				ts.ScriptKind.TS
 			);
-		const extract = (name: string) => {
+		const extract = (name: string): string => {
 			const nodes = file.statements.filter(
 				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 			);
 			if (nodes.length !== 1) throw Error("PROFILE_FRONTIER_OWNER:" + name);
-			return nodes[0]!.getText(file).replace(/^export /, "");
+			return nodes[0].getText(file).replace(/^export /, "");
 		};
 		const syntaxPath = new URL("../src/internal/creator-snapshot-data.ts", import.meta.url),
 			syntax = ts.createSourceFile(
@@ -13581,7 +13580,7 @@ describe("nominal historical frontier batch affected controls", () => {
 		// controlled; these units neither mint real authority nor claim native auth.
 		const owner = execute<{ open(author: string): object | undefined; resolve(capability: object): any }>(
 			[
-				syntaxOwner[0]!.getText(syntax).replace(/^export /, ""),
+				syntaxOwner[0].getText(syntax).replace(/^export /, ""),
 				[
 					"record",
 					"candidateSelection",
@@ -13652,7 +13651,7 @@ describe("nominal historical frontier batch affected controls", () => {
 			authors,
 			rows,
 			calls,
-			reset: () => {
+			reset: (): void => {
 				for (const key of Object.keys(calls) as (keyof typeof calls)[]) calls[key] = 0;
 			},
 			sourceText: live.text,
@@ -13778,12 +13777,12 @@ describe("same-frame settlement early-late recheck affected controls", () => {
 			true,
 			ts.ScriptKind.TS
 		);
-		const extract = (name: string) => {
+		const extract = (name: string): string => {
 			const found = file.statements.filter(
 				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 			);
 			if (found.length !== 1) throw Error(`SETTLEMENT_FRAME_HELPER:${name}:${found.length}`);
-			return found[0]!.getText(file).replace(/^export /, "");
+			return found[0].getText(file).replace(/^export /, "");
 		};
 		const constants = file.statements
 			.filter(
@@ -13895,8 +13894,8 @@ describe("same-frame settlement early-late recheck affected controls", () => {
 			}
 		);
 		const author = "1".repeat(64),
-			digest = (domain: string, bytes: Uint8Array) => Buffer.from(hashDomain(domain, bytes)).toString("hex");
-		const acl = (epoch: number) =>
+			digest = (domain: string, bytes: Uint8Array): string => Buffer.from(hashDomain(domain, bytes)).toString("hex");
+		const acl = (epoch: number): Uint8Array<ArrayBufferLike> =>
 			encodeCanonical({
 				kind: "drp-v3-latched-acl",
 				version: 3,
@@ -14021,7 +14020,7 @@ describe("same-frame settlement early-late recheck affected controls", () => {
 		expect(badAdvance.recheck(changed.lateAcl).ok).toBe(false);
 		expect(changed.calls.advance).toBeGreaterThan(0);
 	});
-	function replace(f: Awaited<ReturnType<typeof fixture>>, candidate: Candidate, value: unknown) {
+	function replace(f: Awaited<ReturnType<typeof fixture>>, candidate: Candidate, value: unknown): void {
 		const old = candidate.ref,
 			next = rollbackScalarCandidate(value);
 		candidate.bytes = next.bytes;
@@ -14032,35 +14031,36 @@ describe("same-frame settlement early-late recheck affected controls", () => {
 	}
 	it("rechecks full closures, occurrences, proof refs and current/successor bindings after an await", async () => {
 		const changes: ((f: Awaited<ReturnType<typeof fixture>>) => void)[] = [
-			(f) => {
+			(f): void => {
 				const bytes = encodeCanonical({ ...(decodeCanonical(f.q1.bytes) as object), phase: "reject" });
 				expect(bytes.length).toBe(f.q1.bytes.length);
 				f.q1.bytes.set(bytes);
 			},
-			(f) => replace(f, f.c1, { ...(decodeCanonical(f.c1.bytes) as object), snapshotManifestDigest: "e".repeat(64) }),
-			(f) => replace(f, f.s1, { ...(decodeCanonical(f.s1.bytes) as object), extra: true }),
-			(f) => {
+			(f): void =>
+				replace(f, f.c1, { ...(decodeCanonical(f.c1.bytes) as object), snapshotManifestDigest: "e".repeat(64) }),
+			(f): void => replace(f, f.s1, { ...(decodeCanonical(f.s1.bytes) as object), extra: true }),
+			(f): void => {
 				f.input.proofRefs[1] = { ...f.q1.ref, byteLength: f.q1.ref.byteLength + 1 };
 			},
-			(f) => {
+			(f): void => {
 				f.input.proposed.candidates.push(f.s1);
 			},
-			(f) => {
+			(f): void => {
 				f.input.proposed.closure.push(f.s1.ref);
 			},
-			(f) => {
+			(f): void => {
 				f.input.currentTrust.objectId = "foreign";
 			},
-			(f) => {
+			(f): void => {
 				f.input.currentTrust.currentAnchorDigest = "f".repeat(64);
 			},
-			(f) => {
+			(f): void => {
 				f.input.successorTrust.currentEpoch = 3;
 			},
-			(f) => {
+			(f): void => {
 				f.input.successorTrust.currentAnchorDigest = "f".repeat(64);
 			},
-			(f) => {
+			(f): void => {
 				f.input.successorTrust.profileId = "creator-trusted-v1";
 			},
 		];
@@ -14098,7 +14098,7 @@ describe("same-frame settlement early-late recheck affected controls", () => {
 			expect(frame.initial.ok).toBe(true);
 			await Promise.resolve();
 			const bytes = f.materials.get(f.input.successorTrust)![key];
-			bytes[0] = bytes[0]! ^ 1;
+			bytes[0] = bytes[0] ^ 1;
 			const before = f.calls.settlement,
 				actual = frame.recheck(f.lateAcl);
 			expect(f.calls.settlement - before).toBe(1);
@@ -14129,7 +14129,7 @@ describe("same-frame settlement early-late recheck affected controls", () => {
 			frame = f.owner.prepare(f.input);
 		expect(frame.initial.ok).toBe(true);
 		const originalBytes = f.q1.bytes.slice();
-		f.q1.bytes[0] = f.q1.bytes[0]! ^ 1;
+		f.q1.bytes[0] = f.q1.bytes[0] ^ 1;
 		expect(frame.recheck(f.lateAcl).ok).toBe(false);
 		f.q1.bytes.set(originalBytes);
 		const before = f.calls.settlement;
@@ -14210,19 +14210,19 @@ describe("ordinary finishing scalar codec capacity affected controls", () => {
 			true,
 			ts.ScriptKind.TS
 		);
-		const extract = (name: string) => {
+		const extract = (name: string): string => {
 			const matches = file.statements.filter(
 				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 			);
 			if (matches.length !== 1) throw Error(`ORDINARY_CAPACITY_CODEC_HELPER:${name}:${matches.length}`);
-			return matches[0]!.getText(file).replace(/^export /, "");
+			return matches[0].getText(file).replace(/^export /, "");
 		};
-		const constant = (name: string) => {
+		const constant = (name: string): string => {
 			const values = file.statements
 				.flatMap((node) => (ts.isVariableStatement(node) ? [...node.declarationList.declarations] : []))
 				.filter((node) => ts.isIdentifier(node.name) && node.name.text === name);
 			if (values.length !== 1) throw Error(`ORDINARY_CAPACITY_CODEC_CONSTANT:${name}:${values.length}`);
-			return `const ${values[0]!.getText(file)};`;
+			return `const ${values[0].getText(file)};`;
 		};
 		const owner = execute<(input: Input) => Capacity>(
 			`${constant("invalid")}\n${constant("unsignedEncodingLimits")}\n${[
@@ -14248,7 +14248,7 @@ describe("ordinary finishing scalar codec capacity affected controls", () => {
 		);
 		const scope = { objectId: "room", author: "1".repeat(64) },
 			foreignScope = { ...scope, author: "2".repeat(64) };
-		const bytes = (selected: Scope, sequence: number, payload = "short") =>
+		const bytes = (selected: Scope, sequence: number, payload = "short"): Uint8Array<ArrayBufferLike> =>
 			encodeCanonical({
 				kind: "drp-vertex",
 				protocolMajor: 3,
@@ -14331,7 +14331,7 @@ describe("ordinary finishing scalar codec capacity affected controls", () => {
 		);
 		return { codec, contract, owner, rows, scope, foreignScope, input, intent, signed, constant, extract, shapes };
 	}
-	function dominates(bound: Width, exact: Width) {
+	function dominates(bound: Width, exact: Width): void {
 		for (const key of ["rowCount", "canonicalRowsBytes", "encodedControlBytes", "nativeCensusBytes"] as const)
 			expect(bound[key], key).toBeGreaterThanOrEqual(exact[key]);
 	}
@@ -14627,7 +14627,7 @@ describe("ordinary finishing scalar codec capacity affected controls", () => {
 			entries: [
 				{
 					sourceSequence: 0,
-					sourceDigest: f.rows.issued[0]!.digest,
+					sourceDigest: f.rows.issued[0].digest,
 					disposition: "manual-review" as const,
 					replacementSequence: null,
 				},
@@ -14650,7 +14650,7 @@ describe("ordinary finishing scalar codec capacity affected controls", () => {
 			entries: [
 				{
 					sourceSequence: 0,
-					sourceDigest: f.rows.issued[0]!.digest,
+					sourceDigest: f.rows.issued[0].digest,
 					disposition: "expire" as const,
 					replacementSequence: null,
 				},
@@ -14788,19 +14788,19 @@ describe("ordinary finishing journal scalar capacity affected controls", () => {
 			true,
 			ts.ScriptKind.TS
 		);
-		const extract = (name: string) => {
+		const extract = (name: string): string => {
 			const matches = file.statements.filter(
 				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 			);
 			if (matches.length !== 1) throw Error(`ORDINARY_JOURNAL_CAPACITY_HELPER:${name}:${matches.length}`);
-			return matches[0]!.getText(file).replace(/^export /, "");
+			return matches[0].getText(file).replace(/^export /, "");
 		};
 		const hex = file.statements
 			.flatMap((node) => (ts.isVariableStatement(node) ? [...node.declarationList.declarations] : []))
 			.filter((node) => ts.isIdentifier(node.name) && node.name.text === "hex");
 		if (hex.length !== 1) throw Error(`ORDINARY_JOURNAL_CAPACITY_HEX:${hex.length}`);
 		const owner = execute<(input: Input) => Capacity>(
-			`const ${hex[0]!.getText(file)};\n${[
+			`const ${hex[0].getText(file)};\n${[
 				"record",
 				"integer",
 				"digest",
@@ -14916,7 +14916,7 @@ describe("ordinary finishing journal scalar capacity affected controls", () => {
 		};
 		return { codec, owner, input, original, local, install, author, count, membershipByteLength };
 	}
-	function dominates(bound: Capacity, exact: Width) {
+	function dominates(bound: Capacity, exact: Width): void {
 		for (const key of ["scopeCount", "rowCount", "canonicalRowsBytes", "nativeImageBytes"] as const)
 			expect(bound[key], key).toBeGreaterThanOrEqual(exact[key]);
 		expect(bound.canonicalRowByteLengthsTotal).toBeGreaterThanOrEqual(
@@ -15009,7 +15009,7 @@ describe("ordinary finishing journal scalar capacity affected controls", () => {
 				},
 			];
 			for (const input of invalid) expect(() => f.owner(input as Input)).toThrow();
-			const [table, key, header] = decodeCanonical(f.input.actualCanonicalRows[0]!) as [
+			const [table, key, header] = decodeCanonical(f.input.actualCanonicalRows[0]) as [
 				string,
 				unknown[],
 				Record<string, unknown>,
@@ -15067,7 +15067,7 @@ describe("ordinary runtime-only nominal custody affected controls", () => {
 	let helperCache: { live: string; rollback: string; kernel: string } | undefined;
 	function helpers() {
 		if (helperCache !== undefined) return helperCache;
-		const parse = (relative: string) => {
+		const parse = (relative: string): ts.SourceFile => {
 			const path = new URL(relative, import.meta.url);
 			return ts.createSourceFile(
 				path.pathname,
@@ -15080,12 +15080,12 @@ describe("ordinary runtime-only nominal custody affected controls", () => {
 		const file = parse("../src/v3-live.ts"),
 			kernelFile = parse("../src/internal/runtime-reclamation.ts");
 		const rollbackFile = parse("../src/internal/creator-closed-rollback-data.ts");
-		const extract = (input: ts.SourceFile, name: string) => {
+		const extract = (input: ts.SourceFile, name: string): string => {
 			const matches = input.statements.filter(
 				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 			);
 			if (matches.length !== 1) throw Error(`ORDINARY_RUNTIME_HELPER:${name}:${matches.length}`);
-			return matches[0]!.getText(input).replace(/^export /, "");
+			return matches[0].getText(input).replace(/^export /, "");
 		};
 		return (helperCache = {
 			live: [
@@ -15176,7 +15176,7 @@ describe("ordinary runtime-only nominal custody affected controls", () => {
 				await state.nativeAcquire?.();
 				return originalNative;
 			},
-			readLineage: async () => {
+			readLineage: async (): Promise<null> => {
 				events.push("original-issuer-facade-probe");
 				return null;
 			},
@@ -15192,7 +15192,7 @@ describe("ordinary runtime-only nominal custody affected controls", () => {
 			receipts = new WeakMap<object, any>(),
 			holds = new WeakMap<object, any>();
 		const floors = new WeakMap<object, unknown>(),
-			index = { has: () => false };
+			index = { has: (): boolean => false };
 		const proofRegistry = new WeakMap<object, any>(),
 			proofFrames = new WeakMap<object, any>(),
 			proofLedgers = new WeakMap<object, any>();
@@ -15319,7 +15319,7 @@ describe("ordinary runtime-only nominal custody affected controls", () => {
 			}
 		);
 		const owners = { store, liveJournalStore: journal, currentTrust: trust };
-		const seal = () => api.seal(registration, closePlane, received ? receipt : undefined);
+		const seal = (): object | undefined => api.seal(registration, closePlane, received ? receipt : undefined);
 		const opened = () => {
 			const hold = seal();
 			expect(hold).toBeDefined();
@@ -15410,7 +15410,7 @@ describe("ordinary runtime-only nominal custody affected controls", () => {
 		const leaf = { value: 1 },
 			original = Object.isFrozen;
 		try {
-			Object.isFrozen = () => true;
+			Object.isFrozen = (): true => true;
 			f.registration.authorization.value = Object.freeze({ leaf });
 			const token = f.api.sourceIdentity(f.registration);
 			expect(f.api.sourceIdentity(f.registration)).toBe(token);
@@ -15439,39 +15439,39 @@ describe("ordinary runtime-only nominal custody affected controls", () => {
 			expect(f.api.sourceIdentity(f.registration)).not.toBe(prior);
 		}
 		const mutations: ((f: ReturnType<typeof fixture>) => void)[] = [
-			(f) => {
+			(f): void => {
 				f.registration.payload = { ...f.registration.payload };
 			},
-			(f) => {
+			(f): void => {
 				f.registration.authorization = { ...f.registration.authorization };
 			},
-			(f) => {
+			(f): void => {
 				f.registration.historicalIssuance = { capability: {} };
 			},
-			(f) => {
+			(f): void => {
 				f.registration.payload.input.store = {};
 			},
-			(f) => {
+			(f): void => {
 				f.registration.liveJournalStore = {};
 			},
-			(f) => {
+			(f): void => {
 				f.registration.issuanceStore = {};
 			},
-			(f) => {
+			(f): void => {
 				f.registration.blueprintMachine = {};
 			},
-			(f) => {
+			(f): void => {
 				f.registration.blueprintMachineIdentity = {};
 			},
-			(f) => {
+			(f): void => {
 				f.registration.snapshotReadiness = {
 					...f.registration.snapshotReadiness,
-					read: () => {
+					read: (): never => {
 						throw Error("UNEXPECTED_CALLBACK");
 					},
 				};
 			},
-			(f) => {
+			(f): void => {
 				f.registration.payload.input.settlementFloor = {};
 			},
 			...["objectId", "currentEpoch", "currentAnchorDigest", "genesisAnchorDigest", "profileId"].map(
@@ -15498,25 +15498,25 @@ describe("ordinary runtime-only nominal custody affected controls", () => {
 		const examples = [
 			{
 				leaf: { value: 1 },
-				change: (leaf: any) => {
+				change: (leaf: any): void => {
 					leaf.value = 2;
 				},
 			},
 			{
 				leaf: Uint8Array.of(1),
-				change: (leaf: any) => {
+				change: (leaf: any): void => {
 					leaf[0] = 2;
 				},
 			},
 			{
 				leaf: Object.freeze(new Map([["value", 1]])),
-				change: (leaf: any) => {
+				change: (leaf: any): void => {
 					leaf.set("value", 2);
 				},
 			},
 			{
 				leaf: Object.freeze(new Set([1])),
-				change: (leaf: any) => {
+				change: (leaf: any): void => {
 					leaf.add(2);
 				},
 			},
@@ -15655,37 +15655,37 @@ describe("ordinary runtime-only nominal custody affected controls", () => {
 	});
 	it("falls back for unsupported initial custody and invalidates graph, ACL/history, native owner, pending and rebase changes", async () => {
 		const initial: ((f: ReturnType<typeof fixture>) => void)[] = [
-			(f) => {
+			(f): void => {
 				f.registration.receiveOnly = true;
 			},
-			(f) => {
+			(f): void => {
 				f.registration.mode = "snapshot-closed";
 			},
-			(f) => {
+			(f): void => {
 				f.registration.blueprintMachine = undefined;
 			},
-			(f) => {
+			(f): void => {
 				f.registration.operationAdmissionHalted = true;
 			},
-			(f) => {
+			(f): void => {
 				f.registration.terminalBarrier = {};
 			},
-			(f) => {
+			(f): void => {
 				f.registration.rebaseSnapshot = [{}];
 			},
-			(f) => {
+			(f): void => {
 				f.registration.rebaseCursor = 0;
 			},
-			(f) => {
+			(f): void => {
 				f.floors.set(f.registration, {});
 			},
-			(f) => {
+			(f): void => {
 				f.registration.currentReplacementCustody = {};
 			},
-			(f) => {
+			(f): void => {
 				f.registration.pendingIngress.set("foreign", {});
 			},
-			(f) => {
+			(f): void => {
 				f.registration.displacedSource = {
 					prepared: { trust: { trust: { ...f.owners.currentTrust } }, provenance: {}, input: {} },
 				};
@@ -15697,61 +15697,61 @@ describe("ordinary runtime-only nominal custody affected controls", () => {
 			expect(f.seal()).toBeUndefined();
 		}
 		const mutations: ((f: ReturnType<typeof fixture>) => void)[] = [
-			(f) => {
+			(f): void => {
 				f.registration.graphVersion++;
 			},
-			(f) => {
-				f.registration.index = { has: () => false };
+			(f): void => {
+				f.registration.index = { has: (): boolean => false };
 			},
-			(f) => {
+			(f): void => {
 				f.registration.authorization = { ...f.registration.authorization };
 			},
-			(f) => {
+			(f): void => {
 				f.registration.historicalIssuance = { capability: {} };
 			},
-			(f) => {
+			(f): void => {
 				f.registration.payload.input.store = {};
 			},
-			(f) => {
+			(f): void => {
 				f.registration.liveJournalStore = {};
 			},
-			(f) => {
+			(f): void => {
 				f.registration.issuanceStore = {};
 			},
-			(f) => {
+			(f): void => {
 				f.registration.blueprintMachine = {};
 			},
-			(f) => {
+			(f): void => {
 				f.registration.snapshotReadiness = {};
 			},
-			(f) => {
+			(f): void => {
 				f.registration.epochBytes++;
 			},
-			(f) => {
+			(f): void => {
 				f.registration.closeVertices.set("new", {});
 			},
-			(f) => {
+			(f): void => {
 				f.registration.authorVertexCounts.set("1".repeat(64), 2);
 			},
-			(f) => {
+			(f): void => {
 				f.registration.pendingIngress.set("foreign", {});
 			},
-			(f) => {
+			(f): void => {
 				f.registration.pendingIngressBytes++;
 			},
-			(f) => {
+			(f): void => {
 				f.registration.rebaseSnapshot = [];
 			},
-			(f) => {
+			(f): void => {
 				f.registration.rebaseCursor = 0;
 			},
-			(f) => {
+			(f): void => {
 				f.registration.active = false;
 			},
-			(f) => {
+			(f): void => {
 				f.registrations.set(f.registration.networkNode, new Map());
 			},
-			(f) => {
+			(f): void => {
 				f.state.member = false;
 			},
 		];
@@ -15819,7 +15819,7 @@ describe("ordinary runtime-only nominal custody affected controls", () => {
 			cleanupEntered = gate(),
 			cleanupResume = gate(),
 			cleanup = Error("original-signing-cleanup-failed");
-		f.state.signingRelease = async () => {
+		f.state.signingRelease = async (): Promise<never> => {
 			cleanupEntered.resolve();
 			await cleanupResume.promise;
 			throw cleanup;
@@ -15861,7 +15861,7 @@ describe("ordinary runtime-only nominal custody affected controls", () => {
 			{ lifetime } = f.opened(),
 			entered = gate(),
 			resume = gate();
-		f.state.nativeAcquire = async () => {
+		f.state.nativeAcquire = async (): Promise<void> => {
 			entered.resolve();
 			await resume.promise;
 		};
@@ -15888,11 +15888,11 @@ describe("ordinary runtime-only nominal custody affected controls", () => {
 			entered = gate(),
 			resume = gate(),
 			cleanup = Error("late-signing-cleanup-failed");
-		f.state.signingAcquire = async () => {
+		f.state.signingAcquire = async (): Promise<void> => {
 			entered.resolve();
 			await resume.promise;
 		};
-		f.state.signingRelease = async () => {
+		f.state.signingRelease = async (): Promise<never> => {
 			throw cleanup;
 		};
 		const acquisition = lifetime.borrowSigningDependencies([f.owners.currentTrust]),
@@ -15942,9 +15942,9 @@ describe("ordinary runtime-only nominal custody affected controls", () => {
 			expect(frame.alive).toBe(true);
 			for (const read of [
 				() => lifetime.readRuntime(),
-				() => lifetime.readSourceIdentity(),
+				(): object => lifetime.readSourceIdentity(),
 				() => lifetime.readReceivedAppend(),
-				() => child.readExactCanonicalRows(),
+				(): readonly Uint8Array<ArrayBufferLike>[] => child.readExactCanonicalRows(),
 			])
 				expect(read).toThrow("revoked");
 			await expect(lifetime.readNativeIssuance()).rejects.toThrow("revoked");
@@ -15997,7 +15997,7 @@ describe("ordinary runtime-only nominal custody affected controls", () => {
 		const cleanupEntered = gate(),
 			cleanupResume = gate(),
 			cleanup = Error("post-read-phase-signing-cleanup-failed");
-		f.state.signingRelease = async () => {
+		f.state.signingRelease = async (): Promise<never> => {
 			cleanupEntered.resolve();
 			await cleanupResume.promise;
 			throw cleanup;
@@ -16170,7 +16170,7 @@ describe("ordinary current-dimensions nominal ownership affected controls", () =
 			true,
 			ts.ScriptKind.TS
 		);
-		const runtimeDeclaration = (name: string) => {
+		const runtimeDeclaration = (name: string): string => {
 			const found: ts.FunctionDeclaration[] = [];
 			const visit = (node: ts.Node): void => {
 				if (ts.isFunctionDeclaration(node) && node.name?.text === name) found.push(node);
@@ -16178,9 +16178,9 @@ describe("ordinary current-dimensions nominal ownership affected controls", () =
 			};
 			visit(runtimeFile);
 			if (found.length !== 1) throw Error(`DIMENSION_RUNTIME_DECLARATION:${name}:${found.length}`);
-			return found[0]!.getText(runtimeFile);
+			return found[0].getText(runtimeFile);
 		};
-		const runtimeProperty = (name: string) => {
+		const runtimeProperty = (name: string): string => {
 			const found: ts.PropertyAssignment[] = [];
 			const visit = (node: ts.Node): void => {
 				if (ts.isPropertyAssignment(node) && node.name.getText(runtimeFile) === name) found.push(node);
@@ -16188,9 +16188,9 @@ describe("ordinary current-dimensions nominal ownership affected controls", () =
 			};
 			visit(runtimeFile);
 			if (found.length !== 1) throw Error(`DIMENSION_RUNTIME_PROPERTY:${name}:${found.length}`);
-			return found[0]!.initializer.getText(runtimeFile);
+			return found[0].initializer.getText(runtimeFile);
 		};
-		const runtimeLocal = (name: string) => {
+		const runtimeLocal = (name: string): string => {
 			const found: ts.VariableDeclaration[] = [];
 			const visit = (node: ts.Node): void => {
 				if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name && node.initializer)
@@ -16199,7 +16199,7 @@ describe("ordinary current-dimensions nominal ownership affected controls", () =
 			};
 			visit(runtimeFile);
 			if (found.length !== 1) throw Error(`DIMENSION_RUNTIME_LOCAL:${name}:${found.length}`);
-			return found[0]!.initializer!.getText(runtimeFile);
+			return found[0].initializer!.getText(runtimeFile);
 		};
 		const proofProperty = unique(
 			(node): node is ts.PropertyAssignment =>
@@ -16226,7 +16226,7 @@ describe("ordinary current-dimensions nominal ownership affected controls", () =
 		};
 		const sourceIdentity = Object.freeze({});
 		const futureCalls: string[] = [],
-			noFuture = (name: string) => () => {
+			noFuture = (name: string) => (): never => {
 				futureCalls.push(name);
 				throw Error(`UNEXPECTED_FUTURE:${name}`);
 			};
@@ -16530,7 +16530,7 @@ describe("ordinary current-dimensions nominal ownership affected controls", () =
 			expect(select(changed)).toEqual([]);
 	});
 	it("keeps every current recovery-pair prerequisite independent of future source-width candidates", () => {
-		const variable = (name: string) =>
+		const variable = (name: string): string =>
 			unique(
 				(node): node is ts.VariableDeclaration =>
 					ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name
@@ -16562,25 +16562,25 @@ describe("ordinary current-dimensions nominal ownership affected controls", () =
 		// These controlled data predicates do not open source/transfer authority.
 		expect(run().pair).toBeDefined();
 		for (const change of [
-			(input: any) => {
+			(input: any): void => {
 				input.material.sources.push({});
 			},
-			(input: any) => {
+			(input: any): void => {
 				input.capture.receivedRecoveryScopes.push(previous);
 			},
-			(input: any) => {
+			(input: any): void => {
 				input.forward.certificates.push({ roles: { operationalSources: [previous] }, supportGenerations: [] });
 			},
-			(input: any) => {
+			(input: any): void => {
 				input.forward.certificates.push({ roles: { operationalSources: [] }, supportGenerations: [{}] });
 			},
-			(input: any) => {
+			(input: any): void => {
 				input.snapshotMaterials.pop();
 			},
-			(input: any) => {
+			(input: any): void => {
 				input.currentRoles.previousClose = current;
 			},
-			(input: any) => {
+			(input: any): void => {
 				input.sourceRelation.previousClose = previous;
 			},
 		]) {
@@ -16740,7 +16740,7 @@ describe("ordinary current-dimensions nominal ownership affected controls", () =
 		expect(exhausted.accounting.chargedBytes).toBe(exhausted.accounting.maxBytes);
 		for (const revoke of ["currency", "frame"] as const) {
 			const f = receiptFixture();
-			f.state.afterLookup = () => {
+			f.state.afterLookup = (): void => {
 				if (revoke === "currency") f.state.live = false;
 				else f.frame.alive = false;
 			};
@@ -16803,7 +16803,7 @@ describe("ordinary current-dimensions nominal ownership affected controls", () =
 		expect(f.resolve({}, f.proof, f.unsignedBytes)).toBeUndefined();
 		expect(f.resolve(readout, f.otherProof, f.unsignedBytes)).toBeUndefined();
 		const changed = f.unsignedBytes.slice();
-		changed[changed.length - 1] = changed[changed.length - 1]! ^ 1;
+		changed[changed.length - 1] = changed[changed.length - 1] ^ 1;
 		expect(f.resolve(readout, f.proof, changed)).toBeUndefined();
 		expect(f.resolve(readout, f.proof, f.unsignedBytes.slice())).toBeDefined();
 		expect(f.book.chargeUnknownEncodedLength(1)).toBe(true);
@@ -16817,22 +16817,22 @@ describe("ordinary current-dimensions nominal ownership affected controls", () =
 		(f) => f.runtimeReadout().blueprint.exactCanonicalBaseStateBytes.fill(255),
 		(f) => f.runtimeReadout().blueprint.catalog.exactArtifactBytes.fill(255),
 		(f) => f.runtimeReadout().candidate.exactCanonicalEpochVertexBytes.fill(255),
-		(f) => {
+		(f): void => {
 			f.registration.blueprintMachine = {};
 		},
-		(f) => {
+		(f): void => {
 			f.state.baseBytes = encodeCanonical({ x: 1 });
 		},
-		(f) => {
+		(f): void => {
 			f.state.current = false;
 		},
-		(f) => {
+		(f): void => {
 			f.state.revoked = true;
 		},
-		(f) => {
+		(f): void => {
 			f.frame.headerConsumersRevoked = true;
 		},
-		(f) => {
+		(f): void => {
 			f.frame.alive = false;
 		},
 	];
@@ -16882,7 +16882,7 @@ describe("ordinary current-dimensions nominal ownership affected controls", () =
 	});
 	it("captures numerical totals from the same exact union, protection annotations and UNKNOWN occurrences", () => {
 		const f = fixture(),
-			sum = (rows: readonly Uint8Array[]) => rows.reduce((total, bytes) => total + bytes.byteLength, 0);
+			sum = (rows: readonly Uint8Array[]): number => rows.reduce((total, bytes) => total + bytes.byteLength, 0);
 		const initial = f.resourceTotals();
 		expect(initial).toEqual({
 			knownBytes: sum(f.knownMaterial()),
@@ -16968,14 +16968,14 @@ describe("ordinary current-dimensions nominal ownership affected controls", () =
 		expect(copied.resolve(readout, copied.proof, copied.unsignedBytes)).toBeUndefined();
 		for (const when of [1, 2]) {
 			const f = fixture();
-			f.state.onCheck = async (count) => {
+			f.state.onCheck = async (count): Promise<void> => {
 				if (count === when) f.state.current = false;
 			};
 			await expect(f.proof.readCurrentDimensions(f.unsignedBytes)).rejects.toThrow("revoked");
 			expect(f.frame.pending.size).toBe(0);
 		}
 		const charged = fixture();
-		charged.state.onCheck = async (count) => {
+		charged.state.onCheck = async (count): Promise<void> => {
 			if (count === 2) charged.book.chargeUnknownEncodedLength(1);
 		};
 		await expect(charged.proof.readCurrentDimensions(charged.unsignedBytes)).rejects.toThrow("snapshot-unavailable");
@@ -17093,7 +17093,7 @@ describe("ordinary current-dimensions nominal ownership affected controls", () =
 
 describe("ordinary capacity whole-material projection affected controls", () => {
 	function project(owner: NativeMaterialProjectionTest, retain: boolean, fresh: Uint8Array, future: Uint8Array) {
-		const variable = (name: string) =>
+		const variable = (name: string): string =>
 			unique(
 				(node): node is ts.VariableDeclaration =>
 					ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name
@@ -17450,19 +17450,19 @@ describe("ordinary complete runtime wrapper capacity affected controls", () => {
 				true,
 				ts.ScriptKind.TS
 			);
-		const extract = (name: string) => {
+		const extract = (name: string): string => {
 			const nodes = file.statements.filter(
 				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 			);
 			if (nodes.length !== 1) throw Error(`ORDINARY_RUNTIME_WIDTH_HELPER:${name}:${nodes.length}`);
-			return nodes[0]!.getText(file).replace(/^export /, "");
+			return nodes[0].getText(file).replace(/^export /, "");
 		};
-		const variable = (name: string) => {
+		const variable = (name: string): string => {
 			const nodes = file.statements
 				.flatMap((node) => (ts.isVariableStatement(node) ? [...node.declarationList.declarations] : []))
 				.filter((node) => ts.isIdentifier(node.name) && node.name.text === name);
 			if (nodes.length !== 1) throw Error(`ORDINARY_RUNTIME_WIDTH_BINDING:${name}:${nodes.length}`);
-			return `const ${nodes[0]!.getText(file)};`;
+			return `const ${nodes[0].getText(file)};`;
 		};
 		const api = execute<{
 			capacity(
@@ -17564,7 +17564,7 @@ describe("ordinary complete runtime wrapper capacity affected controls", () => {
 			canonicalEpochVertexByteLength: vertex.byteLength,
 			successorFencePreimageByteLength: preimage.byteLength,
 		};
-		const longest = (values: string[]) =>
+		const longest = (values: string[]): string =>
 			values.reduce((a, b) => (encodeCanonical(a).byteLength >= encodeCanonical(b).byteLength ? a : b));
 		function actual(
 			input: Input,
@@ -17665,7 +17665,7 @@ describe("ordinary complete runtime wrapper capacity affected controls", () => {
 				sourceDigest: new Uint8Array(32),
 			});
 		}
-		function dominates(bound: Capacity, values: ReturnType<typeof actual>) {
+		function dominates(bound: Capacity, values: ReturnType<typeof actual>): void {
 			for (const phase of ["currentClose", "successorReserved", "successorEntered", "successorFinal"] as const) {
 				const bytes = encodeCanonical(values[phase]),
 					shape = api.shape(values[phase]),
@@ -17697,17 +17697,17 @@ describe("ordinary complete runtime wrapper capacity affected controls", () => {
 				const preimages = [1, 127, 128].slice(0, receivedCount),
 					vertices = [128, 1, 127].slice(0, receivedCount);
 				const futureRows = {
-					localCount: localCount!,
-					receivedCount: receivedCount!,
+					localCount: localCount,
+					receivedCount: receivedCount,
 					receivedPreimageBytes: preimages.reduce((sum, value) => sum + value, 0),
 					receivedEpochVertexBytes: vertices.reduce((sum, value) => sum + value, 0),
-					issuerDescriptorGrowth: localCount!,
+					issuerDescriptorGrowth: localCount,
 				};
 				const input = {
 					...f.input,
 					maxIssuerDescriptors: 0,
 					maxCurrentJournalRows: 2,
-					maxAdditionalCurrentJournalRows: localCount! + receivedCount!,
+					maxAdditionalCurrentJournalRows: localCount + receivedCount,
 					futureRows,
 					canonicalPreimageByteLength: 512,
 					canonicalEpochVertexByteLength: 512,
@@ -17716,7 +17716,7 @@ describe("ordinary complete runtime wrapper capacity affected controls", () => {
 				};
 				const values = f.actual(input, false);
 				const futureReceived = preimages.map(
-					(length, index) => f.actual(input, true, [], new Uint8Array(length), new Uint8Array(vertices[index]!)).remote
+					(length, index) => f.actual(input, true, [], new Uint8Array(length), new Uint8Array(vertices[index])).remote
 				);
 				const actualRows = [saved.local, saved.remote, ...Array(localCount).fill(values.local), ...futureReceived];
 				(values.currentClose as any).currentJournal.rows = actualRows;
@@ -17925,8 +17925,8 @@ describe("ordinary complete runtime wrapper capacity affected controls", () => {
 		input.scope.objectId = "changed";
 		input.currentScope.epoch = 9;
 		input.maxDebtDescriptors = 200;
-		rows[0]!.nativeIssued = undefined;
-		rows[1]!.exactCanonicalPreimageBytes = new Uint8Array(200_000);
+		rows[0].nativeIssued = undefined;
+		rows[1].exactCanonicalPreimageBytes = new Uint8Array(200_000);
 		expect(numerical(prepared.project!({ ...params }))).toEqual(expected);
 		params.canonicalPreimageByteLength = 1024;
 		expect(numerical(first)).toEqual(expected); // A later caller mutation cannot rewrite a returned bound.
@@ -18102,12 +18102,12 @@ describe("ordinary complete runtime wrapper capacity affected controls", () => {
 		const runtimeGeometry = new WeakMap<object, unknown>(),
 			journalImageDigest = "b".repeat(64);
 		const facts = {
-			check: () => {
+			check: (): void => {
 				checks++;
 			},
 			currentDimensions: enrolled as typeof enrolled | undefined,
 		};
-		const read = execute<(this: object, input: Input) => Capacity>(`(${methods[0]!.getText(parsed)})`, {
+		const read = execute<(this: object, input: Input) => Capacity>(`(${methods[0].getText(parsed)})`, {
 			ObjectFreeze: Object.freeze,
 			ObjectGetOwnPropertyDescriptor: Object.getOwnPropertyDescriptor,
 			lifetime,
@@ -18463,12 +18463,12 @@ describe("ordinary complete runtime wrapper capacity affected controls", () => {
 				true,
 				ts.ScriptKind.TS
 			);
-		const extract = (name: string) => {
+		const extract = (name: string): string => {
 			const nodes = file.statements.filter(
 				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 			);
 			if (nodes.length !== 1) throw Error(`ORDINARY_CAPACITY_CONSUMER:${name}:${nodes.length}`);
-			return nodes[0]!.getText(file).replace(/^export /, "");
+			return nodes[0].getText(file).replace(/^export /, "");
 		};
 		const consume = execute<
 			(
@@ -18552,8 +18552,8 @@ describe("ordinary complete runtime wrapper capacity affected controls", () => {
 		const capacity = f.consume(registration, f.census, f.preimage, [{}, {}]);
 		expect(capacity).toBeDefined();
 		expect(f.calls).toHaveLength(1);
-		expect(f.calls[0]!.successorFenceCount).toBe(0);
-		expect(f.calls[0]!.successorFencePreimageByteLength).toBe(0);
+		expect(f.calls[0].successorFenceCount).toBe(0);
+		expect(f.calls[0].successorFencePreimageByteLength).toBe(0);
 		expect(capacity!.canonicalSuccessorFencePreimageByteLength).toBe(0);
 		expect(f.consume(registration, f.census, f.preimage, f.postAdoption)).toBeUndefined();
 		expect(f.consume(f.registration, f.census, f.preimage, [{}])).toBeUndefined();
@@ -18565,7 +18565,7 @@ describe("ordinary complete runtime wrapper capacity affected controls", () => {
 			capacity = f.consume(f.registration, f.census, f.preimage, f.postAdoption);
 		expect(capacity).toBeDefined();
 		expect(f.calls).toHaveLength(1);
-		const input = f.calls[0]!;
+		const input = f.calls[0];
 		expect(input.maxIssuerDescriptors).toBe((f.census.rows as unknown[]).length);
 		expect(input.maxDebtDescriptors).toBe((f.census.debt as unknown[]).length);
 		expect(input.maxCurrentJournalRows).toBe(
@@ -18580,11 +18580,11 @@ describe("ordinary complete runtime wrapper capacity affected controls", () => {
 		expect(Object.isFrozen(capacity)).toBe(true);
 		const foreign = { ...f.census, pendingIngress: f.pending };
 		expect(f.consume(f.registration, foreign, f.preimage, f.postAdoption)).toBeDefined();
-		expect(f.calls[1]!.receivedPendingIngressByteLength).toBe(encodeCanonical(f.pending).byteLength);
+		expect(f.calls[1].receivedPendingIngressByteLength).toBe(encodeCanonical(f.pending).byteLength);
 		const noPending = { ...f.census };
 		delete noPending.pendingIngress;
 		expect(f.consume(f.registration, noPending, f.preimage, f.postAdoption)).toBeDefined();
-		expect(Object.hasOwn(f.calls[2]!, "receivedPendingIngressByteLength")).toBe(false);
+		expect(Object.hasOwn(f.calls[2], "receivedPendingIngressByteLength")).toBe(false);
 		const atLimit = {
 			...f.census,
 			rows: Array(256).fill((f.census.rows as unknown[])[0]),
@@ -18692,7 +18692,7 @@ describe("ordinary complete runtime wrapper capacity affected controls", () => {
 		expect(f.consume(f.registration, f.census, Uint8Array.of(255), f.postAdoption)).toBeUndefined();
 		const refuse = {
 			...f.registration,
-			readOrdinaryRuntimeCapacityWidths: () => {
+			readOrdinaryRuntimeCapacityWidths: (): never => {
 				throw new TypeError("ACTUAL_NUMERICAL_OWNER_REFUSAL");
 			},
 		};
@@ -18835,7 +18835,7 @@ describe("ordinary cold journal observation replacement affected controls", () =
 			}
 		);
 	}
-	function recharged(seed: object, currentScope: Scope, book: Owner) {
+	function recharged(seed: object, currentScope: Scope, book: Owner): void {
 		const statement = unique(
 			(node): node is ts.ForOfStatement =>
 				ts.isForOfStatement(node) && node.expression.getText(parsed) === "seed.knownMaterial.entries()"
@@ -18976,11 +18976,11 @@ describe("ordinary cold journal observation replacement affected controls", () =
 			};
 			for (const rows of [
 				f.present.canonicalRows.filter((_, index) => index !== 1),
-				[...f.present.canonicalRows, f.present.canonicalRows[1]!],
+				[...f.present.canonicalRows, f.present.canonicalRows[1]],
 				[f.h(f.scope, 0), ...f.present.canonicalRows.slice(1)],
 				[journalRetirementCanonicalRow("scopes", f.key(f.scope), badHeader), ...f.present.canonicalRows.slice(1)],
 				[
-					f.present.canonicalRows[0]!,
+					f.present.canonicalRows[0],
 					journalRetirementCanonicalRow(f.table, [...f.key(f.scope), 0], badRow),
 					...f.present.canonicalRows.slice(2),
 				],
@@ -19006,10 +19006,10 @@ describe("ordinary cold journal observation replacement affected controls", () =
 		captured.bytes.fill(0);
 		expect(book.material.captureObservationOnlyMaterial(bytes)).toEqual(bytes);
 		for (const promote of [
-			(b: Owner) => b.accounting.charge(bytes),
-			(b: Owner) =>
+			(b: Owner): boolean => b.accounting.charge(bytes),
+			(b: Owner): boolean =>
 				b.material.chargeNativeReader({ bytes, ref: { digest: "a".repeat(64), byteLength: bytes.byteLength } }),
-			(b: Owner) =>
+			(b: Owner): boolean =>
 				b.material.chargeSnapshotTarget(bytes, {
 					objectId: f.scope.objectId,
 					epoch: 0,
@@ -19099,7 +19099,7 @@ describe("incremental ordinary consumer real-body custody and accounting control
 			sealed: 0,
 			acquired: 0,
 			dimensionError: undefined as Error | undefined,
-			release: async () => {},
+			release: async (): Promise<void> => {},
 		};
 		const calls = {
 			checks: 0,
@@ -19129,7 +19129,7 @@ describe("incremental ordinary consumer real-body custody and accounting control
 			accounting,
 			readIssuanceContext: () =>
 				Object.freeze({ expectedIssuanceImageDigest: image, expectedIssuanceControlBytes: null }),
-			check: async () => {
+			check: async (): Promise<void> => {
 				calls.checks++;
 			},
 			readReceivedAppendSizing: (bytes: Uint8Array) => {
@@ -19142,23 +19142,23 @@ describe("incremental ordinary consumer real-body custody and accounting control
 				if (state.dimensionError !== undefined) throw state.dimensionError;
 				return state.dimensionsAvailable ? dimensions : undefined;
 			},
-			release: async () => {
+			release: async (): Promise<void> => {
 				calls.proofRelease++;
 				await state.release();
 			},
-			beginWrite: async () => {
+			beginWrite: async (): Promise<void> => {
 				calls.effects++;
 			},
-			beginReceivedAppend: async (bytes: Uint8Array) => {
+			beginReceivedAppend: async (bytes: Uint8Array): Promise<void> => {
 				expect(bytes).toBe(unsignedBytes);
 				calls.effects++;
 			},
 		};
-		const future = () => {
+		const future = (): never => {
 			calls.future++;
 			throw Error("INCREMENTAL_ORDINARY_ENTERED_FUTURE_PREPARATION");
 		};
-		const reader = () => undefined,
+		const reader = (): undefined => undefined,
 			input = {
 				promotionContext: { controlledContext: true },
 				snapshotStore: {},
@@ -19182,7 +19182,7 @@ describe("incremental ordinary consumer real-body custody and accounting control
 			readProspectivePostAdoptionCensusSizing: future,
 		};
 		const runtime = {
-			release: async () => {
+			release: async (): Promise<void> => {
 				calls.runtimeRelease++;
 				await state.release();
 			},
@@ -19204,7 +19204,7 @@ describe("incremental ordinary consumer real-body custody and accounting control
 				receipt?: object,
 				onSourceUnavailable?: () => void
 			) => Promise<Quote | undefined>
-		>(`${nodes[0]!.getText(file)}\nprepareCreatorIncrementalIssuanceMaintenanceQuote;`, {
+		>(`${nodes[0].getText(file)}\nprepareCreatorIncrementalIssuanceMaintenanceQuote;`, {
 			creatorOrdinaryIssuanceSourceReadinessPrepared: (actualSource: object, actualReader: unknown) => {
 				expect(actualSource).toBe(source);
 				expect(actualReader).toBe(reader);
@@ -19365,7 +19365,7 @@ describe("incremental ordinary consumer real-body custody and accounting control
 				entered = gate(),
 				joined = gate();
 			f.state[unavailable] = false;
-			f.state.release = async () => {
+			f.state.release = async (): Promise<void> => {
 				entered.resolve();
 				await joined.promise;
 			};
@@ -19394,7 +19394,7 @@ describe("incremental ordinary consumer real-body custody and accounting control
 			expect(
 				f.accounting.chargeUnknownEncodedLength(f.accounting.maxBytes - (exhausted === "known" ? 0 : knownBytes))
 			).toBe(true);
-			f.state.release = async () => {
+			f.state.release = async (): Promise<void> => {
 				entered.resolve();
 				await joined.promise;
 			};
@@ -19432,7 +19432,7 @@ describe("incremental ordinary consumer real-body custody and accounting control
 				entered = gate(),
 				joined = gate();
 			f.state[unavailable] = false;
-			f.state.release = async () => {
+			f.state.release = async (): Promise<void> => {
 				entered.resolve();
 				await joined.promise;
 			};
@@ -19464,7 +19464,7 @@ describe("incremental ordinary consumer real-body custody and accounting control
 		const failed = fixture(),
 			cleanup = new Error("controlled source cleanup failure");
 		failed.state.proofAvailable = false;
-		failed.state.release = async () => {
+		failed.state.release = async (): Promise<never> => {
 			throw cleanup;
 		};
 		let invalidations = 0;
@@ -19484,7 +19484,7 @@ describe("incremental ordinary consumer real-body custody and accounting control
 			cleanup = new Error("controlled proof join failure");
 		for (const decline of [false, true]) {
 			const f = fixture();
-			f.state.release = async () => {
+			f.state.release = async (): Promise<never> => {
 				throw cleanup;
 			};
 			if (decline) f.state.dimensionsAvailable = false;
@@ -19518,12 +19518,12 @@ describe("ordinary source prime joined lifecycle without future preparation", ()
 				true,
 				ts.ScriptKind.TS
 			);
-		const original = (name: string) => {
+		const original = (name: string): string => {
 			const nodes = file.statements.filter(
 				(node) => (ts.isClassDeclaration(node) || ts.isFunctionDeclaration(node)) && node.name?.text === name
 			);
 			if (nodes.length !== 1) throw Error(`ORDINARY_SOURCE_REFUSAL_OWNER:${name}:${nodes.length}`);
-			return nodes[0]!.getText(file).replace(/^export /, "");
+			return nodes[0].getText(file).replace(/^export /, "");
 		};
 		return execute<{ isCapacityRefusal(value: unknown): boolean; refusal(kind: string): object }>(
 			`${original("failure")}\n${original("Refusal")}\n${original("isCreatorOrdinarySourceCapacityRefusal")}
@@ -19558,16 +19558,16 @@ describe("ordinary source prime joined lifecycle without future preparation", ()
 		if (nodes.length !== 1) throw Error(`ORDINARY_SOURCE_PRIME_BODY:${nodes.length}`);
 		const nominal = originalRefusalOwner();
 		const calls = { seal: 0, acquire: 0, capture: 0, release: 0, future: 0, publicCheck: 0 };
-		const future = () => {
+		const future = (): never => {
 			calls.future++;
 			throw Error("ORDINARY_SOURCE_PRIME_ENTERED_FUTURE_PREPARATION");
 		};
 		const proof = {
-			release: async () => {
+			release: async (): Promise<void> => {
 				calls.release++;
 				await release();
 			},
-			check: () => {
+			check: (): never => {
 				calls.publicCheck++;
 				throw Error("COLD_PROOF_HAS_NO_PUBLIC_WARM_CHECK");
 			},
@@ -19581,7 +19581,7 @@ describe("ordinary source prime joined lifecycle without future preparation", ()
 		const input = {
 			promotionContext: { controlledContext: true },
 			snapshotStore: snapshot,
-			readOrdinaryApplicationResourceBound: () => undefined,
+			readOrdinaryApplicationResourceBound: (): undefined => undefined,
 			prospectiveSettlementPreview: future,
 		};
 		const registration = {
@@ -19599,7 +19599,7 @@ describe("ordinary source prime joined lifecycle without future preparation", ()
 			readProspectivePostAdoptionCensusSizing: future,
 		};
 		const run = execute<(registration: object, input: object, receipt?: object) => Promise<object | undefined>>(
-			`${nodes[0]!.getText(file)}\ncaptureCreatorOrdinarySourceWithoutForecast;`,
+			`${nodes[0].getText(file)}\ncaptureCreatorOrdinarySourceWithoutForecast;`,
 			{
 				acquireCreatorIssuanceMaintenanceProof: async (
 					actualInput: object,
@@ -19631,7 +19631,7 @@ describe("ordinary source prime joined lifecycle without future preparation", ()
 		);
 		// These bindings test the real consumer function's lifecycle, not native
 		// authenticity or transitive behavior inside the separately tested owners.
-		return { run: () => run(registration, input, receipt), calls, nominal };
+		return { run: (): Promise<object | undefined> => run(registration, input, receipt), calls, nominal };
 	}
 	it("classifies only the original nominal proof-budget refusal, never plain results or cleanup aggregates", () => {
 		const owner = originalRefusalOwner(),
@@ -19842,18 +19842,18 @@ describe("ordinary source prime joined lifecycle without future preparation", ()
 				ts.forEachChild(node, visit);
 			};
 			visit(file);
-			if (gates.length !== 1 || !ts.isBlock(gates[0]!.parent)) throw Error("ORDINARY_REFRESH_CONSUMER_NOT_UNIQUE");
-			const siblings = (gates[0]!.parent as ts.Block).statements,
-				start = siblings.indexOf(gates[0]!);
+			if (gates.length !== 1 || !ts.isBlock(gates[0].parent)) throw Error("ORDINARY_REFRESH_CONSUMER_NOT_UNIQUE");
+			const siblings = (gates[0].parent as ts.Block).statements,
+				start = siblings.indexOf(gates[0]);
 			const selected = siblings.slice(start, start + 5);
 			if (
 				selected.length !== 5 ||
 				!selected.every(ts.isIfStatement) ||
-				selected[1]!.expression.getText(file) !== "quote === undefined && suffix !== undefined" ||
-				selected[2]!.expression.getText(file) !== "quote === undefined && ordinaryDomain && newWindowAdmission" ||
-				selected[3]!.expression.getText(file) !==
+				selected[1].expression.getText(file) !== "quote === undefined && suffix !== undefined" ||
+				selected[2].expression.getText(file) !== "quote === undefined && ordinaryDomain && newWindowAdmission" ||
+				selected[3].expression.getText(file) !==
 					"quote === undefined && ordinaryDomain && ordinaryTemplateReady && ordinaryProofSource !== undefined" ||
-				selected[4]!.expression.getText(file) !== "quote === undefined"
+				selected[4].expression.getText(file) !== "quote === undefined"
 			)
 				throw Error("ORDINARY_REFRESH_FALLBACK_SIBLINGS_CHANGED");
 			// Execute the exact incremental/backpressure/warm/cold siblings.
@@ -20084,9 +20084,9 @@ describe("protected recovery role observation slices between its steps", () => {
 			if (node === undefined || !ts.isBlock(node) || node.statements.length !== 2) return false;
 			const [turn, wait] = node.statements;
 			return (
-				ts.isVariableStatement(turn!) &&
+				ts.isVariableStatement(turn) &&
 				/^const turn = backgroundCheckpoint\(\);$/.test(turn.getText()) &&
-				ts.isIfStatement(wait!) &&
+				ts.isIfStatement(wait) &&
 				/^if \(turn !== undefined\) await turn;$/.test(wait.getText())
 			);
 		};
@@ -20117,14 +20117,14 @@ describe("protected recovery role observation slices between its steps", () => {
 		};
 		visit(owner.body!);
 		expect(loops).toHaveLength(1);
-		const body = loops[0]!.statement as ts.Block,
+		const body = loops[0].statement as ts.Block,
 			first = body.statements[0];
 		expect(
 			first !== undefined &&
 				ts.isBlock(first) &&
 				first.statements.length === 2 &&
-				/^const turn = backgroundCheckpoint\(\);$/.test(first.statements[0]!.getText()) &&
-				/^if \(turn !== undefined\) await turn;$/.test(first.statements[1]!.getText())
+				/^const turn = backgroundCheckpoint\(\);$/.test(first.statements[0].getText()) &&
+				/^if \(turn !== undefined\) await turn;$/.test(first.statements[1].getText())
 		).toBe(true);
 	});
 });

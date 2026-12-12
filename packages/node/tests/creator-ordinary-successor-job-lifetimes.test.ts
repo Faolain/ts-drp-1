@@ -50,10 +50,10 @@ function visit(node: ts.Node): void {
 		ts.isCallExpression(node) &&
 		node.expression.getText(tree) === "maintenanceWidthSum" &&
 		node.arguments.length === 2 &&
-		node.arguments[1]!.getText(tree).startsWith("`successor-job-${index}")
+		node.arguments[1].getText(tree).startsWith("`successor-job-${index}")
 	) {
-		if (!ts.isArrayLiteralExpression(node.arguments[0]!)) throw new Error("independent original job literal changed");
-		originalJob = node.arguments[0]!.getText(tree);
+		if (!ts.isArrayLiteralExpression(node.arguments[0])) throw new Error("independent original job literal changed");
+		originalJob = node.arguments[0].getText(tree);
 	}
 	if (ts.isExpressionStatement(node) && node.getText(tree).startsWith("successorObservations.forEach"))
 		observationLimits = node.getText(tree);
@@ -71,7 +71,8 @@ const bindings = {
 	canonicalArrayResourceForSizing,
 	canonicalArrayResourcesForSizing,
 	compareBytes,
-	closedRetirementEqual: (a: unknown, b: unknown) => compareBytes(encodeCanonical(a), encodeCanonical(b)) === 0,
+	closedRetirementEqual: (a: unknown, b: unknown): boolean =>
+		compareBytes(encodeCanonical(a), encodeCanonical(b)) === 0,
 	// The owner's journal observation projection (C1).
 	closedJournalObservationControl: compileClosedJournalObservationOwner().closedJournalObservationControl,
 };
@@ -104,7 +105,7 @@ const original = execute<{
 	 const phase={canonicalUnsignedVertexByteLength:unsignedPreimage};return maintenanceWidthSum(${originalJob});}};`,
 	{ ...bindings, proofMaterialOwners: new WeakMap() }
 );
-const sum = (...parts: number[]) => parts.reduce((a, b) => a + b, 0);
+const sum = (...parts: number[]): number => parts.reduce((a, b) => a + b, 0);
 const resource = (value: unknown) => canonicalValueResourceForSizing(value, 128, limits, "exact");
 const scalar = execute<(f: any) => number[]>(
 	`

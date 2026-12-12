@@ -30,8 +30,8 @@ function execute<T>(body: string, bindings: Record<string, unknown>): T {
 }
 const record = (bytes: Uint8Array): Record<string, any> => decodeCanonical(bytes) as Record<string, any>;
 const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => compareBytes(a, b) === 0;
-const hex = (value: string) => Uint8Array.from(Buffer.from(value, "hex"));
-const equal = (a: unknown, b: unknown) => sameBytes(encodeCanonical(a), encodeCanonical(b));
+const hex = (value: string): Uint8Array<ArrayBuffer> => Uint8Array.from(Buffer.from(value, "hex"));
+const equal = (a: unknown, b: unknown): boolean => sameBytes(encodeCanonical(a), encodeCanonical(b));
 const fields = execute<(input: any) => any>(
 	`${declaration(runtime, "creatorAuthenticatedEpochVertexFields")}\nreturn creatorAuthenticatedEpochVertexFields;`,
 	{}
@@ -151,7 +151,9 @@ function materialFixture() {
 			closedRetirementHex: hex,
 			verifiedCreatorSnapshotCatalog: () => catalog,
 			creatorOrdinaryIssuanceApplicationSources: () => [],
-			proofMaterialOwners: new Map([[accounting, { captureKnownProtectedMaterial: () => protectedMaterial }]]),
+			proofMaterialOwners: new Map([
+				[accounting, { captureKnownProtectedMaterial: (): Uint8Array<ArrayBufferLike>[] => protectedMaterial }],
+			]),
 		}
 	);
 	return { captured, facts, protectedMaterial, input };
@@ -306,7 +308,7 @@ function captureFixture() {
 		]),
 	};
 	const accounting = {
-		charge: (bytes: Uint8Array) => {
+		charge: (bytes: Uint8Array): boolean => {
 			state.charges.push(bytes.slice());
 			return state.budget;
 		},
@@ -577,7 +579,7 @@ function completedFixture() {
 		},
 	};
 	const book = {
-		charge: (bytes: Uint8Array) => {
+		charge: (bytes: Uint8Array): boolean => {
 			state.charges.push(bytes.slice());
 			return state.budget;
 		},

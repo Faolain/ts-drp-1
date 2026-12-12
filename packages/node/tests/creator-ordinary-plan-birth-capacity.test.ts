@@ -44,7 +44,7 @@ const originalMerge = new Function(
 );
 const scope = Object.freeze({ objectId: "room", author: "a".repeat(64) });
 const limits = { maxBytes: 4_194_304, maxItems: 131_072, maxDepth: 128 };
-const equal = (left: unknown, right: unknown) =>
+const equal = (left: unknown, right: unknown): boolean =>
 	Buffer.from(encodeCanonical(left)).equals(Buffer.from(encodeCanonical(right)));
 function successor(prior: SettlementPlan | null, priorFenceEpoch: number | undefined, epoch: number): SettlementPlan {
 	return originalMerge(
@@ -155,7 +155,7 @@ describe("original issuer candidate-free plan-birth resource projection", () => 
 		};
 		const bound = issuanceOrdinarySuccessorPlanResourceForSizing(scope, prior),
 			copy = { ...bound };
-		prior.entries[0]!.sourceDigest.fill(3);
+		prior.entries[0].sourceDigest.fill(3);
 		prior.scope.author = "b".repeat(64);
 		prior.entries.length = 0;
 		expect(bound).toEqual(copy);
