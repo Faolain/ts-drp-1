@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 
+import { shippingChatCatalogDirectory } from "./fixtures/native-catalog.js";
 import {
 	createShippingChatGenesisStateBytes,
 	createShippingV3ChatApplication,
@@ -76,8 +77,7 @@ async function startNode(seed: string) {
 }
 
 async function fixture(shape: "same-target" | "distinct-target") {
-	const catalogDirectory = process.env.SHIPPING_CHAT_CATALOG_DIR;
-	if (catalogDirectory === undefined) throw new Error("SHIPPING_CHAT_CATALOG_DIR must name the accepted catalog");
+	const catalogDirectory = shippingChatCatalogDirectory(directories);
 	const catalog = openTrustedBlueprintCatalog({ catalogDirectory });
 	expect(catalog.blueprintDigests).toHaveLength(1);
 	const blueprintDigest = required(catalog.blueprintDigests[0]);
@@ -145,7 +145,9 @@ async function fixture(shape: "same-target" | "distinct-target") {
 	const accepted = enrolled.map(() => new Set<string>());
 	const host = createNodeV3RoomStorageHost({ directory, initialization: () => "reopen" });
 	const signing = enrolled.map((node) => vi.spyOn(node.keychain, "signWithLocalAuthor"));
+	const publishers = enrolled.map((node) => node.networkNode.publishMessage.bind(node.networkNode));
 	const publications = enrolled.map((node) => vi.spyOn(node.networkNode, "publishMessage"));
+	let creatorSession: V3RoomSession<ShippingChatProjection> | undefined;
 	const open = async (index: number, reopen = false) => {
 		const node = required(enrolled[index]),
 			name = index === 0 ? "creator" : "recipient";
@@ -177,6 +179,13 @@ async function fixture(shape: "same-target" | "distinct-target") {
 		});
 		rooms.add(room);
 		await waitForV3RoomStartupForDiagnostics(room);
+		// These sessions install offers manually. Mirror successor delivery's bind-time
+		// exchange before a reopened Writer attempts to resume its pending work.
+		if (index === 0) creatorSession = room;
+		else if (reopen) {
+			const statement = required(creatorSession?.currencyStatement?.());
+			expect(await room.confirmCurrent?.(statement)).toBe("current");
+		}
 		return { room, head };
 	};
 	const rows = async (index: number) => {
@@ -259,7 +268,21 @@ async function fixture(shape: "same-target" | "distinct-target") {
 						vertex.operation.kind === "grant")
 				);
 			});
-	return { creator, recipient, objectId, acl, invite, accepted, open, rows, successor, effects, refusedPublications };
+	return {
+		creator,
+		recipient,
+		objectId,
+		acl,
+		invite,
+		accepted,
+		open,
+		rows,
+		successor,
+		effects,
+		refusedPublications,
+		publishers,
+		publications,
+	};
 }
 
 it.each(["same-target", "distinct-target"] as const)(
@@ -299,10 +322,10 @@ it.each(["same-target", "distinct-target"] as const)(
 					(vertex.operation.group === "finality" && vertex.operation.kind === "revoke"))
 			);
 		};
-		for (const node of [f.creator, f.recipient]) {
-			const publish = node.networkNode.publishMessage.bind(node.networkNode),
+		for (const [index, node] of [f.creator, f.recipient].entries()) {
+			const publish = required(f.publishers[index]),
 				send = node.networkNode.sendMessage.bind(node.networkNode);
-			vi.spyOn(node.networkNode, "publishMessage").mockImplementation(async (topic, outgoing) => {
+			required(f.publications[index]).mockImplementation(async (topic, outgoing) => {
 				if (concurrentControl(outgoing)) await barrier;
 				return publish(topic, outgoing);
 			});
@@ -436,7 +459,11 @@ it.each(["same-target", "distinct-target"] as const)(
 				)
 			).toBe(true);
 		}
-		await recipient.room.installCreatorSuccessor({ offer: exported.offer, peers: [f.creator.networkNode.peerId] });
+		await recipient.room.installCreatorSuccessor({
+			currency: required(creator.room.currencyStatement)(),
+			offer: exported.offer,
+			peers: [f.creator.networkNode.peerId],
+		});
 		expect(recipient.room.previewLatchedAcl().current).toEqual(expectedAcl);
 		expect(recipient.room.authority()?.aclDigest).toBe(
 			hex(hashDomain("ts-drp/latched-acl/v3", encodeCanonical(expectedAcl)))

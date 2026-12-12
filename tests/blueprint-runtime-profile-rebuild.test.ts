@@ -37,6 +37,8 @@ const MATERIALS = [
 	"examples/grid/src/zone-catalog-predecessor-material.json",
 	"examples/v3-chat/src/catalog-material.json",
 	"packages/node/src/applications/canvas-catalog-material.json",
+	"tests/fixtures/r11-native-games/chess-catalog-material.json",
+	"tests/fixtures/r11-native-games/fps-catalog-material.json",
 ] as const;
 /** Committed toolchain outputs outside catalog materials, by kind. */
 const COMMITTED: Readonly<Record<string, readonly string[]>> = {
