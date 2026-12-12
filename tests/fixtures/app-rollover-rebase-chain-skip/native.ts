@@ -151,8 +151,9 @@ export async function openPair(
  * The scripted row wire: each side's rows reach the other only in the receiver's current epoch.
  * @param creator
  * @param writer
+ * @param awaitAdmission - Wait for the receiving room to accept the carried rows.
  */
-export function rowWire(creator: RoleEndpoint, writer: RoleEndpoint) {
+export function rowWire(creator: RoleEndpoint, writer: RoleEndpoint, awaitAdmission = false) {
 	const cursor = { creator: null as number | null, writer: null as number | null };
 	const carry = async (from: RoleEndpoint, to: RoleEndpoint, key: "creator" | "writer") => {
 		const published = await from.published(cursor[key]);
@@ -161,7 +162,20 @@ export function rowWire(creator: RoleEndpoint, writer: RoleEndpoint) {
 		const ahead = published.findIndex((row) => rowValue(row).epoch > current);
 		const rows = ahead < 0 ? published : published.slice(0, ahead);
 		if (rows.length === 0) return;
-		await to.inject(rows.filter((row) => rowValue(row).epoch === current));
+		const currentRows = rows.filter((row) => rowValue(row).epoch === current);
+		await to.inject(currentRows);
+		if (awaitAdmission && currentRows.length > 0) {
+			// The outbox also carries protocol rows that never enter the application's accepted set.
+			const digests = currentRows
+				.filter((row) => rowValue(row).operation?.action === "placeBlock")
+				.map((row) => row.digest);
+			expect(digests.length).toBeGreaterThan(0);
+			await waitFor(
+				`${key} rows admitted`,
+				() => to.acceptance(digests),
+				(seen) => seen.every(Boolean)
+			);
+		}
 		cursor[key] = rows.at(-1)?.authorSequence ?? cursor[key];
 	};
 	return {
@@ -1262,7 +1276,9 @@ export async function admittedMovesLeaveTheBacklog(moves: number, creatorEvery: 
 	try {
 		// Rollover off: no app trigger fires in this run.
 		const { creator, writer } = await openPair(directory, {}, { movesPerAuthor: 1_000_000, idleMs: 3_600_000 });
-		const rows = rowWire(creator, writer);
+		// Ingress is asynchronous. Before each creator row, its dependencies must already
+		// include the preceding Writer rows. The pace alone cannot guarantee admission.
+		const rows = rowWire(creator, writer, true);
 		const epoch = (await creator.authorityEpoch()) ?? 0;
 		let ordinal = 0;
 		let n = 0;
@@ -1286,7 +1302,7 @@ export async function admittedMovesLeaveTheBacklog(moves: number, creatorEvery: 
 			await rows.toCreator();
 			await sleep(Math.max(0, WRITER_PACE_MS - (performance.now() - paced)));
 		}
-		const writerAuthor = (await writer.acceptedVertices!()).find((vertex) => vertex.epoch === epoch)?.author;
+		const writerAuthor = rowValue((await writer.published(null))[0]!).author;
 		const admitted = (await creator.acceptedVertices!()).filter((vertex) => vertex.author === writerAuthor).length;
 		// Control: the creator falls silent; the Writer's further moves have no evidence and count.
 		let silentAccepted = 0;

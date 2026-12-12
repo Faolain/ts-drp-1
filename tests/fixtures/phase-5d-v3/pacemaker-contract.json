@@ -107,14 +107,18 @@
 			"roundTimeoutMs"
 		],
 		"protocol": [
+			"SEAL_CANONICAL_RECORD_MAX_BYTES",
+			"captureSealObservationInput",
 			"openSealAuthority",
 			"prepareRoundChange",
 			"prepareSealVote",
+			"resolveSealRecoveryTrust",
 			"verifyProposalBundle",
 			"verifyRoundChange",
-			"verifySealQC"
+			"verifySealQC",
+			"verifySealVoteCarrier"
 		],
-		"seal": ["createSealVoter"]
+		"seal": ["createSealVoter", "verifySealRecoverySnapshot"]
 	},
 	"storage": {
 		"schemaVersion": 2,

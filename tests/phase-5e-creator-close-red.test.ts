@@ -135,7 +135,7 @@ function exactCarrier(
 	}>
 ): ExactSealCarrier {
 	const consumed = consumeSealSigningRequest(prepared.signingRequest);
-	expect(consumed).toEqual(prepared.registeredDigest);
+	expect(consumed?.digest).toEqual(prepared.registeredDigest);
 	expect(consumeSealSigningRequest(prepared.signingRequest)).toBeUndefined();
 	return Object.freeze({
 		exactCanonicalPreimageBytes: Uint8Array.from(prepared.exactCanonicalPreimageBytes),
@@ -209,6 +209,18 @@ describe.sequential("Phase 5e creator-certified close RED", () => {
 				trust: sourceFixture.currentTrust,
 			});
 			if (!opened.ok) throw new Error(opened.reason);
+			const prepareVote = modules.seal.prepareSealVote({
+				authority: opened.authority,
+				exactCanonicalCutValueBytes: close.exactCanonicalCutValueBytes,
+				phase: "prepare",
+				round: 0,
+			});
+			if (!prepareVote.ok) throw new Error(prepareVote.reason);
+			const prepareQc = modules.seal.verifySealQC({
+				authority: opened.authority,
+				exactCanonicalQcBytes: independentQc(exactCarrier(prepareVote)).exactCanonicalQcBytes,
+			});
+			if (!prepareQc.ok) throw new Error(prepareQc.reason);
 			const vote = modules.seal.prepareSealVote({
 				authority: opened.authority,
 				exactCanonicalCutValueBytes: close.exactCanonicalCutValueBytes,
@@ -226,7 +238,7 @@ describe.sequential("Phase 5e creator-certified close RED", () => {
 			expect(
 				(decodeCanonical(prepared.exactCanonicalAnchorPreimageBytes) as Record<string, unknown>).archiveIndexRoot
 			).toBe(append.binding.targetArchiveIndexRoot);
-			const digest = modules.request.consumeCreatorAnchorSigningRequest(prepared.signingRequest);
+			const digest = modules.request.consumeCreatorAnchorSigningRequest(prepared.signingRequest)?.digest;
 			if (!(digest instanceof Uint8Array)) throw new Error("archive successor one-use signing request missing");
 			const completed = modules.creator.completeCreatorSuccessor({
 				preparation: prepared.preparation,
@@ -277,6 +289,8 @@ describe.sequential("Phase 5e creator-certified close RED", () => {
 			"parameters",
 			"closeReason",
 			"forwardPromotion",
+			"recoveryRoles",
+			"archiveAppend",
 		]);
 		expect(REGISTRY.kinds.cutValue?.fields.find(({ name }) => name === "forwardPromotion")?.required).toBe(false);
 		expect(REGISTRY.kinds.snapshotManifest?.fields.map(({ name }) => name)).toEqual([
@@ -496,7 +510,7 @@ describe.sequential("Phase 5e creator-certified close RED", () => {
 			expect(prepared.ok).toBe(true);
 			if (!prepared.ok) return;
 			expect(Reflect.ownKeys(prepared.signingRequest)).toEqual([]);
-			expect(request.consumeCreatorAnchorSigningRequest(prepared.signingRequest)).toEqual(
+			expect(request.consumeCreatorAnchorSigningRequest(prepared.signingRequest)?.digest).toEqual(
 				hexBytes(fixture.anchorDigest)
 			);
 			expect(request.consumeCreatorAnchorSigningRequest(prepared.signingRequest)).toBeUndefined();
@@ -681,7 +695,7 @@ describe.sequential("Phase 5e creator-certified close RED", () => {
 		if (!prepared.ok) return;
 		expect(prepared.exactCanonicalAnchorPreimageBytes).toEqual(fixture.exactCanonicalSuccessorAnchorPreimageBytes);
 		expect(prepared.anchorDigest).toBe(fixture.successorAnchorDigest);
-		const successorDigest = modules.request.consumeCreatorAnchorSigningRequest(prepared.signingRequest);
+		const successorDigest = modules.request.consumeCreatorAnchorSigningRequest(prepared.signingRequest)?.digest;
 		expect(successorDigest).toEqual(hexBytes(fixture.successorAnchorDigest));
 		const successorSignature = ed25519.sign(successorDigest as Uint8Array, hexBytes(CREATOR_PRIVATE_KEY_SEED_HEX));
 		const completed = modules.creator.completeCreatorSuccessor({

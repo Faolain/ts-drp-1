@@ -101,18 +101,25 @@ export interface CandidateSealModules {
 export const EXPECTED_EXPORTS = Object.freeze({
 	browser: Object.freeze(["openBrowserSealVoteStore"]),
 	keychain: Object.freeze([
+		"acquireFinalitySigningExclusion",
 		"createRecoverableFinalitySigner",
+		"retireRecoverableFinalitySigner",
 		"signCreatorAnchorRequest",
 		"signCreatorIssuanceRetirementRequest",
+		"signOwnedLocalRequest",
 		"signSealRegisteredDigest",
 	]),
 	protocol: Object.freeze([
+		"SEAL_CANONICAL_RECORD_MAX_BYTES",
+		"captureSealObservationInput",
 		"openSealAuthority",
 		"prepareRoundChange",
 		"prepareSealVote",
+		"resolveSealRecoveryTrust",
 		"verifyProposalBundle",
 		"verifyRoundChange",
 		"verifySealQC",
+		"verifySealVoteCarrier",
 	]),
-	seal: Object.freeze(["createSealVoter"]),
+	seal: Object.freeze(["createSealVoter", "verifySealRecoverySnapshot"]),
 });

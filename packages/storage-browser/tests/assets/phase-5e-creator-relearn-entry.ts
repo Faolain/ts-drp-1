@@ -1,4 +1,5 @@
 /* eslint import/no-unresolved: "off" */
+import { decodeCanonical } from "@ts-drp/canonical";
 import type { SealAuthority } from "@ts-drp/protocol-v3/seal";
 
 import { type CreatorActorHarness, openCreatorActorHarness } from "./phase-5e-creator-actor-entry.js";
@@ -31,21 +32,48 @@ async function readExactEvidence(databaseName: string): Promise<ExactCreatorPeer
 	const voteStore = await openInternalSealVoteStore({ databaseName });
 	try {
 		const evidenceRows = await evidenceStore.readAll();
-		const commit = (await voteStore.readPending()).find(({ phase }) => phase === "commit");
+
 		const evidence = evidenceRows[0];
 		if (
 			evidenceRows.length !== 1 ||
 			evidence === undefined ||
-			commit === undefined ||
 			evidence.exactCanonicalCommitQcBytes === null ||
 			evidence.exactCanonicalTrustStateRecordBytes === null
 		) {
 			throw new Error("genuine creator evidence is incomplete");
 		}
+		// A finalized QC marks its exact vote as dispatched. Read the durable slot
+		// under the store's own observation instead of looking in the pending queue.
+		const view = await voteStore.acquireSigningDependencyObservation({ objectId: evidence.objectId });
+		let carrier: ExactSignedSealCarrier;
+		try {
+			const commits = view
+				.readExactCanonicalRows()
+				.map(
+					(bytes) =>
+						decodeCanonical(bytes) as [
+							string,
+							unknown,
+							{ phase: string; signerId: string; epoch: number; carrier: ExactSignedSealCarrier },
+						]
+				)
+				.filter(
+					([store, , row]) =>
+						store === "voteSlots" &&
+						row.phase === "commit" &&
+						row.signerId === evidence.signerId &&
+						row.epoch === evidence.epoch
+				);
+			if (commits.length !== 1) throw new Error("expected one durable creator commit vote");
+			carrier = commits[0]![2].carrier;
+			await view.check();
+		} finally {
+			await view.release();
+		}
 		return Object.freeze({
 			carrier: Object.freeze({
-				exactCanonicalPreimageBytes: Uint8Array.from(commit.carrier.exactCanonicalPreimageBytes),
-				signature: Uint8Array.from(commit.carrier.signature),
+				exactCanonicalPreimageBytes: Uint8Array.from(carrier.exactCanonicalPreimageBytes),
+				signature: Uint8Array.from(carrier.signature),
 			}),
 			exactCanonicalCommitQcBytes: Uint8Array.from(evidence.exactCanonicalCommitQcBytes),
 			exactCanonicalCutValueBytes: Uint8Array.from(evidence.exactCanonicalCutValueBytes),

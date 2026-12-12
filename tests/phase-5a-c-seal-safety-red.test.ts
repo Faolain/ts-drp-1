@@ -1,11 +1,13 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { installCertifiedAnchorTrustRoot } from "@ts-drp/protocol-v3";
+import { bindSealSigningRequest, type SealSigningRequest } from "@ts-drp/protocol-v3/internal/seal-signing-request";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { nativePremise } from "./fixtures/signing-admission.js";
 import { installInput, makeCertifiedGenesis } from "./fixtures/phase-3b-v3/certified-genesis-contract.js";
 import {
 	ANCHOR,
@@ -29,6 +31,7 @@ import {
 } from "./fixtures/phase-5-v3/seal-fixture.js";
 import { EXPECTED_EXPORTS, type SealStorePort } from "./fixtures/phase-5-v3/seal-types.js";
 import {
+	type SigningNativeRead,
 	consumeSealVoteIntent,
 	mintSealStorePort,
 	resolveSealVoterEnrollment,
@@ -104,11 +107,34 @@ function boundSealIdentity(
 	});
 }
 
+// The in-memory oracle has no concurrent writer. Still require a genuine enrollment,
+// check its scope on every signing read, and fail after release.
+async function acquireSigningAdmission(enrollment: unknown): Promise<SigningNativeRead> {
+	const identity = resolveSealVoterEnrollment(enrollment);
+	if (identity === undefined) throw new Error("untrusted enrollment");
+	let released = false;
+	return {
+		incarnation: "incarnation-A",
+		async check() {
+			if (released) throw new Error("READ_RELEASED");
+		},
+		async checkSigningScope({ epoch, signerId }: { epoch: number; signerId: string }) {
+			return epoch === identity.epoch && signerId === identity.signerId
+				? { ok: true as const }
+				: { ok: false as const, reason: "SIGNING_SCOPE_MISMATCH" };
+		},
+		async release() {
+			released = true;
+		},
+	};
+}
+
 function createOracleStore(
 	initialState = emptyOracleState()
 ): Readonly<{ port: SealStorePort; state(): ReturnType<typeof emptyOracleState> }> {
 	let state = initialState;
 	const port = mintSealStorePort({
+		acquireSigningAdmission,
 		commitVote(raw: unknown) {
 			if (raw === null || typeof raw !== "object" || Reflect.ownKeys(raw).length !== 0) {
 				return Promise.resolve({ ok: false, reason: "NON_OPAQUE_VOTE_INTENT" });
@@ -142,7 +168,9 @@ describe.sequential("Phase 5a-c atomic seal safety RED", () => {
 		const registry = JSON.parse(
 			readFileSync(resolve(REPOSITORY_ROOT, "packages/protocol-v3/registry/registry-v1.json"), "utf8")
 		) as { readonly kinds: { readonly cutValue: { readonly fields: readonly { readonly name: string }[] } } };
-		expect(CUT_VALUE_FIELDS).toEqual(registry.kinds.cutValue.fields.map(({ name }) => name).sort());
+		expect(registry.kinds.cutValue.fields.map(({ name }) => name).sort()).toEqual(
+			[...CUT_VALUE_FIELDS, "forwardPromotion", "recoveryRoles", "archiveAppend"].sort()
+		);
 		expect(Reflect.ownKeys(CUT_VALUE).sort()).toEqual(CUT_VALUE_FIELDS);
 		expect(contract.requiredOwners).toEqual([
 			"packages/protocol-v3/src/seal.ts",
@@ -330,6 +358,7 @@ describe.sequential("Phase 5a-c atomic seal safety RED", () => {
 		expect(prepared.registeredDigest).toEqual(
 			hashDomain("ts-drp/seal-vote/v3", identity.exactCanonicalVotePreimageBytes)
 		);
+		bindSealSigningRequest(prepared.signingRequest as SealSigningRequest, nativePremise);
 		const signature = await modules.keychain.signSealRegisteredDigest({
 			request: prepared.signingRequest,
 			signer: finality.signer,
@@ -378,6 +407,7 @@ describe.sequential("Phase 5a-c atomic seal safety RED", () => {
 						round: 0,
 					});
 					if (!prepared.ok) throw new Error(`failed to prepare ${selected.signerId}`);
+					bindSealSigningRequest(prepared.signingRequest as SealSigningRequest, nativePremise);
 					const signature = await modules.keychain.signSealRegisteredDigest({
 						request: prepared.signingRequest,
 						signer: finality.signer,
@@ -447,6 +477,7 @@ describe.sequential("Phase 5a-c atomic seal safety RED", () => {
 			});
 			expect(mixedPrepared.ok).toBe(true);
 			if (!mixedPrepared.ok) return;
+			bindSealSigningRequest(mixedPrepared.signingRequest as SealSigningRequest, nativePremise);
 			const mixedSignature = await modules.keychain.signSealRegisteredDigest({
 				request: mixedPrepared.signingRequest,
 				signer: mixedFinality.signer,
@@ -623,6 +654,7 @@ describe.sequential("Phase 5a-c atomic seal safety RED", () => {
 
 			let ambiguousCalls = 0;
 			const ambiguousStore = mintSealStorePort({
+				acquireSigningAdmission,
 				commitVote() {
 					ambiguousCalls += 1;
 					return Promise.reject(new Error("unknown transaction outcome"));

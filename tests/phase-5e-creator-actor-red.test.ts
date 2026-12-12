@@ -24,7 +24,7 @@ import {
 	REQUIRED_RED_PATHS,
 } from "./fixtures/phase-5e-v3/creator-actor-contract.js";
 import type { CreatorActorHarness } from "./fixtures/phase-5e-v3/creator-actor-driver.js";
-import { PHASE_5C_SCHEMA_AUTHORITY } from "../packages/storage-browser/src/internal/schema-idb.js";
+import { SIGNING_PARTICIPANT_SCHEMA_AUTHORITY } from "../packages/storage-browser/src/internal/schema-idb.js";
 import { openInternalSealVoteStore } from "../packages/storage-browser/src/internal/seal-vote-store.js";
 
 const readiness = creatorActorReadiness();
@@ -405,6 +405,8 @@ async function signingObservationFixture() {
 	const evidenceIntent = await import("@ts-drp/seal/internal/creator-close-intent");
 	const resolveVote = voteIntent.resolveSealStorePort;
 	const resolveEvidence = evidenceIntent.resolveCreatorCloseEvidenceStore;
+	// A successful read joins its raw capture before verification, then reacquires
+	// fresh native views and checks the entire image again. Invalid input stops before reacquisition.
 	const counters = { vote: { reads: 0, checks: 0, releases: 0 }, evidence: { reads: 0, checks: 0, releases: 0 } };
 	const state: {
 		alter?: "qc" | "signature" | "state" | "incarnation" | "order";
@@ -559,8 +561,8 @@ describe("Phase 5e durable creator actor RED", () => {
 				expect(opening).toHaveBeenCalledTimes(2); // Fresh role and own-evidence keys; successor content is the reused fact.
 				for (const [input] of opening.mock.calls) expect(input.trust).toBe(f.harness.closeInput.currentTrust);
 				expect(opening.mock.calls[0]![0].signerPublicKey).toEqual(opening.mock.calls[1]![0].signerPublicKey);
-				expect(f.counters.vote.reads).toBe(2);
-				expect(f.counters.evidence.reads).toBe(2);
+				expect(f.counters.vote.reads).toBe(4);
+				expect(f.counters.evidence.reads).toBe(4);
 				const outward = next.readExactCanonicalRows();
 				outward.forEach((bytes) => bytes.fill(0xff));
 				expect(next.readExactCanonicalRows()).toEqual(expected!);
@@ -571,8 +573,8 @@ describe("Phase 5e durable creator actor RED", () => {
 			} finally {
 				await next.release();
 			}
-			expect(f.counters.vote.releases).toBe(2);
-			expect(f.counters.evidence.releases).toBe(2);
+			expect(f.counters.vote.releases).toBe(4);
+			expect(f.counters.evidence.releases).toBe(4);
 		} finally {
 			voting.mockRestore();
 			qcs.mockRestore();
@@ -681,17 +683,17 @@ describe("Phase 5e durable creator actor RED", () => {
 				} finally {
 					await restored.release();
 				}
-				expect(f.counters.vote.reads).toBe(4);
-				expect(f.counters.evidence.reads).toBe(4);
-				expect(f.counters.vote.releases).toBe(4);
-				expect(f.counters.evidence.releases).toBe(4);
+				expect(f.counters.vote.reads).toBe(7);
+				expect(f.counters.evidence.reads).toBe(7);
+				expect(f.counters.vote.releases).toBe(7);
+				expect(f.counters.evidence.releases).toBe(7);
 			} finally {
 				qcs.mockRestore();
 				await f.harness.close();
 			}
 		}
 	);
-	it("verifies a reordered full signing image rather than matching unordered row identities", async () => {
+	it("reuses only byte-identical row proofs while preserving each native image’s order", async () => {
 		const f = await signingObservationFixture(),
 			protocol = await import("@ts-drp/protocol-v3/seal");
 		const voting = vi.spyOn(protocol, "verifySealVoteCarrier");
@@ -702,8 +704,10 @@ describe("Phase 5e durable creator actor RED", () => {
 			f.state.alter = "order";
 			const changed = await f.acquire();
 			try {
-				expect(voting).toHaveBeenCalledTimes(4);
-				expect(changed.readExactCanonicalRows()).toHaveLength(f.state.delivered.vote!.length * 2);
+				expect(voting).toHaveBeenCalledTimes(0);
+				const voteRows = f.state.delivered.vote!;
+				expect(f.state.delivered.evidence).toEqual([...voteRows].reverse());
+				expect(changed.readExactCanonicalRows()).toEqual([...voteRows, ...f.state.delivered.evidence!]);
 			} finally {
 				await changed.release();
 			}
@@ -938,8 +942,8 @@ describe("Phase 5e durable creator actor RED", () => {
 				}
 				expect(fixture.counters.vote.checks).toBeGreaterThanOrEqual(2);
 				expect(fixture.counters.evidence.checks).toBeGreaterThanOrEqual(2);
-				expect(fixture.counters.vote.releases).toBe(1);
-				expect(fixture.counters.evidence.releases).toBe(1);
+				expect(fixture.counters.vote.releases).toBe(2);
+				expect(fixture.counters.evidence.releases).toBe(2);
 			} finally {
 				await fixture.harness.close();
 			}
@@ -963,8 +967,8 @@ describe("Phase 5e durable creator actor RED", () => {
 			await entered;
 			const joined = read.release();
 			try {
-				expect(fixture.counters.vote.releases).toBe(0);
-				expect(fixture.counters.evidence.releases).toBe(0);
+				expect(fixture.counters.vote.releases).toBe(1);
+				expect(fixture.counters.evidence.releases).toBe(1);
 				expect(() => read.readExactCanonicalRows()).toThrow("unavailable");
 				await expect(read.checkWhile(async () => undefined)).rejects.toThrow("unavailable");
 			} finally {
@@ -972,8 +976,8 @@ describe("Phase 5e durable creator actor RED", () => {
 				await admitted;
 				await joined;
 			}
-			expect(fixture.counters.vote.releases).toBe(1);
-			expect(fixture.counters.evidence.releases).toBe(1);
+			expect(fixture.counters.vote.releases).toBe(2);
+			expect(fixture.counters.evidence.releases).toBe(2);
 		} finally {
 			await fixture.harness.close();
 		}
@@ -990,14 +994,14 @@ describe("Phase 5e durable creator actor RED", () => {
 		expect(REQUIRED_RED_PATHS.every((path) => readFileSync(resolve(REPOSITORY_ROOT, path)).byteLength > 0)).toBe(true);
 	});
 
-	it("keeps the inherited schema-v2 voter as an executable pre-readiness control", async () => {
+	it("keeps the current signing participant schema as an executable pre-readiness control", async () => {
 		const databaseName = `phase5e-actor-v2-${crypto.randomUUID()}`;
 		openedDatabases.push(databaseName);
 		const store = await openInternalSealVoteStore({ databaseName });
 		try {
 			expect(store.schema).toEqual({
-				stores: PHASE_5C_SCHEMA_AUTHORITY.stores.map(({ name }) => name).sort(),
-				version: PHASE_5C_SCHEMA_AUTHORITY.version,
+				stores: SIGNING_PARTICIPANT_SCHEMA_AUTHORITY.stores.map(({ name }) => name).sort(),
+				version: SIGNING_PARTICIPANT_SCHEMA_AUTHORITY.version,
 			});
 			expect(store.incarnation).toMatch(/^[0-9a-f]{32,}$/u);
 		} finally {
@@ -1043,16 +1047,31 @@ describe("Phase 5e durable creator actor RED", () => {
 			"REOPEN_CORRUPT_QC",
 			"STOP_LATE_EFFECT",
 		]);
-		expect(EXPECTED_EXPORTS).toEqual({
-			creator: ["createCreatorSealActor"],
-			evidence: ["openBrowserSealEvidenceStore"],
-			finality: [
-				"createRecoverableFinalitySigner",
-				"signCreatorAnchorRequest",
-				"signCreatorIssuanceRetirementRequest",
-				"signSealRegisteredDigest",
-			],
-		});
+		expect(EXPECTED_EXPORTS.creator).toEqual([
+			"acquireCreatorSigningDependenciesForPreparation",
+			"createCreatorSealActor",
+			"createCreatorSigningRecoveryOwner",
+			"creatorCloseSigningPhaseFields",
+			"creatorCloseSigningQcSummaryFields",
+			"creatorCloseSigningStoredCarrierFields",
+			"creatorCloseSigningVotePreimageFields",
+			"creatorPristineSigningSourceMatchesForSizing",
+			"creatorQ1SealQcFields",
+			"creatorQ1SealVoteFields",
+			"readCreatorCloseSigningFramesForSizing",
+			"reconstructCreatorFinalizedEvidence",
+			"resolveCreatorSigningRecoveryOwner",
+			"verifyCreatorFinalizedEvidence",
+		]);
+		expect(EXPECTED_EXPORTS.finality).toEqual([
+			"acquireFinalitySigningExclusion",
+			"createRecoverableFinalitySigner",
+			"retireRecoverableFinalitySigner",
+			"signCreatorAnchorRequest",
+			"signCreatorIssuanceRetirementRequest",
+			"signOwnedLocalRequest",
+			"signSealRegisteredDigest",
+		]);
 	});
 
 	it("[RED readiness] requires the complete creator actor and evidence graph", () => {
@@ -1111,7 +1130,7 @@ describe("Phase 5e durable creator actor RED", () => {
 				]);
 				expect(harness.actor.status()).toMatchObject({ evidenceRevision: 4, phase: "finalized", terminal: false });
 				const raw = await rawDatabase(databaseName);
-				expect(raw.version).toBe(3);
+				expect(raw.version).toBe(6);
 				expect(raw.schema).toEqual(EXPECTED_SCHEMA_V3.stores);
 				expect(raw.counts).toMatchObject({ sealEvidence: 1, signerState: 1, voteOutbox: 2, voteSlots: 2 });
 				expect(raw.sealEvidence).toHaveLength(1);

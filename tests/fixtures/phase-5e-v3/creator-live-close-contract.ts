@@ -26,7 +26,22 @@ export const REQUIRED_GREEN_PATHS = Object.freeze([
 
 export const CREATOR_LIVE_CLOSE_EXPORTS = Object.freeze({
 	controlPlane: Object.freeze(["inspectCreatorTrustAdvance"]),
-	node: Object.freeze(["bindCreatorLiveClose"]),
+	node: Object.freeze([
+		"ISSUANCE_CAPACITY_FORECAST_EXCEEDED",
+		"bindCreatorLiveClose",
+		"captureCreatorArchiveSnapshotTarget",
+		"completeCreatorCertifiedArchiveAppend",
+		"deriveCreatorAuthorSettlementFrontier",
+		"inspectHead",
+		"issuanceCapacityRefusal",
+		"issuanceCapacityRefusalOf",
+		"maintainCreatorRecoveryPool",
+		"prepareCreatorClosedArchiveAppend",
+		"prepareCreatorOrdinaryReadiness",
+		"prospectiveCreatorCloseCarrierWidths",
+		"releaseCreatorCloseHeaderCustody",
+		"stageCombinedGeneration",
+	]),
 });
 
 export const CREATOR_TRUST_TEXT = "Creator-certified; one of one; not Byzantine-fault-tolerant." as const;
