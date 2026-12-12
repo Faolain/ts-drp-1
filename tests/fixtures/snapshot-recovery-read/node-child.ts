@@ -10,7 +10,10 @@ const input = JSON.parse(readFileSync(0, "utf8")) as {
 	primaryFilename: string;
 	bundle: string;
 };
-const owner = (await import("data:text/javascript;base64," + Buffer.from(input.bundle).toString("base64"))) as {
+const owner = (await import(
+	"data:text/javascript;base64," +
+		Buffer.from(input.bundle + "\n//# sourceURL=snapshot-reader-owner.mjs\n").toString("base64")
+)) as {
 	environment: typeof environment;
 	setup: typeof setup;
 	run: typeof run;

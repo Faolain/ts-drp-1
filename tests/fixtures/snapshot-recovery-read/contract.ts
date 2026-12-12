@@ -68,7 +68,8 @@ function at<Value>(values: readonly Value[], index: number): Value {
 export function selected(name: ReadCase, variant = "target"): SnapshotQuarantineFixture {
 	return createSnapshotQuarantineFixture({
 		objectId: `reader-${name}`,
-		epoch: variant === "neighbor" ? 5 : variant === "expired" ? 6 : 4,
+		// Retaining a newer epoch collects older temporary scopes for the same object.
+		epoch: variant === "neighbor" ? 3 : variant === "expired" ? 6 : 4,
 		chunks: [variant === "different" ? Uint8Array.of(21, 34, 55, 89) : Uint8Array.of(3, 5, 8, 13)],
 	});
 }
