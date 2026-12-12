@@ -1,15 +1,16 @@
+import { chromium } from "@playwright/test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
 import { test } from "node:test";
-import { chromium } from "@playwright/test";
-import { server } from "./fixtures/signed-anchor-mechanism/browser-server.js";
-import { expected, operations } from "./fixtures/signed-anchor-close-regression/causal.js";
 
-test("actual browser IDB capture-close", { timeout: 360000 }, async (suite) => {
+import { expected, operations } from "./fixtures/signed-anchor-close-regression/causal.js";
+import { server } from "./fixtures/signed-anchor-mechanism/browser-server.js";
+
+void test("actual browser IDB capture-close", { timeout: 360000 }, async (suite) => {
 	let artifacts = process.env.SIGNED_ANCHOR_ARTIFACTS;
 	if (!artifacts) {
 		const owned = mkdtempSync(join(tmpdir(), "signed-anchor-close-browser-"));
