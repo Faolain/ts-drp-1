@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Native host-turn probes over the real room surface. */
 import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 
 import { nativePlayNetwork } from "./fixtures/active-endurance/native-network.js";
@@ -121,6 +122,29 @@ function signingStoreFile(name: string) {
 		.digest("hex")}.sqlite`;
 }
 
+it("the signing meter groups promise continuations but splits timer and immediate callbacks", async () => {
+	const db = new DatabaseSync(":memory:");
+	const meter = startNativeTurnMeter({ taskBoundaries: true, classes: { probe: () => true } });
+	try {
+		db.exec("SELECT 1");
+		await Promise.resolve();
+		db.exec("SELECT 2");
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		db.exec("SELECT 3");
+		await new Promise<void>((resolve) => {
+			setTimeout(resolve, 0);
+			// Make the timer due before returning from this immediate, so the
+			// next check-phase sample would merge statements 3 and 4.
+			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+		});
+		db.exec("SELECT 4");
+		expect(summarizeNativeClass(meter.stop(), "probe").turns).toEqual([2, 1, 1]);
+	} finally {
+		meter.stop();
+		db.close();
+	}
+});
+
 it("each durable phase of the seal actor ends at a host boundary", async () => {
 	const { fixture, creator, writer } = await openRoom();
 	// The creator's vote and evidence stores share one file, which no other owner
@@ -129,9 +153,15 @@ it("each durable phase of the seal actor ends at a host boundary", async () => {
 	const signing = signingStoreFile("peer-0");
 	const seals: ReturnType<typeof summarizeNativeClass>[] = [];
 	for (let epoch = 1; epoch <= 3; epoch++) {
-		const meter = startNativeTurnMeter({ classes: { signing: (location) => location.endsWith(signing) } });
-		expect((await creator.room.sealEpoch()).ok).toBe(true);
-		seals.push(summarizeNativeClass(meter.stop(), "signing"));
+		const meter = startNativeTurnMeter({
+			taskBoundaries: true,
+			classes: { signing: (location) => location.endsWith(signing) },
+		});
+		try {
+			expect((await creator.room.sealEpoch()).ok).toBe(true);
+		} finally {
+			seals.push(summarizeNativeClass(meter.stop(), "signing"));
+		}
 		await creator.room.adoptCreatorSuccessor();
 		await install(fixture, writer);
 		await creator.room.maintainRecoveryPool();

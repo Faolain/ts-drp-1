@@ -1,7 +1,8 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Measurement fixture over native prototypes. */
+import { createHook } from "node:async_hooks";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 
-/** One host turn: everything the event loop ran between two check phases. */
+/** One measured host turn, bounded by check phases or individual scheduled tasks. */
 export type NativeHostTurn = {
 	/** Native SQLite statements from selected database files inside this one turn. */
 	readonly statements: number;
@@ -64,12 +65,29 @@ export function installNativeStatementOwners(): void {
 	});
 }
 
+function observeHostTasks(sample: () => void) {
+	// Promise continuations and next ticks drain within the current task.
+	const tasks = new Set<number>();
+	return createHook({
+		init(id, type) {
+			if (type === "Timeout" || type === "Immediate") tasks.add(id);
+		},
+		before(id) {
+			if (tasks.has(id)) sample();
+		},
+		destroy(id) {
+			tasks.delete(id);
+		},
+	}).enable();
+}
+
 /**
- * Counts selected native statements per host turn. A turn ends whenever the
- * event loop reaches its check phase, so each timer or I/O boundary taken by
- * production work separates two turns. Statement counts depend only on the
- * scenario and the source, unlike wall time on a loaded host.
+ * By default, counts native statements between consecutive check-phase samples.
+ * For work that yields through timers and immediates, task mode observes their
+ * callbacks directly. A due timer can run after an immediate but before the
+ * next check phase, leaving no sample between those two host tasks.
  * @param options - Optional measurement scope.
+ * @param options.taskBoundaries - Sample at each new timer or immediate callback instead of polling.
  * @param options.select - Counts only statements on database files it accepts.
  * @param options.classes - Named file classes whose statements each turn also counts.
  * @param options.onTurn - Runs at each turn boundary, where test work may join.
@@ -80,8 +98,7 @@ export function startNativeTurnMeter(
 		select?(location: string): boolean;
 		/** Named file classes counted separately in every turn. */
 		classes?: Readonly<Record<string, (location: string) => boolean>>;
-		onTurn?(turn: number): void;
-	} = {}
+	} & ({ taskBoundaries: true; onTurn?: never } | { taskBoundaries?: false; onTurn?(turn: number): void }) = {}
 ) {
 	if (!ownersInstalled) throw new Error("NATIVE_STATEMENT_OWNERS_NOT_INSTALLED");
 	if (active !== undefined) throw new Error("NATIVE_TURN_METER_BUSY");
@@ -115,10 +132,12 @@ export function startNativeTurnMeter(
 		options.onTurn?.(turns.length);
 		setImmediate(tick);
 	};
-	setImmediate(tick);
+	const hook = options.taskBoundaries === true ? observeHostTasks(close) : undefined;
+	if (hook === undefined) setImmediate(tick);
 	return {
 		stop(): readonly NativeHostTurn[] {
 			if (!stopped) {
+				hook?.disable();
 				close();
 				stopped = true;
 				active = undefined;
