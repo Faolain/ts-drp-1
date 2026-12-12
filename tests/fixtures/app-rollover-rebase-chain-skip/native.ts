@@ -804,12 +804,18 @@ export async function givenBackMovesAreNotWaiting(count: number) {
 				unsettledEpochs: number;
 				undelivered: unknown[];
 			} | null;
-			const status = (await writer.rolloverStatus?.()) as { state: string } | null;
+			expect(settlement?.undelivered.length, "moves given back").toBe(count);
+			expect(settlement?.unsettledEpochs, "epochs any own move still waits").toBe(0);
+			// caughtUp waits for the room install. The policy reads the epoch live but polls settlement
+			// separately, so it can still show the pre-install lag until its next poll.
+			const status = await waitFor(
+				"rollover policy observes the room's settled moves",
+				async () => (await writer.rolloverStatus?.()) as { state: string; unsettledEpochs: number } | null,
+				(value) => value?.unsettledEpochs === 0
+			);
 			process.stdout.write(
 				`GIVEN_BACK ${JSON.stringify({ epoch, settlement: { unsettledEpochs: settlement?.unsettledEpochs, undelivered: settlement?.undelivered.length }, status, plan: (await writer.settlementAudit()).dispositions })}\n`
 			);
-			expect(settlement?.undelivered.length, "moves given back").toBe(count);
-			expect(settlement?.unsettledEpochs, "epochs any own move still waits").toBe(0);
 			expect(status?.state, "the member's rollover state").not.toBe("not-reaching-host");
 			// Connected again: the application offers the given-back moves again and each lands once.
 			for (let follow = 0; follow < 8; follow++) {

@@ -1,17 +1,17 @@
 {
 	"whole": {
 		"packages/storage/src/index.ts": "36fb6e602fcf07752d02713ad2ba01628917e2c3efee6c3ec4c5776176881ab1",
-		"packages/storage/src/types.ts": "19c10afe8836fa79193ac036ba33c9c461e625da354f9f7d6af2d15faa17639c",
-		"packages/storage/package.json": "0ef07f5e0775229a9d2e05e964f9c4debdf948f73992b06aed6fffd5cb07cc97",
+		"packages/storage/src/types.ts": "fba9149689ba9c748ef34a38e4d9ff6e20a0ef43e2cc65184f017d84789bc805",
+		"packages/storage/package.json": "9df46fd6ad332575667cb6ea599d6a809a688ec14c8ec2616350f90254ef4bc1",
 		"packages/storage-browser/src/index.ts": "fb78d479d1c0e71db7d105955c5fd24700dad1f1287927c4a29daaba777ab2e7",
 		"packages/storage-browser/src/maintenance.ts": "79f00d7206eb4d63ea41d77e73651496eb018315f1b90d47ebd088e5a4f393cd",
-		"packages/storage-browser/package.json": "7270137410521814c5c713344287aee2cc4724fa2eabe80ffa0c7bb027c0b6af",
+		"packages/storage-browser/package.json": "8f99641a40fe12d82ee48dbb79b2b1abb7487f9623db75dbd508c9e5eac0430d",
 		"packages/storage-node/src/index.ts": "3048a62cce8e5519ccb3cfadc70f1bffbca1dde3dd9719a4d7d56b343d88cdc2",
 		"packages/storage-node/src/maintenance.ts": "d986835aee9bc908fe39e1b3842d306e8c903d1e0e3e4041137544801c37b80c",
-		"packages/storage-node/package.json": "ea2199407d9b14cd32d5198166d12bd89d476c4edac0b8ab3443a5ddd9c9eb99",
-		"packages/storage-browser/src/internal/idb-adapter.ts": "4926f25912574904991cfc816d2d5e871dcee2138372bc95ac90a1882f672a49",
-		"packages/storage-node/src/internal/create-scaffold.ts": "4d9498a96eaeb3d7fd5268d0e656ef0ece52cc1e0007f58918eaf35e1926f3bc",
-		"packages/issuance-store/src/maintenance.ts": "4527e475a99c0a8da9c10b4fdc4ee1448c83ec27c5cb4dace6126f46feeb3489"
+		"packages/storage-node/package.json": "afc0e8faa53e026005380dfdbcb2ea06caf61b6ed7cb52d506a742245af200a2",
+		"packages/storage-browser/src/internal/idb-adapter.ts": "6a91b3151e19b63912ded4ddf801a2daa3b768ee777c8f87ef5fd911ff123cf2",
+		"packages/storage-node/src/internal/create-scaffold.ts": "53a1ff7be36bf49709686252ed3c923a55cadf7091171006f56bedf71dc6e955",
+		"packages/issuance-store/src/maintenance.ts": "0ca9a13f9ffd569e12c970526e883c4e739129560f1ce9c4fbf032c2399d0448"
 	},
 	"spans": {
 		"packages/storage/src/maintenance.ts": [
