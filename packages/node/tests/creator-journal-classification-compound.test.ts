@@ -193,7 +193,13 @@ function fixture(protectedCount = 0, hooks: Hooks = {}) {
 		signing: 0,
 		releases: 0,
 	};
-	const state = { actualImage: image, actualFloor: floor, current: true, anchor: true, acceptCharge: true };
+	const state: {
+		actualImage: typeof image & { changed?: boolean };
+		actualFloor: { stable: typeof floor.stable; pending: "changed" | null };
+		current: boolean;
+		anchor: boolean;
+		acceptCharge: boolean;
+	} = { actualImage: image, actualFloor: floor, current: true, anchor: true, acceptCharge: true };
 	const charges: Uint8Array[] = [];
 	const accounting = {
 		charge: (bytes: Uint8Array): boolean => {
@@ -732,11 +738,10 @@ describe("SAME-owner compound closed-journal classification", () => {
 	});
 	it("refuses local revocation immediately after each awaited native-read boundary", async () => {
 		for (const boundary of ["readiness", "page", "image"]) {
-			let actual: any;
 			const revoke = (): void => {
 				actual.revoke();
 			};
-			actual = fixture(
+			const actual = fixture(
 				8,
 				boundary === "readiness"
 					? { onReadiness: revoke }
@@ -753,8 +758,7 @@ describe("SAME-owner compound closed-journal classification", () => {
 	it("preserves late physical-corruption, floor, head, anchor and exact thrown-error refusals", async () => {
 		for (const changed of ["image", "floor", "head", "anchor", "throw"]) {
 			const failure = Error("fresh current verifier threw");
-			let actual: any;
-			actual = fixture(
+			const actual = fixture(
 				8,
 				changed === "image"
 					? {
@@ -806,9 +810,8 @@ describe("SAME-owner compound closed-journal classification", () => {
 			expect(refused.charges).toEqual([]);
 			await refused.release();
 		}
-		for (const revoke of ["replaceDependencies", "replaceLifetime"]) {
-			let refused: any;
-			refused = fixture(8, {
+		for (const revoke of ["replaceDependencies", "replaceLifetime"] as const) {
+			const refused = fixture(8, {
 				onPage: () => {
 					refused[revoke]();
 				},

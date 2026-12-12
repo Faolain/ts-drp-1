@@ -43,6 +43,7 @@ import {
 import { snapshotRetirementContract } from "@ts-drp/storage/snapshot-transfer";
 import { describe, expect, it } from "vitest";
 
+import { assertPresent, expectPresent } from "./helpers/expect-present.js";
 import { anchorMaterial } from "../../../tests/fixtures/journal-anchor-read/material.js";
 import {
 	captureIssuanceRetirementControl,
@@ -53,24 +54,6 @@ import {
 	issuanceUnsignedContinuationWidths,
 	issuanceUnsignedPostimageWidths,
 } from "../../issuance-store/src/retirement.js";
-import { creatorCloseHistoryFields, encodeCreatorCloseHistory } from "../src/internal/creator-close-history.js";
-import {
-	createCreatorFinishingWidthCompiler,
-	createCreatorNoneResourceProgramCompiler,
-	evaluateCreatorNoneResourceProgramForSizing,
-	evaluateCreatorFinishingWidthProgramForSizing,
-	readCreatorFinishingLiveTrustStateCarrierForSizing,
-	readCreatorFinishingSuccessorFenceCountForSizing,
-	readCreatorClosedRetirementSourceCapacityForSizing,
-	readCreatorClosedRetirementSourceCarrierWidthsForSizing,
-	readCreatorPlacementFinishingArtifactCapacityForSizing,
-	readCreatorPlacementSigningCapacityForSizing,
-	readCreatorOrdinaryNoneGenerationCapacityForSizing,
-	readCreatorOrdinaryNoneSnapshotCapacityForSizing,
-	type CreatorCanonicalCapacityForSizing,
-} from "../src/internal/creator-closed-rollback-data.js";
-
-import { creatorSuccessorProjectionFields } from "../src/internal/creator-snapshot-data.js";
 import {
 	captureJournalRetirementControl,
 	encodeJournalRetirementControl,
@@ -80,8 +63,24 @@ import {
 	journalRetirementControlFields,
 	journalRetirementNativeProgressFields,
 } from "../../live-journal/src/retirement.js";
+import { creatorCloseHistoryFields, encodeCreatorCloseHistory } from "../src/internal/creator-close-history.js";
 import { creatorCloseMembershipFields } from "../src/internal/creator-close-membership.js";
-import { assertPresent, expectPresent } from "./helpers/expect-present.js";
+import {
+	createCreatorFinishingWidthCompiler,
+	createCreatorNoneResourceProgramCompiler,
+	type CreatorCanonicalCapacityForSizing,
+	evaluateCreatorFinishingWidthProgramForSizing,
+	evaluateCreatorNoneResourceProgramForSizing,
+	readCreatorClosedRetirementSourceCapacityForSizing,
+	readCreatorClosedRetirementSourceCarrierWidthsForSizing,
+	readCreatorFinishingLiveTrustStateCarrierForSizing,
+	readCreatorFinishingSuccessorFenceCountForSizing,
+	readCreatorOrdinaryNoneGenerationCapacityForSizing,
+	readCreatorOrdinaryNoneSnapshotCapacityForSizing,
+	readCreatorPlacementFinishingArtifactCapacityForSizing,
+	readCreatorPlacementSigningCapacityForSizing,
+} from "../src/internal/creator-closed-rollback-data.js";
+import { creatorSuccessorProjectionFields } from "../src/internal/creator-snapshot-data.js";
 
 describe("source finishing numerical field program (no proof authority)", () => {
 	it("reuses explicit NONE resource references across independent equal-valued count and PRE parameters", () => {

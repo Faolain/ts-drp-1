@@ -238,7 +238,9 @@ function fixture(cold = false, bounds = AHE_BOUNDED_READ_LIMITS) {
 		)
 		.join("\n");
 	const readback = declaration("openCreatorSnapshotRecoveryRoleReadbackOwned");
-	const body = readback.body!.statements.find(ts.isTryStatement)!.tryBlock.statements;
+	const guarded = readback.body?.statements.find(ts.isTryStatement);
+	if (guarded === undefined) throw Error("VERIFIED_BRANCH_READBACK_TRY_MISSING");
+	const body = guarded.tryBlock.statements;
 	const start = body.findIndex(
 		(s) => ts.isVariableStatement(s) && s.declarationList.declarations.some((d) => d.name.getText(ast) === "envelopes")
 	);
