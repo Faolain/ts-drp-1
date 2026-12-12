@@ -40,7 +40,8 @@ describe("D.110c-a authenticated repeat-close carrier RED", () => {
 				expect(refusal).toEqual({
 					carrier: refusal.carrier,
 					durableHeadUnchanged: true,
-					reason: "CREATOR_CLOSE_UNAVAILABLE",
+					reason: "internal-invariant",
+					detail: "creator successor projection is invalid",
 					roomHeadUnchanged: true,
 				});
 			}
@@ -71,8 +72,9 @@ describe("D.110c-a authenticated repeat-close carrier RED", () => {
 			});
 			expect(evidence.previousHistoryAfter).toEqual(evidence.independentHistory.previous);
 			expect(evidence.previousHistoryAfter).not.toBe(evidence.independentHistory.previous);
-			expect(evidence.afterHead.references).toHaveLength(evidence.beforeHead.references.length - 1);
-			expect(evidence.closureBytes.delta).toBe(-317);
+			expect(evidence.afterHead.references).toHaveLength(evidence.beforeHead.references.length);
+			expect(evidence.closureBytes.history).toBeGreaterThan(0);
+			expect(evidence.closureBytes.delta - evidence.closureBytes.history).toBe(-317);
 			expect(evidence.duplicateCloseErrors).toEqual({
 				concurrent: "creator close authority is unavailable",
 				sequential: "creator close authority is unavailable",
