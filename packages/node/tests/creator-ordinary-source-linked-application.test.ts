@@ -15,18 +15,44 @@ import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-in
 const rollback = readFileSync(new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url), "utf8");
 const live = readFileSync(new URL("../src/v3-live.ts", import.meta.url), "utf8");
 const runtime = readFileSync(new URL("../src/internal/runtime-reclamation.ts", import.meta.url), "utf8");
+const sourceTrees = new Map<string, ts.SourceFile>();
+const declarationCache = new Map<string, Map<string, string>>();
+const transpiledBodies = new Map<string, string>();
+let sourceParseCount = 0;
+function sourceTree(source: string): ts.SourceFile {
+	let tree = sourceTrees.get(source);
+	if (tree === undefined) {
+		tree = ts.createSourceFile("original.ts", source, ts.ScriptTarget.Latest, true);
+		sourceTrees.set(source, tree);
+		sourceParseCount += 1;
+	}
+	return tree;
+}
 function declaration(source: string, name: string): string {
-	const tree = ts.createSourceFile("original.ts", source, ts.ScriptTarget.Latest, true);
+	let byName = declarationCache.get(source);
+	if (byName === undefined) {
+		byName = new Map();
+		declarationCache.set(source, byName);
+	}
+	const cached = byName.get(name);
+	if (cached !== undefined) return cached;
+	const tree = sourceTree(source);
 	const node = tree.statements.find(
 		(item): item is ts.FunctionDeclaration => ts.isFunctionDeclaration(item) && item.name?.text === name
 	);
 	if (!node) throw new Error(`missing original body: ${name}`);
-	return node.getText(tree).replace(/^export /, "");
+	const text = node.getText(tree).replace(/^export /, "");
+	byName.set(name, text);
+	return text;
 }
 function execute<T>(body: string, bindings: Record<string, unknown>): T {
-	const js = ts.transpileModule(body, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
-	}).outputText;
+	let js = transpiledBodies.get(body);
+	if (js === undefined) {
+		js = ts.transpileModule(body, {
+			compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+		}).outputText;
+		transpiledBodies.set(body, js);
+	}
 	return new Function("bindings", `const {${Object.keys(withExactStandIns(bindings)).join(",")}}=bindings;\n${js}`)(
 		withExactStandIns(bindings)
 	) as T;
@@ -755,8 +781,7 @@ function completedFixture(): {
 		issuanceStore: store,
 	};
 	const sourceKeysNode = expectPresent(
-		ts
-			.createSourceFile("original.ts", live, ts.ScriptTarget.Latest, true)
+		sourceTree(live)
 			.statements.filter(ts.isVariableStatement)
 			.flatMap((value) => [...value.declarationList.declarations])
 			.find((value) => ts.isIdentifier(value.name) && value.name.text === "PORTABLE_SETTLEMENT_SOURCE_KEYS")
@@ -866,7 +891,7 @@ describe("original completed-link verifier accounting", () => {
 
 describe("original V1 producer completed-native gates", () => {
 	it("keeps exact digest, full signed bytes and terminal classification gates after source verification", () => {
-		const tree = ts.createSourceFile("original.ts", live, ts.ScriptTarget.Latest, true),
+		const tree = sourceTree(live),
 			loops: ts.ForOfStatement[] = [];
 		let method: ts.FunctionExpression | undefined;
 		const visit = (node: ts.Node): void => {
@@ -974,5 +999,22 @@ describe("original V1 producer completed-native gates", () => {
 				change
 			).toBeUndefined();
 		}
+	});
+	it("parses each static source file once and keeps cached transpilations isolated per fixture bindings", () => {
+		const parsesBefore = sourceParseCount;
+		const first = declaration(rollback, "creatorOrdinaryClosedApplicationEffectForSizing");
+		const second = declaration(rollback, "creatorOrdinaryClosedApplicationEffectForSizing");
+		expect(second).toBe(first);
+		expect(sourceParseCount).toBe(parsesBefore);
+		expect(sourceParseCount).toBe(sourceTrees.size);
+		const probeBody = "return () => { state.count += 1; return state.count; };";
+		const leftState = { count: 0 };
+		const rightState = { count: 10 };
+		const left = execute<() => number>(probeBody, { state: leftState });
+		const right = execute<() => number>(probeBody, { state: rightState });
+		expect(left()).toBe(1);
+		expect(right()).toBe(11);
+		expect(leftState.count).toBe(1);
+		expect(rightState.count).toBe(11);
 	});
 });

@@ -19,6 +19,70 @@ import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-in
 import { createBrowserDurableIssuanceStore } from "../../storage-browser/src/issuance.js";
 import { createWorkCheckpoint } from "../src/internal/cooperative-work.js";
 
+const staticSourceTexts = new Map<string, string>();
+const staticSourceTrees = new Map<string, ts.SourceFile>();
+const staticFunctionDeclarations = new Map<string, Map<string, string>>();
+const transpiledBodies = new Map<string, string>();
+let sourceParseCount = 0;
+
+function readStaticSource(relativePath: string): string {
+	let text = staticSourceTexts.get(relativePath);
+	if (text === undefined) {
+		text = readFileSync(new URL(relativePath, import.meta.url), "utf8");
+		staticSourceTexts.set(relativePath, text);
+	}
+	return text;
+}
+
+function staticSourceTree(relativePath: string): ts.SourceFile {
+	let tree = staticSourceTrees.get(relativePath);
+	if (tree === undefined) {
+		tree = ts.createSourceFile(
+			relativePath,
+			readStaticSource(relativePath),
+			ts.ScriptTarget.Latest,
+			true,
+			ts.ScriptKind.TS
+		);
+		staticSourceTrees.set(relativePath, tree);
+		sourceParseCount += 1;
+	}
+	return tree;
+}
+
+function staticFunctionDeclaration(relativePath: string, name: string, missingError: string): string {
+	let byName = staticFunctionDeclarations.get(relativePath);
+	if (byName === undefined) {
+		byName = new Map();
+		staticFunctionDeclarations.set(relativePath, byName);
+	}
+	const cached = byName.get(name);
+	if (cached !== undefined) return cached;
+	const tree = staticSourceTree(relativePath);
+	const found = tree.statements.find(
+		(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
+	);
+	if (found === undefined) throw Error(missingError);
+	const text = found.getText(tree);
+	byName.set(name, text);
+	return text;
+}
+
+function transpileBody(body: string, moduleKind?: ts.ModuleKind): string {
+	const key = `${moduleKind ?? "default"}\0${body}`;
+	let js = transpiledBodies.get(key);
+	if (js === undefined) {
+		js = ts.transpileModule(body, {
+			compilerOptions:
+				moduleKind === undefined
+					? { target: ts.ScriptTarget.ES2022 }
+					: { target: ts.ScriptTarget.ES2022, module: moduleKind },
+		}).outputText;
+		transpiledBodies.set(key, js);
+	}
+	return js;
+}
+
 // The existing extraction machinery checks private syntax/crypto reuse only.
 // Stubbed kernels below are not signature/native acceptance evidence; original
 // native corruption-and-continuation scenarios remain mandatory.
@@ -34,15 +98,9 @@ function heldFactsFixture(
 		debug?(): boolean;
 	} = {}
 ) {
-	const source = readFileSync(new URL("../src/v3-live.ts", import.meta.url), "utf8");
-	const parsed = ts.createSourceFile("v3-live.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-	const declaration = (name: string): string => {
-		const found = parsed.statements.find(
-			(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
-		);
-		if (found === undefined) throw Error(`HELD_CENSUS_FACTS_OWNER_MISSING:${name}`);
-		return found.getText(parsed);
-	};
+	const source = readStaticSource("../src/v3-live.ts");
+	const declaration = (name: string): string =>
+		staticFunctionDeclaration("../src/v3-live.ts", name, `HELD_CENSUS_FACTS_OWNER_MISSING:${name}`);
 	const kernel =
 		options.kernel ??
 		((input: { receivedCanonicalPreimageBytes: Uint8Array }): unknown => ({
@@ -62,9 +120,7 @@ function heldFactsFixture(
 	const realFingerprint = hasFingerprint
 		? (new Function(
 				"MathImul",
-				ts.transpileModule(declaration("vertexFactFingerprint"), {
-					compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
-				}).outputText + "\nreturn vertexFactFingerprint;"
+				transpileBody(declaration("vertexFactFingerprint"), ts.ModuleKind.ESNext) + "\nreturn vertexFactFingerprint;"
 			)(Math.imul) as (bytes: Uint8Array) => string)
 		: (bytes: Uint8Array): string => String(bytes.byteLength);
 	const fingerprint = vi.fn(options.fingerprint ?? realFingerprint);
@@ -113,9 +169,7 @@ function heldFactsFixture(
 		extractAdmittedReceivedVertex: extract,
 		verifyReceivedVertex: verify,
 	};
-	const code = ts.transpileModule(declaration("createCreatorCensusVertexFacts"), {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
-	}).outputText;
+	const code = transpileBody(declaration("createCreatorCensusVertexFacts"), ts.ModuleKind.ESNext);
 	const create = new Function(
 		...Object.keys(withExactStandIns(bindings)),
 		code + "\nreturn createCreatorCensusVertexFacts;"
@@ -157,15 +211,8 @@ describe("held census exact syntax and crypto facts", () => {
 		const f = heldFactsFixture(),
 			fallback = heldFactsFixture();
 		f.facts.extract(f.input);
-		const source = readFileSync(new URL("../src/v3-live.ts", import.meta.url), "utf8");
-		const tree = ts.createSourceFile("v3-live.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-		const declaration = (name: string): string => {
-			const found = tree.statements.find(
-				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
-			);
-			if (found === undefined) throw Error(`REPLAY_OWNER_MISSING:${name}`);
-			return found.getText(tree);
-		};
+		const declaration = (name: string): string =>
+			staticFunctionDeclaration("../src/v3-live.ts", name, `REPLAY_OWNER_MISSING:${name}`);
 		const rows = [
 			{
 				sourceKind: "received",
@@ -207,10 +254,10 @@ describe("held census exact syntax and crypto facts", () => {
 			}),
 			sameBytes: (a: Uint8Array, b: Uint8Array): boolean => compareBytes(a, b) === 0,
 		};
-		const js = ts.transpileModule(
+		const js = transpileBody(
 			`${declaration("sealCreatorReplay")}\n${declaration("sealCreatorDurableReplay")}\nreturn sealCreatorDurableReplay;`,
-			{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
-		).outputText;
+			ts.ModuleKind.ESNext
+		);
 		const seal = new Function(
 			"bindings",
 			`const {${Object.keys(withExactStandIns(bindings)).join(",")}}=bindings;${js}`
@@ -803,20 +850,10 @@ describe("held census exact syntax and crypto facts", () => {
 // Exercise the ORIGINAL private owner declarations at deterministic seams.
 // This proves dispatch/lifetime behavior, not native or cryptographic acceptance.
 function executeLiveOwner<T>(names: readonly string[], expression: string, bindings: Record<string, unknown>): T {
-	const source = readFileSync(new URL("../src/v3-live.ts", import.meta.url), "utf8");
-	const parsed = ts.createSourceFile("v3-live.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 	const declarations = names
-		.map((name) => {
-			const declaration = parsed.statements.find(
-				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
-			);
-			if (declaration === undefined) throw Error(`LIVE_OWNER_MISSING:${name}`);
-			return declaration.getText(parsed);
-		})
+		.map((name) => staticFunctionDeclaration("../src/v3-live.ts", name, `LIVE_OWNER_MISSING:${name}`))
 		.join("\n");
-	const code = ts.transpileModule(declarations + "\nreturn " + expression + ";", {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
-	}).outputText;
+	const code = transpileBody(declarations + "\nreturn " + expression + ";", ts.ModuleKind.ESNext);
 	return new Function(...Object.keys(withExactStandIns(bindings)), code)(
 		...Object.values(withExactStandIns(bindings))
 	) as T;
@@ -845,13 +882,11 @@ describe("same-owner explicit readiness refresh custody", () => {
 		capacityRefusal: object;
 		run(): Promise<object | undefined>;
 	} {
-		const source = readFileSync(new URL("../src/creator-close.ts", import.meta.url), "utf8");
-		const parsed = ts.createSourceFile("close.ts", source, ts.ScriptTarget.Latest, true);
-		const fn = parsed.statements.find(
-			(node): node is ts.FunctionDeclaration =>
-				ts.isFunctionDeclaration(node) && node.name?.text === "refreshCreatorOrdinarySourceReadiness"
+		const fnText = staticFunctionDeclaration(
+			"../src/creator-close.ts",
+			"refreshCreatorOrdinarySourceReadiness",
+			"READINESS_REFRESH_OWNER_MISSING"
 		);
-		if (fn === undefined) throw Error("READINESS_REFRESH_OWNER_MISSING");
 		const hold = {},
 			prior = {},
 			replacement = {},
@@ -907,9 +942,7 @@ describe("same-owner explicit readiness refresh custody", () => {
 			acquireCreatorOrdinaryIssuanceMaintenanceProof: acquire,
 			prepareCreatorOrdinaryIssuanceProofSourceReadiness: prepare,
 		};
-		const js = ts.transpileModule(fn.getText(parsed) + "\nreturn refreshCreatorOrdinarySourceReadiness;", {
-			compilerOptions: { target: ts.ScriptTarget.ES2022 },
-		}).outputText;
+		const js = transpileBody(fnText + "\nreturn refreshCreatorOrdinarySourceReadiness;");
 		const refresh = new Function(...Object.keys(withExactStandIns(bindings)), js)(
 			...Object.values(withExactStandIns(bindings))
 		);
@@ -1022,8 +1055,7 @@ describe("same-owner explicit readiness refresh custody", () => {
 
 describe("ordinary runtime candidate-free readiness producer", () => {
 	it("uses only its own admitted native capture and refuses commit after context change, interruption or release", async () => {
-		const source = readFileSync(new URL("../src/v3-live.ts", import.meta.url), "utf8");
-		const tree = ts.createSourceFile("live.ts", source, ts.ScriptTarget.Latest, true),
+		const tree = staticSourceTree("../src/v3-live.ts"),
 			matches: ts.FunctionExpression[] = [];
 		const visit = (node: ts.Node): void => {
 			if (
@@ -1076,11 +1108,10 @@ describe("ordinary runtime candidate-free readiness producer", () => {
 				captureOrdinaryReadinessPreparationForSizing: capture,
 				admit: (job: () => Promise<unknown>): Promise<unknown> => job(),
 			};
-			const js = ts.transpileModule(
+			const js = transpileBody(
 				`let nativeIssuanceCapture=state.native,issuanceBorrowAvailable=state.available;
-			 const method=${matches[0].getText(tree)};return {method,replaceNative:()=>{nativeIssuanceCapture={rows:{},control:null};}};`,
-				{ compilerOptions: { target: ts.ScriptTarget.ES2022 } }
-			).outputText;
+			 const method=${matches[0].getText(tree)};return {method,replaceNative:()=>{nativeIssuanceCapture={rows:{},control:null};}};`
+			);
 			return {
 				...new Function(...Object.keys(withExactStandIns(bindings)), js)(...Object.values(withExactStandIns(bindings))),
 				state,
@@ -1136,8 +1167,7 @@ describe("ordinary runtime candidate-free readiness producer", () => {
 
 describe("mandatory fence immutable source handoff", () => {
 	it("captures exact local-fence DATA before UNKNOWN charging without feeding it to the ordinary compiler", async () => {
-		const source = readFileSync(new URL("../src/creator-close.ts", import.meta.url), "utf8");
-		const tree = ts.createSourceFile("close.ts", source, ts.ScriptTarget.Latest, true),
+		const tree = staticSourceTree("../src/creator-close.ts"),
 			matches: ts.Block[] = [];
 		const visit = (node: ts.Node): void => {
 			if (
@@ -1210,13 +1240,12 @@ describe("mandatory fence immutable source handoff", () => {
 				// The job's host checkpoint between cold quote spans; its budget never expires here.
 				cooperate: (): Promise<undefined> => Promise.resolve(undefined),
 			};
-			const js = ts.transpileModule(
+			const js = transpileBody(
 				`return (async()=>{let quote,ordinaryProofSource,ordinaryTemplateReady=false;
 			 const ordinaryDomain=false,{input,planEffect,receivedReceipt}=state;
 			 ${matches[0].getText(tree)}
-			 return {quote,ordinaryProofSource,ordinaryTemplateReady};})();`,
-				{ compilerOptions: { target: ts.ScriptTarget.ES2022 } }
-			).outputText;
+			 return {quote,ordinaryProofSource,ordinaryTemplateReady};})();`
+			);
 			return {
 				events,
 				hint,
@@ -1701,8 +1730,7 @@ function hiddenNativeOutboxFixture(kind: "pinned" | "covered" | "settled" | "mem
 	fields: Mock<(...args: unknown[]) => unknown[]>;
 	rows: unknown[];
 } {
-	const source = readFileSync(new URL("../src/v3-live.ts", import.meta.url), "utf8");
-	const tree = ts.createSourceFile("v3-live.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+	const tree = staticSourceTree("../src/v3-live.ts");
 	const owner = tree.statements.find(
 		(node): node is ts.FunctionDeclaration =>
 			ts.isFunctionDeclaration(node) && node.name?.text === "readCreatorRecoveryDependencyCensus"
@@ -1795,9 +1823,10 @@ function hiddenNativeOutboxFixture(kind: "pinned" | "covered" | "settled" | "mem
 		creatorIssuanceCensusFields: fields,
 		lowerHexDigest: (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex"),
 	};
-	const code = ts.transpileModule(`${capture.getText(tree)}\n${loop[0].getText(tree)}\nreturn {rows, scopes};`, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
-	}).outputText;
+	const code = transpileBody(
+		`${capture.getText(tree)}\n${loop[0].getText(tree)}\nreturn {rows, scopes};`,
+		ts.ModuleKind.ESNext
+	);
 	const run = (): Promise<{ rows: typeof rows; scopes: typeof scopes }> =>
 		new Function(...Object.keys(withExactStandIns(bindings)), `return (async () => {${code}})();`)(
 			...Object.values(withExactStandIns(bindings))
@@ -2019,7 +2048,7 @@ describe("same adoption verification facts through original close custody", () =
 		deactivate(registration(successorRuntime));
 		expect(next.facts.verify(next.input).digest[0]).toBe(8);
 		expect(next.verify).toHaveBeenCalledTimes(1);
-		const source = readFileSync(new URL("../src/v3-live.ts", import.meta.url), "utf8");
+		const source = readStaticSource("../src/v3-live.ts");
 		expect(source).toContain("const successorHistoricalIssuance = receiveOnly ? undefined : openHistoricalIssuance()");
 		expect(source).toContain("creatorHistoricalIssuanceHandoffs.set(successor, successorHistoricalIssuance)");
 		expect(source).toContain("historicalIssuance: recovered.historicalIssuance");
@@ -2057,8 +2086,7 @@ describe("same adoption verification facts through original close custody", () =
 			historicalIssuance: { vertexFacts: next.facts },
 			hotPredecessor: undefined as WeakRef<object> | undefined,
 		};
-		const source = readFileSync(new URL("../src/v3-live.ts", import.meta.url), "utf8");
-		const parsed = ts.createSourceFile("v3-live.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+		const parsed = staticSourceTree("../src/v3-live.ts");
 		const owner = parsed.statements.find(
 			(node): node is ts.FunctionDeclaration =>
 				ts.isFunctionDeclaration(node) && node.name?.text === "activateV3LivePlane"
@@ -2071,9 +2099,7 @@ describe("same adoption verification facts through original close custody", () =
 		};
 		visit(owner);
 		expect(replacements).toHaveLength(1);
-		const code = ts.transpileModule(replacements[0].getText(parsed), {
-			compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
-		}).outputText;
+		const code = transpileBody(replacements[0].getText(parsed), ts.ModuleKind.ESNext);
 		const retire = executeLiveOwner<(registration: unknown) => void>(
 			["retireRetainedReplay", "releaseRetainedReplayPrefix"],
 			"retireRetainedReplay",
@@ -2174,4 +2200,23 @@ describe("creator replay seal exact native readback", () => {
 			}
 		}, 120_000);
 	}
+	it("parses each static source file once and keeps cached transpilations isolated per fixture bindings", () => {
+		const parsesBefore = sourceParseCount;
+		const first = staticFunctionDeclaration("../src/v3-live.ts", "createCreatorCensusVertexFacts", "MISSING");
+		const second = staticFunctionDeclaration("../src/v3-live.ts", "createCreatorCensusVertexFacts", "MISSING");
+		expect(second).toBe(first);
+		expect(sourceParseCount).toBe(parsesBefore);
+		expect(sourceParseCount).toBe(staticSourceTrees.size);
+		const probeBody = "return () => { state.count += 1; return state.count; };";
+		const js = transpileBody(probeBody, ts.ModuleKind.ESNext);
+		expect(transpileBody(probeBody, ts.ModuleKind.ESNext)).toBe(js);
+		const leftState = { count: 0 };
+		const rightState = { count: 10 };
+		const left = new Function("state", js)(leftState) as () => number;
+		const right = new Function("state", js)(rightState) as () => number;
+		expect(left()).toBe(1);
+		expect(right()).toBe(11);
+		expect(leftState.count).toBe(1);
+		expect(rightState.count).toBe(11);
+	});
 });

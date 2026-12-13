@@ -93,6 +93,30 @@ import {
 } from "../src/internal/runtime-reclamation.js";
 
 type NativeJournalFrame = Readonly<{ raw: Uint8Array; frame: unknown[]; key: unknown[]; row: Record<string, unknown> }>;
+const staticSourceTexts = new Map<string, string>();
+const staticSourceTrees = new Map<string, ts.SourceFile>();
+let staticSourceParseCount = 0;
+
+function readStaticSourceText(path: URL | string): string {
+	const key = typeof path === "string" ? path : path.pathname;
+	let text = staticSourceTexts.get(key);
+	if (text === undefined) {
+		text = readFileSync(path, "utf8");
+		staticSourceTexts.set(key, text);
+	}
+	return text;
+}
+
+function readStaticSourceFile(path: URL | string): ts.SourceFile {
+	const key = typeof path === "string" ? path : path.pathname;
+	let file = staticSourceTrees.get(key);
+	if (file === undefined) {
+		file = ts.createSourceFile(key, readStaticSourceText(path), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+		staticSourceTrees.set(key, file);
+		staticSourceParseCount += 1;
+	}
+	return file;
+}
 type FuturePrefix = {
 	ok: true;
 	knownCarriers: readonly Uint8Array[];
@@ -103,7 +127,7 @@ type LocalAppend = Extract<AppendAcceptedVertexInput, { sourceKind: "local-issue
 describe("private issuance hole selection", () => {
 	it("classifies exact terminal coverage only after publication and outside open settlement work", () => {
 		const path = new URL("../src/v3-live.ts", import.meta.url);
-		const ast = ts.createSourceFile(path.pathname, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
+		const ast = readStaticSourceFile(path);
 		const selected: ts.VariableDeclaration[] = [];
 		let ownClass: ts.FunctionDeclaration | undefined;
 		const names = ["coveredFrontier", "coveredClass", "terminallyCovered"];
@@ -327,13 +351,7 @@ describe("bounded syntax retention replaces cold parse facts without changing va
 		};
 	} {
 		const path = new URL("../src/internal/creator-snapshot-data.ts", import.meta.url);
-		const ast = ts.createSourceFile(
-			path.pathname,
-			readFileSync(path, "utf8"),
-			ts.ScriptTarget.Latest,
-			true,
-			ts.ScriptKind.TS
-		);
+		const ast = readStaticSourceFile(path);
 		const helper = ast.statements.find(
 			(node): node is ts.FunctionDeclaration =>
 				ts.isFunctionDeclaration(node) && node.name?.text === "createCreatorCanonicalSyntaxReader"
@@ -1274,13 +1292,7 @@ describe("incremental application resource projection owner controls", () => {
 	});
 	it("requires identical source, index, graph prefix, controls and retained native-issued identities", () => {
 		const path = new URL("../src/v3-live.ts", import.meta.url),
-			file = ts.createSourceFile(
-				path.pathname,
-				readFileSync(path, "utf8"),
-				ts.ScriptTarget.Latest,
-				true,
-				ts.ScriptKind.TS
-			);
+			file = readStaticSourceFile(path);
 		const helper = file.statements.find(
 			(node): node is ts.FunctionDeclaration =>
 				ts.isFunctionDeclaration(node) && node.name?.text === "ordinaryApplicationResourceCursorMatches"
@@ -1330,13 +1342,7 @@ describe("synchronous maintenance syntax ownership", () => {
 		counts(): { parses: number; roundtrips: number };
 	} => {
 		const path = new URL("../src/internal/creator-snapshot-data.ts", import.meta.url);
-		const syntaxSource = ts.createSourceFile(
-			path.pathname,
-			readFileSync(path, "utf8"),
-			ts.ScriptTarget.Latest,
-			true,
-			ts.ScriptKind.TS
-		);
+		const syntaxSource = readStaticSourceFile(path);
 		const helper = syntaxSource.statements.find(
 			(node): node is ts.FunctionDeclaration =>
 				ts.isFunctionDeclaration(node) && node.name?.text === "createCreatorCanonicalSyntaxReader"
@@ -2668,7 +2674,7 @@ describe("closed membership synchronous validation and fresh delivery currency",
 	}
 	it("reconstructs private native images through one existing bounded row capture with exact original image semantics", async () => {
 		const path = new URL("../../live-journal/src/retirement.ts", import.meta.url);
-		const ast = ts.createSourceFile(path.pathname, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
+		const ast = readStaticSourceFile(path);
 		const fn = ast.statements.find(
 			(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === "imageOfFrames"
 		);
@@ -4251,8 +4257,7 @@ describe("optional native borrowing describes captured replacement custody", () 
 		censusBytes: Uint8Array;
 	} {
 		const path = new URL("../src/v3-live.ts", import.meta.url),
-			text = readFileSync(path, "utf8"),
-			file = ts.createSourceFile(path.pathname, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+			file = readStaticSourceFile(path);
 		const owner = file.statements.find(
 			(node): node is ts.FunctionDeclaration =>
 				ts.isFunctionDeclaration(node) && node.name?.text === "resolveRecoveryCloseHold"
@@ -4672,8 +4677,7 @@ describe("same-hold joined dependency currency boundaries", () => {
 		reset(): void;
 	} {
 		const path = new URL("../src/v3-live.ts", import.meta.url);
-		const text = readFileSync(path, "utf8"),
-			file = ts.createSourceFile(path.pathname, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+		const file = readStaticSourceFile(path);
 		const declaration = file.statements.find(
 			(node): node is ts.FunctionDeclaration =>
 				ts.isFunctionDeclaration(node) && node.name?.text === "resolveRecoveryCloseHold"
@@ -5798,8 +5802,8 @@ describe("original retirement source and decision carrier widths", () => {
 // Test-only extraction of private production statements. No product
 // export, valid native control, authentication or complete-quote claim is added.
 const ownerPath = new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url);
-const source = readFileSync(ownerPath, "utf8");
-const parsed = ts.createSourceFile(ownerPath.pathname, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+const source = readStaticSourceText(ownerPath);
+const parsed = readStaticSourceFile(ownerPath);
 function unique<T extends ts.Node>(predicate: (node: ts.Node) => node is T): T {
 	const found: T[] = [];
 	function visit(node: ts.Node): void {
@@ -6209,12 +6213,7 @@ describe("cold source factory compound read and deferred enrollment", () => {
 			if (value.kind === "ordinary-source") state.sources.push(value);
 			return originalSet(key, value);
 		};
-		const runtimeTree = ts.createSourceFile(
-			"runtime.ts",
-			readFileSync(new URL("../src/v3-live.ts", import.meta.url), "utf8"),
-			ts.ScriptTarget.Latest,
-			true
-		);
+		const runtimeTree = readStaticSourceFile(new URL("../src/v3-live.ts", import.meta.url));
 		const runtimeProducer = (name: string): string => {
 			const node = runtimeTree.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === name);
 			if (!node) throw Error(`missing composed runtime producer:${name}`);
@@ -6931,21 +6930,9 @@ describe("acquisition-job exact parsing reuse is never current authority", () =>
 		objectCopies(): number;
 	} {
 		const syntaxPath = new URL("../src/internal/creator-snapshot-data.ts", import.meta.url);
-		const syntaxFile = ts.createSourceFile(
-			syntaxPath.pathname,
-			readFileSync(syntaxPath, "utf8"),
-			ts.ScriptTarget.Latest,
-			true,
-			ts.ScriptKind.TS
-		);
+		const syntaxFile = readStaticSourceFile(syntaxPath);
 		const transitionPath = new URL("../src/internal/creator-transition-advance.ts", import.meta.url);
-		const transitionFile = ts.createSourceFile(
-			transitionPath.pathname,
-			readFileSync(transitionPath, "utf8"),
-			ts.ScriptTarget.Latest,
-			true,
-			ts.ScriptKind.TS
-		);
+		const transitionFile = readStaticSourceFile(transitionPath);
 		const extract = (file: ts.SourceFile, name: string): string => {
 			const nodes = file.statements.filter(
 				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
@@ -7315,13 +7302,7 @@ describe("same sizing owner eliminates repeated canonical primitive and evidence
 		| undefined;
 	function supportOwner(original = false): { read: EvidenceReader; decodes(): number } {
 		const transitionPath = new URL("../src/internal/creator-transition-advance.ts", import.meta.url);
-		const transitionSource = ts.createSourceFile(
-			transitionPath.pathname,
-			readFileSync(transitionPath, "utf8"),
-			ts.ScriptTarget.Latest,
-			true,
-			ts.ScriptKind.TS
-		);
+		const transitionSource = readStaticSourceFile(transitionPath);
 		const extract = (name: string): string => {
 			const matches = transitionSource.statements.filter(
 				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
@@ -7330,13 +7311,7 @@ describe("same sizing owner eliminates repeated canonical primitive and evidence
 			return matches[0].getText(transitionSource).replace(/^export /, "");
 		};
 		const syntaxPath = new URL("../src/internal/creator-snapshot-data.ts", import.meta.url);
-		const syntaxSource = ts.createSourceFile(
-			syntaxPath.pathname,
-			readFileSync(syntaxPath, "utf8"),
-			ts.ScriptTarget.Latest,
-			true,
-			ts.ScriptKind.TS
-		);
+		const syntaxSource = readStaticSourceFile(syntaxPath);
 		const syntax = syntaxSource.statements.find(
 			(node): node is ts.FunctionDeclaration =>
 				ts.isFunctionDeclaration(node) && node.name?.text === "createCreatorCanonicalSyntaxReader"
@@ -7996,6 +7971,18 @@ describe("CURRENT job phases reuse only identical same-schedule journal widths",
 });
 
 describe("AHE metadata width reuses the same synchronous complete control measurement", () => {
+	const variableCache = new Map<string, string>();
+	function variable(name: string): string {
+		let text = variableCache.get(name);
+		if (text === undefined) {
+			text = unique(
+				(node): node is ts.VariableDeclaration =>
+					ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name
+			).getText(parsed);
+			variableCache.set(name, text);
+		}
+		return text;
+	}
 	function exercise(
 		control: unknown,
 		original = false
@@ -8003,11 +7990,6 @@ describe("AHE metadata width reuses the same synchronous complete control measur
 		const calls: unknown[] = [],
 			widths: number[] = [],
 			nativeImages: { width: number; maxBytes: number }[] = [];
-		const variable = (name: string): string =>
-			unique(
-				(node): node is ts.VariableDeclaration =>
-					ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name
-			).getText(parsed);
 		let meta = variable("aheStorageMetaWidth"),
 			owner = variable("aheControlsFor");
 		if (original) {
@@ -8804,13 +8786,7 @@ describe("inherited early-current maintenance trigger", () => {
 
 describe("inherited early-current activation checkpoint", () => {
 	const livePath = new URL("../src/v3-live.ts", import.meta.url);
-	const liveParsed = ts.createSourceFile(
-		livePath.pathname,
-		readFileSync(livePath, "utf8"),
-		ts.ScriptTarget.Latest,
-		true,
-		ts.ScriptKind.TS
-	);
+	const liveParsed = readStaticSourceFile(livePath);
 	const checkpoints: ts.VariableDeclaration[] = [];
 	const visit = (node: ts.Node): void => {
 		if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === "resumeCheckpoint")
@@ -10401,8 +10377,7 @@ describe("joined plane deactivation preserves the original successor alias lease
 		counts(): Readonly<Record<string, number>>;
 	} {
 		const path = new URL("../src/v3-live.ts", import.meta.url),
-			source = readFileSync(path, "utf8"),
-			file = ts.createSourceFile(path.pathname, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+			file = readStaticSourceFile(path);
 		const declarations = file.statements.filter(
 			(node): node is ts.FunctionDeclaration =>
 				ts.isFunctionDeclaration(node) &&
@@ -10574,7 +10549,7 @@ describe("conservative CURRENT to FUTURE capacity envelope", () => {
 		signingProtection: { throughEpoch: number; protectedEpochs: number[] };
 	};
 	function fields(path: string, names: readonly string[]): string {
-		const file = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+		const file = readStaticSourceFile(path);
 		return names
 			.map((name) => {
 				const found = file.statements.filter(
@@ -11087,13 +11062,7 @@ describe("conservative CURRENT to FUTURE capacity envelope", () => {
 	});
 	it("uses the actual ordinary charge caller to choose exact fallback before spending when a conservative I bound is inconclusive", async () => {
 		const closePath = new URL("../src/creator-close.ts", import.meta.url),
-			closeFile = ts.createSourceFile(
-				closePath.pathname,
-				readFileSync(closePath, "utf8"),
-				ts.ScriptTarget.Latest,
-				true,
-				ts.ScriptKind.TS
-			);
+			closeFile = readStaticSourceFile(closePath);
 		const charge = closeFile.statements.filter(
 			(node): node is ts.FunctionDeclaration =>
 				ts.isFunctionDeclaration(node) && node.name?.text === "chargeCreatorIssuanceMaintenanceQuote"
@@ -11272,6 +11241,83 @@ type RollbackScalarFrame = { reader: { generations: RollbackScalarGeneration[]; 
 
 // Actual private helpers/callers, with the established same-realm extraction
 // machinery. These are syntax/order controls, not native/authentication proof.
+let rollbackScalarSizingPrograms: { fast: string; old: string } | undefined;
+function rollbackScalarSizingProgram(oldKindCensus: boolean): string {
+	if (rollbackScalarSizingPrograms === undefined) {
+		const syntaxPath = new URL("../src/internal/creator-snapshot-data.ts", import.meta.url);
+		const syntaxFile = readStaticSourceFile(syntaxPath);
+		const transitionPath = new URL("../src/internal/creator-transition-advance.ts", import.meta.url);
+		const transitionFile = readStaticSourceFile(transitionPath);
+		const extract = (file: ts.SourceFile, name: string): string => {
+			const nodes = file.statements.filter(
+				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
+			);
+			if (nodes.length !== 1) throw Error(`ROLLBACK_SCALAR_HELPER_NOT_UNIQUE:${name}:${nodes.length}`);
+			return nodes[0].getText(file).replace(/^export /, "");
+		};
+		const composer = unique(
+			(node): node is ts.FunctionDeclaration =>
+				ts.isFunctionDeclaration(node) && node.name?.text === "composeProspectiveCreatorMaintenancePrefixesForSizing"
+		);
+		if (composer.body === undefined) throw Error("ROLLBACK_SCALAR_COMPOSER_BODY_MISSING");
+		const locals: ts.VariableDeclaration[] = [];
+		for (const statement of composer.body.statements.filter(ts.isTryStatement))
+			for (const row of statement.tryBlock.statements.filter(ts.isVariableStatement))
+				locals.push(...row.declarationList.declarations);
+		const local = (name: string): string => {
+			const selected = locals.filter((node) => node.name.getText(parsed) === name);
+			if (
+				selected.length !== 1 ||
+				selected[0]?.initializer === undefined ||
+				!ts.isArrowFunction(selected[0].initializer)
+			)
+				throw Error("ROLLBACK_SCALAR_LOCAL_NOT_UNIQUE:" + name);
+			return selected[0].getText(parsed);
+		};
+		const fastLocalUnique = local("unique");
+		const censusMarker = "syntax.canonicalSelection(candidate.bytes)";
+		if (
+			fastLocalUnique.indexOf(censusMarker) < 0 ||
+			fastLocalUnique.indexOf(censusMarker) !== fastLocalUnique.lastIndexOf(censusMarker)
+		)
+			throw Error("ROLLBACK_SCALAR_KIND_CENSUS_NOT_UNIQUE");
+		const oldLocalUnique = fastLocalUnique.replace(censusMarker, "syntax.record(candidate.bytes)");
+		const sort = unique(
+			(node): node is ts.CallExpression =>
+				ts.isCallExpression(node) &&
+				node.expression.getText(parsed) === "generationWidthCandidates.sort" &&
+				node.arguments[0]?.getText(parsed) === "(a, b) => compareClosedGenerationSources(frame, a, b, syntax)"
+		);
+		const nativeReturn = unique(
+			(node): node is ts.ReturnStatement =>
+				ts.isReturnStatement(node) && node.expression?.getText(parsed) === "compareClosedGenerationSources(frame, a, b)"
+		);
+		const build = (localUnique: string): string => `
+		${extract(syntaxFile, "canonicalCreatorDataRecord")}
+		${extract(syntaxFile, "createCreatorCanonicalSyntaxReader")}
+		${extract(transitionFile, "record").replace("function record(", "function transitionRecord(")}
+		${extract(transitionFile, "candidateSelection").replace("record(candidate)", "transitionRecord(candidate)")}
+		${extract(transitionFile, "uniqueCreatorTransitionCandidate").replace("record(candidate)", "transitionRecord(candidate)")}
+		${extract(transitionFile, "sameRef")}
+		${extract(transitionFile, "exactCreatorTransitionOccurrence")}
+		${["view", "unique", "record", "closedGenerationSourcePriority", "compareClosedGenerationSources", "createCreatorMaintenanceSizingSyntax"].map(declaration).join("\n")}
+		const actualSyntax=createCreatorMaintenanceSizingSyntax();
+		const sharedSyntax={...actualSyntax,
+		 record:(bytes:Uint8Array)=>{stats.recordReads++;return actualSyntax.record(bytes);},
+		 canonicalSelection:(bytes:Uint8Array)=>{stats.scalarReads++;return actualSyntax.canonicalSelection(bytes);}};
+		const composerUnique=(()=>{const syntax=sharedSyntax;const ${local("select")};const ${localUnique};return unique;})();
+		({unique:composerUnique,record:sharedSyntax.record,
+		 priority:(frame:unknown,row:unknown,privateSyntax=true)=>closedGenerationSourcePriority(frame,row,privateSyntax?sharedSyntax:undefined),
+		 sort:(frame:unknown,rows:readonly unknown[],privateSyntax=true)=>{const generationWidthCandidates=rows.slice(),syntax=privateSyntax?sharedSyntax:undefined;${sort.getText(parsed)};return generationWidthCandidates;},
+		 nativeCompare:(frame:unknown,a:unknown,b:unknown)=>{${nativeReturn.getText(parsed)}}});
+	`;
+		rollbackScalarSizingPrograms = {
+			fast: build(fastLocalUnique),
+			old: build(oldLocalUnique),
+		};
+	}
+	return oldKindCensus ? rollbackScalarSizingPrograms.old : rollbackScalarSizingPrograms.fast;
+}
 function rollbackScalarSizingFixture(oldKindCensus = false): {
 	owner: {
 		unique(closure: RollbackScalarClosure, kind: string, epoch?: number): RollbackScalarCandidate;
@@ -11290,62 +11336,6 @@ function rollbackScalarSizingFixture(oldKindCensus = false): {
 	};
 	stats: { decodes: number; fullObjectCopies: number; recordReads: number; scalarReads: number };
 } {
-	const syntaxPath = new URL("../src/internal/creator-snapshot-data.ts", import.meta.url);
-	const syntaxFile = ts.createSourceFile(
-		syntaxPath.pathname,
-		readFileSync(syntaxPath, "utf8"),
-		ts.ScriptTarget.Latest,
-		true,
-		ts.ScriptKind.TS
-	);
-	const transitionPath = new URL("../src/internal/creator-transition-advance.ts", import.meta.url);
-	const transitionFile = ts.createSourceFile(
-		transitionPath.pathname,
-		readFileSync(transitionPath, "utf8"),
-		ts.ScriptTarget.Latest,
-		true,
-		ts.ScriptKind.TS
-	);
-	const extract = (file: ts.SourceFile, name: string): string => {
-		const nodes = file.statements.filter(
-			(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
-		);
-		if (nodes.length !== 1) throw Error(`ROLLBACK_SCALAR_HELPER_NOT_UNIQUE:${name}:${nodes.length}`);
-		return nodes[0].getText(file).replace(/^export /, "");
-	};
-	const composer = unique(
-		(node): node is ts.FunctionDeclaration =>
-			ts.isFunctionDeclaration(node) && node.name?.text === "composeProspectiveCreatorMaintenancePrefixesForSizing"
-	);
-	if (composer.body === undefined) throw Error("ROLLBACK_SCALAR_COMPOSER_BODY_MISSING");
-	const locals: ts.VariableDeclaration[] = [];
-	for (const statement of composer.body.statements.filter(ts.isTryStatement))
-		for (const row of statement.tryBlock.statements.filter(ts.isVariableStatement))
-			locals.push(...row.declarationList.declarations);
-	const local = (name: string): string => {
-		const selected = locals.filter((node) => node.name.getText(parsed) === name);
-		if (selected.length !== 1 || selected[0]?.initializer === undefined || !ts.isArrowFunction(selected[0].initializer))
-			throw Error("ROLLBACK_SCALAR_LOCAL_NOT_UNIQUE:" + name);
-		return selected[0].getText(parsed);
-	};
-	let localUnique = local("unique");
-	const censusMarker = "syntax.canonicalSelection(candidate.bytes)";
-	if (
-		localUnique.indexOf(censusMarker) < 0 ||
-		localUnique.indexOf(censusMarker) !== localUnique.lastIndexOf(censusMarker)
-	)
-		throw Error("ROLLBACK_SCALAR_KIND_CENSUS_NOT_UNIQUE");
-	if (oldKindCensus) localUnique = localUnique.replace(censusMarker, "syntax.record(candidate.bytes)");
-	const sort = unique(
-		(node): node is ts.CallExpression =>
-			ts.isCallExpression(node) &&
-			node.expression.getText(parsed) === "generationWidthCandidates.sort" &&
-			node.arguments[0]?.getText(parsed) === "(a, b) => compareClosedGenerationSources(frame, a, b, syntax)"
-	);
-	const nativeReturn = unique(
-		(node): node is ts.ReturnStatement =>
-			ts.isReturnStatement(node) && node.expression?.getText(parsed) === "compareClosedGenerationSources(frame, a, b)"
-	);
 	const stats = { decodes: 0, fullObjectCopies: 0, recordReads: 0, scalarReads: 0 };
 	const observedObject = new Proxy(Object, {
 		get(target, key): unknown {
@@ -11371,43 +11361,22 @@ function rollbackScalarSizingFixture(oldKindCensus = false): {
 			privateSyntax?: boolean
 		): RollbackScalarGeneration[];
 		nativeCompare(frame: RollbackScalarFrame, a: RollbackScalarGeneration, b: RollbackScalarGeneration): number;
-	}>(
-		`
-		${extract(syntaxFile, "canonicalCreatorDataRecord")}
-		${extract(syntaxFile, "createCreatorCanonicalSyntaxReader")}
-		${extract(transitionFile, "record").replace("function record(", "function transitionRecord(")}
-		${extract(transitionFile, "candidateSelection").replace("record(candidate)", "transitionRecord(candidate)")}
-		${extract(transitionFile, "uniqueCreatorTransitionCandidate").replace("record(candidate)", "transitionRecord(candidate)")}
-		${extract(transitionFile, "sameRef")}
-		${extract(transitionFile, "exactCreatorTransitionOccurrence")}
-		${["view", "unique", "record", "closedGenerationSourcePriority", "compareClosedGenerationSources", "createCreatorMaintenanceSizingSyntax"].map(declaration).join("\n")}
-		const actualSyntax=createCreatorMaintenanceSizingSyntax();
-		const sharedSyntax={...actualSyntax,
-		 record:(bytes:Uint8Array)=>{stats.recordReads++;return actualSyntax.record(bytes);},
-		 canonicalSelection:(bytes:Uint8Array)=>{stats.scalarReads++;return actualSyntax.canonicalSelection(bytes);}};
-		const composerUnique=(()=>{const syntax=sharedSyntax;const ${local("select")};const ${localUnique};return unique;})();
-		({unique:composerUnique,record:sharedSyntax.record,
-		 priority:(frame:unknown,row:unknown,privateSyntax=true)=>closedGenerationSourcePriority(frame,row,privateSyntax?sharedSyntax:undefined),
-		 sort:(frame:unknown,rows:readonly unknown[],privateSyntax=true)=>{const generationWidthCandidates=rows.slice(),syntax=privateSyntax?sharedSyntax:undefined;${sort.getText(parsed)};return generationWidthCandidates;},
-		 nativeCompare:(frame:unknown,a:unknown,b:unknown)=>{${nativeReturn.getText(parsed)}}});
-	`,
-		{
-			AHE_BOUNDED_READ_LIMITS,
-			Object: observedObject,
-			stats,
-			decodeCanonical: (bytes: Uint8Array) => {
-				stats.decodes++;
-				return decodeCanonical(bytes);
-			},
-			decodeCanonicalExactness: (bytes: Uint8Array) => {
-				stats.decodes++;
-				return decodeCanonicalExactness(bytes);
-			},
-			requireLaw: (value: unknown) => {
-				if (!value) throw Error("chain-invalid");
-			},
-		}
-	);
+	}>(rollbackScalarSizingProgram(oldKindCensus), {
+		AHE_BOUNDED_READ_LIMITS,
+		Object: observedObject,
+		stats,
+		decodeCanonical: (bytes: Uint8Array) => {
+			stats.decodes++;
+			return decodeCanonical(bytes);
+		},
+		decodeCanonicalExactness: (bytes: Uint8Array) => {
+			stats.decodes++;
+			return decodeCanonicalExactness(bytes);
+		},
+		requireLaw: (value: unknown) => {
+			if (!value) throw Error("chain-invalid");
+		},
+	});
 	return { owner, stats };
 }
 function rollbackScalarCandidate(value: unknown): RollbackScalarCandidate {
@@ -11651,13 +11620,7 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 	const seam = (): CensusSeam => (seamCache ??= readSeam());
 	function readSeam(): CensusSeam {
 		const path = new URL("../src/v3-live.ts", import.meta.url);
-		const file = ts.createSourceFile(
-			path.pathname,
-			readFileSync(path, "utf8"),
-			ts.ScriptTarget.Latest,
-			true,
-			ts.ScriptKind.TS
-		);
+		const file = readStaticSourceFile(path);
 		const one = <T extends ts.Node>(root: ts.Node, predicate: (node: ts.Node) => node is T): T => {
 			const found: T[] = [];
 			const visit = (node: ts.Node): void => {
@@ -13374,13 +13337,7 @@ describe("transition inspect-tree synchronous syntax reuse affected controls", (
 		const controls = await import("@ts-drp/protocol-v3/creator-author-issuance-frontiers");
 		const { CREATOR_ISSUANCE_RETIREMENT_KIND } = await import("@ts-drp/protocol-v3/creator-issuance-retirement");
 		const path = new URL("../src/internal/creator-transition-advance.ts", import.meta.url);
-		const file = ts.createSourceFile(
-			path.pathname,
-			readFileSync(path, "utf8"),
-			ts.ScriptTarget.Latest,
-			true,
-			ts.ScriptKind.TS
-		);
+		const file = readStaticSourceFile(path);
 		const extract = (name: string): string => {
 			const found = file.statements.filter(
 				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
@@ -13389,13 +13346,7 @@ describe("transition inspect-tree synchronous syntax reuse affected controls", (
 			return found[0].getText(file).replace(/^export /, "");
 		};
 		const syntaxPath = new URL("../src/internal/creator-snapshot-data.ts", import.meta.url);
-		const syntaxFile = ts.createSourceFile(
-			syntaxPath.pathname,
-			readFileSync(syntaxPath, "utf8"),
-			ts.ScriptTarget.Latest,
-			true,
-			ts.ScriptKind.TS
-		);
+		const syntaxFile = readStaticSourceFile(syntaxPath);
 		const reader = syntaxFile.statements.find(
 			(node): node is ts.FunctionDeclaration =>
 				ts.isFunctionDeclaration(node) && node.name?.text === "createCreatorCanonicalSyntaxReader"
@@ -13836,13 +13787,7 @@ describe("recovery-role readback metadata syntax affected controls", () => {
 		const promotion = await import("@ts-drp/protocol-v3/internal/creator-forward-promotion");
 		const { openSealAuthority } = await import("@ts-drp/protocol-v3/seal");
 		const path = new URL("../src/internal/creator-transition-advance.ts", import.meta.url);
-		const file = ts.createSourceFile(
-			path.pathname,
-			readFileSync(path, "utf8"),
-			ts.ScriptTarget.Latest,
-			true,
-			ts.ScriptKind.TS
-		);
+		const file = readStaticSourceFile(path);
 		const fn = (name: string): ts.FunctionDeclaration => {
 			const found = file.statements.filter(
 				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
@@ -13894,13 +13839,7 @@ describe("recovery-role readback metadata syntax affected controls", () => {
 		if (context === undefined || epoch === undefined || filters.length !== 2)
 			throw Error("READBACK_METADATA_CONTEXT_NOT_UNIQUE");
 		const syntaxPath = new URL("../src/internal/creator-snapshot-data.ts", import.meta.url);
-		const syntaxFile = ts.createSourceFile(
-			syntaxPath.pathname,
-			readFileSync(syntaxPath, "utf8"),
-			ts.ScriptTarget.Latest,
-			true,
-			ts.ScriptKind.TS
-		);
+		const syntaxFile = readStaticSourceFile(syntaxPath);
 		const syntaxFunctions = ["canonicalCreatorDataRecord", "createCreatorCanonicalSyntaxReader"].map((name) => {
 			const declaration = syntaxFile.statements.find(
 				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
@@ -14262,13 +14201,7 @@ describe("nominal historical frontier batch affected controls", () => {
 		};
 		registry.set(capability, material);
 		const path = new URL("../src/internal/creator-transition-advance.ts", import.meta.url);
-		const file = ts.createSourceFile(
-			path.pathname,
-			readFileSync(path, "utf8"),
-			ts.ScriptTarget.Latest,
-			true,
-			ts.ScriptKind.TS
-		);
+		const file = readStaticSourceFile(path);
 		const extract = (name: string): string => {
 			const found = file.statements.filter(
 				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
@@ -14421,8 +14354,8 @@ describe("nominal historical frontier batch affected controls", () => {
 		expect(independent).toEqual(second.oldLoop(request));
 		expect(first.owner.batch(second.capability, first.source, first.target, request)).toBeUndefined();
 		const path = new URL("../src/v3-live.ts", import.meta.url),
-			text = readFileSync(path, "utf8"),
-			file = ts.createSourceFile(path.pathname, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+			text = readStaticSourceText(path),
+			file = readStaticSourceFile(path);
 		const calls: ts.CallExpression[] = [];
 		const visit = (node: ts.Node): void => {
 			if (ts.isCallExpression(node) && node.expression.getText(file) === "openHistoricalIssuance") calls.push(node);
@@ -14463,13 +14396,7 @@ describe("nominal historical frontier batch affected controls", () => {
 		initializer: string;
 	} {
 		const livePath = new URL("../src/v3-live.ts", import.meta.url),
-			live = ts.createSourceFile(
-				livePath.pathname,
-				readFileSync(livePath, "utf8"),
-				ts.ScriptTarget.Latest,
-				true,
-				ts.ScriptKind.TS
-			);
+			live = readStaticSourceFile(livePath);
 		const properties: ts.PropertyAssignment[] = [];
 		const visit = (node: ts.Node): void => {
 			if (
@@ -14492,13 +14419,7 @@ describe("nominal historical frontier batch affected controls", () => {
 		const conditional = initializer.arguments[0] as ts.ConditionalExpression;
 		const original = "ObjectFreeze(" + conditional.whenFalse.getText(live) + ")";
 		const path = new URL("../src/internal/creator-transition-advance.ts", import.meta.url),
-			file = ts.createSourceFile(
-				path.pathname,
-				readFileSync(path, "utf8"),
-				ts.ScriptTarget.Latest,
-				true,
-				ts.ScriptKind.TS
-			);
+			file = readStaticSourceFile(path);
 		const extract = (name: string): string => {
 			const nodes = file.statements.filter(
 				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
@@ -14507,13 +14428,7 @@ describe("nominal historical frontier batch affected controls", () => {
 			return nodes[0].getText(file).replace(/^export /, "");
 		};
 		const syntaxPath = new URL("../src/internal/creator-snapshot-data.ts", import.meta.url),
-			syntax = ts.createSourceFile(
-				syntaxPath.pathname,
-				readFileSync(syntaxPath, "utf8"),
-				ts.ScriptTarget.Latest,
-				true,
-				ts.ScriptKind.TS
-			);
+			syntax = readStaticSourceFile(syntaxPath);
 		const syntaxOwner = syntax.statements.filter(
 			(node): node is ts.FunctionDeclaration =>
 				ts.isFunctionDeclaration(node) && node.name?.text === "createCreatorCanonicalSyntaxReader"
@@ -14777,13 +14692,7 @@ describe("same-frame settlement early-late recheck affected controls", () => {
 		const { openCanonicalLatchedAclSnapshot } = await import("@ts-drp/protocol-v3/latched-acl");
 		const { CREATOR_ISSUANCE_RETIREMENT_KIND } = await import("@ts-drp/protocol-v3/creator-issuance-retirement");
 		const path = new URL("../src/internal/creator-transition-advance.ts", import.meta.url);
-		const file = ts.createSourceFile(
-			path.pathname,
-			readFileSync(path, "utf8"),
-			ts.ScriptTarget.Latest,
-			true,
-			ts.ScriptKind.TS
-		);
+		const file = readStaticSourceFile(path);
 		const extract = (name: string): string => {
 			const found = file.statements.filter(
 				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
@@ -14802,13 +14711,7 @@ describe("same-frame settlement early-late recheck affected controls", () => {
 			.map((node) => node.getText(file))
 			.join("\n");
 		const syntaxPath = new URL("../src/internal/creator-snapshot-data.ts", import.meta.url);
-		const syntaxFile = ts.createSourceFile(
-			syntaxPath.pathname,
-			readFileSync(syntaxPath, "utf8"),
-			ts.ScriptTarget.Latest,
-			true,
-			ts.ScriptKind.TS
-		);
+		const syntaxFile = readStaticSourceFile(syntaxPath);
 		const reader = syntaxFile.statements.find(
 			(node): node is ts.FunctionDeclaration =>
 				ts.isFunctionDeclaration(node) && node.name?.text === "createCreatorCanonicalSyntaxReader"
@@ -15172,7 +15075,7 @@ describe("same-frame settlement early-late recheck affected controls", () => {
 		expect(text).toContain("openSealAuthority({ trust, signerPublicKey: material.publicKey })");
 		expect(text).toContain("return inspectCreatorTransitionAdvance(late)");
 		const rollbackPath = new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url),
-			rollback = readFileSync(rollbackPath, "utf8");
+			rollback = readStaticSourceText(rollbackPath);
 		const start = rollback.indexOf("async function authenticate("),
 			end = rollback.indexOf("async function", start + 1),
 			body = rollback.slice(start, end);
@@ -15256,13 +15159,7 @@ describe("ordinary finishing scalar codec capacity affected controls", () => {
 		// 62a0f817f: the extracted widths read the codec's key and empty-record widths from their own module.
 		const widths = await import("../../issuance-store/src/canonical-key-width.js");
 		const path = new URL("../../issuance-store/src/retirement.ts", import.meta.url);
-		const file = ts.createSourceFile(
-			path.pathname,
-			readFileSync(path, "utf8"),
-			ts.ScriptTarget.Latest,
-			true,
-			ts.ScriptKind.TS
-		);
+		const file = readStaticSourceFile(path);
 		const extract = (name: string): string => {
 			const matches = file.statements.filter(
 				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
@@ -15851,13 +15748,7 @@ describe("ordinary finishing journal scalar capacity affected controls", () => {
 		const codec = await import("../../live-journal/src/retirement.js"),
 			canonical = await import("@ts-drp/canonical");
 		const path = new URL("../../live-journal/src/retirement.ts", import.meta.url);
-		const file = ts.createSourceFile(
-			path.pathname,
-			readFileSync(path, "utf8"),
-			ts.ScriptTarget.Latest,
-			true,
-			ts.ScriptKind.TS
-		);
+		const file = readStaticSourceFile(path);
 		const extract = (name: string): string => {
 			const matches = file.statements.filter(
 				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
@@ -16138,16 +16029,7 @@ describe("ordinary runtime-only nominal custody affected controls", () => {
 	let helperCache: { live: string; rollback: string; kernel: string } | undefined;
 	function helpers(): { live: string; rollback: string; kernel: string } {
 		if (helperCache !== undefined) return helperCache;
-		const parse = (relative: string): ts.SourceFile => {
-			const path = new URL(relative, import.meta.url);
-			return ts.createSourceFile(
-				path.pathname,
-				readFileSync(path, "utf8"),
-				ts.ScriptTarget.Latest,
-				true,
-				ts.ScriptKind.TS
-			);
-		};
+		const parse = (relative: string): ts.SourceFile => readStaticSourceFile(new URL(relative, import.meta.url));
 		const file = parse("../src/v3-live.ts"),
 			kernelFile = parse("../src/internal/runtime-reclamation.ts");
 		const rollbackFile = parse("../src/internal/creator-closed-rollback-data.ts");
@@ -17389,6 +17271,65 @@ describe("ordinary current-dimensions nominal ownership affected controls", () =
 			snapshotTurnover: { survivingScopes: SnapshotQuarantineScopeKey[] };
 		};
 	};
+	const runtimeDeclarationCache = new Map<string, string>();
+	const runtimePropertyCache = new Map<string, string>();
+	const runtimeLocalCache = new Map<string, string>();
+	let cachedProofProperty: string | undefined;
+	function runtimeDeclaration(name: string): string {
+		let text = runtimeDeclarationCache.get(name);
+		if (text !== undefined) return text;
+		const runtimeFile = readStaticSourceFile(new URL("../src/v3-live.ts", import.meta.url));
+		const found: ts.FunctionDeclaration[] = [];
+		const visit = (node: ts.Node): void => {
+			if (ts.isFunctionDeclaration(node) && node.name?.text === name) found.push(node);
+			ts.forEachChild(node, visit);
+		};
+		visit(runtimeFile);
+		if (found.length !== 1) throw Error(`DIMENSION_RUNTIME_DECLARATION:${name}:${found.length}`);
+		text = found[0].getText(runtimeFile);
+		runtimeDeclarationCache.set(name, text);
+		return text;
+	}
+	function runtimeProperty(name: string): string {
+		let text = runtimePropertyCache.get(name);
+		if (text !== undefined) return text;
+		const runtimeFile = readStaticSourceFile(new URL("../src/v3-live.ts", import.meta.url));
+		const found: ts.PropertyAssignment[] = [];
+		const visit = (node: ts.Node): void => {
+			if (ts.isPropertyAssignment(node) && node.name.getText(runtimeFile) === name) found.push(node);
+			ts.forEachChild(node, visit);
+		};
+		visit(runtimeFile);
+		if (found.length !== 1) throw Error(`DIMENSION_RUNTIME_PROPERTY:${name}:${found.length}`);
+		text = found[0].initializer.getText(runtimeFile);
+		runtimePropertyCache.set(name, text);
+		return text;
+	}
+	function runtimeLocal(name: string): string {
+		let text = runtimeLocalCache.get(name);
+		if (text !== undefined) return text;
+		const runtimeFile = readStaticSourceFile(new URL("../src/v3-live.ts", import.meta.url));
+		const found: ts.VariableDeclaration[] = [];
+		const visit = (node: ts.Node): void => {
+			if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name && node.initializer)
+				found.push(node);
+			ts.forEachChild(node, visit);
+		};
+		visit(runtimeFile);
+		if (found.length !== 1) throw Error(`DIMENSION_RUNTIME_LOCAL:${name}:${found.length}`);
+		text = expectPresent(found[0].initializer).getText(runtimeFile);
+		runtimeLocalCache.set(name, text);
+		return text;
+	}
+	function readProofProperty(): string {
+		if (cachedProofProperty === undefined) {
+			cachedProofProperty = unique(
+				(node): node is ts.PropertyAssignment =>
+					ts.isPropertyAssignment(node) && node.name.getText(parsed) === "readCurrentDimensions"
+			).initializer.getText(parsed);
+		}
+		return cachedProofProperty;
+	}
 	function fixture(maxApplicationStateBytes = 32_768): {
 		state: {
 			current: boolean;
@@ -17426,49 +17367,7 @@ describe("ordinary current-dimensions nominal ownership affected controls", () =
 		knownMaterial(): readonly Uint8Array[];
 		knownProtectedMaterial(): readonly Uint8Array[];
 	} {
-		const runtimePath = new URL("../src/v3-live.ts", import.meta.url);
-		const runtimeFile = ts.createSourceFile(
-			runtimePath.pathname,
-			readFileSync(runtimePath, "utf8"),
-			ts.ScriptTarget.Latest,
-			true,
-			ts.ScriptKind.TS
-		);
-		const runtimeDeclaration = (name: string): string => {
-			const found: ts.FunctionDeclaration[] = [];
-			const visit = (node: ts.Node): void => {
-				if (ts.isFunctionDeclaration(node) && node.name?.text === name) found.push(node);
-				ts.forEachChild(node, visit);
-			};
-			visit(runtimeFile);
-			if (found.length !== 1) throw Error(`DIMENSION_RUNTIME_DECLARATION:${name}:${found.length}`);
-			return found[0].getText(runtimeFile);
-		};
-		const runtimeProperty = (name: string): string => {
-			const found: ts.PropertyAssignment[] = [];
-			const visit = (node: ts.Node): void => {
-				if (ts.isPropertyAssignment(node) && node.name.getText(runtimeFile) === name) found.push(node);
-				ts.forEachChild(node, visit);
-			};
-			visit(runtimeFile);
-			if (found.length !== 1) throw Error(`DIMENSION_RUNTIME_PROPERTY:${name}:${found.length}`);
-			return found[0].initializer.getText(runtimeFile);
-		};
-		const runtimeLocal = (name: string): string => {
-			const found: ts.VariableDeclaration[] = [];
-			const visit = (node: ts.Node): void => {
-				if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name && node.initializer)
-					found.push(node);
-				ts.forEachChild(node, visit);
-			};
-			visit(runtimeFile);
-			if (found.length !== 1) throw Error(`DIMENSION_RUNTIME_LOCAL:${name}:${found.length}`);
-			return expectPresent(found[0].initializer).getText(runtimeFile);
-		};
-		const proofProperty = unique(
-			(node): node is ts.PropertyAssignment =>
-				ts.isPropertyAssignment(node) && node.name.getText(parsed) === "readCurrentDimensions"
-		).initializer.getText(parsed);
+		const proofProperty = readProofProperty();
 		const unsignedBytes = encodeCanonical({
 			kind: "drp-vertex",
 			protocolMajor: 3,
@@ -18850,13 +18749,7 @@ describe("ordinary complete runtime wrapper capacity affected controls", () => {
 	}> {
 		const { ISSUANCE_RETIREMENT_LIMITS } = await import("../../issuance-store/src/retirement.js");
 		const path = new URL("../src/v3-live.ts", import.meta.url),
-			file = ts.createSourceFile(
-				path.pathname,
-				readFileSync(path, "utf8"),
-				ts.ScriptTarget.Latest,
-				true,
-				ts.ScriptKind.TS
-			);
+			file = readStaticSourceFile(path);
 		const extract = (name: string): string => {
 			const nodes = file.statements.filter(
 				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
@@ -19505,7 +19398,7 @@ describe("ordinary complete runtime wrapper capacity affected controls", () => {
 		// Execute the original held-runtime count gate too. Fresh native/journal
 		// provenance is an explicit controlled premise, not native auth evidence.
 		const path = new URL("../src/v3-live.ts", import.meta.url),
-			parsed = ts.createSourceFile(path.pathname, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
+			parsed = readStaticSourceFile(path);
 		const methods: ts.Expression[] = [];
 		function find(node: ts.Node): void {
 			if (ts.isPropertyAssignment(node) && node.name.getText(parsed) === "readCapacityWidths")
@@ -19922,13 +19815,7 @@ describe("ordinary complete runtime wrapper capacity affected controls", () => {
 				"../src/internal/creator-closed-rollback-data.js"
 			);
 		const path = new URL("../src/creator-close.ts", import.meta.url),
-			file = ts.createSourceFile(
-				path.pathname,
-				readFileSync(path, "utf8"),
-				ts.ScriptTarget.Latest,
-				true,
-				ts.ScriptKind.TS
-			);
+			file = readStaticSourceFile(path);
 		const extract = (name: string): string => {
 			const nodes = file.statements.filter(
 				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
@@ -20621,13 +20508,7 @@ describe("incremental ordinary consumer real-body custody and accounting control
 		image: string;
 	} {
 		const path = new URL("../src/creator-close.ts", import.meta.url),
-			file = ts.createSourceFile(
-				path.pathname,
-				readFileSync(path, "utf8"),
-				ts.ScriptTarget.Latest,
-				true,
-				ts.ScriptKind.TS
-			);
+			file = readStaticSourceFile(path);
 		const nodes = file.statements.filter(
 			(node): node is ts.FunctionDeclaration =>
 				ts.isFunctionDeclaration(node) && node.name?.text === "prepareCreatorIncrementalIssuanceMaintenanceQuote"
@@ -21060,13 +20941,7 @@ describe("incremental ordinary consumer real-body custody and accounting control
 describe("ordinary source prime joined lifecycle without future preparation", () => {
 	function originalRefusalOwner(): { isCapacityRefusal(value: unknown): boolean; refusal(kind: string): object } {
 		const path = new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url),
-			file = ts.createSourceFile(
-				path.pathname,
-				readFileSync(path, "utf8"),
-				ts.ScriptTarget.Latest,
-				true,
-				ts.ScriptKind.TS
-			);
+			file = readStaticSourceFile(path);
 		const original = (name: string): string => {
 			const nodes = file.statements.filter(
 				(node) => (ts.isClassDeclaration(node) || ts.isFunctionDeclaration(node)) && node.name?.text === name
@@ -21097,13 +20972,7 @@ describe("ordinary source prime joined lifecycle without future preparation", ()
 		nominal: { isCapacityRefusal(value: unknown): boolean; refusal(kind: string): object };
 	} {
 		const path = new URL("../src/creator-close.ts", import.meta.url),
-			file = ts.createSourceFile(
-				path.pathname,
-				readFileSync(path, "utf8"),
-				ts.ScriptTarget.Latest,
-				true,
-				ts.ScriptKind.TS
-			);
+			file = readStaticSourceFile(path);
 		const nodes = file.statements.filter(
 			(node): node is ts.FunctionDeclaration =>
 				ts.isFunctionDeclaration(node) && node.name?.text === "captureCreatorOrdinarySourceWithoutForecast"
@@ -21400,13 +21269,7 @@ describe("ordinary source prime joined lifecycle without future preparation", ()
 			receipt: object;
 		} {
 			const path = new URL("../src/creator-close.ts", import.meta.url),
-				file = ts.createSourceFile(
-					path.pathname,
-					readFileSync(path, "utf8"),
-					ts.ScriptTarget.Latest,
-					true,
-					ts.ScriptKind.TS
-				);
+				file = readStaticSourceFile(path);
 			const gates: ts.IfStatement[] = [];
 			const visit = (node: ts.Node): void => {
 				if (
@@ -21704,5 +21567,23 @@ describe("protected recovery role observation slices between its steps", () => {
 				/^const turn = backgroundCheckpoint\(\);$/.test(first.statements[0].getText()) &&
 				/^if \(turn !== undefined\) await turn;$/.test(first.statements[1].getText())
 		).toBe(true);
+	});
+	it("parses each static source file once and keeps cached transpilations isolated per fixture bindings", () => {
+		const parsesBefore = staticSourceParseCount;
+		const rollbackPath = new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url);
+		const livePath = new URL("../src/v3-live.ts", import.meta.url);
+		expect(readStaticSourceFile(rollbackPath)).toBe(parsed);
+		expect(readStaticSourceFile(livePath)).toBe(readStaticSourceFile(livePath));
+		expect(staticSourceParseCount).toBe(parsesBefore);
+		expect(staticSourceParseCount).toBe(staticSourceTrees.size);
+		const probeBody = "(() => { state.count += 1; return state.count; });";
+		const leftState = { count: 0 };
+		const rightState = { count: 10 };
+		const left = execute<() => number>(probeBody, { state: leftState });
+		const right = execute<() => number>(probeBody, { state: rightState });
+		expect(left()).toBe(1);
+		expect(right()).toBe(11);
+		expect(leftState.count).toBe(1);
+		expect(rightState.count).toBe(11);
 	});
 });
