@@ -54,7 +54,7 @@ or objective.
   acceptance bar for everything you do. The line numbers in it refer to an older base, so re-verify the
   citations at de70325e.
   - The specs are specs/bounded-storage-lifecycle/README.md and requirements-to-evidence.md,
-    specs/phase-6b-bounded-pruning/, specs/e3-e5-fabric-golden-path/README.md and
+    specs/phase-6b-bounded-pruning/, specs/done/e3-e5-fabric-golden-path/README.md and
     docs/production-hardening/production-hardening-tdd-plan-v2.md.
 - scratchpad/track-r/STEPS.md: verdicts on redesign steps 1–3.
   - Step 1 (revision counters + Web Locks replacing the keep-alive pump) is unsound as proposed:

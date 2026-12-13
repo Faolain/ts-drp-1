@@ -220,6 +220,7 @@ describe("Phase 3h chat and zone migration composition RED", () => {
 			]
 		) as Parameters<typeof operationNames>[0];
 		expect(operationNames(application)).toEqual([
+			"acl",
 			"applicationBatch",
 			"causalJoin",
 			"commit-outcome-v1",

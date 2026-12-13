@@ -259,6 +259,7 @@ describe("Phase 3f-c real chat and zone batching composition RED", () => {
 		expect(application.batchableOperationActions).toEqual(["placeBlock"]);
 		expect(manifest(application)).toMatchObject({ schemaVersion: 2, workBudgetProfile: "blueprint-work-budget-v1" });
 		expect(operationNames(application)).toEqual([
+			"acl",
 			"applicationBatch",
 			"causalJoin",
 			"commit-outcome-v1",

@@ -162,7 +162,7 @@ function outcomeEntries(
 		typeof proof.clientOperationId !== "string" ||
 		proof.clientOperationId.length === 0 ||
 		!isCanonicalArray(proof.approvals) ||
-		proof.approvals.length !== 2
+		(proof.approvals.length !== 1 && proof.approvals.length !== 2)
 	)
 		return undefined;
 	const hexOnly = encodingMode === "hex";
@@ -214,7 +214,7 @@ function outcomeEntries(
 		}
 	}
 	plainApprovals.sort((left, right) => compareText(left.signer, right.signer));
-	if (plainApprovals[0].signer === plainApprovals[1].signer) return undefined;
+	if (plainApprovals.length === 2 && plainApprovals[0].signer === plainApprovals[1].signer) return undefined;
 	const stateOutcome = canonicalValue({
 		action: "commit-outcome-v1",
 		proof: canonicalValue({
@@ -358,7 +358,7 @@ function createZoneStateV3Kernel(creatorAuthor: string, creatorPeerId: string): 
 		)
 			reject("v3 zone projection state is invalid");
 		const action = operation.action;
-		if (action === "join" || action === "causalJoin" || action === "$drp.author-fence.v1") {
+		if (action === "acl" || action === "join" || action === "causalJoin" || action === "$drp.author-fence.v1") {
 			return canonicalValue({ state, output: null });
 		}
 		if (action === "placeBlock") {
@@ -621,6 +621,9 @@ function createZoneStateV3Kernel(creatorAuthor: string, creatorPeerId: string): 
 	}
 	return { apply };
 }
+function aclReducer(input: ReducerInput): ReducerResult {
+	return zoneReducerV3(input);
+}
 function applicationBatchReducer(input: ReducerInput): ReducerResult {
 	return zoneReducerV3(input);
 }
@@ -656,6 +659,7 @@ export const blueprint = {
 	artifactId: "v3-zone.v3",
 	runtimeProfile: "ecmascript-2024-sync-shared-state-v1",
 	reducers: {
+		"acl": aclReducer,
 		"applicationBatch": applicationBatchReducer,
 		"causalJoin": causalJoinReducer,
 		"commit-outcome-v1": commitOutcomeReducer,

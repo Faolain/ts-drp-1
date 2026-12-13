@@ -7,6 +7,31 @@
 	"workBudgetProfile": "blueprint-work-budget-v1",
 	"operations": [
 		{
+			"name": "acl",
+			"reducerBinding": "aclReducer",
+			"maxCanonicalOperationBytes": 65536,
+			"argumentSchema": {
+				"kind": "closed-record",
+				"fields": [
+					{
+						"name": "group",
+						"required": true,
+						"type": "string"
+					},
+					{
+						"name": "kind",
+						"required": true,
+						"type": "string"
+					},
+					{
+						"name": "target",
+						"required": true,
+						"type": "string"
+					}
+				]
+			}
+		},
+		{
 			"name": "applicationBatch",
 			"reducerBinding": "applicationBatchReducer",
 			"maxCanonicalOperationBytes": 65536,

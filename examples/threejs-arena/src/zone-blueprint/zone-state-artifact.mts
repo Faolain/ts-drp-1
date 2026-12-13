@@ -91,7 +91,7 @@ function outcomeValue(value: unknown): ZoneState["outcomes"][number] | undefined
 		!isCanonicalBytes(proof.exactCanonicalIntentBytes) ||
 		!isCanonicalBytes(proof.exactCanonicalPayloadBytes) ||
 		!isCanonicalArray(proof.approvals) ||
-		proof.approvals.length !== 2
+		(proof.approvals.length !== 1 && proof.approvals.length !== 2)
 	)
 		return void 0;
 	const approvals = [];
@@ -107,7 +107,7 @@ function outcomeValue(value: unknown): ZoneState["outcomes"][number] | undefined
 		approvals.push(canonicalValue({ signer: approval.signer, signature: approval.signature.slice() }));
 	}
 	approvals.sort((left, right) => compareText(left.signer, right.signer));
-	if (approvals[0].signer === approvals[1].signer) return void 0;
+	if (approvals.length === 2 && approvals[0].signer === approvals[1].signer) return void 0;
 	return canonicalValue({
 		action: "commit-outcome-v1",
 		proof: canonicalValue({
@@ -174,7 +174,7 @@ function createZoneStateKernel(
 		)
 			reject("v3 zone projection state is invalid");
 		const action = operation.action;
-		if (action === "join" || action === "causalJoin" || action === "$drp.author-fence.v1") {
+		if (action === "acl" || action === "join" || action === "causalJoin" || action === "$drp.author-fence.v1") {
 			return canonicalValue({ state, output: null });
 		}
 		if (action === "installRoster") {
@@ -350,6 +350,9 @@ function createZoneStateKernel(
 	}
 	return { apply };
 }
+function aclReducer(input: ReducerInput): Result {
+	return zoneReducer(input);
+}
 function applicationBatchReducer(input: ReducerInput): Result {
 	return zoneReducer(input);
 }
@@ -385,6 +388,7 @@ export const blueprint = {
 	artifactId: "v3-zone.v2",
 	runtimeProfile: "ecmascript-2024-sync-v1",
 	reducers: {
+		"acl": aclReducer,
 		"applicationBatch": applicationBatchReducer,
 		"causalJoin": causalJoinReducer,
 		"commit-outcome-v1": commitOutcomeReducer,

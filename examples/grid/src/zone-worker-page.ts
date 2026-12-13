@@ -291,9 +291,12 @@ export async function mainWithRoomWorker(fallback: () => Promise<void>): Promise
 		rehearseMigration: () => call("rehearseMigration"),
 		activateMigration: (receipt: Parameters<V3ZoneApi["activateMigration"]>[0]) => call("activateMigration", receipt),
 		approveTradeIntent: (input: Parameters<V3ZoneApi["approveTradeIntent"]>[0]) => call("approveTradeIntent", input),
+		approveTradeIntentAsReferee: (input: Parameters<V3ZoneApi["approveTradeIntentAsReferee"]>[0]) =>
+			call("approveTradeIntentAsReferee", input),
 		prepareTradeIntent: (input: Parameters<V3ZoneApi["prepareTradeIntent"]>[0]) => call("prepareTradeIntent", input),
 		finalizeTradeIntent: (input: Parameters<V3ZoneApi["finalizeTradeIntent"]>[0]) => call("finalizeTradeIntent", input),
 		commitTradeIntent: (input: Parameters<V3ZoneApi["commitTradeIntent"]>[0]) => call("commitTradeIntent", input),
+		setRefereeRole: (input: Parameters<V3ZoneApi["setRefereeRole"]>[0]) => call("setRefereeRole", input),
 		publishAoiPopulation: (input: Parameters<V3ZoneApi["publishAoiPopulation"]>[0]) =>
 			call("publishAoiPopulation", input),
 		fabric: Object.freeze({

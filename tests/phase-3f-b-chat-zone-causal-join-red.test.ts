@@ -472,6 +472,7 @@ describe("Phase 3f-b real chat and zone causalJoin composition RED", () => {
 		]) as ProductApplication;
 		expect(application.batchableOperationActions).toEqual(["placeBlock"]);
 		expectExactOperations(application, [
+			"acl",
 			"applicationBatch",
 			"causalJoin",
 			"commit-outcome-v1",

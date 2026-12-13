@@ -7,7 +7,6 @@ const untypedReleases = new Set([
 	"examples/chat/shares-blueprint",
 	"examples/chat/shares-v6-blueprint",
 	"examples/chat/window-blueprint",
-	"examples/grid/blueprint",
 	"examples/v3-chat/blueprint",
 	"packages/blueprints/blueprint/canvas",
 	"tests/fixtures/r11-native-games/chess",

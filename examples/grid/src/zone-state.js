@@ -112,7 +112,7 @@ function outcomeValue(value) {
 		!(proof.exactCanonicalIntentBytes instanceof Uint8Array) ||
 		!(proof.exactCanonicalPayloadBytes instanceof Uint8Array) ||
 		!Array.isArray(proof.approvals) ||
-		proof.approvals.length !== 2
+		(proof.approvals.length !== 1 && proof.approvals.length !== 2)
 	)
 		return undefined;
 	const approvals = [];
@@ -128,7 +128,7 @@ function outcomeValue(value) {
 		approvals.push(Object.freeze({ signer: approval.signer, signature: new Uint8Array(approval.signature) }));
 	}
 	approvals.sort((left, right) => compareText(left.signer, right.signer));
-	if (approvals[0].signer === approvals[1].signer) return undefined;
+	if (approvals.length === 2 && approvals[0].signer === approvals[1].signer) return undefined;
 	return Object.freeze({
 		action: "commit-outcome-v1",
 		proof: Object.freeze({
@@ -265,7 +265,7 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 		// proof bytes before the artifact sees its declared canonical-input domain.
 		const capturedOperation = decodeCanonical(encodeCanonical(operation));
 		const action = capturedOperation.action;
-		if (action === "join" || action === "$drp.author-fence.v1")
+		if (action === "acl" || action === "join" || action === "$drp.author-fence.v1")
 			return Object.freeze({ state: capturedState, output: null });
 		const reducer = selectedBlueprint.reducers[action];
 		if (typeof reducer !== "function") throw new TypeError("v3 zone operation is invalid");
@@ -725,6 +725,7 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 		createPlacementGrowthProjection,
 		beginPlacementGrowthProjection,
 		reducers: Object.freeze({
+			"acl": reduce,
 			"applicationBatch": reduce,
 			"causalJoin": reduce,
 			"commit-outcome-v1": reduce,
@@ -871,7 +872,7 @@ function outcomePlainValueV3(value) {
 		typeof proof.clientOperationId !== "string" ||
 		proof.clientOperationId.length === 0 ||
 		!Array.isArray(proof.approvals) ||
-		proof.approvals.length !== 2 ||
+		(proof.approvals.length !== 1 && proof.approvals.length !== 2) ||
 		typeof proof.exactCanonicalIntentBytes !== "string" ||
 		(proof.exactCanonicalIntentBytes.length & 1) !== 0 ||
 		!/^[0-9a-f]*$/u.test(proof.exactCanonicalIntentBytes) ||
@@ -895,7 +896,7 @@ function outcomePlainValueV3(value) {
 		approvals.push(Object.freeze({ signer: approval.signer, signature: approval.signature }));
 	}
 	approvals.sort((left, right) => compareText(left.signer, right.signer));
-	if (approvals[0].signer === approvals[1].signer) return undefined;
+	if (approvals.length === 2 && approvals[0].signer === approvals[1].signer) return undefined;
 	return Object.freeze({
 		action: "commit-outcome-v1",
 		proof: Object.freeze({
@@ -1507,6 +1508,7 @@ function createChunkedZoneStateKernel(creatorAuthor, creatorPeerId) {
 		blockForOperation: (operation) => blockValue(operation, true),
 		blueprint: blueprintV3,
 		reducers: Object.freeze({
+			"acl": reduce,
 			"applicationBatch": reduce,
 			"causalJoin": reduce,
 			"commit-outcome-v1": reduce,

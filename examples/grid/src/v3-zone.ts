@@ -30,6 +30,7 @@ import {
 	createOutcomeCommitAdmissionOperation,
 	createOutcomeCommitAdmissionPolicy,
 	createOutcomeCommitOperation,
+	createRefereeOutcomeCommitAdmissionOperation,
 	type OutcomeApproval,
 	type OutcomeCommitAdmissionOperation,
 	type PreparedOutcomeIntent,
@@ -230,6 +231,8 @@ export interface ZoneFabricWorkbench {
 
 export interface ZoneSnapshot {
 	readonly acceptedOperationDigest: string;
+	readonly aclMembers: readonly Readonly<{ readonly author: string; readonly groups: readonly string[] }>[];
+	readonly aclVersion: 1 | 2 | 3;
 	readonly aoiBandwidth: Readonly<
 		Record<
 			string,
@@ -265,6 +268,7 @@ export interface ZoneSnapshot {
 	readonly invite: string;
 	readonly localAuthor: string;
 	readonly localPeerId: string;
+	readonly localRoles: readonly string[];
 	readonly outcomeCount: number;
 	readonly outcomeContext: OutcomeContext | null;
 	readonly ready: boolean;
@@ -409,6 +413,9 @@ export interface V3ZoneApi {
 	approveTradeIntent(
 		input: Readonly<{ readonly exactCanonicalIntentHex: string; readonly exactCanonicalPayloadHex: string }>
 	): Promise<TradeApproval>;
+	approveTradeIntentAsReferee(
+		input: Readonly<{ readonly exactCanonicalIntentHex: string; readonly exactCanonicalPayloadHex: string }>
+	): Promise<TradeApproval>;
 	close(): Promise<void>;
 	create(memberEnrollments: string | readonly string[]): Promise<void>;
 	readonly fabric: ZoneFabricWorkbench;
@@ -454,6 +461,7 @@ export interface V3ZoneApi {
 	hostMigrationBft3of4(targetPeerIds?: readonly string[]): Promise<HostMigrationState>;
 	hostMigrationHandoff(targetPeerId?: string): Promise<HostMigrationState>;
 	hostMigrationSeal(): Promise<HostMigrationState>;
+	setRefereeRole(input: Readonly<{ readonly author: string; readonly enabled: boolean }>): Promise<void>;
 	snapshot(): ZoneSnapshot;
 }
 
@@ -550,6 +558,62 @@ export function createV3ZoneApi(
 		recoveredTradeIntent = false;
 		fabricTrials.clear();
 	};
+	const latchedAclViewFor = (
+		selected: V3RoomSession<ZoneProjection> | undefined
+	): Readonly<{
+		readonly aclMembers: ZoneSnapshot["aclMembers"];
+		readonly aclVersion: 1 | 2 | 3;
+		readonly exactCanonicalLatchedAclBytes: Uint8Array | undefined;
+		readonly localRoles: readonly string[];
+	}> => {
+		if (selected === undefined) {
+			return Object.freeze({
+				aclMembers: Object.freeze([]),
+				aclVersion: GRID_GENESIS_PROFILE.latchedAclVersion,
+				exactCanonicalLatchedAclBytes: undefined,
+				localRoles: Object.freeze([]),
+			});
+		}
+		let preview: Readonly<Record<string, unknown>>;
+		try {
+			preview = selected.previewLatchedAcl();
+		} catch {
+			return Object.freeze({
+				aclMembers: Object.freeze([]),
+				aclVersion: GRID_GENESIS_PROFILE.latchedAclVersion,
+				exactCanonicalLatchedAclBytes: undefined,
+				localRoles: Object.freeze([]),
+			});
+		}
+		const acl = Reflect.get(preview, "current");
+		if (acl === null || typeof acl !== "object" || Array.isArray(acl)) {
+			throw new TypeError("v3 zone outcome ACL context is invalid");
+		}
+		const rawVersion = Reflect.get(acl, "version");
+		const aclVersion: 1 | 2 | 3 =
+			rawVersion === 1 || rawVersion === 2 || rawVersion === 3 ? rawVersion : GRID_GENESIS_PROFILE.latchedAclVersion;
+		const rawMembers = Reflect.get(acl, "members");
+		const aclMembers: ZoneSnapshot["aclMembers"] = Array.isArray(rawMembers)
+			? Object.freeze(
+					rawMembers
+						.filter((entry): entry is Record<string, unknown> => entry !== null && typeof entry === "object")
+						.map((entry) => {
+							const author = Reflect.get(entry, "author");
+							const groups = Reflect.get(entry, "groups");
+							return Object.freeze({
+								author: typeof author === "string" ? author : "",
+								groups: Array.isArray(groups)
+									? Object.freeze(groups.filter((group): group is string => typeof group === "string"))
+									: Object.freeze([]),
+							});
+						})
+				)
+			: Object.freeze([]);
+		const localRoles = aclMembers.find((member) => member.author === localAuthor)?.groups ?? Object.freeze([]);
+		const exactCanonicalLatchedAclBytes =
+			rawVersion === 1 || rawVersion === 2 || rawVersion === 3 ? encodeCanonical(acl) : undefined;
+		return Object.freeze({ aclMembers, aclVersion, exactCanonicalLatchedAclBytes, localRoles });
+	};
 	const outcomeContextFor = (selected: V3RoomSession<ZoneProjection>): OutcomeContext => {
 		const preview = selected.previewLatchedAcl();
 		const acl = Reflect.get(preview, "current");
@@ -560,11 +624,12 @@ export function createV3ZoneApi(
 		if (!Number.isSafeInteger(epoch) || (epoch as number) < 0) {
 			throw new TypeError("v3 zone outcome context is invalid");
 		}
+		const authority = typeof selected.authority === "function" ? selected.authority() : null;
 		return Object.freeze({
 			aclDigest: digest("ts-drp/latched-acl/v3", encodeCanonical(acl)),
-			anchorDigest: selected.roomId,
+			anchorDigest: authority?.anchorDigest ?? selected.roomId,
 			epoch: epoch as number,
-			objectId: selected.objectId,
+			objectId: authority?.objectId ?? selected.objectId,
 		});
 	};
 	const requireCurrentPrepared = (
@@ -611,7 +676,15 @@ export function createV3ZoneApi(
 			.sort(([left], [right]) => compareText(left, right));
 		const positionEntries = [...transientPositions.entries()].sort(([left], [right]) => compareText(left, right));
 		const raw = zoneId.length === 0 ? undefined : node.ephemeralUnreliableWebRtcSnapshot(zoneId);
-		const outcomeContext = room === undefined ? null : outcomeContextFor(room);
+		const aclView = latchedAclViewFor(room);
+		let outcomeContext: OutcomeContext | null = null;
+		if (room !== undefined) {
+			try {
+				outcomeContext = outcomeContextFor(room);
+			} catch {
+				outcomeContext = null;
+			}
+		}
 		const contextualTradeIntent =
 			tradeIntent !== undefined && outcomeContext !== null && sameOutcomeContext(tradeIntent, outcomeContext)
 				? tradeIntent
@@ -623,16 +696,19 @@ export function createV3ZoneApi(
 						(outcome) => outcome.proof.clientOperationId === contextualTradeIntent.clientOperationId
 					);
 		const committedPrepared = committedOutcome === undefined ? undefined : preparedOutcomeCarrier(committedOutcome);
+		const committedApprovalCount = committedOutcome?.proof.approvals.length ?? 2;
 		const currentTradeIntent =
 			contextualTradeIntent !== undefined
 				? committedPrepared === undefined ||
 					(contextualTradeIntent.intentDigest === committedPrepared.intentDigest &&
 						(contextualTradeIntent.status === "accepted" || contextualTradeIntent.status === "recovered"))
 					? contextualTradeIntent
-					: tradeIntentView(committedPrepared, "accepted", 2)
+					: tradeIntentView(committedPrepared, "accepted", committedApprovalCount)
 				: absentTradeIntent();
 		return Object.freeze({
 			acceptedOperationDigest,
+			aclMembers: aclView.aclMembers,
+			aclVersion: aclView.aclVersion,
 			aoiBandwidth: Object.freeze(Object.fromEntries(aoiBandwidthEntries)),
 			aoiPopulations: Object.freeze(Object.fromEntries(aoiEntries)),
 			aoiProjection: Object.freeze(Object.fromEntries(aoiProjectionEntries)),
@@ -649,6 +725,7 @@ export function createV3ZoneApi(
 			invite,
 			localAuthor,
 			localPeerId,
+			localRoles: aclView.localRoles,
 			outcomeCount: projection.outcomes.length,
 			outcomeContext,
 			ready: room !== undefined,
@@ -897,6 +974,9 @@ export function createV3ZoneApi(
 						epoch: context.epoch,
 						objectId: context.objectId,
 						maxEntries: PARAMETERS.maxEpochVertices,
+						...(context.exactCanonicalLatchedAclBytes === undefined
+							? {}
+							: { exactCanonicalLatchedAclBytes: context.exactCanonicalLatchedAclBytes }),
 						...(context.maxApplicationStateBytes === undefined
 							? {}
 							: { maxApplicationStateBytes: context.maxApplicationStateBytes }),
@@ -934,11 +1014,14 @@ export function createV3ZoneApi(
 					const latestOutcome = value.outcomes.at(-1);
 					if (latestOutcome !== undefined) {
 						const preparedOutcome = preparedOutcomeCarrier(latestOutcome);
-						if (
-							preparedOutcome.intent.counterparties.includes(localAuthor) &&
-							tradeIntent?.intentDigest !== preparedOutcome.intentDigest
-						) {
-							tradeIntent = tradeIntentView(preparedOutcome, "accepted", 2);
+						const isCounterparty = preparedOutcome.intent.counterparties.includes(localAuthor);
+						const isRefereeSigner =
+							latestOutcome.proof.approvals.length === 1 &&
+							latestOutcome.proof.approvals.some((entry) => entry.signer === localAuthor);
+						if ((isCounterparty || isRefereeSigner) && tradeIntent?.intentDigest !== preparedOutcome.intentDigest) {
+							const recoveredStatus =
+								isRefereeSigner && !isCounterparty && room === undefined ? "recovered" : "accepted";
+							tradeIntent = tradeIntentView(preparedOutcome, recoveredStatus, latestOutcome.proof.approvals.length);
 							recoveredTradeIntent = room === undefined;
 						}
 					}
@@ -1184,6 +1267,39 @@ export function createV3ZoneApi(
 			emit();
 			return Object.freeze({ signatureHex: hex(signature), signer: localAuthor });
 		},
+		async approveTradeIntentAsReferee(input): Promise<TradeApproval> {
+			const selected = room;
+			if (
+				selected === undefined ||
+				input === null ||
+				typeof input !== "object" ||
+				typeof input.exactCanonicalIntentHex !== "string" ||
+				typeof input.exactCanonicalPayloadHex !== "string"
+			) {
+				throw new TypeError("v3 zone referee approval input is invalid");
+			}
+			const { context, prepared } = requireCurrentPrepared(
+				input.exactCanonicalIntentHex,
+				input.exactCanonicalPayloadHex
+			);
+			const aclView = latchedAclViewFor(selected);
+			if (aclView.aclVersion === 1 || !aclView.localRoles.includes("referee")) {
+				throw new TypeError("v3 zone local author is not an authenticated referee");
+			}
+			const signature = await node.keychain.signWithLocalAuthor(prepared.registeredDigest);
+			if (
+				room !== selected ||
+				!sameOutcomeContext(context, outcomeContextFor(selected)) ||
+				!latchedAclViewFor(selected).localRoles.includes("referee")
+			) {
+				tradeIntent = undefined;
+				recoveredTradeIntent = false;
+				throw new TypeError("v3 zone trade context changed while approving as referee");
+			}
+			tradeIntent = tradeIntentView(prepared, "approved", 1);
+			emit();
+			return Object.freeze({ signatureHex: hex(signature), signer: localAuthor });
+		},
 		close(): Promise<void> {
 			if (closing !== undefined) return closing;
 			closeRequested = true;
@@ -1268,13 +1384,20 @@ export function createV3ZoneApi(
 			const approvals: readonly OutcomeApproval[] = input.approvals.map((approval) =>
 				Object.freeze({ signature: bytes(approval.signatureHex), signer: approval.signer })
 			);
-			const proof = createOutcomeCommitOperation({ approvals, prepared });
-			const verified = verifyOutcomeCommitOperation({
+			const aclView = latchedAclViewFor(selected);
+			const isRefereeDecision = approvals.length === 1;
+			const candidateOperation = isRefereeDecision
+				? createRefereeOutcomeCommitAdmissionOperation({ decision: approvals[0] as OutcomeApproval, prepared })
+				: createOutcomeCommitAdmissionOperation(createOutcomeCommitOperation({ approvals, prepared }));
+			const verified = verifyOutcomeCommitAdmissionOperation({
+				...(aclView.exactCanonicalLatchedAclBytes === undefined
+					? {}
+					: { exactCanonicalLatchedAclBytes: aclView.exactCanonicalLatchedAclBytes }),
 				expectedAclDigest: context.aclDigest,
 				expectedAnchorDigest: context.anchorDigest,
 				expectedEpoch: context.epoch,
 				expectedObjectId: context.objectId,
-				operation: proof,
+				operation: candidateOperation,
 			});
 			if (!verified.ok) throw new TypeError(`v3 zone trade proof was rejected: ${verified.reason}`);
 			const operation = createOutcomeCommitAdmissionOperation(verified.verified.operation);
@@ -1289,7 +1412,7 @@ export function createV3ZoneApi(
 					preparedOutcomeCarrier(existing).intentDigest === verified.verified.intentDigest
 				) {
 					if (recoveredTradeIntent) {
-						tradeIntent = tradeIntentView(prepared, "recovered", 2);
+						tradeIntent = tradeIntentView(prepared, "recovered", existing.proof.approvals.length);
 						recoveredTradeIntent = false;
 						emit();
 					}
@@ -1308,7 +1431,7 @@ export function createV3ZoneApi(
 			if (accepted === undefined || preparedOutcomeCarrier(accepted).intentDigest !== verified.verified.intentDigest) {
 				throw new TypeError("v3 zone trade commit was not projected");
 			}
-			tradeIntent = tradeIntentView(prepared, "accepted", 2);
+			tradeIntent = tradeIntentView(prepared, "accepted", accepted.proof.approvals.length);
 			emit();
 			return Object.freeze({ kind: "accepted" as const });
 		},
@@ -1360,8 +1483,15 @@ export function createV3ZoneApi(
 			const approvals: readonly OutcomeApproval[] = input.approvals.map((approval) =>
 				Object.freeze({ signature: bytes(approval.signatureHex), signer: approval.signer })
 			);
-			const operation = createOutcomeCommitOperation({ approvals, prepared });
+			const aclView = latchedAclViewFor(room);
+			const isRefereeDecision = approvals.length === 1;
+			const operation = isRefereeDecision
+				? createRefereeOutcomeCommitAdmissionOperation({ decision: approvals[0] as OutcomeApproval, prepared }).proof
+				: createOutcomeCommitOperation({ approvals, prepared });
 			const verified = verifyOutcomeCommitOperation({
+				...(aclView.exactCanonicalLatchedAclBytes === undefined
+					? {}
+					: { exactCanonicalLatchedAclBytes: aclView.exactCanonicalLatchedAclBytes }),
 				expectedAclDigest: context.aclDigest,
 				expectedAnchorDigest: context.anchorDigest,
 				expectedEpoch: context.epoch,
@@ -1369,7 +1499,7 @@ export function createV3ZoneApi(
 				operation,
 			});
 			if (!verified.ok) throw new TypeError(`v3 zone trade proof was rejected: ${verified.reason}`);
-			tradeIntent = tradeIntentView(prepared, "ready", 2);
+			tradeIntent = tradeIntentView(prepared, "ready", approvals.length);
 			emit();
 			return Promise.resolve(
 				Object.freeze({
@@ -1594,6 +1724,39 @@ export function createV3ZoneApi(
 			emit();
 			return next;
 		},
+		async setRefereeRole(input): Promise<void> {
+			const selected = room;
+			if (
+				selected === undefined ||
+				closeRequested ||
+				input === null ||
+				typeof input !== "object" ||
+				typeof input.author !== "string" ||
+				!/^[0-9a-f]{64}$/u.test(input.author) ||
+				typeof input.enabled !== "boolean"
+			) {
+				throw new TypeError("v3 zone referee role input is invalid");
+			}
+			const aclView = latchedAclViewFor(selected);
+			if (aclView.aclVersion === 1 || !aclView.localRoles.includes("admin")) {
+				throw new TypeError("v3 zone referee role transition requires an admin on a referee-capable ACL");
+			}
+			const targetGroups = aclView.aclMembers.find((member) => member.author === input.author)?.groups ?? [];
+			if (input.enabled) {
+				if (!targetGroups.includes("referee")) {
+					await selected.issue(Object.freeze({ action: "acl", group: "referee", kind: "grant", target: input.author }));
+				}
+				if (targetGroups.includes("writer")) {
+					await selected.issue(Object.freeze({ action: "acl", group: "writer", kind: "revoke", target: input.author }));
+				}
+			} else if (targetGroups.includes("referee")) {
+				await selected.issue(Object.freeze({ action: "acl", group: "referee", kind: "revoke", target: input.author }));
+			}
+			await selected.sealEpoch();
+			await selected.adoptCreatorSuccessor();
+			await rollover?.publishCurrent();
+			emit();
+		},
 		snapshot,
 	};
 	emit();
@@ -1757,6 +1920,7 @@ export function createV3ZoneApplication(
 		}),
 		canonicalBlueprintPackageBytes: material.canonicalBlueprintPackageBytes,
 		catalog: material.catalog,
+		snapshotReadPolicy: "authenticated-public" as const,
 		readOrdinaryApplicationResourceBound: resourceBoundReader,
 		displacedOperationIdentity: (operation: Readonly<Record<string, unknown>>) => {
 			const identity = Reflect.get(operation, "id");
@@ -1902,6 +2066,7 @@ function foldZone(
 	const start = prior?.operations.length ?? 0;
 	for (const accepted of operations.slice(start)) {
 		acceptedDigests.add(accepted.vertexDigest);
+		if (accepted.operation.action === "acl") continue;
 		// Signature and current-room admission remain owned by the authenticated
 		// boundary. The exact same pure transition owns live and folded state.
 		const operation =
@@ -1980,6 +2145,12 @@ function preparedOutcomeCarrier(operation: Readonly<Record<string, unknown>>): P
 
 function verifiedOutcomeCarrier(operation: Readonly<Record<string, unknown>>): OutcomeCommitAdmissionOperation {
 	const prepared = preparedOutcomeCarrier(operation);
+	const proof = Reflect.get(operation, "proof");
+	const approvals = proof !== null && typeof proof === "object" ? Reflect.get(proof, "approvals") : undefined;
+	if (Array.isArray(approvals) && approvals.length === 1) {
+		const decision = approvals[0] as OutcomeApproval;
+		return createRefereeOutcomeCommitAdmissionOperation({ decision, prepared });
+	}
 	const verified = verifyOutcomeCommitAdmissionOperation({
 		expectedAclDigest: prepared.intent.aclDigest,
 		expectedAnchorDigest: prepared.intent.anchorDigest,
