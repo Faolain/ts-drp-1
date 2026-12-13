@@ -871,19 +871,15 @@ Notes:
 
 ## Open items
 
-- **Retention path (Tracks M, O and M2, merged opt-in):** the steady creator lull is 442 ms and the recipient's
-  252 ms, against 2,441 ms and 1,253 ms without retention in Track M's pairs. The ≤ 100 ms target is not met. The creator lull
-  is now mostly readiness capture (~160 ms) and the planner's read pass (~125 ms); readiness capture needs its own
-  slice, and cutting the read pass (facts recorded at arrival, or one read shared with step B) is a new design
-  decision. The path is now the default for new browser rooms (row 70). Still open from the list kept for that switch:
-  - seal-time retention still runs stage 1, so creators without an ordinary resource bound (shipped Canvas and
-    Chat until Track Q lands) get no gain at seal;
-  - 14c stays deferred (row 57), and 14d migration is not built: existing rooms keep their host;
+- **Retention path (Tracks M, O, M2, Z and 3c):** single-DB watermark retirement is the default for new browser rooms
+  (row 70), scheduled lulls run by default on every host (row 101), Canvas and Chat supply `createIncrementalProjection`
+  (Track 44, row 79), Node SQLite single-DB Slice 14b landed opt-in (`storageLayout: "room-database"`, Track 3c, rows
+  365–368), and Firefox/Chromium OPFS `member-install` batching landed (Track 14a, row 554). Still open:
+  - 14c stays deferred (row 57), and 14d migration is not built: existing rooms keep the host they were created on;
   - review the 512-write cap; a committee of more than about 85 signers makes one signing unit exceed it, and that
-    boundary falls back to the existing path;
-  - re-measure recipient-lull issue latency (102 → 122 ms p50 in Track M's pairs) and the heap in a fresh process;
-  - the owners of the node tests that evaluate original CRD and v3-live.ts source text must review them, because a
-    default flip changes that text.
+    boundary falls back to the per-class path;
+  - cutting the remaining readiness-capture and planner read-pass cost in the creator lull below 100 ms remains a future
+    design decision.
 - **Library cache memory (Tracks U and Y):** settled by Track Y (rows 44 and 47). At their ceilings a client's caches
   hold about 41.7 MB, most of it the canonical hash memo the owner kept at 32 MiB (about 40.6 MB); 8 MiB would save
   about 30 MB for a few ms per 256 epochs, if a memory budget ever needs it. Node hosts share one set of caches per
@@ -892,101 +888,55 @@ Notes:
   maintained boundary now writes one classification-only decision instead of a no-op replay (+35 to +63 ms in that
   lull in single runs). No SIGKILL case covers a crash inside that install, and the Grid reopen runs were Chromium
   only.
-- **Canvas and Chat, on every path (Tracks P, Q and T):**
+- **Canvas, Grid and Chat profiles (Tracks P, Q, T and V):**
   - Per-move work no longer compounds with room age (Track P). It is still linear in the rows an owner keeps.
-  - The `creator-trusted-v1` profile has no issuance deleter, so an app on it keeps every row it issues; it is
-    documented as such. Shipped Canvas now signs `creator-trusted-settlement-v1` (Track T). The Grid example and
-    the v3-chat demo still run the legacy profile until Track V lands.
-  - Existing Canvas rooms keep the profile their genesis signed; there is no migration (G25).
-  - On the settlement profile, Canvas adoption is a flat 150–280 ms slower, because settled issuance is pruned
-    there.
-  - With Track Q, the shipped Canvas and Chat creators run their lull. Adoption is 190–255 ms slower in Chromium,
-    because the cold ordinary-source capture moved there; removing that would change shared room code
-    (`prepareOrdinaryReadiness`). The first seal after a persisted reopen still runs one retirement selection,
-    because the lull's early-turnover token is kept in memory only (the Grid too).
-  - Track M's application harness (`TRACK_M_APPS=1`) fails Chat on the room and room-retention hosts at epoch 3's
-    seal ("creator recovery role transfer source failed: internal-invariant"), on base too. Not yet investigated.
-  - New shipped Chat rooms keep a rolling 32 KiB window plus a per-device archive (Track W, row 52). Rooms created
-    before keep the lifetime format, whose 32 KiB retained-state cap (`SHIPPING_CHAT_RETAINED_BYTES`) still rejects
-    new messages near epoch 57 at 4 messages per epoch.
-  - The RED fixture `startupShippedCanvas` (tests/fixtures/startup-discovery/shipped.ts) still builds a legacy
-    invite labelled "shipped"; it passes, but the label is stale.
-- **Settlement profile with real networking (Tracks V and X):** fixed by Track X (row 48); shipped Canvas and Chat
-  and the Grid with Track V's switch run 16/16 in Chromium with real networking. Left open, with Track X:
-  - the IndexedDB seal deadlock is fixed (row 53). Track M's application harness still waits 300 ms before each
-    seal to dodge the race the fix removed; those settles can now go;
-  - a Writer append that a storage holder outside the plane queue refuses is dropped, as before (for example
-    during a split replacement's floor view, v3-room.ts:5383; row 55). Holding ingress around that floor view is
-    the candidate fix;
-  - the startup order is fixed (row 59). Next, with Track X (row 60): play during a rollover makes a Writer terminal at
-    its next install (shipped Grid reaches it), and d9346's load-dependent migration failure; then Track V's Grid
-    switch. An order in which the Writer installs and plays before the creator adopts makes the creator's fence
-    fail its census; the public API reaches it, and the serving gate (row 61) closes it. A Writer that moves during
-    8 seals over a room's life is terminal at its next install (R5, row 62);
-  - astra's A1 (a partial cut receipt makes install 9 refuse) and A2 (an expire policy makes install 4 refuse) are
-    REDs on Track X's branch, failing at base and there; the contract (row 71) addresses both, pending the owner;
-  - the successor-serving gate is built on Track X's branch (row 61); its install retry and two gate defects are
-    row 72. d9346's failure is late admission on migrated zones (row 73);
-  - a first copy refused at the creator's capacity bounds is never asked for again (row 73; a new track);
-  - a Writer with a pending manual review is terminal at its next install, and its lull halts: the census has no
-    class for it (Track X's probe 6558a699). No shipped app uses manual review; the contract counts it as open work;
-  - a creator that crashes between sealing and adopting cannot reopen ("v3 room trust installation failed:
-    trust-rejected"): startup's trust install reads the epoch-0 head, which then holds the successor's trust record.
-    A candidate for its own track;
-  - a Writer that misses 2 or more installs cannot rejoin ("creator recipient signed adjacency is invalid",
-    creator-adoption.ts:1063), because the creator serves only its current successor; missing one is fine. The
-    contract proposes rejoin through retained certificates up to 7 epochs (up to about 1.8 MB of membership data),
-    an owner decision;
-  - a removed then re-admitted Writer's own replica cannot come back; only a fresh replica rejoins, and its author
-    sequences restart at 0. The two phase-6b re-admission tests (cases 6-9 and case 11) fail at base on a fixture's
-    schema version (3 expected, 6 found; grid-room-workload.ts:518), before their assertions;
-  - every shipped harness pauses play during rollovers, so every latency figure to date assumes that pause;
-  - retained-history reads can still hold a reservation during the readiness capture and refuse it (BUSY). This
-    predates row 51. The fix is a capture slot, which needs one stub line in a pinned test (owner's call);
-  - recipients re-request only from the creator, and there is no periodic retry: if an answer is lost and the creator
-    sends nothing new, a held move waits for the creator's next move or the next install;
-  - the private-WeakMap count in phase-3a1-ac-live-persistence-red (already failing) rose from 18 to 19
-    (`v3MissingDependencyRequests`, which must outlive a session's successor planes).
+  - Shipped Canvas, Chat, Grid (`examples/grid/src/profile.ts`) and `examples/v3-chat` (`examples/v3-chat/src/profile.ts`)
+    all now sign `creator-trusted-settlement-v1`. Legacy `creator-trusted-v1` rooms keep the profile their genesis signed
+    with no issuance deleter and no migration (G25).
+  - The first seal after a persisted reopen still runs one retirement selection, because the lull's early-turnover token
+    is kept in memory only.
+  - Pre-Track-W Chat rooms keep the lifetime format, whose 32 KiB retained-state cap (`SHIPPING_CHAT_RETAINED_BYTES`)
+    rejects new messages near epoch 57 at 4 messages per epoch.
+  - The RED fixture `startupShippedCanvas` (`tests/fixtures/startup-discovery/shipped.ts`) still builds a legacy invite
+    labelled "shipped"; it passes, but the label is stale.
+- **Settlement profile with real networking (Tracks V and X):** the settlement profile, continuous-play harnesses (rows
+  361, 383–384, 554), creator close-crash reopen (`bade0a9d`, row 116), arbitrary-gap checkpoint rejoin (`creator-catchup`,
+  Track J), same-key re-admission (`01944b66`), and Track X rows 71–73/80–84/92/117 have landed. Remaining open items:
+  - Track M's application harness still carries a 300 ms pre-seal settle that predates the row 53 IndexedDB deadlock fix;
+  - a Writer append that a storage holder outside the plane queue refuses is dropped, as before (for example during a
+    split replacement's floor view, `v3-room.ts`; row 55); holding ingress around that floor view is the candidate fix;
+  - a first copy refused at the creator's capacity bounds is never asked for again (row 73; a separate future track);
+  - a Writer with a pending manual review is terminal at its next install, and its lull halts because the census has no
+    class for it (no shipped app uses manual review);
+  - retained-history reads can still hold a reservation during the readiness capture and refuse it (`BUSY`); fixing it
+    via a capture slot needs one stub line in a pinned test (owner's call);
+  - the private-WeakMap count in `phase-3a1-ac-live-persistence-red` rose from 18 to 19 (`v3MissingDependencyRequests`,
+    which must outlive a session's successor planes).
 - **Left open by Track W** (details in its [RESULT.md](tracks/33-track-w-chat-rolling-window/RESULT.md)):
-  - The library caps a room's application state at 32,768 bytes (row 50). A larger Chat window needs that cap
-    raised, which changes pinned limits and Track Q's bound. No track is planned.
-  - Members added after creation get no share unless bytes are free, and a departed member's last messages stay in
-    the window (as in version 3). Settled for new rooms by Track W2's v5 format (row 63); v4 rooms keep this.
-  - The archive is per device: a device misses messages that entered and left the window while it was not running,
-    a late joiner starts from the window, and nothing syncs archives between devices.
-  - The page merges and sorts the window and the archive (up to about 2,200 rows) on every projection; that UI
-    cost was not measured. Only Chromium ran; Firefox and WebKit did not.
-  - examples/v3-chat still keeps lifetime history. Track M's app harness now measures Chat's window format by
-    default (`TRACK_M_APPS_CHAT_FORMAT=lifetime` restores the old one); Track Q's canvas-chat-lull harness still
-    measures version 3.
+  - Per-room application state limits are now configurable at creation via `maxApplicationStateBytes` (rows 96 & 99,
+    defaulting to 32,768 bytes when omitted), and synced historical scrollback is now covered by Phase 7a Merkle-verified
+    archive demand paging (rows 354, 391–394). Still open from Track W:
+  - The page merges and sorts the window and the local archive (up to about 2,200 rows) on every projection; that UI
+    cost was not measured.
+  - `examples/v3-chat` still keeps lifetime history; Track Q's `canvas-chat-lull` harness still measures version 3.
 - **Left open by Track W2** (details in its [RESULT.md](tracks/37-track-w2-chat-membership-shares/RESULT.md)):
   - A device must have followed the previous checkpoint before it can become a Writer; a granted joiner reads
     until its share is in force, then reopens as a Writer. Lifting that is a library change to predecessor
-    recovery (v3-live.ts).
+    recovery (`v3-live.ts`).
   - A revoked member's page stops following: its next install fails with `D110C_B_ACTIVATION_STALLED`.
   - A displaced ACL operation from an admin other than the creator is fatal in every Chat format
     (`validateDisplacementPolicy` in the library). The shipped page's only admin is the creator, so it does not
     arise today.
   - A 17th Writer waits until a holder leaves, and every member's per-checkpoint limit is 1,954 bytes, the cost of
     16 shares.
-  - The shipped page still runs no per-epoch lull, so from checkpoint 5 its seal carries the recovery-pool
-    maintenance (3.3-9.1 s over real networking, as on v4). Track Z's flip (row 70) runs the lull every epoch in
-    rooms created after it; older rooms keep this.
+  - Pre-Track-Z rooms created before the default flip keep the legacy host without per-epoch scheduled lulls.
 - **Left open by Track V** (details in its [RESULT.md](tracks/32-track-v-settlement-for-grid-and-chat/RESULT.md)):
-  - v3-chat needs an owner decision: its contract oracle `isD110cBSuccessorAuthority` also checks a legacy direct
-    room in the same test, so switching it means parameterising the oracle, switching those rooms, or accepting
-    either profile.
-  - With the Grid switch, tests/phase-3a1b-d9346-v3-zone.pw.ts fails: an ordinary placement now builds a finishing
-    resource program (perhaps a lawful settlement cost, needing owner approval), and a migrated joiner throws
-    "issuance retirement plan has no lineage". Track X fixed the second (a library defect, f4c3c5c2); the first is
-    the startup order (row 45).
-  - Pre-existing: on the legacy profile the shipped Grid creator cannot reopen after any rollover, because `join()`
-    (examples/grid/src/v3-zone.ts:1160-1166) gives it the bootstrap roster instead of the genesis roster.
+  - Pre-existing: on the legacy `creator-trusted-v1` profile the shipped Grid creator cannot reopen after a rollover
+    because `join()` gives it the bootstrap roster instead of the genesis roster.
   - Pre-existing, both profiles: a Node-host Writer reopen right after epoch 2 fails with "unable to open database
     file" in `openNodeSealVoteStore`.
-  - The latency bench is not the shipped Grid: it lacks `authorShareMultiplier: 4` and the outcome-commit admission
-    policy, uses a 64-member roster, runs lulls and does not open the ephemeral plane. Its Chromium numbers describe
-    the bench composition only.
+  - The legacy Track V latency bench is not the shipped Grid: it lacks `authorShareMultiplier: 4` and the outcome-commit
+    admission policy, uses a 64-member roster, runs lulls and does not open the ephemeral plane.
 - **Left open by Track N** (details in its [RESULT.md](tracks/24-track-n-recipient-issuance-growth/RESULT.md)):
   - The issuance store's 1,024-row bound limits any Writer, the creator included, to roughly 100 moves per
     epoch. Raising it is a reviewed-limit decision (G21); nothing was changed.
@@ -995,8 +945,7 @@ Notes:
   - A creator whose material is cold now drains the same way, under the same restrictions. No test or run covers
     that case.
   - The node tests run on the SQLite host; only the Grid covers the room path.
-  - The recipient drain depends on the completed AHE and issuance retirement decisions matching. If Track M's
-    ledger changes how either is recorded, the drain keeps everything and the growth returns on that path.
+  - The recipient drain depends on the completed AHE and issuance retirement decisions matching.
 - **The room database as the default** (Track R3's [RESULT.md](tracks/20-track-r2-r3-watermark-retirement/RESULT.md) §9–10; row 70):
   14b and 14e landed with Track M; 14c is deferred (row 57); 14f passes on three engines, case 11 included (Track Z).
   14d, migration of existing rooms, is not built: a room created before the flip keeps the six-database host, its
@@ -1013,8 +962,6 @@ Notes:
 - **Room-path risks:** the retirement session holds one read-write transaction over every room store for about
   106–116 ms at p50 and up to about 380 ms per install, and the recipient install's p90 is wider on the room path.
 - **Left open by Track L** (details in its [RESULT.md](tracks/22-track-l-reopen-and-close/RESULT.md)):
-  - Fixed by Track R3 on the shared path: the four-epoch reopen refusal (`RECOVERY_CERTIFICATE_UNPROVEN_ABSENCE`,
-    a2a77ebd) and the permanent halt on an unfinished retirement intent at reopen (3bc4edfc).
   - Moves that arrive during the ~0.5 s reopen discharge are dropped, then re-fetched through retained history,
     so they arrive one round trip late.
   - A close during a reopened room's startup transition is recorded as a terminal failure.
@@ -1025,15 +972,6 @@ Notes:
   closure, instead of the static `AHE_BOUNDED_READ_LIMITS.maxClosureReferences`) was planned but never landed. Its
   only trace was an orphan RED with no owner in any commit, deleted on fix/preexisting-failures. The static bound is
   safe but over-reserves.
-- **Shared room database (row 74), reproduced, no fix (owner decision):** two writers of one room in one browser
-  share its room database. RED 2725235d (`tests/shared-room-database-cowriter-red.test.ts`) fails in both layouts:
-  - Concurrent tabs: both writers' first successor install refuses "creator recipient native replay is invalid".
-    The durable replay requires every journal row of the object to be a vertex of the session's own retained close
-    graph, and the other session's rows are not.
-  - Slot handover (Alice used the database, then Bob opens it): Bob's first install refuses at the recovery census
-    on Alice's retained published row ("outbox-classification:3:displaced:published"). Every coverage path there,
-    and the pruned-lineage and filtered-facade branches, assume the registration's single author.
-  The choice is per-identity room databases, or a multi-author census and journal replay.
 - **Local issue below the authenticated frontier:** the local author never signs at or below its authenticated
   `admittedAuthorSequence` (8b857b4a, one check in v3-live `issueOneVertex`; typed
   `V3_LOCAL_LINEAGE_BEHIND_FRONTIER`). Known gap (pinned with it.fails): a restored device that has installed nothing
@@ -1046,27 +984,19 @@ Notes:
   unsettled settlement sources. The hazard is the other device still being live with the same key (a Web Lock is
   per device), so healing waits for an explicit "this device replaces the other" action plus an author fence at
   `admitted + 1`.
-- **Creator restore currency (row 75), residual risks:** a member that connects only after the hold (1.5 s from
-  open) finds the restored creator already provisional: it refuses it from then on, but a move signed before that
-  view may take an author sequence the original signed (an equivocation members can detect). The finality key waits
-  the 5 s bound, so a member connecting within it also prevents a second anchor for an epoch. A solo stored roster
-  (genesis ACL naming only the creator, at epoch 0) signs at once: receive-only peers outside the ACL and members
-  granted after the backup are not known to it. Bootstrap peers are not asked; any other connected peer that is not
-  a room member holds the first move for its answer window (1 s). The hold is sized from in-process measurements
-  (in-memory channel with 20 ms delay; genuine libp2p on loopback); how long a real member takes to learn that the
-  creator is back and dial it was not measured (with bootstrap plus pubsub discovery alone, on loopback, members did
-  not reconnect within 15 s: 20/20). A member whose view lags the original (one that restarted since it last
-  received a creator move attests only its epoch anchor, not same-epoch creator moves) does not refuse it.
+- **Creator restore currency (row 75; extended by row 83 move-equivocation recovery), residual risks:** a member that
+  connects only after the hold (1.5 s from open) finds the restored creator already provisional: it refuses it from then
+  on, but a move signed before that view may take an author sequence the original signed (an equivocation members can
+  detect). The finality key waits the 5 s bound, so a member connecting within it also prevents a second anchor for an
+  epoch. A solo stored roster (genesis ACL naming only the creator, at epoch 0) signs at once: receive-only peers
+  outside the ACL and members granted after the backup are not known to it. Bootstrap peers are not asked; any other
+  connected peer that is not a room member holds the first move for its answer window (1 s). The hold is sized from
+  in-process measurements (in-memory channel with 20 ms delay; genuine libp2p on loopback); how long a real member takes
+  to learn that the creator is back and dial it was not measured (with bootstrap plus pubsub discovery alone, on
+  loopback, members did not reconnect within 15 s: 20/20). A member whose view lags the original (one that restarted
+  since it last received a creator move attests only its epoch anchor, not same-epoch creator moves) does not refuse it.
   Two creator devices live at once are not covered: the check runs only at reopen. A room-head floor kept off the
-  device (account-held) should already refuse an epoch-level rollback (not verified here). A refused creator stays read-only until
-  an operator retires the stale copy; healing it from members is a separate future decision. A creator that
-  reopens mid-transition (pending room-head recovery) waits for the decision before recovering, and a refusal
+  device (account-held) should already refuse an epoch-level rollback (not verified here). A refused creator stays
+  read-only until an operator retires the stale copy; healing it from members is a separate future decision. A creator
+  that reopens mid-transition (pending room-head recovery) waits for the decision before recovering, and a refusal
   there fails the open instead of leaving a readable session.
-- **The Node live-journal RED's build budget (open, its own work):** "routes all four shared pure decisions through
-  the real Node adapter build" (`packages/storage-node/tests/phase-3a1b-p4-node-live-journal-red.test.ts`, D.93.34
-  p4-b) bundles `live-journal.ts` four times in process with esbuild (333 inputs, 4.78 MB) under vitest's default
-  10 s. On the EPYC boxes it takes 3.8-9.2 s: 4.8-6.6 s in a fresh packages run, 8.8 s late in a long verify
-  session. It timed out in long, loaded sessions at many unrelated heads; the bundle it builds is byte-identical
-  across them. In a 2026-12-02 ABBA (steal 0) it timed out 0/2 at 9646820f3 and 0/2 at ec7d04fbc
-  (`.logs/realtime-resume-2026-11-10/p4abba-1202`). It is not a flake to retry, and the 10 s stays: cutting the
-  test's own build time (for example one build shared by the four decisions) is separate budget work, not started.

@@ -50,7 +50,7 @@ jobs:
 
       - shell: bash
         run: |
-          pnpm install --no-frozen-lockfile
+          pnpm install --frozen-lockfile
 
       # Coverage is measured by the Test Packages shards; these runs only have to pass.
       - shell: bash

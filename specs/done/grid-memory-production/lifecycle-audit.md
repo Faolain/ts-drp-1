@@ -14,19 +14,19 @@ The current lifecycle does **not** provide a finite whole-storage bound for a fi
 | Vote slots and vote outbox | Dispatch marks an outbox row dispatched; it does not delete it. Pending scans can pass historical dispatched rows. No retirement deletion path was found. | Require an authenticated compact safety floor and explicit late-ack/retry policy before deleting records. |
 
 The cleanup call and its domain boundary are owned by
-[successor activation](../../packages/node/src/v3-live.ts) and the
-[cleanup planner](../../packages/node/src/internal/closed-epoch-cleanup.ts).
+[successor activation](../../../packages/node/src/v3-live.ts) and the
+[cleanup planner](../../../packages/node/src/internal/closed-epoch-cleanup.ts).
 The independent persistence contracts live in the
-[journal interface](../../packages/live-journal/src/types.ts),
-[browser journal](../../packages/storage-browser/src/live-journal.ts),
-[transfer store](../../packages/storage-browser/src/snapshot-transfer.ts),
-[seal evidence store](../../packages/storage-browser/src/internal/seal-evidence-store.ts), and
-[vote store](../../packages/storage-browser/src/internal/seal-vote-store.ts).
+[journal interface](../../../packages/live-journal/src/types.ts),
+[browser journal](../../../packages/storage-browser/src/live-journal.ts),
+[transfer store](../../../packages/storage-browser/src/snapshot-transfer.ts),
+[seal evidence store](../../../packages/storage-browser/src/internal/seal-evidence-store.ts), and
+[vote store](../../../packages/storage-browser/src/internal/seal-vote-store.ts).
 The signing-store conclusions here are browser-source conclusions, not a separately completed Node signing-store audit.
 
-In the live settlement path, the planner requires an issuance row's epoch to be at most `closedEpoch - 2` and either older than the authenticated admission epoch or within its terminal-through author sequence. It admits both published and pending rows under that proof. The separate `prunePublishedPrefix` operation has publication-completion requirements, but no production caller was found; those requirements must not be attributed to `pruneAuthenticatedSettledPrefix`. The authoritative gates are in the planner and [issuance store](../../packages/storage-browser/src/internal/browser-issuance-store.ts).
+In the live settlement path, the planner requires an issuance row's epoch to be at most `closedEpoch - 2` and either older than the authenticated admission epoch or within its terminal-through author sequence. It admits both published and pending rows under that proof. The separate `prunePublishedPrefix` operation has publication-completion requirements, but no production caller was found; those requirements must not be attributed to `pruneAuthenticatedSettledPrefix`. The authoritative gates are in the planner and [issuance store](../../../packages/storage-browser/src/internal/browser-issuance-store.ts).
 
-The current [grid invite builder](../../examples/grid/src/v3-zone.ts) selects `creator-trusted-v1`, whereas both the fixed-state diagnostic and the earlier 60-transition fixture explicitly select `creator-trusted-settlement-v1`. The settlement cleanup evidence therefore does not establish the same partial cleanup for the grid's default invite path. The native legacy control is chat, not a second full grid workload. No profile migration is included here.
+The current [grid invite builder](../../../examples/grid/src/v3-zone.ts) selects `creator-trusted-v1`, whereas both the fixed-state diagnostic and the earlier 60-transition fixture explicitly select `creator-trusted-settlement-v1`. The settlement cleanup evidence therefore does not establish the same partial cleanup for the grid's default invite path. The native legacy control is chat, not a second full grid workload. No profile migration is included here.
 
 ## What a bound would require
 
@@ -42,7 +42,7 @@ Recovery retention must protect all bytes needed by the active head, rollback he
 
 ## Native-browser counterexample
 
-The canonical run is [the fixed-state evidence](../../.logs/grid-memory-production/2026-09-07T07-07-42.211Z/grid-memory-production.pw.-ee812-sistent-process-cold-reopen-chromium/native-browser-evidence.json).
+The canonical run is [the fixed-state evidence](../../../.logs/grid-memory-production/2026-09-07T07-07-42.211Z/grid-memory-production.pw.-ee812-sistent-process-cold-reopen-chromium/native-browser-evidence.json).
 It uses the production grid application with one roster member and one overwritten block, six genuine settlement-profile transitions, native IndexedDB and native quota reporting, without the lifetime instrumentation plugin. It is not the 64-writer workload or a plateau test. The browser reports HeadlessChrome 151.0.7922.34; the artifact records bundle/source hashes, process identities and browser/runtime versions.
 
 | Product records | Epoch 3 | Epoch 6 | After older-transfer expiry sweep |
@@ -59,7 +59,7 @@ The fixture's durable room-head event observer also grows (7 to 13 rows); it is 
 
 Native origin usage was 690,959 bytes at epoch 3 and 1,348,190 at epoch 6. In a fresh browser process after deleting four expired transfers, the estimate was 1,375,162 bytes, not lower than before the cold boundary. This is not a same-process before/after deletion experiment: process restart, page load and store opening also intervene. Each boot initially reported zero usage even with persisted profile data, so startup accounting is an additional caveat; these estimates are not direct filesystem measurements. The census proves logical deletion, not immediate physical shrinkage. Renderer post-GC used heap was 9,912,096 bytes at epoch 6 and 7,035,024 after a new browser process reopened and issued successfully. The intermediate fresh, unopened realm is not comparable to a live-room heap. These small measurements establish native consequences, not a memory ceiling, slope forecast or deployed-device guarantee.
 
-The earlier [60-transition evidence](../../.logs/grid-memory-attribution/capture60-growth/outcome.md) remains supporting long-horizon evidence: fake IndexedDB explains where persisted rows reside in that process, not why production history has no deletion path.
+The earlier [60-transition evidence](../../../.logs/grid-memory-attribution/capture60-growth/outcome.md) remains supporting long-horizon evidence: fake IndexedDB explains where persisted rows reside in that process, not why production history has no deletion path.
 
 ## Recovery boundary
 
@@ -69,10 +69,10 @@ A second process restart retains the snapshot declaration before expiring the re
 
 ## Verification and review status
 
-- [Final native characterization](../../.logs/grid-memory-attribution/native-browser-verification-03/status.json): both cases passed, including the exact snapshot-unavailable assertion. The numerical table above remains anchored to the separately preserved canonical capture.
-- [Final three-engine quarantine suite](../../.logs/grid-memory-attribution/native-quarantine-verification-03/status.json): 21 tests passed, including exact mixed-cohort expiry, retained bytes and verification at a distinct timestamp from the final chunk write.
-- [Selected product regressions](../../.logs/grid-memory-attribution/native-product-regression-01/status.json): two of the refactored suite's 17 test definitions passed across Chromium, Firefox and WebKit (six cases), covering hot transitions and both pending-adoption process-death orderings. This is not a full-suite run and does not add a pending-adoption expiry guarantee.
-- [Final package typecheck](../../.logs/grid-memory-attribution/native-browser-typecheck-03/stdout.log) remains failing on cross-root example imports and older Phase 6b fixture diagnostics, with output identical to the pre-correction run. The modified `phase-6a-creator-successor-product-entry.ts` retains the pre-existing TS6059/TS6307 diagnostics on its dynamic chat-example import; no diagnostic remains in the new native-browser test or shared server. This is not a package-wide green result.
-- [Scoped lint](../../.logs/grid-memory-attribution/native-browser-lint-03/status.json) and [format checks](../../.logs/grid-memory-attribution/native-browser-format-01/status.json) passed for the final two changed test files. The [broader candidate lint](../../.logs/grid-memory-attribution/native-browser-lint-02/status.json) passed with three shared-server JSDoc warnings and no errors.
+- [Final native characterization](../../../.logs/grid-memory-attribution/native-browser-verification-03/status.json): both cases passed, including the exact snapshot-unavailable assertion. The numerical table above remains anchored to the separately preserved canonical capture.
+- [Final three-engine quarantine suite](../../../.logs/grid-memory-attribution/native-quarantine-verification-03/status.json): 21 tests passed, including exact mixed-cohort expiry, retained bytes and verification at a distinct timestamp from the final chunk write.
+- [Selected product regressions](../../../.logs/grid-memory-attribution/native-product-regression-01/status.json): two of the refactored suite's 17 test definitions passed across Chromium, Firefox and WebKit (six cases), covering hot transitions and both pending-adoption process-death orderings. This is not a full-suite run and does not add a pending-adoption expiry guarantee.
+- [Final package typecheck](../../../.logs/grid-memory-attribution/native-browser-typecheck-03/stdout.log) remains failing on cross-root example imports and older Phase 6b fixture diagnostics, with output identical to the pre-correction run. The modified `phase-6a-creator-successor-product-entry.ts` retains the pre-existing TS6059/TS6307 diagnostics on its dynamic chat-example import; no diagnostic remains in the new native-browser test or shared server. This is not a package-wide green result.
+- [Scoped lint](../../../.logs/grid-memory-attribution/native-browser-lint-03/status.json) and [format checks](../../../.logs/grid-memory-attribution/native-browser-format-01/status.json) passed for the final two changed test files. The [broader candidate lint](../../../.logs/grid-memory-attribution/native-browser-lint-02/status.json) passed with three shared-server JSDoc warnings and no errors.
 
-The command wrappers recorded exact before/after source custody and no remaining processes. [Independent review and correction triage](review.md) are complete at this diagnostic scope. Next implementation requires a separately approved retirement/recovery contract; do not scale to 1,000 epochs or claim whole-storage boundedness from the passing characterization assertions.
+The command wrappers recorded exact before/after source custody and no remaining processes. Review and correction triage are summarized in [README.md](README.md) at this diagnostic scope. Next implementation requires a separately approved retirement/recovery contract; do not scale to 1,000 epochs or claim whole-storage boundedness from the passing characterization assertions.

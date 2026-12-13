@@ -22,8 +22,7 @@ Abbreviations:
 
 - BSL = [specs/bounded-storage-lifecycle/README.md](README.md)
 - R2E = [specs/bounded-storage-lifecycle/requirements-to-evidence.md](requirements-to-evidence.md)
-- 6B = [specs/phase-6b-bounded-pruning/README.md](../phase-6b-bounded-pruning/README.md)
-- 6B01, 6B04 = specs/phase-6b-bounded-pruning/slices/01-issuance-retention.md and 04-browser-scheduling.md
+- 6B = [specs/done/phase-6b-bounded-pruning/README.md](../done/phase-6b-bounded-pruning/README.md) (archived rationale; historical 6B01/6B04 slice rules folded into that README)
 - E35 = [specs/e3-e5-fabric-golden-path/README.md](../e3-e5-fabric-golden-path/README.md)
 - 02D = [slices/02d-declaration-free-shipped-startup.md](slices/02d-declaration-free-shipped-startup.md)
 - PLAN = docs/production-hardening/production-hardening-tdd-plan-v2.md

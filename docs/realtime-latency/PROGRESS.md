@@ -1,5 +1,7 @@
 # Real-time game completion
 
+> **Superseded Historical Snapshot (2026-11-11):** This progress log stopped on `integration-7` (2026-11-11) and is preserved for historical context only. All six open items recorded in its Nov-11 / Oct-26 sections (per-app rollover policy & Grid settlement switch, reopened creator interrupted-close retry, maintenance-overlap issue tail, removed-author FENCE / source abandonment, browser/FPS readiness across Chromium and Firefox, and the Three.js 3D multiplayer arena example) have since landed. For the current decision log, Wave 1–4 verification results, and active open items, see [docs/realtime-latency/README.md](README.md) (especially decision rows 421–630).
+
 Updated 2026-10-26. This is the current continuation point; the [decision log](README.md)
 and track reports preserve the earlier evidence. The owner has authorized correcting
 assumptions and using executable models to find a sound, performant design.

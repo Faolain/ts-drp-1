@@ -58,7 +58,7 @@ jobs:
 
       - shell: bash
         run: |
-          pnpm install --no-frozen-lockfile
+          pnpm install --frozen-lockfile
 
       # The sequencer assigns every cross-engine suite to shard 1.
       - name: Install conformance browsers
@@ -111,7 +111,7 @@ jobs:
 
       - shell: bash
         run: |
-          pnpm install --no-frozen-lockfile
+          pnpm install --frozen-lockfile
 
       - uses: actions/download-artifact@v4
         with:
