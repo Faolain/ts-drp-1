@@ -2,6 +2,7 @@
 	"source": "Per-file seconds (Vitest JSON startTime..endTime) of every shard of one CI-shaped sharded run: 40 shards, each on 4 CPUs (3 workers, as on a 4-vCPU runner), coverage on (row 271, run1 at 54f096b23). Part files created after that run carry the sum of their tests' measured durations. Wave 1-4 additions and slower package suites use subsequent runs, including PR #15 shard timings.",
 	"longFiles": [
 		"tests/app-observation-carrier-cap-native.test.ts",
+		"tests/app-rollover-catch-up-convergence-native.test.ts",
 		"tests/app-rollover-slow-member-native.part1.test.ts",
 		"tests/chat-rolling-window-native.test.ts",
 		"tests/creator-held-dependency-anchor-coverage-native.test.ts",
@@ -726,7 +727,6 @@
 		"tests/eslint-plugin-ts-drp-no-ambient-0j-a.test.ts": 0.4,
 		"tests/eslint-plugin-ts-drp-numeric-determinism-0n-a.test.ts": 0.9,
 		"tests/fake-indexeddb-terminal-lifecycle-red.test.ts": 0.1,
-		"tests/fixtures/snapshot-declaration-downstream-provenance/pull.test.ts": 1.9,
 		"tests/fixtures/startup-discovery/canonical-capture-observation.test.ts": 0.8,
 		"tests/fixtures/startup-discovery/critical-observer-return-timing.test.ts": 0.2,
 		"tests/fixtures/startup-discovery/full-function-observer.test.ts": 0,

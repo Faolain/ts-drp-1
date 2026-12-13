@@ -1508,6 +1508,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 	>();
 
 	const getCachedSettlementPlan = (scope: DurableIssueScope): SettlementPlan | null | undefined => {
+		if (session.inTransaction) return undefined;
 		const rev = session.ownerRevision("issuance");
 		if (rev !== settlementPlanCacheRev) {
 			settlementPlanCache.clear();
@@ -1562,6 +1563,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				approxBytes: number;
 		  }>
 		| undefined => {
+		if (session.inTransaction) return undefined;
 		if (!allowPendingMarks && pendingPublishedMarks.size !== 0) return undefined;
 		const rev = session.ownerRevision("issuance");
 		if (rev !== recoveryCensusCacheRev) {
@@ -1876,6 +1878,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				}
 				if (pendingPublishedMarks.size === 0) {
 					idlePublishTimerEligible = false;
+					pendingMarksHardDeadlineAt = undefined;
 				}
 			}
 			return;

@@ -2968,6 +2968,7 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		expect(resolveRichTextMarks(applyRichTextOperation(p41Emoji, p41Mk))).toEqual([]);
 	}, 30_000);
 
+	// Hosted V8 coverage can take over a minute for all 50,000 operations.
 	it("50,000-op randomized differential fuzz: compact wire + incremental cursor cache matches verbose + cold uncached fold bit-for-bit across 8 writers, all 7 marks, 10 epoch cuts, and displaced rebases", async () => {
 		const desc = createV3RichTextDescriptor("Seed text for 50k rich-text differential fuzz. ");
 		const writers = Array.from({ length: 8 }, (_, i) => (i + 1).toString(16).repeat(64));
@@ -3159,5 +3160,5 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		const finalColdBytes = desc.canonicalStateBytes(sVerboseCold);
 		assertBytesEqual(desc.canonicalStateBytes(sCompactCached), finalColdBytes);
 		assertBytesEqual(desc.canonicalStateBytes(sDescriptorMixed), finalColdBytes);
-	}, 60_000);
+	}, 120_000);
 });

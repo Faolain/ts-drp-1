@@ -673,14 +673,28 @@ export class OpfsRoomDatabaseSession {
 	commitExternalTransaction(owners: readonly OpfsRoomOwner[] = OPFS_ROOM_OWNERS): void {
 		if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
 		if (!this.#inTransaction) return;
-		this.db.exec("COMMIT");
-		this.#inTransaction = false;
-		this.bumpOwners(owners);
+		try {
+			this.db.exec("COMMIT");
+			this.#inTransaction = false;
+			this.bumpOwners(owners);
+		} catch (error) {
+			this.#inTransaction = false;
+			this.#pendingCommitCallbacks.length = 0;
+			try {
+				this.db.exec("ROLLBACK");
+			} catch {
+				// Preserve primary commit error.
+			}
+			throw error;
+		}
+		const callbacks = this.#pendingCommitCallbacks.splice(0, this.#pendingCommitCallbacks.length);
+		for (const cb of callbacks) cb();
 	}
 
 	rollbackExternalTransaction(): void {
 		if (!this.#inTransaction) return;
 		this.#inTransaction = false;
+		this.#pendingCommitCallbacks.length = 0;
 		try {
 			this.db.exec("ROLLBACK");
 		} catch {

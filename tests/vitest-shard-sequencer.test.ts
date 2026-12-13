@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { relative, resolve } from "node:path";
 import { expect, it } from "vitest";
 
 import { historicalProtocolV3Tests } from "../scripts/protocol-v3-history-files.mjs";
@@ -25,13 +25,22 @@ it("isolates browser and timing checks on shard 1 and covers each file once acro
 		})
 	);
 	for (const path of [
+		"tests/app-rollover-catch-up-convergence-native.test.ts",
 		"tests/phase-3h-v3-terminal-transition-red.test.ts",
 		"tests/phase-6b-d110c-0c1f5b-integration-red.test.ts",
 		"tests/phase-6b-d110c-0c1k-w0-runtime-red.test.ts",
 	])
 		expect(longFiles.has(path), path).toBe(true);
+	for (const path of Object.keys(table)) expect(existsSync(resolve(root, path)), path).toBe(true);
 	const dedicated = [...longFiles, ...historicalProtocolV3Tests];
 	for (const path of dedicated) expect(existsSync(resolve(root, path)), path).toBe(true);
+	const maxSingleFileSeconds = Math.max(
+		...shards
+			.slice(1)
+			.flat()
+			.map((moduleId) => table[relative(root, moduleId).split("\\").join("/")] ?? 0)
+	);
+	expect(maxSingleFileSeconds).toBeLessThan(600);
 	expect([...shards.flat(), ...dedicated.map((path) => resolve(root, path))].sort()).toEqual(
 		[...paths].map((path) => resolve(root, path)).sort()
 	);

@@ -11,6 +11,7 @@ import {
 import { encodeCanonical } from "@ts-drp/canonical";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { type Phase4cBrowserServer, startPhase4cBrowserServer } from "./phase-4c-browser-server.js";
 import { VOTE_TRANSACTION_STORES } from "../src/internal/seal-vote-store.js";
@@ -34,11 +35,12 @@ function browserRuntimeReady(): boolean {
 
 // The owned-process SIGKILL harness lives in a campaign directory outside this
 // repository. Only the native signing-detail death tests load it, from
-// RECIPIENT_OWNED_HARNESS_DIRECTORY or the campaign's original location, so
-// every other test here runs without it.
-const OWNED_HARNESS_DIRECTORY =
-	process.env.RECIPIENT_OWNED_HARNESS_DIRECTORY ??
-	"/private/tmp/ts-drp-recipient-install-green-high-vh4kHH/.logs/bounded-storage-lifecycle/recipient-install-green-01/ordinary-2f-qualification-01";
+// RECIPIENT_OWNED_HARNESS_DIRECTORY (or a local repo-relative campaign archive
+// if present), so every other test here runs without it.
+const DEFAULT_OWNED_HARNESS_DIRECTORY = resolve(
+	REPOSITORY_ROOT,
+	".logs/bounded-storage-lifecycle/recipient-install-green-01/ordinary-2f-qualification-01"
+);
 type OwnedProcessRecord = Readonly<{ pid: number | undefined }>;
 type OwnedLaunch = Readonly<{
 	context: BrowserContext;
@@ -71,11 +73,19 @@ type OwnedHarness = Readonly<{
 	retainedError(error: unknown): unknown;
 }>;
 async function loadOwnedHarness(): Promise<OwnedHarness> {
+	const configured = process.env.RECIPIENT_OWNED_HARNESS_DIRECTORY?.trim();
+	const harnessDirectory =
+		configured !== undefined && configured.length > 0 ? resolve(configured) : DEFAULT_OWNED_HARNESS_DIRECTORY;
+	if (!existsSync(harnessDirectory)) {
+		throw new Error(
+			"RECIPIENT_OWNED_HARNESS_DIRECTORY is required when the external owned-process SIGKILL harness is absent."
+		);
+	}
 	const [owned, check] = await Promise.all([
-		import(`${OWNED_HARNESS_DIRECTORY}/owned-process-03.js`) as Promise<
+		import(pathToFileURL(resolve(harnessDirectory, "owned-process-03.js")).href) as Promise<
 			Pick<OwnedHarness, "killOwnedRecipient" | "launchOwned" | "publicProcessRecord">
 		>,
-		import(`${OWNED_HARNESS_DIRECTORY}/owned-crash-process-check-02.js`) as Promise<
+		import(pathToFileURL(resolve(harnessDirectory, "owned-crash-process-check-02.js")).href) as Promise<
 			Pick<OwnedHarness, "checkOriginalChildDeath" | "closeAndJoinOriginal" | "retainedError">
 		>,
 	]);

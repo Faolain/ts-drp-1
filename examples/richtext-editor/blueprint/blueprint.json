@@ -240,6 +240,33 @@
 				}
 			},
 			{
+				"id": "rt-edit-same-id-other-author",
+				"action": "rtEdit",
+				"arguments": {
+					"id": "edit:0",
+					"op": {
+						"action": "insert",
+						"fallbackOffset": 0,
+						"itemId": [
+							"2222222222222222222222222222222222222222222222222222222222222222",
+							0
+						],
+						"opId": [
+							1,
+							"2222222222222222222222222222222222222222222222222222222222222222",
+							0
+						],
+						"originLeft": null,
+						"originRight": null,
+						"sourceEpoch": 0,
+						"text": "Peer"
+					}
+				},
+				"executionContext": {
+					"author": "2222222222222222222222222222222222222222222222222222222222222222"
+				}
+			},
+			{
 				"id": "rt-batch",
 				"action": "applicationBatch",
 				"arguments": {
@@ -314,12 +341,18 @@
 						"base": {
 							"epoch": 1,
 							"text": "Hello DRP",
-							"marks": []
+							"marks": [
+								{
+									"start": 0,
+									"end": 5,
+									"markType": "bold"
+								}
+							]
 						},
 						"clearedIds": [
-							"edit:0",
-							"edit:1",
-							"edit:2"
+							"1111111111111111111111111111111111111111111111111111111111111111\u001fedit:0",
+							"1111111111111111111111111111111111111111111111111111111111111111\u001fedit:1",
+							"1111111111111111111111111111111111111111111111111111111111111111\u001fedit:2"
 						]
 					}
 				},

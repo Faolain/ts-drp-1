@@ -29,11 +29,9 @@ import {
 	takeDurableWorkerRun,
 } from "../packages/storage-node/src/test-instrumentation.js";
 
-// Durability E (row 277): the creator's live journal runs in the durable worker (row 200), so its writes (the
-// closed membership record is the first write after the retained commit) never reach this file's node:sqlite
-// patches. The worker's run gate pauses each of its statement runs until this thread's hook decided it, in true
-// order with this thread's own statements, so "the first native write" is the same write whichever thread runs it.
-// Model: packages/storage-node/formal/durable-close-retry.qnt.
+// Row 277: the creator's first close write after retention is the live journal's membership CAS.
+// An unrelated write on either thread can interleave here. Only fail the CAS, including on retries.
+// Model: packages/storage-node/formal/durable-close-retry.qnt (faultOnTarget).
 if (!INNER) enableDurableHostTestControls();
 
 it.skipIf(INNER).each(IN_PROCESS.slice(2))(
@@ -50,7 +48,7 @@ it.skipIf(INNER).each(IN_PROCESS.slice(2))(
 			retainedCommitted: false,
 			failing: true,
 			failedWrite: undefined as string | undefined,
-			failedSql: undefined as string | undefined,
+			failedLocation: undefined as string | null | undefined,
 			failures: [] as number[],
 		};
 		DatabaseSync.prototype.prepare = function (sql: string) {
@@ -60,13 +58,11 @@ it.skipIf(INNER).each(IN_PROCESS.slice(2))(
 		};
 		// One native statement run, on this thread or (through the run gate) on the durable worker.
 		const inject = (location: string | null, sql: string): void => {
-			const first =
-				injection.failedSql === undefined &&
-				injection.retainedCommitted &&
-				/^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(sql);
-			const again = failure === "persistent" && injection.failing && sql === injection.failedSql;
+			if (!injection.retainedCommitted || !sql.startsWith("UPDATE scopes SET closed_membership_bytes=?")) return;
+			const first = injection.failedWrite === undefined;
+			const again = failure === "persistent" && injection.failing && location === injection.failedLocation;
 			if (first || again) {
-				injection.failedSql ??= sql;
+				injection.failedLocation = location;
 				injection.failedWrite ??= `${location ?? ""}: ${sql.slice(0, 96)}`;
 				injection.failures.push(performance.now());
 				throw new Error("SQLITE_IOERR: injected in-process close failure");
@@ -115,7 +111,10 @@ it.skipIf(INNER).each(IN_PROCESS.slice(2))(
 			);
 			injection.armed = false;
 			expect(injection.failedWrite, JSON.stringify(failed)).toBeDefined();
-			expect(failed.settled === "rejected" || !failed.result.ok, JSON.stringify(failed)).toBe(true);
+			expect(
+				failed.settled === "rejected" || !failed.result.ok,
+				JSON.stringify({ failed, failedWrite: injection.failedWrite })
+			).toBe(true);
 			const scopesAtFailure = closeScopes(directory, epochBefore);
 			const creatorOffer = offerCreatorWork(creator);
 			let backoff: Record<string, unknown> | undefined;

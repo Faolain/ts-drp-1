@@ -889,40 +889,45 @@ afterEach(async (context) => {
 });
 
 describe("D.110c-0c1f5b0u genuine room Node settlement composition", () => {
-	it.each([2, 16])("transforms %i actual source intents and persists exact real Node batch times", async (count) => {
-		const { name, objectId, target } = await openRebasePair(count, count === 2 ? 33_000 : 22_000);
-		await expect(
-			target.issue({ action: "message", clientOperationId: "after", text: "continued" }),
-			"D110C_0C1F5B0U_REAL_ROOM_SPLIT_DID_NOT_COMPLETE"
-		).resolves.toBeUndefined();
-		const store = observation.stores.get(name);
-		expect(store).toBeDefined();
-		const plan = await required(store).readSettlementPlan({ author, objectId });
-		const entry = plan?.entries.find((row) => Object.hasOwn(row, "replacementProgress"));
-		expect(entry, "D110C_0C1F5B0U_REAL_ROOM_NEVER_CREATED_PROGRESS").toBeDefined();
-		const progress = Reflect.get(entry as object, "replacementProgress") as {
-			chunks: { lastLogicalTime: number; replacementSequence: number; throughIntent: number }[];
-			intentCount: number;
-		};
-		expect(progress.intentCount).toBe(count);
-		expect(progress.chunks.length).toBeGreaterThanOrEqual(2);
-		for (const chunk of progress.chunks) {
-			const row = await required(store).readIssued({ author, objectId }, chunk.replacementSequence);
-			const preimage = decodeCanonical(required(row).envelope.canonicalPreimageBytes) as {
-				logicalTime: number;
-				operation: { action: string; batch?: { entries: { logicalTime: number }[] } };
+	// The 16-intent split signs and reads back multiple real batches under V8 coverage.
+	it.each([2, 16])(
+		"transforms %i actual source intents and persists exact real Node batch times",
+		async (count) => {
+			const { name, objectId, target } = await openRebasePair(count, count === 2 ? 33_000 : 22_000);
+			await expect(
+				target.issue({ action: "message", clientOperationId: "after", text: "continued" }),
+				"D110C_0C1F5B0U_REAL_ROOM_SPLIT_DID_NOT_COMPLETE"
+			).resolves.toBeUndefined();
+			const store = observation.stores.get(name);
+			expect(store).toBeDefined();
+			const plan = await required(store).readSettlementPlan({ author, objectId });
+			const entry = plan?.entries.find((row) => Object.hasOwn(row, "replacementProgress"));
+			expect(entry, "D110C_0C1F5B0U_REAL_ROOM_NEVER_CREATED_PROGRESS").toBeDefined();
+			const progress = Reflect.get(entry as object, "replacementProgress") as {
+				chunks: { lastLogicalTime: number; replacementSequence: number; throughIntent: number }[];
+				intentCount: number;
 			};
-			const actual =
-				preimage.operation.action === "applicationBatch"
-					? required(required(preimage.operation.batch).entries.at(-1)).logicalTime
-					: preimage.logicalTime;
-			expect(chunk.lastLogicalTime).toBe(actual);
-		}
-		const projection = target.projection() as unknown as { accepted: { clientOperationId: string }[] };
-		expect(projection.accepted.map((row) => row.clientOperationId).sort()).toEqual(
-			["after", ...Array.from({ length: count }, (_, index) => `message-${index}`)].sort()
-		);
-	});
+			expect(progress.intentCount).toBe(count);
+			expect(progress.chunks.length).toBeGreaterThanOrEqual(2);
+			for (const chunk of progress.chunks) {
+				const row = await required(store).readIssued({ author, objectId }, chunk.replacementSequence);
+				const preimage = decodeCanonical(required(row).envelope.canonicalPreimageBytes) as {
+					logicalTime: number;
+					operation: { action: string; batch?: { entries: { logicalTime: number }[] } };
+				};
+				const actual =
+					preimage.operation.action === "applicationBatch"
+						? required(required(preimage.operation.batch).entries.at(-1)).logicalTime
+						: preimage.logicalTime;
+				expect(chunk.lastLogicalTime).toBe(actual);
+			}
+			const projection = target.projection() as unknown as { accepted: { clientOperationId: string }[] };
+			expect(projection.accepted.map((row) => row.clientOperationId).sort()).toEqual(
+				["after", ...Array.from({ length: count }, (_, index) => `message-${index}`)].sort()
+			);
+		},
+		60_000
+	);
 	it.each(["before-commit", "partial-unknown", "final-unknown"] as const)(
 		"recovers one genuinely signed %s failure onto a fresh active owner",
 		async (fault) => {

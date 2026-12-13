@@ -669,7 +669,7 @@ export function createRichTextRoom(
 								const beforeEpoch = boundSession.authority()?.epoch ?? currentEpoch;
 								const targetBaseEpoch = beforeEpoch + 1;
 								const preSealState = projection.richTextState;
-								const clearedIds = projection.blueprintState.ops.map((item) => item.id);
+								const clearedIds = projection.blueprintState.ops.map((item) => `${item.author}\u001f${item.id}`);
 								const alreadyCompactedForCut =
 									projection.blueprintState.baseEpoch >= targetBaseEpoch ||
 									projection.blueprintState.base.epoch >= targetBaseEpoch;
@@ -678,12 +678,16 @@ export function createRichTextRoom(
 									(clearedIds.length > 0 || descriptor.getTombstoneCount(preSealState) > 0)
 								) {
 									const compacted = descriptor.compactEpoch(preSealState);
+									const compactedBase =
+										compacted.base.epoch === targetBaseEpoch
+											? compacted.base
+											: Object.freeze({ ...compacted.base, epoch: targetBaseEpoch });
 									await boundSession.issue(
 										Object.freeze({
 											action: "rtCompact",
 											epoch: targetBaseEpoch,
 											payload: Object.freeze({
-												base: compacted.base,
+												base: compactedBase,
 												clearedIds: Object.freeze(clearedIds),
 											}),
 										})
@@ -933,16 +937,21 @@ export function createRichTextRoom(
 
 				if (role !== "creator" && hostMigration !== undefined) {
 					const beforeEpoch = currentEpoch;
+					const targetBaseEpoch = beforeEpoch + 1;
 					const preSealState = projection.richTextState;
-					const clearedIds = projection.blueprintState.ops.map((item) => item.id);
+					const clearedIds = projection.blueprintState.ops.map((item) => `${item.author}\u001f${item.id}`);
 					const compacted = descriptor.compactEpoch(preSealState);
+					const compactedBase =
+						compacted.base.epoch === targetBaseEpoch
+							? compacted.base
+							: Object.freeze({ ...compacted.base, epoch: targetBaseEpoch });
 					// Authoritatively commit rtCompact into the room session before sealing the host-migration epoch!
 					await (rollover ?? selected).issue(
 						Object.freeze({
 							action: "rtCompact",
-							epoch: beforeEpoch + 1,
+							epoch: targetBaseEpoch,
 							payload: Object.freeze({
-								base: compacted.base,
+								base: compactedBase,
 								clearedIds: Object.freeze(clearedIds),
 							}),
 						})
@@ -968,7 +977,7 @@ export function createRichTextRoom(
 				const beforeEpoch = selected.authority()?.epoch ?? currentEpoch;
 				const targetBaseEpoch = beforeEpoch + 1;
 				const preSealState = projection.richTextState;
-				const clearedIds = projection.blueprintState.ops.map((item) => item.id);
+				const clearedIds = projection.blueprintState.ops.map((item) => `${item.author}\u001f${item.id}`);
 				const alreadyCompactedForCut =
 					projection.blueprintState.baseEpoch >= targetBaseEpoch ||
 					projection.blueprintState.base.epoch >= targetBaseEpoch;
@@ -979,12 +988,16 @@ export function createRichTextRoom(
 				// `sealEpoch` failed, reuse that compaction directly without re-compacting under the same epoch.
 				if (!alreadyCompactedForCut) {
 					const compacted = descriptor.compactEpoch(preSealState);
+					const compactedBase =
+						compacted.base.epoch === targetBaseEpoch
+							? compacted.base
+							: Object.freeze({ ...compacted.base, epoch: targetBaseEpoch });
 					await selected.issue(
 						Object.freeze({
 							action: "rtCompact",
 							epoch: targetBaseEpoch,
 							payload: Object.freeze({
-								base: compacted.base,
+								base: compactedBase,
 								clearedIds: Object.freeze(clearedIds),
 							}),
 						})
@@ -1209,7 +1222,8 @@ function applyOperationsIntoProjection(
 	let baseEpoch = initialWire.baseEpoch;
 	let base = initialWire.base;
 	let ops = [...initialWire.ops];
-	const seenOpIds = new Set(ops.map((item) => item.id));
+	const opKey = (opAuthor: string, id: string): string => `${opAuthor}\u001f${id}`;
+	const seenOpIds = new Set(ops.map((item) => opKey(item.author, item.id)));
 	const acceptedDigests = new Set<string>(initialDigests);
 	let rtState = initialRtState;
 
@@ -1239,8 +1253,9 @@ function applyOperationsIntoProjection(
 		if (action === "rtEdit") {
 			const id = op.id as string;
 			const editOp = op.op as RichTextEditOperation;
-			if (!seenOpIds.has(id)) {
-				seenOpIds.add(id);
+			const key = opKey(author, id);
+			if (!seenOpIds.has(key)) {
+				seenOpIds.add(key);
 				ops.push(Object.freeze({ author, id, op: editOp }));
 				const opToApply = editOp.sourceEpoch === rtState.epoch ? editOp : rebaseDisplacedRichTextOp(rtState, editOp);
 				if (opToApply !== null) {
@@ -1258,8 +1273,18 @@ function applyOperationsIntoProjection(
 				readonly base: RichTextBaseSnapshot;
 				readonly clearedIds: readonly string[];
 			}>;
-			const cleared = new Set(payload.clearedIds);
-			const remainingOps = ops.filter((existing) => !cleared.has(existing.id));
+			const clearedScoped = new Set<string>();
+			const clearedUnscoped = new Set<string>();
+			for (const entry of payload.clearedIds) {
+				if (entry.length > 65 && entry[64] === "\u001f" && /^[0-9a-f]{64}$/u.test(entry.slice(0, 64))) {
+					clearedScoped.add(entry);
+				} else {
+					clearedUnscoped.add(entry);
+				}
+			}
+			const remainingOps = ops.filter(
+				(existing) => !clearedScoped.has(opKey(existing.author, existing.id)) && !clearedUnscoped.has(existing.id)
+			);
 			remainingOps.sort(compareStoredOps);
 			let nextRt = richTextStateFromBase(payload.base, nextEpoch);
 			for (const surviving of remainingOps) {
@@ -1274,7 +1299,7 @@ function applyOperationsIntoProjection(
 			base = payload.base;
 			ops = remainingOps;
 			seenOpIds.clear();
-			for (const surviving of ops) seenOpIds.add(surviving.id);
+			for (const surviving of ops) seenOpIds.add(opKey(surviving.author, surviving.id));
 			return;
 		}
 		if (action === "applicationBatch") {

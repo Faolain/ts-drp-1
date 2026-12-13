@@ -7101,6 +7101,405 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			? Object.freeze({ exhausted: lineage.exhausted, next: sbState.issuedThrough })
 			: lineage;
 	};
+	type PendingIssueResolution = Readonly<{
+		row: string;
+		epoch: number;
+	}>;
+	type PendingIssue = Readonly<{
+		// Minted only by private public-issue or authenticated-rebase owners, never operation data.
+		source: "public-new" | "authenticated-historical";
+		group?: string;
+		handBack?: V3RoomHandBack;
+		logicalTime: number;
+		operation: Readonly<Record<string, unknown>>;
+		releasePublicInput?(): void;
+		reject(reason: unknown): void;
+		/** @param resolution - The own row identity and plane epoch that carried the move. */
+		resolve(resolution?: PendingIssueResolution): void;
+	}>;
+	type DisplacedSource = Readonly<{
+		author: string;
+		authorSequence: number;
+		epoch: number;
+		frontierDisplaced: boolean;
+		/** The room of an external source row (a migration's source room); absent for an own row. */
+		sourceObjectId?: string;
+		intents: readonly Readonly<{
+			logicalTime: number;
+			operation: Readonly<Record<string, unknown>>;
+			operationCount: number;
+			operationIndex: number;
+		}>[];
+		publishState?: "pending" | "published";
+		vertexDigest: string;
+		requiresCreatorSelection: boolean;
+		authorizeReplacement: Extract<
+			Awaited<ReturnType<RoomPlaneHandle["readRebaseOutbox"]>>,
+			{ ok: true; kind: "displaced" }
+		>["source"]["authorizeReplacement"];
+		withDependencies: Extract<
+			Awaited<ReturnType<RoomPlaneHandle["readRebaseOutbox"]>>,
+			{ ok: true; kind: "displaced" }
+		>["source"]["withDependencies"];
+		issueReplacement: Extract<
+			Awaited<ReturnType<RoomPlaneHandle["readRebaseOutbox"]>>,
+			{ ok: true; kind: "displaced" }
+		>["source"]["issueReplacement"];
+		prepareReplacement: Extract<
+			Awaited<ReturnType<RoomPlaneHandle["readRebaseOutbox"]>>,
+			{ ok: true; kind: "displaced" }
+		>["source"]["prepareReplacement"];
+		prepareReplacements: Extract<
+			Awaited<ReturnType<RoomPlaneHandle["readRebaseOutbox"]>>,
+			{ ok: true; kind: "displaced" }
+		>["source"]["prepareReplacements"];
+		issueReplacements: Extract<
+			Awaited<ReturnType<RoomPlaneHandle["readRebaseOutbox"]>>,
+			{ ok: true; kind: "displaced" }
+		>["source"]["issueReplacements"];
+	}>;
+	type RoomSettlementPlan = NonNullable<Awaited<ReturnType<typeof issuanceStore.readSettlementPlan>>>;
+	type RoomSettlementPlanEntry = RoomSettlementPlan["entries"][number];
+	type RoomHandBack = NonNullable<RoomSettlementPlan["handBacks"]>[number];
+	// Initialized before startup callbacks (ingress supersession, archive segment reads, creator
+	// close prospective preview) are wired across startup awaits so early invocations cannot hit TDZ.
+	const settlementScope = Object.freeze({ author: input.author, objectId: input.objectId });
+	const currentEpoch = (): number => successorProjectionAuthority?.epoch ?? 0;
+	let localIssueCurrent = false;
+	let localIssueRefusal: V3RoomNotYetCurrent | undefined;
+	const heldUntilCurrent = new Map<PendingIssue, ReturnType<typeof setTimeout>>();
+	const refuseHeldUntilCurrent = (reason: unknown): void => {
+		for (const [request, timer] of [...heldUntilCurrent]) {
+			clearTimeout(timer);
+			heldUntilCurrent.delete(request);
+			request.reject(reason);
+			request.releasePublicInput?.();
+		}
+	};
+	// Creator move equivocation recovery (creator-move-equivocation-recovery.qnt, coordinator decision
+	// 2026-11-11). Another incarnation of this creator's key exists: a member's newer creator-signed
+	// view, or a vertex under this key that this creator did not sign (v3-live keeps it, and anything
+	// built on it, out of the plane). Members cannot tell the incarnations apart; the closing creator's
+	// cut decides for every member alike. This creator signs nothing until the operator, once the other
+	// device is retired, resumes it: it then re-issues the other incarnation's moves it holds on its own
+	// chain (the same operations; the chat window keys them by author and client operation id), and its
+	// next close cuts its own chain. An epoch-level supersession cannot resume (none of the other
+	// incarnation's close artifacts exist here).
+	let supersession:
+		| {
+				level: "epoch" | "move";
+				state: "awaiting-resume" | "resuming" | "resumed";
+				highestSequence: number;
+				epoch: number;
+				refusal: V3RoomNotYetCurrent;
+				readonly vertices: Map<number, V3CreatorSupersededVertex>;
+				readonly reissued: Set<string>;
+		  }
+		| undefined;
+	let supersessionReissue: Promise<void> | undefined;
+	let reissueOperation: ((operation: Readonly<Record<string, unknown>>) => Promise<void>) | undefined;
+	function supersessionRefusal(): V3RoomNotYetCurrent | undefined {
+		return supersession === undefined || supersession.state === "resumed" ? undefined : supersession.refusal;
+	}
+	const supersessionView = (): V3RoomCreatorSupersession | undefined =>
+		supersession === undefined
+			? undefined
+			: Object.freeze({
+					state: supersession.level === "epoch" ? "epoch-superseded" : supersession.state,
+					highestSequence: Math.max(supersession.highestSequence, ...supersession.vertices.keys()),
+					epoch: supersession.epoch,
+					staged: supersession.vertices.size,
+				});
+	function enterSupersession(
+		level: "epoch" | "move",
+		highestSequence: number,
+		epoch: number,
+		refusal: V3RoomNotYetCurrent
+	): void {
+		if (supersession === undefined)
+			supersession = {
+				level,
+				state: "awaiting-resume",
+				highestSequence,
+				epoch,
+				refusal,
+				vertices: new Map(),
+				reissued: new Set(),
+			};
+		else {
+			if (level === "epoch") supersession.level = "epoch";
+			supersession.highestSequence = Math.max(supersession.highestSequence, highestSequence);
+			supersession.epoch = Math.max(supersession.epoch, epoch);
+		}
+		// After the operator's confirmation, a late move of the other incarnation is only re-issued.
+		if (supersession.state !== "awaiting-resume" && supersession.level === "move") return;
+		supersession.state = "awaiting-resume";
+		localIssueCurrent = false;
+		localIssueRefusal ??= supersession.refusal;
+		refuseHeldUntilCurrent(localIssueRefusal);
+		creatorRestoreGate?.supersede(supersession.refusal.message);
+	}
+	/**
+	 * The canonical operation bytes of this creator's own rows from `from` on (re-issue is idempotent).
+	 * @param from - The first author sequence to read.
+	 * @returns The hex canonical bytes of each own row's operation.
+	 */
+	const ownOperationsFrom = async (from: number): Promise<Set<string>> => {
+		const lineage = await readDurableIssuedLineage(settlementScope);
+		const own = new Set<string>();
+		for (let sequence = Math.max(0, from); sequence < lineage.next; sequence++) {
+			const commit = await issuanceStore.readIssued(settlementScope, sequence);
+			const record = commit === null ? undefined : evidenceRecord(commit.envelope.canonicalPreimageBytes);
+			if (record?.operation !== undefined) own.add(hex(encodeCanonical(record.operation)));
+		}
+		return own;
+	};
+	/**
+	 * Re-issues, in sequence order, every staged move of the other incarnation not already on this chain.
+	 * @returns Settles once every staged move is re-issued (one run at a time).
+	 */
+	const reissueSuperseded = (): Promise<void> => {
+		const run = async (): Promise<void> => {
+			const current = supersession;
+			const issueOne = reissueOperation;
+			if (current === undefined || issueOne === undefined) return;
+			const staged = [...current.vertices.values()].sort((left, right) => left.authorSequence - right.authorSequence);
+			const own = await ownOperationsFrom(staged[0]?.authorSequence ?? 0);
+			for (const vertex of staged) {
+				const operation = vertex.operation as Readonly<Record<string, unknown>>;
+				const key = hex(encodeCanonical(operation));
+				// Protocol operations ($drp.*) are this creator's own to make, not moves to carry over.
+				if (own.has(key) || current.reissued.has(key) || String(operation?.action).startsWith("$drp.")) continue;
+				await issueOne(operation);
+				current.reissued.add(key);
+			}
+		};
+		const next = (supersessionReissue ?? Promise.resolve()).then(run);
+		supersessionReissue = next.catch(() => undefined);
+		return next;
+	};
+	/**
+	 * v3-live's sink (R1): another incarnation's vertex of this epoch.
+	 * @param vertex - The vertex v3-live kept out of the plane.
+	 */
+	const onSupersededVertex = (vertex: V3CreatorSupersededVertex): void => {
+		if (closed || vertex.epoch !== currentEpoch()) return;
+		enterSupersession(
+			"move",
+			vertex.authorSequence,
+			vertex.epoch,
+			new V3RoomNotYetCurrent(
+				"creator-superseded",
+				`another device signed this creator's vertex at sequence ${vertex.authorSequence} (epoch ${vertex.epoch}); resumeAfterSupersession() only once it is retired`
+			)
+		);
+		supersession?.vertices.set(vertex.authorSequence, vertex);
+		if (supersession?.state === "resumed") void reissueSuperseded().catch(() => undefined);
+	};
+	// The settlement scan keeps a displaced ACL as one signed intent. Only the room can
+	// hold it for review. It cannot be inherited or replayed as an application operation.
+	const isDisplacedAcl = (source: Pick<DisplacedSource, "intents">): boolean =>
+		source.intents.length === 1 && source.intents[0]?.operation.action === "acl";
+	const sameReplacementProgress = (left: RoomSettlementPlanEntry, right: RoomSettlementPlanEntry): boolean => {
+		if (left.replacementProgress === undefined || right.replacementProgress === undefined) {
+			return left.replacementProgress === right.replacementProgress;
+		}
+		return canonicalValuesEqual(left.replacementProgress, right.replacementProgress);
+	};
+	const sameSettlementEntry = (left: RoomSettlementPlanEntry, right: RoomSettlementPlanEntry): boolean =>
+		left.sourceObjectId === right.sourceObjectId &&
+		left.sourceSequence === right.sourceSequence &&
+		left.disposition === right.disposition &&
+		left.replacementSequence === right.replacementSequence &&
+		canonicalValuesEqual(left.sourceContextDigest ?? null, right.sourceContextDigest ?? null) &&
+		canonicalValuesEqual(left.sourceResolutionDigest ?? null, right.sourceResolutionDigest ?? null) &&
+		left.sourceResolutionKind === right.sourceResolutionKind &&
+		left.sourceResolutionScope === right.sourceResolutionScope &&
+		canonicalValuesEqual(left.handedBack ?? null, right.handedBack ?? null) &&
+		canonicalValuesEqual(left.transformRefusal ?? null, right.transformRefusal ?? null) &&
+		canonicalValuesEqual(left.inheritance ?? null, right.inheritance ?? null) &&
+		sameReplacementProgress(left, right) &&
+		sameBytes(left.sourceDigest, right.sourceDigest);
+	const settlementDisposition = (
+		source: Pick<DisplacedSource, "intents">
+	): RoomSettlementPlanEntry["disposition"] | undefined => {
+		if (source.intents.length === 0) return undefined;
+		if (isDisplacedAcl(source)) return "manual-review";
+		return ownedSettlementPolicy.derive(source.intents.map((intent) => intent.operation)).disposition;
+	};
+	/**
+	 * Original plan field constructor shared by native write and prospective sizing.
+	 * @param sources - Original displaced sources, or a proven empty future source list.
+	 * @param current - Original prior native settlement plan.
+	 * @param inheritances - Authenticated inheritances by source sequence.
+	 * @param prunedSources - Completed entries whose own source pruning removed.
+	 * @param windowExpired - Sources the settlement window resolves as expired in this write.
+	 * @param records - This write's hand-back records and reissue origins, exactly (undefined in a
+	 * field: none, so a write that drops the last entry writes no entry). Omitted: the current plan's
+	 * unconsumed records and entries (prospective sizing).
+	 * @returns Completer for original fence fields, after the original source validation/read ordering.
+	 */
+	const mergedSettlementPlan = (
+		sources: readonly Pick<DisplacedSource, "authorSequence" | "intents" | "sourceObjectId" | "vertexDigest">[],
+		current: RoomSettlementPlan | null,
+		inheritances: ReadonlyMap<number, NonNullable<RoomSettlementPlanEntry["inheritance"]>> = new Map(),
+		prunedSources: ReadonlySet<number> = new Set(),
+		windowExpired: ReadonlySet<number> = new Set(),
+		records: Readonly<{
+			handBacks: readonly RoomHandBack[] | undefined;
+			reissueOrigins: RoomSettlementPlan["reissueOrigins"];
+		}> = {
+			handBacks: current?.handBacks?.filter((record) => record.reissueSequence === null),
+			reissueOrigins: current?.reissueOrigins,
+		}
+	): ((priorFenceEpoch: unknown, activeEpoch: number | undefined) => RoomSettlementPlan) => {
+		const { handBacks, reissueOrigins } = records;
+		const selectedHandBacks = handBacks === undefined || handBacks.length === 0 ? undefined : handBacks;
+		const selectedOrigins = reissueOrigins === undefined || reissueOrigins.length === 0 ? undefined : reissueOrigins;
+		// Decision row 119: the plan keys an entry by its row's room and sequence (the store's
+		// settlementEntrySourceRoom), never by the sequence alone. A redirected session's own target lineage
+		// starts at 0, so its own rows and its source room's rows (an inherited or external entry) share
+		// ordinals. Local to this closure, which the settlement tests run on data.
+		const roomOf = (entry: RoomSettlementPlanEntry): string | undefined =>
+			entry.sourceObjectId ?? entry.inheritance?.sourceObjectId;
+		const keyOf = (room: string | undefined, sequence: number): string => `${room ?? ""}\u0000${sequence}`;
+		const priorEntries = new Map(
+			current?.entries.map((entry) => [keyOf(roomOf(entry), entry.sourceSequence), entry] as const)
+		);
+		const entries: RoomSettlementPlanEntry[] = [];
+		for (const source of [...sources].sort((left, right) => left.authorSequence - right.authorSequence)) {
+			const prior = priorEntries.get(keyOf(source.sourceObjectId, source.authorSequence));
+			// An inheritance names a source-room row; an own row never inherits.
+			const inheritance =
+				(source.sourceObjectId === undefined ? undefined : inheritances.get(source.authorSequence)) ??
+				prior?.inheritance;
+			// The settlement window resolves an unreplaced displaced move as expired (settlementWindowExpired).
+			const expired = source.sourceObjectId === undefined && windowExpired.has(source.authorSequence);
+			// A refused replay's hand-back is terminal: the source keeps its `expire` (it is never replaced).
+			// So is any `expire` the plan holds. The window's expiry gave the move back in its own write and
+			// `expire` is never replayed, while the evidence the window read (the chain's older links) is
+			// retired and pruned (row 60 R5) once the chain ends: re-deriving it from the row's own younger
+			// epoch would turn the expiry back into a replacement decision (cand/int7-c3 "source differs").
+			const disposition =
+				prior?.sourceContextDigest !== undefined || prior?.handedBack !== undefined || prior?.disposition === "expire"
+					? prior.disposition
+					: inheritance === undefined
+						? expired
+							? "expire"
+							: settlementDisposition(source)
+						: "inherited";
+			if (disposition === undefined) continue;
+			const sourceDigest = bytes(source.vertexDigest);
+			// The entry names the room of its own row, as the scan reports it: the migration's source room for
+			// a row of the displaced source's store, none for a row of this room. Never the session's: a
+			// redirected session keeps its source invite for life, but only its first target plane scans the
+			// source room; later planes scan its own rows (a custody fence that missed its Cut, an own move).
+			if (
+				source.sourceObjectId !== undefined &&
+				(sourceMaterial === undefined || migrationInviteAuthority(sourceMaterial).objectId !== source.sourceObjectId)
+			)
+				throw new TypeError("v3 room displaced source room is not this room's migration source");
+			const sourceObjectId = inheritance === undefined ? source.sourceObjectId : undefined;
+			if (sourceDigest.byteLength !== 32) throw new TypeError("v3 room displaced source digest is invalid");
+			if (
+				prior !== undefined &&
+				(prior.sourceObjectId !== sourceObjectId ||
+					!sameBytes(prior.sourceDigest, sourceDigest) ||
+					// Only an unreplaced replacement decision may become the window's expiry.
+					(prior.disposition !== disposition &&
+						!(
+							expired &&
+							disposition === "expire" &&
+							prior.replacementSequence === null &&
+							prior.replacementProgress === undefined &&
+							prior.transformRefusal === undefined
+						)) ||
+					!canonicalValuesEqual(prior.inheritance ?? null, inheritance ?? null))
+			) {
+				throw new TypeError("v3 room settlement plan source differs");
+			}
+			entries.push(
+				Object.freeze({
+					disposition,
+					...(prior?.handedBack === undefined ? {} : { handedBack: prior.handedBack }),
+					...(sourceObjectId === undefined ? {} : { sourceObjectId }),
+					...(inheritance === undefined ? {} : { inheritance }),
+					...(prior?.replacementProgress === undefined ? {} : { replacementProgress: prior.replacementProgress }),
+					...(prior?.transformRefusal === undefined ? {} : { transformRefusal: prior.transformRefusal }),
+					...(prior?.sourceContextDigest === undefined ? {} : { sourceContextDigest: prior.sourceContextDigest }),
+					...(prior?.sourceResolutionDigest === undefined
+						? {}
+						: { sourceResolutionDigest: prior.sourceResolutionDigest }),
+					...(prior?.sourceResolutionKind === undefined ? {} : { sourceResolutionKind: prior.sourceResolutionKind }),
+					...(prior?.sourceResolutionScope === undefined ? {} : { sourceResolutionScope: prior.sourceResolutionScope }),
+					replacementSequence: prior?.replacementSequence ?? null,
+					sourceDigest,
+					sourceSequence: source.authorSequence,
+				})
+			);
+		}
+		// A new operational anchor can terminalize a source that was already
+		// replaced. Absence from the current rebase scan does not erase its durable
+		// intent/source/replacement link; authenticated pruning owns that removal.
+		// Decision row 60 (R5): once that pruning has removed a completed entry's own source
+		// (completedSettlementSourcesPruned), the link has no consumer left: no rebase scan or
+		// recovery census can meet the source again. Carrying it would name retired work, which
+		// the store refuses on every later plan write.
+		for (const prior of current?.entries ?? []) {
+			// Pruning removes completed own entries only (completedSettlementSourcesPruned).
+			if (roomOf(prior) === undefined && prunedSources.has(prior.sourceSequence)) continue;
+			const key = keyOf(roomOf(prior), prior.sourceSequence);
+			if (!entries.some((entry) => keyOf(roomOf(entry), entry.sourceSequence) === key)) entries.push(prior);
+		}
+		// The store's order (compareSettlementEntries): by sequence, the own row first, then external rooms.
+		entries.sort((left, right) => {
+			const leftRoom = roomOf(left) ?? "",
+				rightRoom = roomOf(right) ?? "";
+			return left.sourceSequence - right.sourceSequence || (leftRoom < rightRoom ? -1 : leftRoom > rightRoom ? 1 : 0);
+		});
+		// The plan's fence is an own row: only an own displaced row clears it.
+		const displacedSequences = new Set(
+			sources.filter((source) => source.sourceObjectId === undefined).map((source) => source.authorSequence)
+		);
+		return (priorFenceEpoch, activeEpoch): RoomSettlementPlan => {
+			const fenceSequence =
+				current?.fenceSequence !== null &&
+				current?.fenceSequence !== undefined &&
+				(displacedSequences.has(current.fenceSequence) || priorFenceEpoch !== activeEpoch)
+					? null
+					: (current?.fenceSequence ?? null);
+			const unchanged =
+				current !== null &&
+				current.fenceSequence === fenceSequence &&
+				canonicalValuesEqual(current.handBacks ?? null, selectedHandBacks ?? null) &&
+				canonicalValuesEqual(current.reissueOrigins ?? null, selectedOrigins ?? null) &&
+				current.entries.length === entries.length &&
+				current.entries.every((entry, index) => {
+					const candidate = entries[index];
+					return candidate !== undefined && sameSettlementEntry(entry, candidate);
+				});
+			if (unchanged) return current;
+			const expectedRevision = current?.revision ?? null;
+			const sourceContexts = current === null ? undefined : settlementSourceContextsForEntries(current, entries);
+			const plan = normalizeSettlementSourceAuthorities({
+				entries: Object.freeze(entries),
+				...(sourceContexts === undefined ? {} : { sourceContexts }),
+				fenceSequence,
+				...(selectedHandBacks === undefined ? {} : { handBacks: Object.freeze([...selectedHandBacks]) }),
+				// The last-member frontier is written once and never changed or cleared.
+				...(current?.memberFrontier === undefined ? {} : { memberFrontier: current.memberFrontier }),
+				// So is the completed-source custody marker.
+				...(current?.completedSourceCustody === true ? { completedSourceCustody: true as const } : {}),
+				// Reissue origins: kept until the move settles (writeMergedSettlementPlan drops them).
+				...(selectedOrigins === undefined ? {} : { reissueOrigins: Object.freeze([...selectedOrigins]) }),
+				// Source-authority records stay while their rows are owed (pruned with the last one).
+				...(current?.sourceAuthorities === undefined ? {} : { sourceAuthorities: current.sourceAuthorities }),
+				revision: expectedRevision === null ? 0 : expectedRevision + 1,
+				scope: settlementScope,
+			} as RoomSettlementPlan);
+			return plan;
+		};
+	};
 	try {
 		// Creator restore currency: armed once the local head and lineage are known and before anything
 		// of this open can sign (the startup plane, its drains and the creator close binding follow).
@@ -7564,18 +7963,6 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		await shutdown().catch(() => undefined);
 		throw error;
 	}
-	type PendingIssue = Readonly<{
-		// Minted only by private public-issue or authenticated-rebase owners, never operation data.
-		source: "public-new" | "authenticated-historical";
-		group?: string;
-		handBack?: V3RoomHandBack;
-		logicalTime: number;
-		operation: Readonly<Record<string, unknown>>;
-		releasePublicInput?(): void;
-		reject(reason: unknown): void;
-		/** @param row - The identity of the own row that carried the move. */
-		resolve(row?: string): void;
-	}>;
 	// The signed pending allowance bounds private public-input custody, not
 	// cumulative proof charges, encoding temporaries, or physical heap memory.
 	const pendingParameters = decodeCanonical(material.exactCanonicalParametersCarrierBytes) as Record<string, unknown>;
@@ -7607,12 +7994,15 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	// no one else has joined yet, re-entered only to resume its own exact authenticated prefix.
 	// A creator whose restore currency check is still running holds its moves exactly as a
 	// not-yet-current writer does (below), and is refused with the check's refusal.
-	let localIssueCurrent =
-		(input.creatorFinalitySigner !== undefined &&
+	localIssueRefusal ??= creatorRestoreGate?.refusal();
+	localIssueCurrent =
+		localIssueRefusal === undefined &&
+		supersession === undefined &&
+		((input.creatorFinalitySigner !== undefined &&
 			["current", "provisional"].includes(creatorRestoreGate?.state() ?? "current")) ||
-		input.receiveOnly === true ||
-		freshLocalLineage ||
-		(skipRoomHeadAuthority && input.author === roomCreatorAuthor);
+			input.receiveOnly === true ||
+			freshLocalLineage ||
+			(skipRoomHeadAuthority && input.author === roomCreatorAuthor));
 	if (
 		!input.receiveOnly &&
 		localIssueCurrent &&
@@ -7626,12 +8016,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			signRegisteredVertexDigest: input.signRegisteredVertexDigest,
 		});
 	}
-	let localIssueRefusal: V3RoomNotYetCurrent | undefined = creatorRestoreGate?.refusal();
+	localIssueRefusal ??= creatorRestoreGate?.refusal();
 	// A pending unsigned intent the settlement drain left for currency (C03 layer 2), and the drain
 	// that resumes it once the session is current, before any held move is released.
 	let pendingIntentAwaitsCurrency = false;
 	let pendingIntentResumeDrain: Promise<void> | undefined;
-	const currentEpoch = (): number => successorProjectionAuthority?.epoch ?? 0;
 	const notYetCurrentHoldMs = input.localIssueCurrencyHoldMs ?? V3_ROOM_NOT_YET_CURRENT_HOLD_MS;
 	// Measurement (internal/move-trace.ts): per-move marks by logical time, kept only while a sink is installed.
 	const traceMarks = new Map<number, Record<string, number>>();
@@ -7689,15 +8078,6 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		span("room.issueLocal", "wait", "live-plane", marks.local, marks.localEnd);
 		span("room.send", "wait", "publish-pending", marks.localEnd, marks.published);
 		span("room.resolve", "wait", "continuation", marks.published ?? marks.localEnd, marks.resolved);
-	};
-	const heldUntilCurrent = new Map<PendingIssue, ReturnType<typeof setTimeout>>();
-	const refuseHeldUntilCurrent = (reason: unknown): void => {
-		for (const [request, timer] of [...heldUntilCurrent]) {
-			clearTimeout(timer);
-			heldUntilCurrent.delete(request);
-			request.reject(reason);
-			request.releasePublicInput?.();
-		}
 	};
 	const holdUntilCurrent = (request: PendingIssue): void => {
 		traceMark(request.logicalTime, "heldUntilCurrent");
@@ -7795,28 +8175,6 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	sessionLifetime.signal.addEventListener("abort", () => refuseHeldUntilCurrent(sessionLifetime.signal.reason), {
 		once: true,
 	});
-	// Creator move equivocation recovery (creator-move-equivocation-recovery.qnt, coordinator decision
-	// 2026-11-11). Another incarnation of this creator's key exists: a member's newer creator-signed
-	// view, or a vertex under this key that this creator did not sign (v3-live keeps it, and anything
-	// built on it, out of the plane). Members cannot tell the incarnations apart; the closing creator's
-	// cut decides for every member alike. This creator signs nothing until the operator, once the other
-	// device is retired, resumes it: it then re-issues the other incarnation's moves it holds on its own
-	// chain (the same operations; the chat window keys them by author and client operation id), and its
-	// next close cuts its own chain. An epoch-level supersession cannot resume (none of the other
-	// incarnation's close artifacts exist here).
-	let supersession:
-		| {
-				level: "epoch" | "move";
-				state: "awaiting-resume" | "resuming" | "resumed";
-				highestSequence: number;
-				epoch: number;
-				refusal: V3RoomNotYetCurrent;
-				readonly vertices: Map<number, V3CreatorSupersededVertex>;
-				readonly reissued: Set<string>;
-		  }
-		| undefined;
-	let supersessionReissue: Promise<void> | undefined;
-	let reissueOperation: ((operation: Readonly<Record<string, unknown>>) => Promise<void>) | undefined;
 	// Creator restore currency: the check's decision releases the held moves (and a startup drain
 	// left for currency) or refuses them, as a writer's currency does.
 	// A late member's verified newer view refuses a creator that had admitted moves: no move after it.
@@ -7828,104 +8186,6 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		const by = creatorRestoreGate?.supersededBy();
 		if (by !== undefined) enterSupersession(by.level, by.sequence ?? -1, by.epoch, refusal);
 	});
-	function supersessionRefusal(): V3RoomNotYetCurrent | undefined {
-		return supersession === undefined || supersession.state === "resumed" ? undefined : supersession.refusal;
-	}
-	const supersessionView = (): V3RoomCreatorSupersession | undefined =>
-		supersession === undefined
-			? undefined
-			: Object.freeze({
-					state: supersession.level === "epoch" ? "epoch-superseded" : supersession.state,
-					highestSequence: Math.max(supersession.highestSequence, ...supersession.vertices.keys()),
-					epoch: supersession.epoch,
-					staged: supersession.vertices.size,
-				});
-	function enterSupersession(
-		level: "epoch" | "move",
-		highestSequence: number,
-		epoch: number,
-		refusal: V3RoomNotYetCurrent
-	): void {
-		if (supersession === undefined)
-			supersession = {
-				level,
-				state: "awaiting-resume",
-				highestSequence,
-				epoch,
-				refusal,
-				vertices: new Map(),
-				reissued: new Set(),
-			};
-		else {
-			if (level === "epoch") supersession.level = "epoch";
-			supersession.highestSequence = Math.max(supersession.highestSequence, highestSequence);
-			supersession.epoch = Math.max(supersession.epoch, epoch);
-		}
-		// After the operator's confirmation, a late move of the other incarnation is only re-issued.
-		if (supersession.state !== "awaiting-resume" && supersession.level === "move") return;
-		supersession.state = "awaiting-resume";
-		localIssueCurrent = false;
-		localIssueRefusal ??= supersession.refusal;
-		refuseHeldUntilCurrent(localIssueRefusal);
-		creatorRestoreGate?.supersede(supersession.refusal.message);
-	}
-	/**
-	 * The canonical operation bytes of this creator's own rows from `from` on (re-issue is idempotent).
-	 * @param from - The first author sequence to read.
-	 * @returns The hex canonical bytes of each own row's operation.
-	 */
-	const ownOperationsFrom = async (from: number): Promise<Set<string>> => {
-		const lineage = await readDurableIssuedLineage(settlementScope);
-		const own = new Set<string>();
-		for (let sequence = Math.max(0, from); sequence < lineage.next; sequence++) {
-			const commit = await issuanceStore.readIssued(settlementScope, sequence);
-			const record = commit === null ? undefined : evidenceRecord(commit.envelope.canonicalPreimageBytes);
-			if (record?.operation !== undefined) own.add(hex(encodeCanonical(record.operation)));
-		}
-		return own;
-	};
-	/**
-	 * Re-issues, in sequence order, every staged move of the other incarnation not already on this chain.
-	 * @returns Settles once every staged move is re-issued (one run at a time).
-	 */
-	const reissueSuperseded = (): Promise<void> => {
-		const run = async (): Promise<void> => {
-			const current = supersession;
-			const issueOne = reissueOperation;
-			if (current === undefined || issueOne === undefined) return;
-			const staged = [...current.vertices.values()].sort((left, right) => left.authorSequence - right.authorSequence);
-			const own = await ownOperationsFrom(staged[0]?.authorSequence ?? 0);
-			for (const vertex of staged) {
-				const operation = vertex.operation as Readonly<Record<string, unknown>>;
-				const key = hex(encodeCanonical(operation));
-				// Protocol operations ($drp.*) are this creator's own to make, not moves to carry over.
-				if (own.has(key) || current.reissued.has(key) || String(operation?.action).startsWith("$drp.")) continue;
-				await issueOne(operation);
-				current.reissued.add(key);
-			}
-		};
-		const next = (supersessionReissue ?? Promise.resolve()).then(run);
-		supersessionReissue = next.catch(() => undefined);
-		return next;
-	};
-	/**
-	 * v3-live's sink (R1): another incarnation's vertex of this epoch.
-	 * @param vertex - The vertex v3-live kept out of the plane.
-	 */
-	const onSupersededVertex = (vertex: V3CreatorSupersededVertex): void => {
-		if (closed || vertex.epoch !== currentEpoch()) return;
-		enterSupersession(
-			"move",
-			vertex.authorSequence,
-			vertex.epoch,
-			new V3RoomNotYetCurrent(
-				"creator-superseded",
-				`another device signed this creator's vertex at sequence ${vertex.authorSequence} (epoch ${vertex.epoch}); resumeAfterSupersession() only once it is retired`
-			)
-		);
-		supersession?.vertices.set(vertex.authorSequence, vertex);
-		if (supersession?.state === "resumed") void reissueSuperseded().catch(() => undefined);
-	};
 	const resumeSupersession = async (
 		issue: (operation: Readonly<Record<string, unknown>>) => Promise<void>
 	): Promise<V3RoomCreatorSupersession> => {
@@ -8438,9 +8698,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			await issueOwned(owned.slice(1));
 			return;
 		}
+		// A batch can fail malformed-input because of a later operation, not owned[0]; bisect so
+		// every valid prefix/suffix operation still issues in FIFO order and only malformed ops reject.
 		if (!issued.ok && issued.kind === "malformed-input" && owned.length > 1) {
-			owned[0]?.reject(new TypeError(`v3 room issue failed: ${issued.kind}: ${issued.detail}`));
-			await issueOwned(owned.slice(1));
+			const mid = Math.floor(owned.length / 2);
+			await issueOwned(owned.slice(0, mid));
+			await issueOwned(owned.slice(mid));
 			return;
 		}
 		if (!issued.ok) {
@@ -8475,7 +8738,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			// The final outbox read can itself race a terminal failure or a replacement.
 			if (publicIssue) assertIssueCurrent(plane);
 			for (const request of owned) traceMark(request.logicalTime, "published", true);
-			for (const request of owned) request.resolve(issued.digest);
+			const resolved: PendingIssueResolution = Object.freeze({ row: issued.digest, epoch: plane.epoch });
+			for (const request of owned) request.resolve(resolved);
 		} catch (error) {
 			rejectOwned(owned, error);
 		}
@@ -8620,49 +8884,6 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		}
 		return rows;
 	};
-	type DisplacedSource = Readonly<{
-		author: string;
-		authorSequence: number;
-		epoch: number;
-		frontierDisplaced: boolean;
-		/** The room of an external source row (a migration's source room); absent for an own row. */
-		sourceObjectId?: string;
-		intents: readonly Readonly<{
-			logicalTime: number;
-			operation: Readonly<Record<string, unknown>>;
-			operationCount: number;
-			operationIndex: number;
-		}>[];
-		publishState?: "pending" | "published";
-		vertexDigest: string;
-		requiresCreatorSelection: boolean;
-		authorizeReplacement: Extract<
-			Awaited<ReturnType<RoomPlaneHandle["readRebaseOutbox"]>>,
-			{ ok: true; kind: "displaced" }
-		>["source"]["authorizeReplacement"];
-		withDependencies: Extract<
-			Awaited<ReturnType<RoomPlaneHandle["readRebaseOutbox"]>>,
-			{ ok: true; kind: "displaced" }
-		>["source"]["withDependencies"];
-		issueReplacement: Extract<
-			Awaited<ReturnType<RoomPlaneHandle["readRebaseOutbox"]>>,
-			{ ok: true; kind: "displaced" }
-		>["source"]["issueReplacement"];
-		prepareReplacement: Extract<
-			Awaited<ReturnType<RoomPlaneHandle["readRebaseOutbox"]>>,
-			{ ok: true; kind: "displaced" }
-		>["source"]["prepareReplacement"];
-		prepareReplacements: Extract<
-			Awaited<ReturnType<RoomPlaneHandle["readRebaseOutbox"]>>,
-			{ ok: true; kind: "displaced" }
-		>["source"]["prepareReplacements"];
-		issueReplacements: Extract<
-			Awaited<ReturnType<RoomPlaneHandle["readRebaseOutbox"]>>,
-			{ ok: true; kind: "displaced" }
-		>["source"]["issueReplacements"];
-	}>;
-	type RoomSettlementPlan = NonNullable<Awaited<ReturnType<typeof issuanceStore.readSettlementPlan>>>;
-	type RoomSettlementPlanEntry = RoomSettlementPlan["entries"][number];
 	/**
 	 * Decision row 119: a plan entry's key, its row's room and sequence (the store's
 	 * settlementEntrySourceRoom; undefined room: this room's own row). A redirected session's own lineage
@@ -8684,8 +8905,6 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		| Awaited<ReturnType<RoomPlaneHandle["issueLocal"]>>
 		| typeof SETTLEMENT_REPLAY_SETTLED
 		| null;
-	const settlementScope = Object.freeze({ author: input.author, objectId: input.objectId });
-	type RoomHandBack = NonNullable<RoomSettlementPlan["handBacks"]>[number];
 	let settlementStatusSnapshot: V3RoomSettlementStatus | undefined;
 	// The Writer's undelivered own moves (V3RoomLocalBacklogFull) as of its last plan write, and the
 	// displaced rows of the last rebase scan that counted them.
@@ -9018,10 +9237,6 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			return Object.freeze({ kind: "declined" as const, handBack });
 		}
 	};
-	// The settlement scan keeps a displaced ACL as one signed intent. Only the room can
-	// hold it for review. It cannot be inherited or replayed as an application operation.
-	const isDisplacedAcl = (source: Pick<DisplacedSource, "intents">): boolean =>
-		source.intents.length === 1 && source.intents[0]?.operation.action === "acl";
 	const authenticatedSettlementInheritance = (
 		sources: readonly DisplacedSource[]
 	): Promise<ReadonlyMap<number, NonNullable<RoomSettlementPlanEntry["inheritance"]>>> => {
@@ -9079,207 +9294,6 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			result.set(source.authorSequence, inheritance);
 		}
 		return Promise.resolve(result);
-	};
-	const sameReplacementProgress = (left: RoomSettlementPlanEntry, right: RoomSettlementPlanEntry): boolean => {
-		if (left.replacementProgress === undefined || right.replacementProgress === undefined) {
-			return left.replacementProgress === right.replacementProgress;
-		}
-		return canonicalValuesEqual(left.replacementProgress, right.replacementProgress);
-	};
-	const sameSettlementEntry = (left: RoomSettlementPlanEntry, right: RoomSettlementPlanEntry): boolean =>
-		left.sourceObjectId === right.sourceObjectId &&
-		left.sourceSequence === right.sourceSequence &&
-		left.disposition === right.disposition &&
-		left.replacementSequence === right.replacementSequence &&
-		canonicalValuesEqual(left.sourceContextDigest ?? null, right.sourceContextDigest ?? null) &&
-		canonicalValuesEqual(left.sourceResolutionDigest ?? null, right.sourceResolutionDigest ?? null) &&
-		left.sourceResolutionKind === right.sourceResolutionKind &&
-		left.sourceResolutionScope === right.sourceResolutionScope &&
-		canonicalValuesEqual(left.handedBack ?? null, right.handedBack ?? null) &&
-		canonicalValuesEqual(left.transformRefusal ?? null, right.transformRefusal ?? null) &&
-		canonicalValuesEqual(left.inheritance ?? null, right.inheritance ?? null) &&
-		sameReplacementProgress(left, right) &&
-		sameBytes(left.sourceDigest, right.sourceDigest);
-	const settlementDisposition = (
-		source: Pick<DisplacedSource, "intents">
-	): RoomSettlementPlanEntry["disposition"] | undefined => {
-		if (source.intents.length === 0) return undefined;
-		if (isDisplacedAcl(source)) return "manual-review";
-		return ownedSettlementPolicy.derive(source.intents.map((intent) => intent.operation)).disposition;
-	};
-
-	/**
-	 * Original plan field constructor shared by native write and prospective sizing.
-	 * @param sources - Original displaced sources, or a proven empty future source list.
-	 * @param current - Original prior native settlement plan.
-	 * @param inheritances - Authenticated inheritances by source sequence.
-	 * @param prunedSources - Completed entries whose own source pruning removed.
-	 * @param windowExpired - Sources the settlement window resolves as expired in this write.
-	 * @param records - This write's hand-back records and reissue origins, exactly (undefined in a
-	 * field: none, so a write that drops the last entry writes no entry). Omitted: the current plan's
-	 * unconsumed records and entries (prospective sizing).
-	 * @returns Completer for original fence fields, after the original source validation/read ordering.
-	 */
-	const mergedSettlementPlan = (
-		sources: readonly Pick<DisplacedSource, "authorSequence" | "intents" | "sourceObjectId" | "vertexDigest">[],
-		current: RoomSettlementPlan | null,
-		inheritances: ReadonlyMap<number, NonNullable<RoomSettlementPlanEntry["inheritance"]>> = new Map(),
-		prunedSources: ReadonlySet<number> = new Set(),
-		windowExpired: ReadonlySet<number> = new Set(),
-		records: Readonly<{
-			handBacks: readonly RoomHandBack[] | undefined;
-			reissueOrigins: RoomSettlementPlan["reissueOrigins"];
-		}> = {
-			handBacks: current?.handBacks?.filter((record) => record.reissueSequence === null),
-			reissueOrigins: current?.reissueOrigins,
-		}
-	): ((priorFenceEpoch: unknown, activeEpoch: number | undefined) => RoomSettlementPlan) => {
-		const { handBacks, reissueOrigins } = records;
-		const selectedHandBacks = handBacks === undefined || handBacks.length === 0 ? undefined : handBacks;
-		const selectedOrigins = reissueOrigins === undefined || reissueOrigins.length === 0 ? undefined : reissueOrigins;
-		// Decision row 119: the plan keys an entry by its row's room and sequence (the store's
-		// settlementEntrySourceRoom), never by the sequence alone. A redirected session's own target lineage
-		// starts at 0, so its own rows and its source room's rows (an inherited or external entry) share
-		// ordinals. Local to this closure, which the settlement tests run on data.
-		const roomOf = (entry: RoomSettlementPlanEntry): string | undefined =>
-			entry.sourceObjectId ?? entry.inheritance?.sourceObjectId;
-		const keyOf = (room: string | undefined, sequence: number): string => `${room ?? ""}\u0000${sequence}`;
-		const priorEntries = new Map(
-			current?.entries.map((entry) => [keyOf(roomOf(entry), entry.sourceSequence), entry] as const)
-		);
-		const entries: RoomSettlementPlanEntry[] = [];
-		for (const source of [...sources].sort((left, right) => left.authorSequence - right.authorSequence)) {
-			const prior = priorEntries.get(keyOf(source.sourceObjectId, source.authorSequence));
-			// An inheritance names a source-room row; an own row never inherits.
-			const inheritance =
-				(source.sourceObjectId === undefined ? undefined : inheritances.get(source.authorSequence)) ??
-				prior?.inheritance;
-			// The settlement window resolves an unreplaced displaced move as expired (settlementWindowExpired).
-			const expired = source.sourceObjectId === undefined && windowExpired.has(source.authorSequence);
-			// A refused replay's hand-back is terminal: the source keeps its `expire` (it is never replaced).
-			// So is any `expire` the plan holds. The window's expiry gave the move back in its own write and
-			// `expire` is never replayed, while the evidence the window read (the chain's older links) is
-			// retired and pruned (row 60 R5) once the chain ends: re-deriving it from the row's own younger
-			// epoch would turn the expiry back into a replacement decision (cand/int7-c3 "source differs").
-			const disposition =
-				prior?.sourceContextDigest !== undefined || prior?.handedBack !== undefined || prior?.disposition === "expire"
-					? prior.disposition
-					: inheritance === undefined
-						? expired
-							? "expire"
-							: settlementDisposition(source)
-						: "inherited";
-			if (disposition === undefined) continue;
-			const sourceDigest = bytes(source.vertexDigest);
-			// The entry names the room of its own row, as the scan reports it: the migration's source room for
-			// a row of the displaced source's store, none for a row of this room. Never the session's: a
-			// redirected session keeps its source invite for life, but only its first target plane scans the
-			// source room; later planes scan its own rows (a custody fence that missed its Cut, an own move).
-			if (
-				source.sourceObjectId !== undefined &&
-				(sourceMaterial === undefined || migrationInviteAuthority(sourceMaterial).objectId !== source.sourceObjectId)
-			)
-				throw new TypeError("v3 room displaced source room is not this room's migration source");
-			const sourceObjectId = inheritance === undefined ? source.sourceObjectId : undefined;
-			if (sourceDigest.byteLength !== 32) throw new TypeError("v3 room displaced source digest is invalid");
-			if (
-				prior !== undefined &&
-				(prior.sourceObjectId !== sourceObjectId ||
-					!sameBytes(prior.sourceDigest, sourceDigest) ||
-					// Only an unreplaced replacement decision may become the window's expiry.
-					(prior.disposition !== disposition &&
-						!(
-							expired &&
-							disposition === "expire" &&
-							prior.replacementSequence === null &&
-							prior.replacementProgress === undefined &&
-							prior.transformRefusal === undefined
-						)) ||
-					!canonicalValuesEqual(prior.inheritance ?? null, inheritance ?? null))
-			) {
-				throw new TypeError("v3 room settlement plan source differs");
-			}
-			entries.push(
-				Object.freeze({
-					disposition,
-					...(prior?.handedBack === undefined ? {} : { handedBack: prior.handedBack }),
-					...(sourceObjectId === undefined ? {} : { sourceObjectId }),
-					...(inheritance === undefined ? {} : { inheritance }),
-					...(prior?.replacementProgress === undefined ? {} : { replacementProgress: prior.replacementProgress }),
-					...(prior?.transformRefusal === undefined ? {} : { transformRefusal: prior.transformRefusal }),
-					...(prior?.sourceContextDigest === undefined ? {} : { sourceContextDigest: prior.sourceContextDigest }),
-					...(prior?.sourceResolutionDigest === undefined
-						? {}
-						: { sourceResolutionDigest: prior.sourceResolutionDigest }),
-					...(prior?.sourceResolutionKind === undefined ? {} : { sourceResolutionKind: prior.sourceResolutionKind }),
-					...(prior?.sourceResolutionScope === undefined ? {} : { sourceResolutionScope: prior.sourceResolutionScope }),
-					replacementSequence: prior?.replacementSequence ?? null,
-					sourceDigest,
-					sourceSequence: source.authorSequence,
-				})
-			);
-		}
-		// A new operational anchor can terminalize a source that was already
-		// replaced. Absence from the current rebase scan does not erase its durable
-		// intent/source/replacement link; authenticated pruning owns that removal.
-		// Decision row 60 (R5): once that pruning has removed a completed entry's own source
-		// (completedSettlementSourcesPruned), the link has no consumer left: no rebase scan or
-		// recovery census can meet the source again. Carrying it would name retired work, which
-		// the store refuses on every later plan write.
-		for (const prior of current?.entries ?? []) {
-			// Pruning removes completed own entries only (completedSettlementSourcesPruned).
-			if (roomOf(prior) === undefined && prunedSources.has(prior.sourceSequence)) continue;
-			const key = keyOf(roomOf(prior), prior.sourceSequence);
-			if (!entries.some((entry) => keyOf(roomOf(entry), entry.sourceSequence) === key)) entries.push(prior);
-		}
-		// The store's order (compareSettlementEntries): by sequence, the own row first, then external rooms.
-		entries.sort((left, right) => {
-			const leftRoom = roomOf(left) ?? "",
-				rightRoom = roomOf(right) ?? "";
-			return left.sourceSequence - right.sourceSequence || (leftRoom < rightRoom ? -1 : leftRoom > rightRoom ? 1 : 0);
-		});
-		// The plan's fence is an own row: only an own displaced row clears it.
-		const displacedSequences = new Set(
-			sources.filter((source) => source.sourceObjectId === undefined).map((source) => source.authorSequence)
-		);
-		return (priorFenceEpoch, activeEpoch): RoomSettlementPlan => {
-			const fenceSequence =
-				current?.fenceSequence !== null &&
-				current?.fenceSequence !== undefined &&
-				(displacedSequences.has(current.fenceSequence) || priorFenceEpoch !== activeEpoch)
-					? null
-					: (current?.fenceSequence ?? null);
-			const unchanged =
-				current !== null &&
-				current.fenceSequence === fenceSequence &&
-				canonicalValuesEqual(current.handBacks ?? null, selectedHandBacks ?? null) &&
-				canonicalValuesEqual(current.reissueOrigins ?? null, selectedOrigins ?? null) &&
-				current.entries.length === entries.length &&
-				current.entries.every((entry, index) => {
-					const candidate = entries[index];
-					return candidate !== undefined && sameSettlementEntry(entry, candidate);
-				});
-			if (unchanged) return current;
-			const expectedRevision = current?.revision ?? null;
-			const sourceContexts = current === null ? undefined : settlementSourceContextsForEntries(current, entries);
-			const plan = normalizeSettlementSourceAuthorities({
-				entries: Object.freeze(entries),
-				...(sourceContexts === undefined ? {} : { sourceContexts }),
-				fenceSequence,
-				...(selectedHandBacks === undefined ? {} : { handBacks: Object.freeze([...selectedHandBacks]) }),
-				// The last-member frontier is written once and never changed or cleared.
-				...(current?.memberFrontier === undefined ? {} : { memberFrontier: current.memberFrontier }),
-				// So is the completed-source custody marker.
-				...(current?.completedSourceCustody === true ? { completedSourceCustody: true as const } : {}),
-				// Reissue origins: kept until the move settles (writeMergedSettlementPlan drops them).
-				...(selectedOrigins === undefined ? {} : { reissueOrigins: Object.freeze([...selectedOrigins]) }),
-				// Source-authority records stay while their rows are owed (pruned with the last one).
-				...(current?.sourceAuthorities === undefined ? {} : { sourceAuthorities: current.sourceAuthorities }),
-				revision: expectedRevision === null ? 0 : expectedRevision + 1,
-				scope: settlementScope,
-			} as RoomSettlementPlan);
-			return plan;
-		};
 	};
 	/**
 	 * Decision row 60 (R5): the completed local entries whose own source row authenticated
@@ -13449,15 +13463,18 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			if (redirectPromise === undefined && redirectedSession === undefined && authorFenceAwaited())
 				throw new V3RoomAwaitingAuthorFence(activeHandle?.epoch ?? 0);
 			let countedAccepted = false;
-			const settleBacklogCount = (accepted: boolean, row?: string): void => {
+			const settleBacklogCount = (accepted: boolean, resolution?: PendingIssueResolution): void => {
 				if (!countsAgainstBacklog || countedAccepted) return;
 				countedAccepted = true;
 				uncountedLocalMovesInFlight -= 1;
 				if (!accepted) return;
+				const row = resolution?.row;
 				// Admitted already: the creator's own row, or a row a creator row has reached.
 				if (input.author === roomCreatorAuthor || (row !== undefined && creatorReachedRows.has(row))) return;
 				const prior = row === undefined ? undefined : uncountedLocalRows.get(row);
-				const epoch = prior?.epoch ?? Math.max(activeHandle?.epoch ?? 0, localMovesCountedBelow);
+				const epoch = prior?.epoch ?? resolution?.epoch ?? Math.max(activeHandle?.epoch ?? 0, localMovesCountedBelow);
+				// Already accounted for by a settlement plan write at a later epoch (rollover raced this continuation).
+				if (epoch < localMovesCountedBelow) return;
 				uncountedLocalMoves.set(epoch, (uncountedLocalMoves.get(epoch) ?? 0) + 1);
 				if (row !== undefined) uncountedLocalRows.set(row, Object.freeze({ epoch, moves: (prior?.moves ?? 0) + 1 }));
 			};
@@ -13571,7 +13588,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						presentationHook((overlay) => overlay.bindLocal(id, current));
 					}
 					if (localIssueRefusal !== undefined) throw localIssueRefusal;
-					const promise = new Promise<string | undefined>((resolve, reject) => {
+					const promise = new Promise<PendingIssueResolution | undefined>((resolve, reject) => {
 						const request: PendingIssue = Object.freeze({
 							source: "public-new",
 							// A given-back move is its own row: its issuance transaction consumes the record.
@@ -13597,14 +13614,14 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						transferred = true;
 					});
 					if (!held) scheduleDrain();
-					const row = await promise;
+					const resolution = await promise;
 					if (traced !== undefined) {
 						traced.resolved = performance.now();
 						traceMarks.delete(current);
 						emitIssueTrace(current, traced, tracedPoolWaits, "ok");
 					}
 					issued = true;
-					settleBacklogCount(true, row);
+					settleBacklogCount(true, resolution);
 					settleFollower?.(Object.freeze({ ok: true }));
 					if (presented !== undefined) {
 						const id = presented;
