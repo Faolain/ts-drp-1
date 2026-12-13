@@ -29865,7 +29865,8 @@ function insertProjectionDigest(order: string[], ranks: ProjectionRanks, at: num
 	const position = ReflectApply(MapPrototypeGet, ranks.positions, [neighbor]) as number;
 	const id = Math.floor(position / width);
 	const block = ranks.blocks[id] as ProjectionRankBlock;
-	order.splice(at, 0, digest);
+	if (at === order.length) order.push(digest);
+	else order.splice(at, 0, digest);
 	for (let next = block.next; next !== undefined; next = next.next) next.first++;
 	const end = block.next?.first ?? order.length;
 	if (end - block.first > width) {

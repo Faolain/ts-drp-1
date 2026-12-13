@@ -268,11 +268,12 @@ export class AuthorSvMemo {
 			memo.#quarantine === graph.quarantinedDigests
 		) {
 			if (memo.#version === graph.graphVersion && memo.#size === graph.index.size) return memo;
-			// Only a proven single append can carry digest contributions forward.
+			const delta = graph.graphVersion - memo.#version;
+			// Only proven append-only growth can carry digest contributions forward.
 			// Even then the summary must be rebuilt (a gap can close or become clamped).
-			if (memo.#version + 1 === graph.graphVersion && memo.#size + 1 === graph.index.size) {
+			if (delta >= 1 && graph.index.size - memo.#size === delta && memo.#offsets.size + delta <= MAX_SV_MEMO_ROWS) {
 				const published = graph.index.publishedSince(memo.#size);
-				if (published.length === 1 && graph.closeAuthors.has(published[0] as string)) {
+				if (published.length === delta && AuthorSvMemo.#canCarryForward(published, graph.closeAuthors, memo.#offsets)) {
 					memo.#summary = undefined;
 					memo.#version = graph.graphVersion;
 					memo.#size = graph.index.size;
@@ -283,6 +284,23 @@ export class AuthorSvMemo {
 		const fresh = new AuthorSvMemo(graph, anchor, authors);
 		AuthorSvMemo.#memos.set(graph, fresh);
 		return fresh;
+	}
+
+	static #canCarryForward(
+		published: readonly string[],
+		identities: AuthorSvGraph["closeAuthors"],
+		offsets: ReadonlyMap<string, number>
+	): boolean {
+		if (published.length === 1) {
+			const digest = published[0] as string;
+			return identities.has(digest) && !offsets.has(digest);
+		}
+		const seen = new Set<string>();
+		for (const digest of published) {
+			if (!identities.has(digest) || offsets.has(digest) || seen.has(digest)) return false;
+			seen.add(digest);
+		}
+		return true;
 	}
 
 	/**
@@ -299,7 +317,12 @@ export class AuthorSvMemo {
 		this.#summary ??= build();
 		const summary = this.#summary;
 		if (summary === undefined) return undefined;
-		return Object.freeze({ ...summary, kind, coveredDigestFingerprint: summary.coveredDigestFingerprint?.slice() });
+		const { coveredDigestFingerprint, ...rest } = summary;
+		return Object.freeze({
+			...rest,
+			kind,
+			...(coveredDigestFingerprint === undefined ? {} : { coveredDigestFingerprint: coveredDigestFingerprint.slice() }),
+		});
 	}
 
 	/**
