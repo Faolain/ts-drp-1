@@ -724,7 +724,7 @@ function scReduceProd16ModL(out8: StaticArray<u32>): void {
     }
   }
 
-  // Conditional subtract L (executes at most once by Barrett's bound verified above)
+  // Conditional subtract L (executes at most twice by Barrett's bound: 0 <= q_true - qHat <= 2 for all x < 2^512)
   for (let iter: i32 = 0; iter < 2; iter++) {
     let ge: bool = unchecked(SC_R9[8]) != 0;
     if (!ge) {
@@ -888,8 +888,8 @@ function recodeWindows(
 }
 
 @inline
-function hashPubKey32(ptr: usize): i32 {
-  const h: u32 = load<u32>(ptr) ^ (load<u32>(ptr + 4) * 2654435761);
+function hashPubKey32(ptr: usize, seed: u32): i32 {
+  const h: u32 = ((load<u32>(ptr) ^ seed) * 2654435761) ^ ((load<u32>(ptr + 4) ^ (seed >>> 16)) * 2246822519);
   return <i32>((h ^ (h >>> 16)) & <u32>PK_HT_MASK);
 }
 
@@ -918,6 +918,15 @@ function hashPubKey32(ptr: usize): i32 {
 export function verifyEd25519BatchWasm(count: i32, entriesPtr: usize, workPtr: usize): i32 {
   if (count < 1 || count > MAX_WASM_ED25519_BATCH) return -1;
 
+  // Validate linear-memory bounds and non-overlap of entries & scratch regions before any memory access.
+  const memBytes: u64 = <u64>memory.size() * 65536;
+  const entriesStart: u64 = <u64>entriesPtr;
+  const workStart: u64 = <u64>workPtr;
+  const entriesEnd: u64 = entriesStart + <u64>count * 120;
+  const workEnd: u64 = workStart + <u64>count * 456 + 68;
+  if (entriesStart == 0 || workStart == 0 || entriesEnd > memBytes || workEnd > memBytes) return -1;
+  if (!(entriesEnd <= workStart || workEnd <= entriesStart)) return -1;
+
   if (!basepointInitialized) {
     if (!geFromBytesStrict(changetype<usize>(BASEPOINT_GE), changetype<usize>(BASEPOINT_BYTES))) {
       return -1;
@@ -932,9 +941,10 @@ export function verifyEd25519BatchWasm(count: i32, entriesPtr: usize, workPtr: u
   const rDigitsBase: usize = aScalarsBase + <usize>count * 32; // count * 36
   const aDigitsBase: usize = rDigitsBase + <usize>count * 36; // <= (count + 1) * 68
 
-  // Clear public-key deduplication hash table
+  // Clear public-key deduplication hash table (keyed with per-call CSPRNG z_0 to prevent hash-flooding)
   memory.fill(changetype<usize>(PK_HT), 0xff, <usize>(PK_HT_CAP << 2));
   for (let i: i32 = 0; i < 8; i++) unchecked(SC_S_SUM[i] = 0);
+  const pkHashSeed: u32 = load<u32>(entriesPtr + 96);
 
   let uniqueA: i32 = 0;
   const shaOutPtr: usize = changetype<usize>(SHA_OUT64);
@@ -949,6 +959,10 @@ export function verifyEd25519BatchWasm(count: i32, entriesPtr: usize, workPtr: u
     const msgPtr: usize = <usize>load<u32>(ePtr + 112);
     const msgLen: i32 = load<i32>(ePtr + 116);
     if (msgLen < 0) return 0;
+    const msgStart: u64 = <u64>msgPtr;
+    const msgEnd: u64 = msgStart + <u64>msgLen;
+    if (msgEnd > memBytes) return -1;
+    if (msgLen > 0 && !(msgEnd <= workStart || workEnd <= msgStart)) return -1;
 
     // Non-zero 128-bit CSPRNG randomizer required
     if ((load<u64>(zPtr) | load<u64>(zPtr + 8)) == 0) return 0;
@@ -960,7 +974,7 @@ export function verifyEd25519BatchWasm(count: i32, entriesPtr: usize, workPtr: u
     if (!geFromBytesStrict(rPointsBase + <usize>i * PT_STRIDE, sigPtr)) return 0;
 
     // 3. Deduplicate A_i and decompress unique A_j once
-    let slot: i32 = hashPubKey32(pubPtr);
+    let slot: i32 = hashPubKey32(pubPtr, pkHashSeed);
     let aIdx: i32 = -1;
     while (true) {
       const idx: i32 = unchecked(PK_HT[slot]);

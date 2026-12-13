@@ -694,7 +694,17 @@ function getNativeEd25519(): NativeCryptoEd25519 | null {
 	resolvedNativeEd25519 = null;
 	try {
 		const host = (globalThis as typeof globalThis & { process?: HostProcess }).process;
-		if (host?.release?.name !== "node" || typeof host.getBuiltinModule !== "function") return null;
+		const versions = host?.versions;
+		if (
+			host?.release?.name !== "node" ||
+			typeof versions?.openssl !== "string" ||
+			versions.bun !== undefined ||
+			versions.deno !== undefined ||
+			versions.electron !== undefined ||
+			typeof host.getBuiltinModule !== "function"
+		) {
+			return null;
+		}
 		const mod = host.getBuiltinModule("node:crypto") as NativeCryptoEd25519 | undefined;
 		if (mod === undefined || typeof mod.verify !== "function" || typeof mod.createPublicKey !== "function") {
 			return null;
@@ -747,11 +757,15 @@ function fillCsprng128(out: Uint8Array<ArrayBuffer>, count: number): boolean {
 	if (cryptoObj === undefined || typeof cryptoObj.getRandomValues !== "function") {
 		return false;
 	}
-	// WebCrypto getRandomValues caps at 65,536 bytes per call; chunk safely.
-	const totalBytes = count * 16;
-	for (let off = 0; off < totalBytes; off += 65536) {
-		const len = Math.min(65536, totalBytes - off);
-		cryptoObj.getRandomValues(out.subarray(off, off + len));
+	try {
+		// WebCrypto getRandomValues caps at 65,536 bytes per call; chunk safely.
+		const totalBytes = count * 16;
+		for (let off = 0; off < totalBytes; off += 65536) {
+			const len = Math.min(65536, totalBytes - off);
+			cryptoObj.getRandomValues(out.subarray(off, off + len));
+		}
+	} catch {
+		return false;
 	}
 	// Guarantee every 128-bit randomizer z_i is strictly non-zero (set bit 0 -> odd in [1, 2^128 - 1]).
 	for (let i = 0; i < count; i++) {
@@ -770,7 +784,12 @@ function runWasmBatchChunk(
 	let totalMsgBytes = 0;
 	for (let i = 0; i < chunkLen; i++) {
 		const item = items[startIdx + i];
-		if (!(item.message instanceof Uint8Array) || !ed25519StrictPrecheckBytes(item.signature, item.publicKey)) {
+		if (
+			item === null ||
+			item === undefined ||
+			!(item.message instanceof Uint8Array) ||
+			!ed25519StrictPrecheckBytes(item.signature, item.publicKey)
+		) {
 			return false;
 		}
 		totalMsgBytes += item.message.byteLength;
@@ -794,25 +813,33 @@ function runWasmBatchChunk(
 	const msgsPtr = entriesPtr + entriesBytes;
 	const workPtr = msgsPtr + msgsBytes;
 
-	const memU8 = new Uint8Array(wasm.memory.buffer);
-	const memView = new DataView(wasm.memory.buffer);
+	try {
+		const memU8 = new Uint8Array(wasm.memory.buffer);
+		const memView = new DataView(wasm.memory.buffer);
 
-	let msgCursor = msgsPtr;
-	for (let i = 0; i < chunkLen; i++) {
-		const item = items[startIdx + i];
-		const eOff = entriesPtr + i * 120;
-		memU8.set(item.signature, eOff);
-		memU8.set(item.publicKey, eOff + 64);
-		memU8.set(zBuf.subarray(i * 16, i * 16 + 16), eOff + 96);
-		memView.setUint32(eOff + 112, msgCursor, true);
-		memView.setInt32(eOff + 116, item.message.byteLength, true);
-		if (item.message.byteLength > 0) {
-			memU8.set(item.message, msgCursor);
-			msgCursor += item.message.byteLength;
+		let msgCursor = msgsPtr;
+		for (let i = 0; i < chunkLen; i++) {
+			const item = items[startIdx + i];
+			const msgLen = item.message.byteLength;
+			if (item.signature.byteLength !== 64 || item.publicKey.byteLength !== 32 || msgCursor + msgLen > workPtr) {
+				return false;
+			}
+			const eOff = entriesPtr + i * 120;
+			memU8.set(item.signature, eOff);
+			memU8.set(item.publicKey, eOff + 64);
+			memU8.set(zBuf.subarray(i * 16, i * 16 + 16), eOff + 96);
+			memView.setUint32(eOff + 112, msgCursor, true);
+			memView.setInt32(eOff + 116, msgLen, true);
+			if (msgLen > 0) {
+				memU8.set(item.message, msgCursor);
+				msgCursor += msgLen;
+			}
 		}
-	}
 
-	return wasm.verifyEd25519BatchWasm(chunkLen, entriesPtr, workPtr) === 1;
+		return wasm.verifyEd25519BatchWasm(chunkLen, entriesPtr, workPtr) === 1;
+	} catch {
+		return false;
+	}
 }
 
 /**

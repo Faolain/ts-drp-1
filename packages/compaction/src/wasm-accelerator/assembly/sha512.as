@@ -133,7 +133,7 @@ export function sha512Ed25519Challenge(r32Ptr: usize, a32Ptr: usize, msgPtr: usi
   }
   memory.fill(blkPtr + <usize>bufLen, 0, <usize>(112 - bufLen));
 
-  const totalBits: u64 = (<u64>(msgLen + 64)) << 3;
+  const totalBits: u64 = (<u64>msgLen + 64) << 3;
   storeU64BE(blkPtr + 112, 0);
   storeU64BE(blkPtr + 120, totalBits);
   sha512Compress(blkPtr);
