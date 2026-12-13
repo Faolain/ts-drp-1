@@ -52,6 +52,13 @@ jobs:
           pnpm exec playwright install --with-deps chromium
       - shell: bash
         run: pnpm exec playwright test --config examples/richtext-editor/playwright.config.ts --fail-on-flaky-tests
+      - name: Upload Playwright trace artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: richtext-editor-test-results
+          path: examples/richtext-editor/test-results
+          if-no-files-found: ignore
 
   e4-e5-fabric:
     name: E2E Fabric (${{ matrix.suite }})
@@ -87,3 +94,10 @@ jobs:
         env:
           PW_CONFIG: ${{ matrix.config }}
         run: pnpm exec playwright test --config "$PW_CONFIG" --fail-on-flaky-tests
+      - name: Upload Playwright trace artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fabric-e2e-${{ matrix.suite }}-test-results
+          path: test-results
+          if-no-files-found: ignore

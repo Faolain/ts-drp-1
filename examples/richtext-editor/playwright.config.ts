@@ -9,6 +9,9 @@ export default defineConfig({
 			name: "chromium",
 			use: {
 				...devices["Desktop Chrome"],
+				launchOptions: {
+					args: ["--disable-features=WebRtcHideLocalIpsWithMdns"],
+				},
 				viewport: { width: 1366, height: 860 },
 			},
 		},
