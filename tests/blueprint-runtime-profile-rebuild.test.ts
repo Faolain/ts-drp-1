@@ -28,6 +28,7 @@ const AUTHORING = [
 	"examples/chat/shares-blueprint",
 	"examples/chat/shares-v6-blueprint",
 	"examples/grid/blueprint",
+	"examples/richtext-editor/blueprint",
 	"examples/v3-chat/blueprint",
 	"packages/blueprints/blueprint/canvas",
 	"tests/fixtures/r11-native-games/chess",
@@ -42,6 +43,7 @@ const MATERIALS = [
 	"examples/chat/src/chat-shared-catalog-material.json",
 	"examples/grid/src/zone-catalog-material.json",
 	"examples/grid/src/zone-catalog-predecessor-material.json",
+	"examples/richtext-editor/src/richtext-catalog-material.json",
 	"examples/v3-chat/src/catalog-material.json",
 	"packages/node/src/applications/canvas-catalog-material.json",
 	"tests/fixtures/r11-native-games/chess-catalog-material.json",
@@ -85,6 +87,9 @@ function expectedLintAfterUpgrade(bytes: Uint8Array): Uint8Array {
 			.update(readFileSync(join(ROOT, `packages/blueprint-toolchain/contracts/no-ambient-lint-v${version}.json`)))
 			.digest("hex");
 	expect(hex(encodeCanonical(evidence))).toBe(hex(bytes));
+	if (evidence.parserVersion === "8.74.0" && evidence.lintContractSha256 === hash(3)) {
+		return bytes;
+	}
 	expect(evidence.parserVersion).toBe("8.29.0");
 	expect(evidence.lintContractSha256).toBe(hash(2));
 	return encodeCanonical({ ...evidence, parserVersion: "8.74.0", lintContractSha256: hash(3) });
@@ -125,16 +130,19 @@ async function rebuild(directory: string, sourceOverride?: string): Promise<Reco
 }
 
 describe("the parameterized blueprint toolchain (row 183, owner decision #32)", () => {
-	// The editor still ships its released catalog so saved rooms can reopen. Keep
-	// the next build's separator check equivalent to the released reducer.
-	it("accepts the same rich-text author and epoch suffixes as the released editor", async () => {
+	it("rebuilds the rich-text editor artifact, package, and lint evidence byte for byte and preserves author/epoch validation", async () => {
 		const directory = "examples/richtext-editor";
 		const { assets } = JSON.parse(
 			readFileSync(join(ROOT, directory, "src/richtext-catalog-material.json"), "utf8")
 		) as { assets: Record<string, string> };
+		const rebuilt = await rebuild(directory + "/blueprint");
+		for (const kind of KINDS) {
+			const matches = Object.entries(assets).filter(([name]) => name.endsWith(`.${kind}`));
+			expect(matches).toHaveLength(1);
+			expect(hex(rebuilt[kind]), `${directory}: ${kind}`).toBe(hex(materialBytes(requiredValue(matches[0])[1])));
+		}
 		const [entry] = Object.entries(assets).filter(([name]) => name.endsWith(".artifact.mjs"));
 		const released = Buffer.from(materialBytes(requiredValue(entry)[1])).toString("utf8");
-		const current = Buffer.from((await rebuild(directory + "/blueprint"))["artifact.mjs"]).toString("utf8");
 		const validator = (source: string): ((value: string, expected?: string) => boolean) => {
 			const start = source.indexOf("function validHex64(");
 			const end = source.indexOf("function keysSubsetOf(", start);
@@ -142,8 +150,7 @@ describe("the parameterized blueprint toolchain (row 183, owner decision #32)", 
 			expect(end).toBeGreaterThan(start);
 			return runInNewContext(source.slice(start, end) + "\nvalidCrdtAuthor");
 		};
-		const before = validator(released);
-		const after = validator(current);
+		const check = validator(released);
 		const author = "a".repeat(64);
 		for (const prefix of [author, author.toUpperCase(), author.slice(1), author + "a"]) {
 			for (const suffix of [
@@ -158,7 +165,11 @@ describe("the parameterized blueprint toolchain (row 183, owner decision #32)", 
 				"e0",
 			]) {
 				for (const expected of [undefined, author, "b".repeat(64)]) {
-					expect(after(prefix + suffix, expected)).toBe(before(prefix + suffix, expected));
+					const valid =
+						prefix === author &&
+						(suffix === "" || suffix === "\u001fe0" || suffix === "\u001fe19") &&
+						(expected === undefined || expected === author);
+					expect(check(prefix + suffix, expected)).toBe(valid);
 				}
 			}
 		}
