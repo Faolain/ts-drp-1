@@ -58,6 +58,7 @@ import {
 	settlementWindowHandBacks,
 } from "@ts-drp/issuance-store";
 import {
+	durableIssuancePruningMaintenanceForStore,
 	durableIssuanceSequenceBlocksForStore,
 	nativeIssuanceSignAdmissionForStore,
 } from "@ts-drp/issuance-store/maintenance";
@@ -267,6 +268,17 @@ import {
 	startRecoveryPoolAutoScheduler,
 } from "./internal/recovery-pool-auto.js";
 import { createScheduledRecoveryPoolLull } from "./internal/recovery-pool-scheduled.js";
+import {
+	acquireBrowserRoomWriterLock,
+	type BrowserRoomWriterLockHandle,
+	inspectV3PlaneHealingState,
+	issueV3RestoredDeviceAuthorFence,
+	type ObservedBehindFrontierRecord,
+	resolveRestoredDeviceHealingDecision,
+	V3RoomRestoredDeviceHealingError,
+	type V3RoomRestoredDeviceHealingOptions,
+	type V3RoomRestoredDeviceHealingResult,
+} from "./internal/restored-device-healing.js";
 import { retainedPublicationCancelled } from "./internal/retained-publication.js";
 import { noteRoomOrderWork, roomOrderTailFaults } from "./internal/room-order-work.js";
 import type {
@@ -294,6 +306,13 @@ export type {
 	V3RoomPresentationRollbackReason,
 	V3RoomPresentationSource,
 } from "./internal/presentation-overlay.js";
+export {
+	V3RoomRestoredDeviceHealingError,
+	type V3RoomRestoredDeviceHealingOptions,
+	type V3RoomRestoredDeviceHealingRefusalReason,
+	type V3RoomRestoredDeviceHealingResult,
+	V3RoomWriterLockHeldError,
+} from "./internal/restored-device-healing.js";
 
 const CREATOR_INVITE_KEYS = Object.freeze([
 	"detachedGenesisSignature",
@@ -1281,6 +1300,14 @@ export interface V3RoomSession<Projection extends V3RoomProjectionAuthority = V3
 	 * or while the other incarnation's moves this creator holds do not reach back to its own chain.
 	 */
 	resumeAfterSupersession?(): Promise<V3RoomCreatorSupersession>;
+	/**
+	 * Explicit opt-in restored-device writer healing: called ONLY after the operator/user confirms
+	 * this restored device replaces the previous device holding the same key (the previous device
+	 * must already be retired/offline). Durably advances the local issuance floor to `admitted + 1`
+	 * and issues an author fence at `admitted + 1` on the active epoch before unlocking local writes.
+	 * Default behavior without calling this method remains strictly fail-closed.
+	 */
+	healRestoredDevice?(options?: V3RoomRestoredDeviceHealingOptions): Promise<V3RoomRestoredDeviceHealingResult>;
 }
 
 export type CreateV3LocalRoomSessionInput<Projection extends V3RoomProjectionAuthority = V3RoomProjectionAuthority> =
@@ -4356,10 +4383,35 @@ export function consumeOwnedLocalRoomBindingRequest(
 	});
 }
 
+/**
+ *
+ * @param input
+ */
 export async function createV3RoomSession<Projection extends V3RoomProjectionAuthority>(
 	input: CreateV3RoomSessionInput<Projection> | CreateV3LocalRoomSessionInput<Projection>
 ): Promise<V3RoomSession<Projection>> {
-	if (!("localSession" in input)) return createV3RoomSessionOwned(input, false);
+	if (!("localSession" in input)) {
+		const browserWriterLock = await acquireBrowserRoomWriterLock({
+			author: input.author,
+			objectId: input.objectId,
+			receiveOnly: input.receiveOnly === true,
+		});
+		try {
+			return await createV3RoomSessionOwned(
+				input,
+				false,
+				undefined,
+				false,
+				undefined,
+				undefined,
+				false,
+				browserWriterLock
+			);
+		} catch (error) {
+			await browserWriterLock?.release();
+			throw error;
+		}
+	}
 	const { localSession, ...applicationInput } = input;
 	const lease = localSession.lease;
 	lease.assertCurrent();
@@ -4485,72 +4537,85 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 			ownedLocalRoomBindingRequests.delete(roomBinding);
 		}
 		owner.bindingDigest = bindingDigest;
-		const session = await createV3RoomSessionOwned(
-			{
-				...applicationInput,
-				author: signing.author,
-				publicKeyBytes: signing.publicKeyBytes,
-				creatorFinalitySigner: applicationInput.receiveOnly !== true && isCreator ? signing.finalitySigner : undefined,
-				storageHost: lease.storageHost,
-				signRegisteredVertexDigest: (_registeredDigest, request): Promise<Uint8Array> => {
-					owner.assertCurrent();
-					if (request === undefined) throw new TypeError("OWNED_SIGNING_SEMANTIC_REQUEST_REQUIRED");
-					return lease.admit(async () => {
+		const browserWriterLock = await acquireBrowserRoomWriterLock({
+			author: signing.author,
+			objectId: applicationInput.objectId,
+			receiveOnly: applicationInput.receiveOnly === true,
+		});
+		let session: V3RoomSession<Projection>;
+		try {
+			session = await createV3RoomSessionOwned(
+				{
+					...applicationInput,
+					author: signing.author,
+					publicKeyBytes: signing.publicKeyBytes,
+					creatorFinalitySigner:
+						applicationInput.receiveOnly !== true && isCreator ? signing.finalitySigner : undefined,
+					storageHost: lease.storageHost,
+					signRegisteredVertexDigest: (_registeredDigest, request): Promise<Uint8Array> => {
 						owner.assertCurrent();
-						const signature = await sign(request);
+						if (request === undefined) throw new TypeError("OWNED_SIGNING_SEMANTIC_REQUEST_REQUIRED");
+						return lease.admit(async () => {
+							owner.assertCurrent();
+							const signature = await sign(request);
+							owner.assertCurrent();
+							return signature;
+						});
+					},
+					onAcceptedVertex: (vertex): Promise<void> => {
 						owner.assertCurrent();
-						return signature;
-					});
-				},
-				onAcceptedVertex: (vertex): Promise<void> => {
-					owner.assertCurrent();
-					return lease.admit(async () => {
+						return lease.admit(async () => {
+							owner.assertCurrent();
+							await accept(vertex);
+							owner.assertCurrent();
+						});
+					},
+					onProjection: (projection): void => {
 						owner.assertCurrent();
-						await accept(vertex);
+						project(projection);
 						owner.assertCurrent();
-					});
-				},
-				onProjection: (projection): void => {
-					owner.assertCurrent();
-					project(projection);
-					owner.assertCurrent();
-				},
-				...(authorize === undefined
-					? {}
-					: {
-							authorizeSettlementSource: (
-								request: Parameters<NonNullable<CreateV3RoomSessionInput["authorizeSettlementSource"]>>[0]
-							): Promise<Uint8Array> => {
-								owner.assertCurrent();
-								return lease.admit(async () => {
+					},
+					...(authorize === undefined
+						? {}
+						: {
+								authorizeSettlementSource: (
+									request: Parameters<NonNullable<CreateV3RoomSessionInput["authorizeSettlementSource"]>>[0]
+								): Promise<Uint8Array> => {
 									owner.assertCurrent();
-									const result = await authorize(request);
+									return lease.admit(async () => {
+										owner.assertCurrent();
+										const result = await authorize(request);
+										owner.assertCurrent();
+										return result;
+									});
+								},
+							}),
+					...(migrate === undefined
+						? {}
+						: {
+								onMigrationTarget: (target: V3RoomSession<Projection>, objectId: string): void => {
 									owner.assertCurrent();
-									return result;
-								});
-							},
-						}),
-				...(migrate === undefined
-					? {}
-					: {
-							onMigrationTarget: (target: V3RoomSession<Projection>, objectId: string): void => {
-								owner.assertCurrent();
-								migrate(target, objectId);
-								owner.assertCurrent();
-							},
-						}),
-				openTransport: (objectId): V3RoomTransport => {
-					owner.assertCurrent();
-					return openTransport(objectId);
+									migrate(target, objectId);
+									owner.assertCurrent();
+								},
+							}),
+					openTransport: (objectId): V3RoomTransport => {
+						owner.assertCurrent();
+						return openTransport(objectId);
+					},
 				},
-			},
-			false,
-			undefined,
-			false,
-			undefined,
-			owner,
-			true
-		);
+				false,
+				undefined,
+				false,
+				undefined,
+				owner,
+				true,
+				browserWriterLock
+			);
+		} catch (error) {
+			await browserWriterLock?.release();
+			throw error;
+		}
 		owner.assertCurrent();
 		return session;
 	} catch (primary) {
@@ -4573,7 +4638,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	skipRoomHeadAuthority = false,
 	releaseOwnedRoomHeadAuthority?: () => Promise<void>,
 	localOwner?: LocalRoomAcquisitionOwner,
-	ownsLocalSession = false
+	ownsLocalSession = false,
+	browserWriterLock?: BrowserRoomWriterLockHandle
 ): Promise<V3RoomSession<Projection>> {
 	localOwner?.assertCurrent();
 	// The trusted application owns displacement semantics for this room lifetime.
@@ -4923,6 +4989,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	let freshLocalLineage = false;
 	const creatorCloseStoreClosers: Array<() => Promise<void>> = [];
 	if (releaseOwnedRoomHeadAuthority !== undefined) creatorCloseStoreClosers.push(releaseOwnedRoomHeadAuthority);
+	if (browserWriterLock !== undefined) creatorCloseStoreClosers.push(() => browserWriterLock.release());
 	let creatorArchiveTask: Promise<NonNullable<BindCreatorLiveCloseInput["archive"]>> | undefined;
 	let localArchiveProvider: ArchiveSegmentTransport | undefined;
 	const genesisArchiveRootDigest = ((): string => {
@@ -6032,6 +6099,31 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			)
 		);
 		if (candidate.additions.length === 0) return false;
+		if (!input.receiveOnly && input.creatorFinalitySigner === undefined && activeHandle !== undefined) {
+			const planeHealing = inspectV3PlaneHealingState(activeHandle);
+			const peerAdmitted = planeHealing?.admittedFrontier ?? null;
+			if (
+				planeHealing !== undefined &&
+				peerAdmitted !== null &&
+				candidate.additions.some(({ vertex }) => vertex.author === input.author && vertex.epoch === planeHealing.epoch)
+			) {
+				const lineage = await readRestoreCurrencyLineage(settlementScope);
+				if (lineage.exhausted || !Number.isSafeInteger(lineage.next) || lineage.next <= peerAdmitted) {
+					recordObservedBehindFrontier({
+						admittedAuthorSequence: peerAdmitted,
+						anchorDigest: planeHealing.anchorDigest,
+						epoch: planeHealing.epoch,
+						source: "peer-vertex",
+					});
+					localIssueCurrent = false;
+					localIssueRefusal ??= new V3RoomNotYetCurrent(
+						"behind-frontier",
+						`peer-authenticated vertex admitted sequence ${peerAdmitted} of this author in epoch ${planeHealing.epoch}; local lineage is at ${lineage.next}`
+					);
+					refuseHeldUntilCurrent(localIssueRefusal);
+				}
+			}
+		}
 		for (const { vertex } of candidate.additions) await input.onAcceptedVertex(vertex);
 		input.onProjection(candidate.projection);
 		if (traceStart !== undefined && activeMoveTrace !== undefined) {
@@ -7191,6 +7283,19 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	const currentEpoch = (): number => successorProjectionAuthority?.epoch ?? 0;
 	let localIssueCurrent = false;
 	let localIssueRefusal: V3RoomNotYetCurrent | undefined;
+	let observedBehindFrontier: ObservedBehindFrontierRecord | undefined;
+	let restoredDeviceHealingInProgress = false;
+	let restoredDeviceHealingProbe = false;
+	const recordObservedBehindFrontier = (record: ObservedBehindFrontierRecord): void => {
+		if (
+			observedBehindFrontier === undefined ||
+			record.epoch > observedBehindFrontier.epoch ||
+			(record.epoch === observedBehindFrontier.epoch &&
+				record.admittedAuthorSequence > observedBehindFrontier.admittedAuthorSequence)
+		) {
+			observedBehindFrontier = Object.freeze(record);
+		}
+	};
 	const heldUntilCurrent = new Map<PendingIssue, ReturnType<typeof setTimeout>>();
 	const refuseHeldUntilCurrent = (reason: unknown): void => {
 		for (const [request, timer] of [...heldUntilCurrent]) {
@@ -8165,6 +8270,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (admitted === undefined) return;
 		const lineage = await readRestoreCurrencyLineage(settlementScope);
 		if (lineage.exhausted || !Number.isSafeInteger(lineage.next) || lineage.next <= admitted) {
+			recordObservedBehindFrontier({
+				admittedAuthorSequence: admitted,
+				anchorDigest: statement.anchorDigest,
+				epoch: statement.epoch,
+				source: "currency-statement",
+			});
 			localIssueRefusal = new V3RoomNotYetCurrent(
 				"behind-frontier",
 				`the room admitted sequence ${admitted} of this author in epoch ${statement.epoch}; local lineage is at ${lineage.next}`
@@ -12788,7 +12899,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			// session that reopened its lineage from storage installs (adopts, then signs its settlement
 			// fence) only with the creator's statement for the offered epoch, above this author's live
 			// frontier in it; otherwise it is refused before anything is adopted or signed.
-			if (!localIssueCurrent) await checkInstallCurrency(offer, currency);
+			if (!localIssueCurrent && !restoredDeviceHealingProbe) await checkInstallCurrency(offer, currency);
 			let received: Awaited<ReturnType<typeof receiveCreatorSuccessorAdoption>>;
 			// Row 72: the material fetch's retries end at the install deadline as well as at the close.
 			const installDeadline = new AbortController();
@@ -12839,6 +12950,29 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						value instanceof Error && Reflect.get(value, "code") === "V3_LOCAL_LINEAGE_BEHIND_FRONTIER"
 				);
 				if (behind !== undefined) {
+					let offeredEpoch = currentEpoch();
+					let offeredAnchor = successorProjectionAuthority?.anchorDigest ?? material.pinnedGenesisAnchorDigest;
+					try {
+						const decodedOffer = decodeCanonical(offer.exactCanonicalTrustStateRecordBytes);
+						if (typeof decodedOffer === "object" && decodedOffer !== null) {
+							const candidateEpoch = Reflect.get(decodedOffer, "currentEpoch");
+							const candidateAnchor = Reflect.get(decodedOffer, "currentAnchorDigest");
+							if (typeof candidateEpoch === "number" && Number.isSafeInteger(candidateEpoch) && candidateEpoch >= 0) {
+								offeredEpoch = candidateEpoch;
+							}
+							if (typeof candidateAnchor === "string" && candidateAnchor.length > 0) {
+								offeredAnchor = candidateAnchor;
+							}
+						}
+					} catch {
+						// Retain active epoch metadata if trust record decoding fails.
+					}
+					recordObservedBehindFrontier({
+						admittedAuthorSequence: behind.admitted,
+						anchorDigest: offeredAnchor,
+						epoch: offeredEpoch,
+						source: "successor-frontier",
+					});
 					localIssueRefusal ??= new V3RoomNotYetCurrent(
 						"behind-frontier",
 						`the room admitted sequence ${behind.admitted} of this author; local lineage is at ${behind.next}`
@@ -12916,7 +13050,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			else releaseHeldIssues();
 			// Sync before sending: the adopted plane holds this author's closed frontier, and the
 			// statement checked before adoption (checkInstallCurrency) its live frontier.
-			if (installFromEpoch !== undefined && currentEpoch() > installFromEpoch) becomeLocalIssueCurrent();
+			if (installFromEpoch !== undefined && currentEpoch() > installFromEpoch && !restoredDeviceHealingInProgress)
+				becomeLocalIssueCurrent();
 		});
 		creatorSuccessorAdoptionTask = shared;
 		recipientInstallTask = shared;
@@ -13194,6 +13329,295 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			assertSessionOpen();
 			return resumeSupersession((operation) => session.issue(operation));
 		},
+		async healRestoredDevice(options?: V3RoomRestoredDeviceHealingOptions): Promise<V3RoomRestoredDeviceHealingResult> {
+			if (redirectedSession?.healRestoredDevice !== undefined) return redirectedSession.healRestoredDevice(options);
+			assertSessionOpen();
+			if (input.receiveOnly) {
+				throw new V3RoomRestoredDeviceHealingError(
+					"receive-only",
+					"receive-only sessions do not hold a local writer lineage to heal"
+				);
+			}
+			if (input.creatorFinalitySigner !== undefined) {
+				throw new V3RoomRestoredDeviceHealingError(
+					"creator-unsupported",
+					"creator sessions use resumeAfterSupersession() for same-epoch recovery or storage retirement for epoch supersession"
+				);
+			}
+			const maintenance = durableIssuancePruningMaintenanceForStore(issuanceStore);
+			if (maintenance?.fastForwardRestoredLineage === undefined) {
+				throw new V3RoomRestoredDeviceHealingError(
+					"store-unsupported",
+					"active issuance store does not support restored-device lineage fast-forward"
+				);
+			}
+			const fastForward = maintenance.fastForwardRestoredLineage.bind(maintenance);
+			const issueHealingFence = async (
+				admittedAuthorSequence: number,
+				previousNext: number
+			): Promise<V3RoomRestoredDeviceHealingResult> => {
+				const targetFenceSequence = admittedAuthorSequence + 1;
+				const plane = activeHandle;
+				const planeHealing = plane === undefined ? undefined : inspectV3PlaneHealingState(plane);
+				let fenceAuthorSequence: number | null = null;
+				let fenceDigest: string | null = null;
+				if (plane !== undefined && planeHealing?.settlementProfile === "v1") {
+					const beforeFenceLineage = await readRestoreCurrencyLineage(settlementScope);
+					if (beforeFenceLineage.next === targetFenceSequence) {
+						const fenceLogicalTime = logicalTime;
+						logicalTime += 2;
+						const issued = await issueV3RestoredDeviceAuthorFence(plane, {
+							fenceSequence: targetFenceSequence,
+							logicalTime: fenceLogicalTime,
+							signRegisteredVertexDigest: input.signRegisteredVertexDigest,
+						});
+						if (!issued.ok) {
+							throw new V3RoomRestoredDeviceHealingError(
+								"fence-failed",
+								`failed to issue restored-device author fence at ${targetFenceSequence}: ${issued.kind}: ${issued.detail}`
+							);
+						}
+						fenceAuthorSequence = issued.authorSequence;
+						fenceDigest = issued.digest;
+						await plane.publishPending().catch(() => undefined);
+					} else if (beforeFenceLineage.next > targetFenceSequence) {
+						const existingFence = await issuanceStore
+							.readIssued(settlementScope, targetFenceSequence)
+							.catch(() => null);
+						if (existingFence !== null) {
+							try {
+								const decodedFence = decodeCanonical(existingFence.envelope.canonicalPreimageBytes);
+								const fenceOp =
+									typeof decodedFence === "object" && decodedFence !== null
+										? Reflect.get(decodedFence, "operation")
+										: undefined;
+								if (
+									typeof fenceOp === "object" &&
+									fenceOp !== null &&
+									Reflect.get(fenceOp, "action") === "$drp.author-fence.v1" &&
+									Reflect.get(fenceOp, "fenceSequence") === targetFenceSequence
+								) {
+									fenceAuthorSequence = targetFenceSequence;
+									fenceDigest = hex(existingFence.envelope.digest);
+								}
+							} catch {
+								// Non-fence row at targetFenceSequence leaves fenceAuthorSequence null.
+							}
+						}
+					}
+				}
+				observedBehindFrontier = undefined;
+				localIssueRefusal = undefined;
+				becomeLocalIssueCurrent();
+				await pendingIntentResumeDrain;
+				const finalLineage = await readRestoreCurrencyLineage(settlementScope);
+				return Object.freeze({
+					status: "healed" as const,
+					epoch: currentEpoch(),
+					previousNext,
+					admittedAuthorSequence,
+					nextAuthorSequence: finalLineage.next,
+					fenceAuthorSequence,
+					fenceDigest,
+				});
+			};
+
+			const successor = options?.successor;
+			if (successor !== undefined) {
+				let offeredEpoch: number | undefined;
+				let offeredAnchor: string | undefined;
+				try {
+					const decodedOffer = decodeCanonical(successor.offer.exactCanonicalTrustStateRecordBytes);
+					if (typeof decodedOffer === "object" && decodedOffer !== null) {
+						const candidateEpoch = Reflect.get(decodedOffer, "currentEpoch");
+						const candidateAnchor = Reflect.get(decodedOffer, "currentAnchorDigest");
+						if (typeof candidateEpoch === "number" && Number.isSafeInteger(candidateEpoch) && candidateEpoch >= 0) {
+							offeredEpoch = candidateEpoch;
+						}
+						if (typeof candidateAnchor === "string" && candidateAnchor.length > 0) {
+							offeredAnchor = candidateAnchor;
+						}
+					}
+				} catch {
+					offeredEpoch = undefined;
+				}
+				if (offeredEpoch === undefined || offeredAnchor === undefined) {
+					throw new V3RoomRestoredDeviceHealingError(
+						"inconsistent-frontier",
+						"successor offer trust state record is malformed"
+					);
+				}
+				if (offeredEpoch < currentEpoch()) {
+					throw new V3RoomRestoredDeviceHealingError(
+						"inconsistent-frontier",
+						`successor offer epoch ${offeredEpoch} is behind active epoch ${currentEpoch()}`
+					);
+				}
+				if (offeredEpoch > currentEpoch()) {
+					restoredDeviceHealingInProgress = true;
+					try {
+						const haveAuthenticatedOfferFrontier =
+							observedBehindFrontier !== undefined &&
+							observedBehindFrontier.source === "successor-frontier" &&
+							observedBehindFrontier.epoch === offeredEpoch &&
+							observedBehindFrontier.anchorDigest === offeredAnchor;
+						if (!haveAuthenticatedOfferFrontier) {
+							restoredDeviceHealingProbe = true;
+							try {
+								await installCreatorSuccessor({
+									offer: successor.offer,
+									peers: successor.peers,
+									...(successor.currency === undefined ? {} : { currency: successor.currency }),
+								});
+							} catch (error) {
+								const behind = [error, error instanceof AggregateError ? error.cause : undefined].find(
+									(value): value is Error =>
+										value instanceof Error && Reflect.get(value, "code") === "V3_LOCAL_LINEAGE_BEHIND_FRONTIER"
+								);
+								if (behind === undefined) throw error;
+							} finally {
+								restoredDeviceHealingProbe = false;
+							}
+						}
+						if (currentEpoch() < offeredEpoch) {
+							let targetAdmitted =
+								observedBehindFrontier !== undefined &&
+								observedBehindFrontier.epoch === offeredEpoch &&
+								observedBehindFrontier.anchorDigest === offeredAnchor
+									? observedBehindFrontier.admittedAuthorSequence
+									: null;
+							const currency = successor.currency ?? options?.currencyStatement;
+							if (
+								currency !== undefined &&
+								currency.objectId === input.objectId &&
+								currency.epoch === offeredEpoch &&
+								currency.anchorDigest === offeredAnchor
+							) {
+								const liveAdmitted = currency.frontiers.find(([author]) => author === input.author)?.[1];
+								if (
+									liveAdmitted !== undefined &&
+									Number.isSafeInteger(liveAdmitted) &&
+									liveAdmitted >= 0 &&
+									liveAdmitted < Number.MAX_SAFE_INTEGER
+								) {
+									targetAdmitted = targetAdmitted === null ? liveAdmitted : Math.max(targetAdmitted, liveAdmitted);
+								}
+							}
+							if (targetAdmitted === null) {
+								throw new V3RoomRestoredDeviceHealingError(
+									"unauthenticated-frontier",
+									`no authenticated frontier observed for successor epoch ${offeredEpoch}`
+								);
+							}
+							const previousNext = await enqueueLifetimeTransition(async () => {
+								assertSessionOpen();
+								const pruningState = await maintenance.inspectPruningState(settlementScope);
+								const lineage = await readRestoreCurrencyLineage(settlementScope);
+								if (lineage.next <= targetAdmitted) {
+									const receipt = await fastForward({
+										admittedAuthorSequence: targetAdmitted,
+										expectedLineage: pruningState.lineage,
+										expectedPrunedThroughAuthorSequence: pruningState.prunedThroughAuthorSequence,
+										scope: settlementScope,
+									});
+									localIssueRefusal = undefined;
+									return receipt.previousNextAuthorSequence;
+								}
+								localIssueRefusal = undefined;
+								return lineage.next;
+							}, true);
+							await installCreatorSuccessor({
+								offer: successor.offer,
+								peers: successor.peers,
+								...(successor.currency === undefined ? {} : { currency: successor.currency }),
+							});
+							return await enqueueLifetimeTransition(async () => {
+								assertSessionOpen();
+								return issueHealingFence(targetAdmitted, previousNext);
+							}, true);
+						}
+					} finally {
+						restoredDeviceHealingInProgress = false;
+					}
+					// Probe adopted the successor without throwing behind-frontier: check if live currency still requires healing.
+					const postAdoptState = await enqueueLifetimeTransition(async () => {
+						assertSessionOpen();
+						const lineage = await readRestoreCurrencyLineage(settlementScope);
+						const planeHealing = activeHandle === undefined ? undefined : inspectV3PlaneHealingState(activeHandle);
+						const currency = successor.currency ?? options?.currencyStatement;
+						const liveAdmitted =
+							currency !== undefined &&
+							currency.objectId === input.objectId &&
+							currency.epoch === currentEpoch() &&
+							currency.anchorDigest ===
+								(successorProjectionAuthority?.anchorDigest ?? material.pinnedGenesisAnchorDigest)
+								? (currency.frontiers.find(([author]) => author === input.author)?.[1] ?? null)
+								: null;
+						const observed =
+							planeHealing?.admittedFrontier !== null && planeHealing?.admittedFrontier !== undefined
+								? liveAdmitted === null
+									? planeHealing.admittedFrontier
+									: Math.max(planeHealing.admittedFrontier, liveAdmitted)
+								: liveAdmitted;
+						if (observed === null || lineage.next > observed) {
+							localIssueRefusal = undefined;
+							becomeLocalIssueCurrent();
+							await pendingIntentResumeDrain;
+							return Object.freeze({
+								status: "already-current" as const,
+								epoch: currentEpoch(),
+								localNext: lineage.next,
+								observedAdmitted: observed,
+							});
+						}
+						return undefined;
+					}, true);
+					if (postAdoptState !== undefined) return postAdoptState;
+				}
+			}
+
+			return enqueueLifetimeTransition(async () => {
+				assertSessionOpen();
+				const epoch = currentEpoch();
+				const anchorDigest = successorProjectionAuthority?.anchorDigest ?? material.pinnedGenesisAnchorDigest;
+				const pruningState = await maintenance.inspectPruningState(settlementScope);
+				const lineage = await readRestoreCurrencyLineage(settlementScope);
+				const planeHealing = activeHandle === undefined ? undefined : inspectV3PlaneHealingState(activeHandle);
+				const decision = resolveRestoredDeviceHealingDecision({
+					author: input.author,
+					currencyStatement: options?.currencyStatement ?? options?.successor?.currency,
+					currentAnchorDigest: anchorDigest,
+					currentEpoch: epoch,
+					isCreator: input.creatorFinalitySigner !== undefined,
+					localExhausted: lineage.exhausted,
+					localNext: lineage.next,
+					objectId: input.objectId,
+					observedBehindFrontier,
+					planeAdmittedFrontier: planeHealing?.admittedFrontier ?? null,
+					receiveOnly: input.receiveOnly === true,
+				});
+				if (decision.kind === "already-current") {
+					return Object.freeze({
+						status: "already-current" as const,
+						epoch: decision.epoch,
+						localNext: decision.localNext,
+						observedAdmitted: decision.observedAdmitted,
+					});
+				}
+				restoredDeviceHealingInProgress = true;
+				try {
+					const receipt = await fastForward({
+						admittedAuthorSequence: decision.admittedAuthorSequence,
+						expectedLineage: pruningState.lineage,
+						expectedPrunedThroughAuthorSequence: pruningState.prunedThroughAuthorSequence,
+						scope: settlementScope,
+					});
+					return await issueHealingFence(decision.admittedAuthorSequence, receipt.previousNextAuthorSequence);
+				} finally {
+					restoredDeviceHealingInProgress = false;
+				}
+			}, true);
+		},
 		async creatorCurrencyEvidence(): Promise<V3RoomCreatorCurrencyEvidence> {
 			if (redirectedSession?.creatorCurrencyEvidence !== undefined) return redirectedSession.creatorCurrencyEvidence();
 			assertSessionOpen();
@@ -13263,6 +13687,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				const lineage = await readRestoreCurrencyLineage(settlementScope);
 				if (localIssueCurrent) return "current";
 				if (lineage.exhausted || !Number.isSafeInteger(lineage.next) || lineage.next <= admitted) {
+					recordObservedBehindFrontier({
+						admittedAuthorSequence: admitted,
+						anchorDigest,
+						epoch,
+						source: "currency-statement",
+					});
 					localIssueRefusal = new V3RoomNotYetCurrent(
 						"behind-frontier",
 						`the room admitted sequence ${admitted} of this author in epoch ${epoch}; local lineage is at ${lineage.next}`

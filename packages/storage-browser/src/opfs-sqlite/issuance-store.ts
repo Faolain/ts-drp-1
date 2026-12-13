@@ -55,6 +55,7 @@ import {
 	CANONICAL_SETTLEMENT_PLAN_STORAGE_KIND,
 	captureDurableIssuancePruningInput,
 	captureDurableIssuanceRecoveryCensusInput,
+	captureDurableIssuanceRestoredLineageFastForwardInput,
 	captureIssuanceNativeSignContext,
 	captureIssuanceNativeSignInput,
 	captureIssuancePendingUnsignedIntent,
@@ -64,6 +65,7 @@ import {
 	createDurableIssuancePruningReceipt,
 	createDurableIssuancePruningState,
 	createDurableIssuanceRecordPrunedError,
+	createDurableIssuanceRestoredLineageFastForwardReceipt,
 	createIssuanceRetirementControlRead,
 	decodeIssuanceRetirementControl,
 	durableIssuanceAddressIsPruned,
@@ -84,6 +86,7 @@ import {
 	type DurableIssuanceRecoveryCensusReader,
 	type DurableIssuanceReserveBlockInput,
 	type DurableIssuanceReservedBlock,
+	type DurableIssuanceRestoredLineageFastForwardReceipt,
 	type DurableIssuanceRetirementControl,
 	type DurableIssuanceRetirementControlRead,
 	type DurableIssuanceSequenceBlockCapability,
@@ -3516,6 +3519,77 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		});
 	};
 
+	const fastForwardRestoredLineage = async (
+		rawInput: unknown
+	): Promise<DurableIssuanceRestoredLineageFastForwardReceipt> => {
+		assertOpen();
+		const captured = captureDurableIssuanceRestoredLineageFastForwardInput(rawInput);
+		const t = OPFS_ROOM_TABLES.issuance;
+		const receipt = await session.runWrite(["issuance"], (db) => {
+			flushPendingPublishedMarksInTx(db);
+			const current = readNativeLineage(db, captured.scope);
+			const lineage = { exhausted: current.exhausted, next: current.next };
+			if (
+				current.prunedThroughAuthorSequence !== captured.expectedPrunedThroughAuthorSequence ||
+				!durableIssuanceLineagesEqual(lineage, captured.expectedLineage)
+			) {
+				throw failure("ISSUANCE_RETRY_REQUIRED", "restored-lineage fast-forward state changed");
+			}
+			if (current.exhausted) {
+				throw failure("ISSUANCE_EXHAUSTED", "author sequence lineage is exhausted");
+			}
+			const existingSb = readSequenceBlockLineageInTx(db, captured.scope);
+			const effectiveNext = existingSb !== null ? existingSb.issuedThrough : current.next;
+			if (effectiveNext > captured.admittedAuthorSequence) {
+				throw failure("ISSUANCE_RETRY_REQUIRED", "local lineage is already above the admitted frontier");
+			}
+			if (
+				current.pendingUnsigned !== undefined &&
+				current.pendingUnsigned.authorSequence > captured.admittedAuthorSequence
+			) {
+				throw failure("ISSUANCE_RETRY_REQUIRED", "unresolved pending unsigned intent above admitted frontier");
+			}
+			const targetNext = captured.admittedAuthorSequence + 1;
+			let nextWatermark = current.prunedThroughAuthorSequence;
+			if (effectiveNext === 0) {
+				nextWatermark = captured.admittedAuthorSequence;
+				if (current.present) {
+					db.prepare(
+						`UPDATE ${t.lineages} SET next=?, exhausted=0, pruned_through_author_sequence=?, pending_unsigned=NULL WHERE object_id=? AND author=?`
+					).run(targetNext, nextWatermark, captured.scope.objectId, captured.scope.author);
+				} else {
+					db.prepare(
+						`INSERT INTO ${t.lineages}(object_id, author, next, exhausted, pruned_through_author_sequence, pending_unsigned) VALUES (?, ?, ?, 0, ?, NULL)`
+					).run(captured.scope.objectId, captured.scope.author, targetNext, nextWatermark);
+				}
+			} else {
+				db.prepare(
+					`UPDATE ${t.lineages} SET next=?, exhausted=0, pending_unsigned=NULL WHERE object_id=? AND author=?`
+				).run(targetNext, captured.scope.objectId, captured.scope.author);
+				db.prepare(
+					`INSERT INTO ${t.sequenceBlockLineages}(object_id, author, issued_through, reserved_max_row_bytes, reserved_capacity_bytes, strict_only) VALUES (?, ?, ?, ?, 0, 1) ON CONFLICT(object_id, author) DO UPDATE SET issued_through=excluded.issued_through, reserved_max_row_bytes=excluded.reserved_max_row_bytes, reserved_capacity_bytes=0, strict_only=1`
+				).run(captured.scope.objectId, captured.scope.author, targetNext, SEQUENCE_BLOCK_DEFAULT_MAX_ROW_BYTES);
+				db.prepare(
+					`INSERT INTO ${t.sequenceBlockGaps}(object_id, author, gap_from, gap_to, gap_sequence, max_row_bytes) VALUES (?, ?, ?, ?, ?, ?)`
+				).run(
+					captured.scope.objectId,
+					captured.scope.author,
+					effectiveNext,
+					targetNext,
+					targetNext,
+					SEQUENCE_BLOCK_DEFAULT_MAX_ROW_BYTES
+				);
+			}
+			db.prepare(`DELETE FROM ${t.settlementPlans} WHERE object_id=? AND author=?`).run(
+				captured.scope.objectId,
+				captured.scope.author
+			);
+			return createDurableIssuanceRestoredLineageFastForwardReceipt(captured, effectiveNext, nextWatermark);
+		});
+		activeBlocks.delete(sequenceBlockScopeKey(captured.scope));
+		return receipt;
+	};
+
 	// ============================================================================
 	// Sequence Blocks Capability (authorSequenceBlocks: 1..N)
 	// ============================================================================
@@ -4137,6 +4211,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		acquireRetirementControl: (input: Readonly<{ objectId: string }>) =>
 			acquireOpfsIssuanceRetirement(session, input, undefined, store),
 		readRetirementPlanBefore,
+		fastForwardRestoredLineage,
 		inspectPruningState,
 		pruneAuthenticatedSettledPrefix: (input: unknown) => prunePrefixInternal(input, true),
 		prunePublishedPrefix: (input: unknown) => prunePrefixInternal(input, false),

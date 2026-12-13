@@ -63,6 +63,7 @@ import {
 	bindDurableIssuanceSequenceBlocks,
 	captureDurableIssuancePruningInput,
 	captureDurableIssuanceRecoveryCensusInput,
+	captureDurableIssuanceRestoredLineageFastForwardInput,
 	captureIssuanceNativeSignContext,
 	captureIssuanceNativeSignInput,
 	captureIssuancePendingUnsignedIntent,
@@ -72,6 +73,7 @@ import {
 	createDurableIssuancePruningReceipt,
 	createDurableIssuancePruningState,
 	createDurableIssuanceRecordPrunedError,
+	createDurableIssuanceRestoredLineageFastForwardReceipt,
 	createIssuanceRetirementControlRead,
 	decodeDurableIssuancePreimage,
 	decodeIssuanceRetirementControl,
@@ -94,6 +96,7 @@ import {
 	type DurableIssuanceRecoveryCensusReader,
 	type DurableIssuanceReserveBlockInput,
 	type DurableIssuanceReservedBlock,
+	type DurableIssuanceRestoredLineageFastForwardReceipt,
 	type DurableIssuanceRetirementControl,
 	type DurableIssuanceRetirementControlRead,
 	type DurableIssuanceRetirementPreparation,
@@ -252,7 +255,7 @@ function copyStoredSequenceBlockState(
 			!isValidDurableAuthorSequence(rawGap.gapSequence) ||
 			rawGap.from >= rawGap.to ||
 			rawGap.to > rawGap.gapSequence ||
-			rawGap.gapSequence >= issuedThrough ||
+			rawGap.gapSequence > issuedThrough ||
 			rawGap.from < previousTo ||
 			typeof rawGap.maxRowBytes !== "number" ||
 			!Number.isSafeInteger(rawGap.maxRowBytes) ||
@@ -3229,6 +3232,109 @@ class BrowserIssuanceImplementation {
 		return this.#prunePrefix(input, false);
 	}
 
+	async fastForwardRestoredLineage(input: unknown): Promise<DurableIssuanceRestoredLineageFastForwardReceipt> {
+		const captured = captureDurableIssuanceRestoredLineageFastForwardInput(input);
+		this.#assertAvailable();
+		const transaction = this.#startTransaction("readwrite");
+		const terminal = transactionResult(transaction);
+		try {
+			const lineages = transaction.objectStore(roomStoreName(transaction.db, "issuance", "lineages"));
+			const settlementPlans = transaction.objectStore(roomStoreName(transaction.db, "issuance", "settlementPlans"));
+			const lineageKey = [captured.scope.objectId, captured.scope.author];
+			const rawLineage = await requestResult(lineages.get(lineageKey));
+			const current =
+				rawLineage === undefined
+					? { exhausted: false, next: 0, prunedThroughAuthorSequence: null }
+					: copyNativeLineage(rawLineage, captured.scope);
+			if (current === undefined) throw this.#latchCorruption("stored lineage is malformed");
+			const lineage = { exhausted: current.exhausted, next: current.next };
+			if (
+				current.prunedThroughAuthorSequence !== captured.expectedPrunedThroughAuthorSequence ||
+				!durableIssuanceLineagesEqual(lineage, captured.expectedLineage)
+			) {
+				throw createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "restored-lineage fast-forward state changed");
+			}
+			if (current.exhausted) {
+				throw createDurableIssuanceFailure("ISSUANCE_EXHAUSTED", "author sequence lineage is exhausted");
+			}
+			const existingSb = current.sequenceBlock;
+			const effectiveNext = existingSb !== undefined ? existingSb.issuedThrough : current.next;
+			if (effectiveNext > captured.admittedAuthorSequence) {
+				throw createDurableIssuanceFailure(
+					"ISSUANCE_RETRY_REQUIRED",
+					"local lineage is already above the admitted frontier"
+				);
+			}
+			if (
+				current.pendingUnsigned !== undefined &&
+				current.pendingUnsigned.authorSequence > captured.admittedAuthorSequence
+			) {
+				throw createDurableIssuanceFailure(
+					"ISSUANCE_RETRY_REQUIRED",
+					"unresolved pending unsigned intent above admitted frontier"
+				);
+			}
+			const targetNext = captured.admittedAuthorSequence + 1;
+			let nextWatermark = current.prunedThroughAuthorSequence;
+			let nextRecord: Record<string, unknown>;
+			if (effectiveNext === 0) {
+				nextWatermark = captured.admittedAuthorSequence;
+				nextRecord = {
+					...captured.scope,
+					exhausted: false,
+					next: targetNext,
+					prunedThroughAuthorSequence: nextWatermark,
+				};
+			} else {
+				const priorGaps = existingSb?.gaps ?? [];
+				const nextGaps = [
+					...priorGaps,
+					Object.freeze({
+						from: effectiveNext,
+						gapSequence: targetNext,
+						maxRowBytes: SEQUENCE_BLOCK_DEFAULT_MAX_ROW_BYTES,
+						to: targetNext,
+					}),
+				].sort((left, right) => left.from - right.from);
+				nextRecord = {
+					...captured.scope,
+					exhausted: false,
+					next: targetNext,
+					...(current.prunedThroughAuthorSequence === null
+						? {}
+						: { prunedThroughAuthorSequence: current.prunedThroughAuthorSequence }),
+					sequenceBlock: serializeSequenceBlockState({
+						formatVersion: SEQUENCE_BLOCK_FORMAT_VERSION,
+						gaps: Object.freeze(nextGaps),
+						issuedThrough: targetNext,
+						reservedCapacityBytes: 0,
+						reservedMaxRowBytes: SEQUENCE_BLOCK_DEFAULT_MAX_ROW_BYTES,
+					}),
+				};
+			}
+			await requestResult(lineages.put(nextRecord));
+			await requestResult(settlementPlans.delete(lineageKey));
+			await terminal;
+			this.#activeBlocks.delete(sequenceBlockScopeKey(captured.scope));
+			return createDurableIssuanceRestoredLineageFastForwardReceipt(captured, effectiveNext, nextWatermark);
+		} catch (error) {
+			try {
+				transaction.abort();
+			} catch {
+				// Transaction already completed or aborted.
+			}
+			await terminal.catch(() => undefined);
+			if (
+				error instanceof DurableIssuanceInvalidArgumentError ||
+				error instanceof DurableIssuanceContractError ||
+				this.#isClosedFailure(error)
+			) {
+				throw error;
+			}
+			throw mapSubstrateError(error, "restored-lineage fast-forward failed");
+		}
+	}
+
 	async #prunePrefix(input: unknown, authenticatedSettled: boolean): Promise<DurableIssuancePruningReceipt> {
 		const captured = captureDurableIssuancePruningInput(input);
 		this.#assertAvailable();
@@ -5008,6 +5114,7 @@ async function createIssuanceStoreOver(
 				implementation.acquireRetirementControl(input),
 			readRetirementPlanBefore: (input: { readonly objectId: string }) =>
 				implementation.readRetirementPlanBefore(input),
+			fastForwardRestoredLineage: (input: unknown) => implementation.fastForwardRestoredLineage(input),
 			inspectPruningState: (scope: DurableIssueScope) => implementation.inspectPruningState(scope),
 			pruneAuthenticatedSettledPrefix: (input: unknown) => implementation.pruneAuthenticatedSettledPrefix(input),
 			prunePublishedPrefix: (input: unknown) => implementation.prunePublishedPrefix(input),

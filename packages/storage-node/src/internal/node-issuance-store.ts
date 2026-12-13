@@ -68,6 +68,7 @@ import {
 	bindDurableIssuanceSequenceBlocks,
 	captureDurableIssuancePruningInput,
 	captureDurableIssuanceRecoveryCensusInput,
+	captureDurableIssuanceRestoredLineageFastForwardInput,
 	captureIssuanceNativeSignContext,
 	captureIssuanceNativeSignInput,
 	captureIssuancePendingUnsignedIntent,
@@ -77,6 +78,7 @@ import {
 	createDurableIssuancePruningReceipt,
 	createDurableIssuancePruningState,
 	createDurableIssuanceRecordPrunedError,
+	createDurableIssuanceRestoredLineageFastForwardReceipt,
 	createIssuanceRetirementControlRead,
 	decodeDurableIssuancePreimage,
 	decodeIssuanceRetirementControl,
@@ -100,6 +102,7 @@ import {
 	type DurableIssuanceRecoveryCensusReader,
 	type DurableIssuanceReserveBlockInput,
 	type DurableIssuanceReservedBlock,
+	type DurableIssuanceRestoredLineageFastForwardReceipt,
 	type DurableIssuanceRetirementControl,
 	type DurableIssuanceRetirementControlRead,
 	type DurableIssuanceRetirementPreparation,
@@ -2561,18 +2564,36 @@ function reserveUnsignedIntent(
 	// provedRows: the complete rows this transaction's quote proof read, with no row changed since (the caller's
 	// bracket held just before this call).
 	const priorRows = ordinaryRows ?? provedRows ?? retirementRows(database, scope.objectId);
-	const normalized = {
-		...scope,
-		next: current.next,
-		exhausted: current.exhausted,
-		prunedThroughAuthorSequence: current.prunedThroughAuthorSequence,
-		pendingUnsigned: pending,
-	};
 	const rows = {
 		...priorRows,
 		lineages: current.present
-			? priorRows.lineages.map((row) => (row.author === scope.author ? normalized : row))
-			: [...priorRows.lineages, normalized],
+			? priorRows.lineages.map((row) =>
+					row.author === scope.author
+						? {
+								...scope,
+								next: current.next,
+								exhausted: current.exhausted,
+								prunedThroughAuthorSequence: current.prunedThroughAuthorSequence,
+								pendingUnsigned: pending,
+								...(row.sequenceBlockIssuedThrough === undefined
+									? {}
+									: { sequenceBlockIssuedThrough: row.sequenceBlockIssuedThrough }),
+								...(row.sequenceBlockGapCount === undefined
+									? {}
+									: { sequenceBlockGapCount: row.sequenceBlockGapCount }),
+							}
+						: row
+				)
+			: [
+					...priorRows.lineages,
+					{
+						...scope,
+						next: current.next,
+						exhausted: current.exhausted,
+						prunedThroughAuthorSequence: current.prunedThroughAuthorSequence,
+						pendingUnsigned: pending,
+					},
+				],
 	};
 	if (ordinaryRows === undefined) {
 		// Reserved postimage gate, including exact unknown debt bytes; the image itself is not needed.
@@ -2668,6 +2689,10 @@ function ownLineageRows(
 			exhausted: lineage.exhausted,
 			prunedThroughAuthorSequence: lineage.prunedThroughAuthorSequence,
 			...(lineage.pendingUnsigned === undefined ? {} : { pendingUnsigned: lineage.pendingUnsigned }),
+			...(row.sequenceBlockIssuedThrough === undefined
+				? {}
+				: { sequenceBlockIssuedThrough: row.sequenceBlockIssuedThrough }),
+			...(row.sequenceBlockGapCount === undefined ? {} : { sequenceBlockGapCount: row.sequenceBlockGapCount }),
 		};
 	});
 	return found ? { ...rows, lineages } : undefined;
@@ -5908,18 +5933,36 @@ class NodeIssuanceImplementation {
 				if (old !== undefined && !canonicalValuesEqual({ ...old, phase: "entered" }, requested))
 					throw issuanceRetirementRefusal("native unsigned identity or context is unresolved");
 				if (old === undefined && following.length === 0 && count !== 1) throw invalid("native batch count changed");
-				const normalized = {
-					...scope,
-					next: current.next,
-					exhausted: current.exhausted,
-					prunedThroughAuthorSequence: current.prunedThroughAuthorSequence,
-					pendingUnsigned: requested,
-				};
 				const markedRows = {
 					...rows,
 					lineages: current.present
-						? rows.lineages.map((row) => (row.author === scope.author ? normalized : row))
-						: [...rows.lineages, normalized],
+						? rows.lineages.map((row) =>
+								row.author === scope.author
+									? {
+											...scope,
+											next: current.next,
+											exhausted: current.exhausted,
+											prunedThroughAuthorSequence: current.prunedThroughAuthorSequence,
+											pendingUnsigned: requested,
+											...(row.sequenceBlockIssuedThrough === undefined
+												? {}
+												: { sequenceBlockIssuedThrough: row.sequenceBlockIssuedThrough }),
+											...(row.sequenceBlockGapCount === undefined
+												? {}
+												: { sequenceBlockGapCount: row.sequenceBlockGapCount }),
+										}
+									: row
+							)
+						: [
+								...rows.lineages,
+								{
+									...scope,
+									next: current.next,
+									exhausted: current.exhausted,
+									prunedThroughAuthorSequence: current.prunedThroughAuthorSequence,
+									pendingUnsigned: requested,
+								},
+							],
 				};
 				// The whole batch is charged once, before its marker: the marker postimage itself and every
 				// eventual pair plus the plan after every effect. A refusal writes nothing and signs nothing.
@@ -6370,6 +6413,114 @@ class NodeIssuanceImplementation {
 
 	prunePublishedPrefix(input: unknown): Promise<DurableIssuancePruningReceipt> {
 		return this.#prunePrefix(input, false);
+	}
+
+	async fastForwardRestoredLineage(input: unknown): Promise<DurableIssuanceRestoredLineageFastForwardReceipt> {
+		const captured = captureDurableIssuanceRestoredLineageFastForwardInput(input);
+		this.#assertAvailable();
+		this.session?.assertOwnedAuthor(captured.scope.author);
+		const contended = this.#writerFree("restored-lineage fast-forward failed");
+		if (contended !== undefined) await contended;
+		let began = false;
+		try {
+			beginWriteTransaction(this.#database);
+			began = true;
+			verifyAuthority(this.#database);
+			const current = readNativeLineage(this.#database, captured.scope, "writer");
+			if (current === undefined) throw this.#latchCorruption("stored lineage is malformed");
+			const lineage = { exhausted: current.exhausted, next: current.next };
+			if (
+				current.prunedThroughAuthorSequence !== captured.expectedPrunedThroughAuthorSequence ||
+				!durableIssuanceLineagesEqual(lineage, captured.expectedLineage)
+			) {
+				throw failure("ISSUANCE_RETRY_REQUIRED", "restored-lineage fast-forward state changed");
+			}
+			if (current.exhausted) {
+				throw failure("ISSUANCE_EXHAUSTED", "author sequence lineage is exhausted");
+			}
+			const existingSb = readSequenceBlockLineage(this.#database, captured.scope);
+			const effectiveNext = existingSb !== null ? existingSb.issuedThrough : current.next;
+			if (effectiveNext > captured.admittedAuthorSequence) {
+				throw failure("ISSUANCE_RETRY_REQUIRED", "local lineage is already above the admitted frontier");
+			}
+			if (
+				current.pendingUnsigned !== undefined &&
+				current.pendingUnsigned.authorSequence > captured.admittedAuthorSequence
+			) {
+				throw failure("ISSUANCE_RETRY_REQUIRED", "unresolved pending unsigned intent above admitted frontier");
+			}
+			const targetNext = captured.admittedAuthorSequence + 1;
+			let nextWatermark = current.prunedThroughAuthorSequence;
+			if (effectiveNext === 0) {
+				nextWatermark = captured.admittedAuthorSequence;
+				const changes = current.present
+					? configuredStatement(
+							this.#database,
+							"UPDATE lineages SET next=?,exhausted=0,pruned_through_author_sequence=?,pending_unsigned=NULL WHERE object_id=? AND author=? AND next=? AND exhausted=0"
+						).run(targetNext, nextWatermark, captured.scope.objectId, captured.scope.author, current.next).changes
+					: configuredStatement(
+							this.#database,
+							"INSERT INTO lineages (object_id,author,next,exhausted,pruned_through_author_sequence,pending_unsigned) VALUES(?,?,?,0,?,NULL)"
+						).run(captured.scope.objectId, captured.scope.author, targetNext, nextWatermark).changes;
+				if (changes !== 1) throw this.#latchCorruption("restored-lineage fast-forward changed an impossible row count");
+			} else {
+				if (!isV7SequenceBlockStore(this.#database)) {
+					for (const sql of V7_UPGRADE_DDL) this.#database.exec(sql);
+					this.#database.exec(`PRAGMA user_version=${SEQUENCE_BLOCKS_SCHEMA_VERSION}`);
+					if (!schemaAuthorityMatches(this.#database)) {
+						throw unsupported("sequence block v7 schema upgrade failed verification");
+					}
+				}
+				const changes = configuredStatement(
+					this.#database,
+					"UPDATE lineages SET next=?,exhausted=0,pending_unsigned=NULL WHERE object_id=? AND author=? AND next=? AND exhausted=0"
+				).run(targetNext, captured.scope.objectId, captured.scope.author, current.next).changes;
+				if (changes !== 1) throw this.#latchCorruption("restored-lineage fast-forward changed an impossible row count");
+				if (hasSequenceBlockStrictOnlyColumn(this.#database)) {
+					configuredStatement(
+						this.#database,
+						"INSERT INTO sequence_block_lineages (object_id,author,issued_through,reserved_max_row_bytes,reserved_capacity_bytes,strict_only) VALUES(?,?,?,?,?,?) ON CONFLICT(object_id,author) DO UPDATE SET issued_through=excluded.issued_through,reserved_max_row_bytes=excluded.reserved_max_row_bytes,reserved_capacity_bytes=excluded.reserved_capacity_bytes,strict_only=excluded.strict_only"
+					).run(captured.scope.objectId, captured.scope.author, targetNext, SEQUENCE_BLOCK_DEFAULT_MAX_ROW_BYTES, 0, 1);
+				} else {
+					configuredStatement(
+						this.#database,
+						"INSERT INTO sequence_block_lineages (object_id,author,issued_through,reserved_max_row_bytes,reserved_capacity_bytes) VALUES(?,?,?,?,?) ON CONFLICT(object_id,author) DO UPDATE SET issued_through=excluded.issued_through,reserved_max_row_bytes=excluded.reserved_max_row_bytes,reserved_capacity_bytes=excluded.reserved_capacity_bytes"
+					).run(captured.scope.objectId, captured.scope.author, targetNext, SEQUENCE_BLOCK_DEFAULT_MAX_ROW_BYTES, 0);
+				}
+				configuredStatement(
+					this.#database,
+					"INSERT INTO sequence_block_gaps (object_id,author,gap_from,gap_to,gap_sequence,max_row_bytes) VALUES(?,?,?,?,?,?)"
+				).run(
+					captured.scope.objectId,
+					captured.scope.author,
+					effectiveNext,
+					targetNext,
+					targetNext,
+					SEQUENCE_BLOCK_DEFAULT_MAX_ROW_BYTES
+				);
+			}
+			configuredStatement(this.#database, "DELETE FROM settlement_plans WHERE object_id=? AND author=?").run(
+				captured.scope.objectId,
+				captured.scope.author
+			);
+			bumpRetirement(this.#database, captured.scope.objectId);
+			dropConnectionSummary(this.#database);
+			dropConnectionSummary(this.#idleIssueWriter?.database);
+			this.#database.exec("COMMIT");
+			began = false;
+			this.#activeBlocks.delete(sequenceBlockScopeKey(captured.scope));
+			return createDurableIssuanceRestoredLineageFastForwardReceipt(captured, effectiveNext, nextWatermark);
+		} catch (error) {
+			if (began) {
+				dropConnectionSummary(this.#database);
+				try {
+					this.#database.exec("ROLLBACK");
+				} catch {
+					// Preserve primary failure.
+				}
+			}
+			throw this.#mapOperationError(error, "restored-lineage fast-forward failed");
+		}
 	}
 
 	async #prunePrefix(input: unknown, authenticatedSettled: boolean): Promise<DurableIssuancePruningReceipt> {
@@ -7881,6 +8032,7 @@ export function createNodeDurableIssuanceStoreImplementation(
 			),
 			readRetirementPlanBefore: (input: { readonly objectId: string }) =>
 				implementation.readRetirementPlanBefore(input),
+			fastForwardRestoredLineage: wrapWrite((input: unknown) => implementation.fastForwardRestoredLineage(input)),
 			inspectPruningState: (scope: DurableIssueScope) => implementation.inspectPruningState(scope),
 			pruneAuthenticatedSettledPrefix: wrapWrite((input: unknown) =>
 				implementation.pruneAuthenticatedSettledPrefix(input)

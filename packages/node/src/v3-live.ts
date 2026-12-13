@@ -340,6 +340,7 @@ import {
 	getPeerDurableIngressGuard,
 	type PeerIngressStrikeReason,
 } from "./internal/peer-ingress-guard.js";
+import { registerV3PlaneHealingBridge } from "./internal/restored-device-healing.js";
 import { noteRoomOrderWork } from "./internal/room-order-work.js";
 import { createRoomRetentionLedger, type RoomRetentionLedger } from "./internal/room-retention-ledger.js";
 import { v3RoomRetentionOpener, type V3RoomRetirementSession } from "./internal/room-retirement.js";
@@ -3752,6 +3753,12 @@ interface V3PlaneRegistration {
 	 * sign, and every vertex depending on one. Never indexed, never parked; this plane only.
 	 */
 	creatorSupersededClosure?: Set<string>;
+	/**
+	 * Non-creator restored-device guard: highest authorSequence of an Ed25519-verified active-epoch
+	 * vertex under this plane's own author key received from peers that is not this store's own row.
+	 * Closes the epoch-0 gap where no snapshot historicalIssuance frontier exists yet.
+	 */
+	observedOwnPeerFrontier?: number;
 	pendingIngressBytes: number;
 	publicationCursor: number | undefined;
 	/**
@@ -7856,17 +7863,31 @@ export class V3LocalLineageBehindFrontier extends TypeError {
 	}
 }
 
-/** The registration's authenticated closed frontier for its own local author, if any. */
+/**
+ * The registration's authenticated closed or peer-observed frontier for its own local author, if any.
+ * @param registration
+ * @param scope
+ */
 function localAdmittedFrontier(registration: V3PlaneRegistration, scope: DurableIssueScope): number | null {
 	const historical = registration.historicalIssuance;
 	const identity =
 		historical === undefined ? undefined : resolveVerifiedCreatorHistoricalIssuance(historical.capability);
-	return identity !== undefined &&
+	const historicalAdmitted =
+		identity !== undefined &&
 		identity.author === scope.author &&
 		identity.objectId === scope.objectId &&
 		identity.successorEpoch === registration.payload.provenance.epoch
-		? identity.admittedAuthorSequence
-		: null;
+			? identity.admittedAuthorSequence
+			: null;
+	const peerAdmitted =
+		scope.author === registration.issuanceScope.author &&
+		scope.objectId === registration.issuanceScope.objectId &&
+		registration.observedOwnPeerFrontier !== undefined
+			? registration.observedOwnPeerFrontier
+			: null;
+	if (historicalAdmitted === null) return peerAdmitted;
+	if (peerAdmitted === null) return historicalAdmitted;
+	return historicalAdmitted >= peerAdmitted ? historicalAdmitted : peerAdmitted;
 }
 
 /**
@@ -11369,21 +11390,36 @@ async function authenticateV3Ingress(
 			(await refuseCreatorSuperseded(registration, authenticated, evidence))
 		)
 			return ingressFailureLog("admission-rejected", "creator-superseded-incarnation");
-		// SB7 (non-creator writer): re-adopt peer-delivered genuine own-key rows inside abandoned ranges.
+		// Non-creator writer: inspect verified own-key vertices from peers. In sequence-block rooms
+		// (SB7), genuine own-key rows inside abandoned ranges are re-adopted byte-for-byte; otherwise
+		// any verified own-key vertex absent from or differing from this store proves another device
+		// signed that slot (records observedOwnPeerFrontier so epoch-0 restores also fail closed).
 		if (
 			!registration.creatorMaintenanceBound &&
 			!registration.index.has(authenticated.digest) &&
-			planeAuthorSequenceBlocksEnabled(registration) &&
 			authenticated.author === registration.issuanceScope.author
 		) {
 			let own: DurableIssueCommit | null = null;
+			let ownReadFailed = false;
 			try {
 				own = await registration.issuanceStore.readIssued(registration.issuanceScope, authenticated.authorSequence);
 			} catch {
 				own = null;
+				ownReadFailed = true;
 			}
-			if (own === null) {
-				await tryAdoptOwnAbandonedVertex(registration, evidence);
+			let adoptedOwn = false;
+			if (own === null && !ownReadFailed && planeAuthorSequenceBlocksEnabled(registration)) {
+				adoptedOwn = (await tryAdoptOwnAbandonedVertex(registration, evidence)) === "adopted";
+			}
+			if (
+				!adoptedOwn &&
+				!ownReadFailed &&
+				(own === null || lowerHexDigest(own.envelope.digest) !== authenticated.digest)
+			) {
+				const priorPeer = registration.observedOwnPeerFrontier;
+				if (priorPeer === undefined || authenticated.authorSequence > priorPeer) {
+					registration.observedOwnPeerFrontier = authenticated.authorSequence;
+				}
 			}
 		}
 		// Refused, not retained: held work would block the interrupted close's own
@@ -23613,6 +23649,7 @@ async function issueOneVertex(
 		// reserve (they are the settlement); the creator closes its own epoch and needs none.
 		const settlementReplacementReserve =
 			input.settlementSource === undefined &&
+			!isAuthorFenceOperation(operation) &&
 			(planEffect === undefined || planEffect.kind === "hand-back") &&
 			!registration.creatorMaintenanceBound &&
 			registration.payload.trust.trust.profileId === "creator-trusted-settlement-v1" &&
@@ -24237,6 +24274,7 @@ async function issueOneVertex(
 			!requireTerminalAuthorization &&
 			input.settlementCustody === undefined &&
 			planEffect?.kind !== "fence" &&
+			!isAuthorFenceOperation(operation) &&
 			typeof resolveLiveNodeRoomSingleCommitCoordinator === "function"
 				? resolveLiveNodeRoomSingleCommitCoordinator(registration.issuanceStore, registration.liveJournalStore)
 				: undefined;
@@ -24294,7 +24332,10 @@ async function issueOneVertex(
 							throw new TypeError("source-bound replacement requires its original native job");
 						if (registration.creatorMaintenanceBound && nativeSignAdmission === undefined)
 							throw new TypeError("creator issuance maintenance requires its original native job");
-						if (planEffect?.kind === "fence" && Reflect.get(operation, "fenceSequence") !== authorSequence) {
+						if (
+							(planEffect?.kind === "fence" || isAuthorFenceOperation(operation)) &&
+							Reflect.get(operation, "fenceSequence") !== authorSequence
+						) {
 							throw new TypeError("v3 author fence does not match the issuance lineage");
 						}
 						// The lexical hook belongs to this exact native issuance job. A
@@ -24554,7 +24595,7 @@ async function issueOneVertex(
 					},
 					transactIssue: transactWithPlanEffect,
 				});
-				if (planEffect?.kind === "fence") {
+				if (planEffect?.kind === "fence" || isAuthorFenceOperation(operation)) {
 					commit = await transactWithPlanEffect(scope, async (authorSequence, nativeSignAdmission) => {
 						const canonicalPreimageBytes = encodeCanonical(
 							ObjectFreeze({
@@ -29649,7 +29690,7 @@ function beginTerminalTransition(registration: V3PlaneRegistration): Promise<V3T
 		registration.terminalBarrier = undefined;
 		release?.();
 	};
-	// eslint-disable-next-line @typescript-eslint/require-await -- queue tasks share one async result contract.
+
 	return enqueueRegistrationTask(registration, () => async () => {
 		if (hasPendingWriteBehindWork(registration)) {
 			await flushWriteBehindPrefix(registration);
@@ -38871,6 +38912,84 @@ export function resumeV3PendingIssuanceIntent(
 		});
 	});
 }
+
+registerV3PlaneHealingBridge({
+	inspectPlaneHealingState(plane: V3PlaneHandle) {
+		const registration = v3HandleRegistrations.get(plane);
+		if (registration === undefined || !currentRegistration(registration)) return undefined;
+		const profile = settlementProfileFor(registration.payload.trust.trust.profileId);
+		return ObjectFreeze({
+			admittedFrontier: localAdmittedFrontier(registration, registration.issuanceScope),
+			anchorDigest: registration.payload.provenance.anchorDigest,
+			epoch: registration.payload.provenance.epoch,
+			settlementProfile: profile === "v1" ? ("v1" as const) : null,
+		});
+	},
+	issueRestoredDeviceAuthorFence(plane, rawInput) {
+		const registration = v3HandleRegistrations.get(plane);
+		if (registration === undefined || !currentRegistration(registration)) {
+			return Promise.resolve(localIssueFailure("not-active", "v3 plane is not active"));
+		}
+		if (registration.receiveOnly) {
+			return Promise.resolve(localIssueFailure("authorization-rejected", "v3 plane is receive-only"));
+		}
+		const fenceSequence = rawInput.fenceSequence;
+		const logicalTime = rawInput.logicalTime;
+		const signRegisteredVertexDigest = rawInput.signRegisteredVertexDigest;
+		if (
+			!NumberIsSafeInteger(fenceSequence) ||
+			fenceSequence < 0 ||
+			!NumberIsSafeInteger(logicalTime) ||
+			logicalTime < 0 ||
+			typeof signRegisteredVertexDigest !== "function"
+		) {
+			return Promise.resolve(localIssueFailure("malformed-input", "v3 restored-device author fence input is invalid"));
+		}
+		return enqueueRegistrationTask(registration, () => async (): Promise<V3LocalIssueResult> => {
+			if (
+				!currentRegistration(registration) ||
+				registration.blueprintClosing ||
+				registration.terminalState !== "active"
+			) {
+				return localIssueFailure("not-active", "v3 plane is not accepting local issues");
+			}
+			if (settlementProfileFor(registration.payload.trust.trust.profileId) !== "v1") {
+				return localIssueFailure("malformed-input", "v3 restored-device author fence requires settlement profile v1");
+			}
+			const tips = registration.index.tips();
+			if (tips.length === 0 || tips.length > registration.payload.parameters.maxDependencies) {
+				return localIssueFailure("graph-rejected", "v3 restored-device author fence frontier is invalid");
+			}
+			const lineage = await registration.issuanceStore.readLineage(registration.issuanceScope);
+			if (lineage.exhausted || lineage.next !== fenceSequence) {
+				return localIssueFailure(
+					"issuance-rejected",
+					`v3 restored-device author fence expected lineage ${fenceSequence}, observed ${lineage.next}`
+				);
+			}
+			const fenceOperation = ObjectFreeze({
+				action: AUTHOR_FENCE_ACTION,
+				fenceSequence,
+				version: 1,
+			});
+			const capturedInput: CapturedLocalIssueInput = ObjectFreeze({
+				operations: ObjectFreeze([ObjectFreeze({ logicalTime, operation: fenceOperation })]),
+				signRegisteredVertexDigest,
+			});
+			const issued = await issueOneVertex(
+				registration,
+				capturedInput,
+				tips,
+				logicalTime,
+				fenceOperation,
+				false,
+				undefined
+			);
+			if (issued.ok) await drainPendingIngress(registration);
+			return issued;
+		});
+	},
+});
 
 /**
  * Explicit local-author abandonment of one durable unresolved accepted source:

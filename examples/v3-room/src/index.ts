@@ -48,7 +48,9 @@ export {
 	V3_ROOM_LOCAL_BACKLOG_LIMIT,
 	V3RoomLocalBacklogFull,
 	V3RoomNotYetCurrent,
+	V3RoomRestoredDeviceHealingError,
 	V3RoomStateLimitRefused,
+	V3RoomWriterLockHeldError,
 	waitForV3RoomStartupForDiagnostics,
 } from "@ts-drp/node/v3-room";
 export type {
@@ -76,6 +78,9 @@ export type {
 	V3RoomProjectionAuthority,
 	V3RoomProjectionFoldInput,
 	V3RoomProjectionInput,
+	V3RoomRestoredDeviceHealingOptions,
+	V3RoomRestoredDeviceHealingRefusalReason,
+	V3RoomRestoredDeviceHealingResult,
 	V3RoomSession,
 	V3RoomSettlementStatus,
 	V3RoomSuccessorAuthority,
