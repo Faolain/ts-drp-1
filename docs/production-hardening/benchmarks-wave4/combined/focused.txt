@@ -1,0 +1,83 @@
+ RUN  v3.1.1 /tmp/benchmark
+
+stdout | tests/w3-richtext-yata-peritext-blueprint.test.ts > Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blueprint (v3-richtext.v1) > syncs compact binary live cursors over real @ts-drp/ephemeral wireVersion: 4 in <= 73 B frames with relative-position & epoch-rollover mapping
+[RICHTEXT-EPHEMERAL-V4] steadySelectionFrameBytes=55B (limit <=73B) rolloverCollapsedFrameBytes=84B
+
+stdout | tests/w3-richtext-yata-peritext-blueprint.test.ts > Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blueprint (v3-richtext.v1) > benchmarks keystroke insert/delete/mark latency (us/op) and 10,000-edit 10-epoch size with 0 tombstones
+[RICHTEXT-BENCH] insert p50=3.1us p95=5.1us | delete p50=2.4us p95=9.2us | mark p50=3.2us p95=4.8us | 10k-edits-10-epochs visibleLen=1765 serializedBytes=12927B tombstones=0
+
+(node:21909) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:21909) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+stdout | tests/room-order-tail-native.test.ts > an in-order move's order work stays flat as the epoch grows
+P3_ORDER_WORK [{"total":73,"ordered":14,"validated":11,"copied":30,"expanded":14,"compared":4,"tail":0,"rebuilt":3,"crossChecked":0,"diverged":0},{"total":85,"ordered":17,"validated":12,"copied":36,"expanded":15,"compared":5,"tail":1,"rebuilt":2,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0}]
+
+stdout | tests/room-order-tail-native.test.ts > a received vertex that ranks before the carried last vertex rebuilds the full ordering
+P3_ORDER_CONCURRENT [{"ordered":51,"validated":28,"copied":98,"expanded":31,"compared":10,"tail":1,"rebuilt":5,"crossChecked":1,"diverged":0},{"ordered":50,"validated":34,"copied":95,"expanded":15,"compared":5,"tail":3,"rebuilt":1,"crossChecked":3,"diverged":0},{"ordered":68,"validated":42,"copied":123,"expanded":19,"compared":7,"tail":3,"rebuilt":1,"crossChecked":3,"diverged":0},{"ordered":86,"validated":50,"copied":151,"expanded":23,"compared":9,"tail":3,"rebuilt":1,"crossChecked":3,"diverged":0},{"ordered":104,"validated":58,"copied":179,"expanded":27,"compared":11,"tail":3,"rebuilt":1,"crossChecked":3,"diverged":0},{"ordered":122,"validated":66,"copied":207,"expanded":31,"compared":13,"tail":3,"rebuilt":1,"crossChecked":3,"diverged":0},{"ordered":140,"validated":74,"copied":235,"expanded":35,"compared":15,"tail":3,"rebuilt":1,"crossChecked":3,"diverged":0},{"ordered":158,"validated":82,"copied":263,"expanded":39,"compared":17,"tail":3,"rebuilt":1,"crossChecked":3,"diverged":0},{"ordered":176,"validated":90,"copied":291,"expanded":43,"compared":19,"tail":3,"rebuilt":1,"crossChecked":3,"diverged":0},{"ordered":194,"validated":98,"copied":319,"expanded":47,"compared":21,"tail":3,"rebuilt":1,"crossChecked":3,"diverged":0}]
+
+stderr | tests/room-order-tail-native.test.ts > in debug mode a carried order that appends a vertex ranked before its tail refuses the move
+::v3-ingress queue-rejected
+::v3-ingress queue-rejected
+
+stderr | tests/room-order-tail-native.test.ts > in debug mode a carried order that appends a vertex ranked before its tail refuses the move
+::v3-ingress sink-rejected
+
+ ✓ tests/w3-richtext-yata-peritext-blueprint.test.ts (7 tests) 9138ms
+   ✓ Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blueprint (v3-richtext.v1) > converges 100% across 2,000 concurrent 8-writer ops + Peritext marks + 10 hard epoch compactions (0 tombstones every cut)  344ms
+   ✓ Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blueprint (v3-richtext.v1) > regression suite for Codex Pass-1 P1/P2 findings (coalesce delete, canonical run partitioning, surrogate rebase, native PM steps/slices/mark mapping, CM6 disjoint selection, explicit mark expand, replaceRange cap, compactEpoch boundary)  3272ms
+   ✓ Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blueprint (v3-richtext.v1) > 50,000-op randomized differential fuzz: compact wire + incremental cursor cache matches verbose + cold uncached fold bit-for-bit across 8 writers, all 7 marks, 10 epoch cuts, and displaced rebases  5427ms
+(node:21965) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:21965) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+stdout | tests/projection-order-delta-native.test.ts > the application projection order encodes per move independently of the epoch's length
+PROJECTION_ORDER_ENCODES {"writer.issue":{"early":0,"deep":0},"creator.admit":{"early":0,"deep":0}}
+
+stdout | tests/projection-order-delta-native.test.ts > every extended order equals the full derivation (debug cross-check on)
+PROJECTION_ORDER_CROSS_CHECKS {"checks":48,"largest":27}
+
+ ✓ tests/projection-order-delta-native.test.ts (2 tests) 3099ms
+   ✓ the application projection order encodes per move independently of the epoch's length  2246ms
+   ✓ every extended order equals the full derivation (debug cross-check on)  852ms
+stdout | packages/compaction/tests/archive-columnar-v2.test.ts > Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Chunks & Compress-Before-7c-AEAD > encrypts v2 compressed columnar chunks before Phase 7c AEAD with per-chunk AAD, erasure, and measured speedup vs v1
+[PHASE7C-V1-VS-V2-BENCH] {"recordsPerSegment":1000,"iters":30,"v1CiphertextBytes":699663,"v2CiphertextBytes":74681,"v2ContentCiphertextBytes":10665,"ciphertextReductionX":9.37,"v1EncMs":112.14,"v2EncMs":12.81,"encSpeedupX":8.75,"v1DecMs":23,"v2DecFullMs":16.75,"v2DecContentOnlyMs":8.35,"decFullSpeedupX":1.37,"decContentOnlySpeedupX":2.76}
+
+ ✓ packages/compaction/tests/archive-columnar-v2.test.ts (5 tests) 2181ms
+   ✓ Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Chunks & Compress-Before-7c-AEAD > proves differential RFC 1951 deflate-raw parity between native node:zlib and pure-TS fallback + zip-bomb defense  571ms
+   ✓ Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Chunks & Compress-Before-7c-AEAD > passes 1,024-case random multi-author DAG fuzz suite with 100% bit-exact canonical round-trip and Ed25519 signature verification  1177ms
+   ✓ Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Chunks & Compress-Before-7c-AEAD > encrypts v2 compressed columnar chunks before Phase 7c AEAD with per-chunk AAD, erasure, and measured speedup vs v1  399ms
+(node:22048) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:22048) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+stdout | tests/projection-fold-room-native.test.ts > folds each in-order move: the operations handed to the application per move do not grow with the epoch
+P1_FOLD_ROOM [{"full":3,"fullOperations":7,"fold":3,"foldOperations":3},{"full":3,"fullOperations":11,"fold":2,"foldOperations":2},{"full":2,"fullOperations":10,"fold":2,"foldOperations":2},{"full":2,"fullOperations":12,"fold":2,"foldOperations":2},{"full":2,"fullOperations":14,"fold":2,"foldOperations":2},{"full":2,"fullOperations":16,"fold":2,"foldOperations":2},{"full":2,"fullOperations":18,"fold":2,"foldOperations":2},{"full":2,"fullOperations":20,"fold":2,"foldOperations":2},{"full":2,"fullOperations":22,"fold":2,"foldOperations":2},{"full":2,"fullOperations":24,"fold":2,"foldOperations":2},{"full":2,"fullOperations":26,"fold":2,"foldOperations":2},{"full":2,"fullOperations":28,"fold":2,"foldOperations":2},{"full":2,"fullOperations":30,"fold":2,"foldOperations":2},{"full":2,"fullOperations":32,"fold":2,"foldOperations":2},{"full":2,"fullOperations":34,"fold":2,"foldOperations":2},{"full":2,"fullOperations":36,"fold":2,"foldOperations":2},{"full":2,"fullOperations":38,"fold":2,"foldOperations":2},{"full":2,"fullOperations":40,"fold":2,"foldOperations":2},{"full":2,"fullOperations":42,"fold":2,"foldOperations":2},{"full":2,"fullOperations":44,"fold":2,"foldOperations":2},{"full":2,"fullOperations":46,"fold":2,"foldOperations":2},{"full":2,"fullOperations":48,"fold":2,"foldOperations":2},{"full":2,"fullOperations":50,"fold":2,"foldOperations":2},{"full":2,"fullOperations":52,"fold":2,"foldOperations":2}]
+
+stdout | tests/projection-fold-room-native.test.ts > with the debug cross-check off, a steady move hands the application only its new rows
+P1_FOLD_ROOM_NODEBUG [{"full":2,"fullOperations":5,"fold":1,"foldOperations":1},{"full":0,"fullOperations":0,"fold":3,"foldOperations":3},{"full":0,"fullOperations":0,"fold":2,"foldOperations":2},{"full":0,"fullOperations":0,"fold":2,"foldOperations":2},{"full":0,"fullOperations":0,"fold":2,"foldOperations":2},{"full":0,"fullOperations":0,"fold":2,"foldOperations":2},{"full":0,"fullOperations":0,"fold":2,"foldOperations":2},{"full":0,"fullOperations":0,"fold":2,"foldOperations":2},{"full":0,"fullOperations":0,"fold":2,"foldOperations":2},{"full":0,"fullOperations":0,"fold":2,"foldOperations":2},{"full":0,"fullOperations":0,"fold":2,"foldOperations":2},{"full":0,"fullOperations":0,"fold":2,"foldOperations":2}]
+
+stderr | tests/projection-fold-room-native.test.ts > in debug mode a fold that disagrees with the full projection refuses the move
+::v3-ingress sink-rejected
+
+ ✓ tests/projection-fold-room-native.test.ts (3 tests) 1949ms
+   ✓ folds each in-order move: the operations handed to the application per move do not grow with the epoch  1149ms
+   ✓ with the debug cross-check off, a steady move hands the application only its new rows  527ms
+ ✓ packages/canonical/tests/scan-and-fragment-differential.test.ts (11 tests) 1479ms
+   ✓ scanCanonicalFields differential and fuzz parity vs decodeCanonical > matches decodeCanonical results and exact error refusals across 3,000 random valid/malformed/limit cases  302ms
+   ✓ CanonicalEncodedFragment splicing differential, fuzz, and resource-limit parity > splices branded fragments byte-identically across 2,000 random nested structures  1150ms
+ ✓ packages/compaction/tests/bulk-wasm-accelerator.test.ts (5 tests) 983ms
+   ✓ Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Batch Ed25519) > enforces strict zip215:false Ed25519 batch verification against malleated S+L, non-canonical R/A, all 8 small-order torsion points, and 1-of-1,000 poisoned fallback, cross-checked against Keychain  560ms
+ ✓ packages/ephemeral/tests/aoi-delta-e4-01-red.test.ts (12 tests) 154ms
+ ✓ packages/blueprints/tests/v3-richtext.test.ts (9 tests) 46ms
+ ✓ tests/room-order-tail-native.test.ts (4 tests) 63073ms
+   ✓ an in-order move's order work stays flat as the epoch grows  1483ms
+   ✓ in debug mode every carried tail is cross-checked against the full ordering  523ms
+   ✓ a received vertex that ranks before the carried last vertex rebuilds the full ordering  728ms
+   ✓ in debug mode a carried order that appends a vertex ranked before its tail refuses the move  60338ms
+ ✓ packages/ephemeral/tests/aoi-projection-e4-03-red.test.ts (11 tests) 34ms
+
+ Test Files  10 passed (10)
+      Tests  69 passed (69)
+   Start at  03:03:10
+   Duration  68.33s (transform 4.38s, setup 0ms, collect 7.70s, tests 82.14s, environment 1ms, prepare 347ms)

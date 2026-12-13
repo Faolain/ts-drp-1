@@ -108,6 +108,10 @@ function copyEntity(value: AoiProjectionEntity): AoiProjectionEntity {
 function copyEntities(values: readonly AoiProjectionEntity[]): readonly AoiProjectionEntity[] {
 	if (!Array.isArray(values)) throw new TypeError("AOI projection entities differ");
 	const copied = values.map(copyEntity).sort((left, right) => left.entityId - right.entityId);
+	// Sorting moves any holes to the end. The merge requires dense, sorted inputs.
+	if (copied.length > 0 && copied[copied.length - 1] === undefined) {
+		throw new TypeError("AOI projection entity differs");
+	}
 	for (let index = 1; index < copied.length; index += 1) {
 		if (copied[index - 1]?.entityId === copied[index]?.entityId) {
 			throw new TypeError("AOI projection entity id is duplicated");
@@ -126,26 +130,29 @@ function recordsRelativeToBase(
 	base: readonly AoiProjectionEntity[],
 	current: readonly AoiProjectionEntity[]
 ): readonly ProjectionRecord[] {
-	const baseById = new Map(base.map((entry) => [entry.entityId, entry]));
-	const currentById = new Map(current.map((entry) => [entry.entityId, entry]));
+	// Both arrays come from copyEntities and are strictly increasing in entityId.
 	const records: ProjectionRecord[] = [];
-	for (const entry of current) {
-		const prior = baseById.get(entry.entityId);
-		if (prior === undefined || !sameEntity(prior, entry)) {
-			records.push(Object.freeze({ entity: entry, operation: UPSERT_OPERATION }));
-		}
-	}
-	for (const entry of base) {
-		if (!currentById.has(entry.entityId)) {
+	let baseIndex = 0;
+	let currentIndex = 0;
+	while (baseIndex < base.length || currentIndex < current.length) {
+		const prior = base[baseIndex];
+		const entry = current[currentIndex];
+		if (prior !== undefined && (entry === undefined || prior.entityId < entry.entityId)) {
 			records.push(
 				Object.freeze({
-					entity: Object.freeze({ entityId: entry.entityId, sequence: entry.sequence, x: 0, y: 0 }),
+					entity: Object.freeze({ entityId: prior.entityId, sequence: prior.sequence, x: 0, y: 0 }),
 					operation: LEAVE_OPERATION,
 				})
 			);
+			baseIndex += 1;
+		} else if (entry !== undefined) {
+			if (prior === undefined || !sameEntity(prior, entry)) {
+				records.push(Object.freeze({ entity: entry, operation: UPSERT_OPERATION }));
+			}
+			if (prior?.entityId === entry.entityId) baseIndex += 1;
+			currentIndex += 1;
 		}
 	}
-	records.sort((left, right) => left.entity.entityId - right.entity.entityId);
 	return Object.freeze(records);
 }
 

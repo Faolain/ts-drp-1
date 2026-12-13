@@ -1,0 +1,68 @@
+quint-ci: tier nightly, 65 checks, 2 jobs, seed 7
+PASS test      projectionOrderDelta packages/node/formal/projection-order-delta.qnt 5 tests 956ms
+PASS typecheck packages/node/formal/projection-order-delta.qnt ok 951ms
+PASS violate   projectionOrderDelta packages/node/formal/projection-order-delta.qnt [appendIsKahn] violated appendIsKahn 869ms
+PASS violate   projectionOrderDelta packages/node/formal/projection-order-delta.qnt [nextIsKahn] violated nextIsKahn 831ms
+PASS violate   projectionOrderDelta packages/node/formal/projection-order-delta.qnt [uncheckedIsFull] violated uncheckedIsFull 859ms
+PASS violate   projectionOrderDelta packages/node/formal/projection-order-delta.qnt [unvalidatedIsFull] violated unvalidatedIsFull 1019ms
+PASS typecheck packages/storage-browser/formal/browser-opfs-sqlite-strict.qnt ok 952ms
+PASS test      browserOpfsSqliteStrict packages/storage-browser/formal/browser-opfs-sqlite-strict.qnt 10 tests 1391ms
+PASS verify    browserOpfsSqliteStrict packages/storage-browser/formal/browser-opfs-sqlite-strict.qnt inductive=inductiveSafety [safety] hold 11719ms
+PASS hold      projectionOrderDelta packages/node/formal/projection-order-delta.qnt held 15731ms
+PASS violate   browserOpfsSqliteStrict packages/storage-browser/formal/browser-opfs-sqlite-strict.qnt step=stepDualWorkerHandleMutant [invExclusiveSahpoolLock] violated invExclusiveSahpoolLock 877ms
+PASS violate   browserOpfsSqliteStrict packages/storage-browser/formal/browser-opfs-sqlite-strict.qnt step=stepUnflushedCommitMutant [invStrictFlushDurability] violated invStrictFlushDurability 994ms
+PASS violate   browserOpfsSqliteStrict packages/storage-browser/formal/browser-opfs-sqlite-strict.qnt step=stepSplitBrainBackendMutant [invNoSplitBrainBackend] violated invNoSplitBrainBackend 935ms
+PASS verify    browserOpfsSqliteStrict packages/storage-browser/formal/browser-opfs-sqlite-strict.qnt step=stepDualWorkerHandleMutant [invExclusiveSahpoolLock] violation 8018ms
+PASS violate   browserOpfsSqliteStrict packages/storage-browser/formal/browser-opfs-sqlite-strict.qnt step=stepHalfStagedCrashMutant [invAtomicSingleCommit] violated invAtomicSingleCommit 930ms
+PASS violate   browserOpfsSqliteStrict packages/storage-browser/formal/browser-opfs-sqlite-strict.qnt step=stepPartialMemberInstallMutant [invCoalescedMemberInstallAtomic] violated invCoalescedMemberInstallAtomic 934ms
+PASS typecheck packages/blueprints/formal/richtext-yata-peritext-epoch.qnt ok 1406ms
+PASS hold      browserOpfsSqliteStrict packages/storage-browser/formal/browser-opfs-sqlite-strict.qnt held 15214ms
+PASS test      richtextYataPeritextEpoch packages/blueprints/formal/richtext-yata-peritext-epoch.qnt 12 tests 2015ms
+PASS violate   richtextYataPeritextEpoch packages/blueprints/formal/richtext-yata-peritext-epoch.qnt step=stepNonCommutativeTieBreakMutant [invStrongEventualConsistency] violated invStrongEventualConsistency 1423ms
+PASS violate   richtextYataPeritextEpoch packages/blueprints/formal/richtext-yata-peritext-epoch.qnt step=stepRetainTombstoneOnCompactMutant [invZeroTombstonesAfterCompaction] violated invZeroTombstonesAfterCompaction 1383ms
+PASS verify    browserOpfsSqliteStrict packages/storage-browser/formal/browser-opfs-sqlite-strict.qnt step=stepUnflushedCommitMutant [invStrictFlushDurability] violation 8261ms
+PASS violate   richtextYataPeritextEpoch packages/blueprints/formal/richtext-yata-peritext-epoch.qnt step=stepInvalidMarkBoundsMutant [invPeritextMarkBoundsValid] violated invPeritextMarkBoundsValid 1372ms
+PASS violate   richtextYataPeritextEpoch packages/blueprints/formal/richtext-yata-peritext-epoch.qnt step=stepNonDeterministicRebaseMutant [invDisplacedRebaseConvergent] violated invDisplacedRebaseConvergent 1341ms
+PASS violate   richtextYataPeritextEpoch packages/blueprints/formal/richtext-yata-peritext-epoch.qnt step=stepDropMarkOnCompactMutant [invZeroTombstonesAfterCompaction] violated invZeroTombstonesAfterCompaction 1533ms
+PASS violate   richtextYataPeritextEpoch packages/blueprints/formal/richtext-yata-peritext-epoch.qnt step=stepStaleCursorMisplaceMutant [invCursorCacheEquivalence] violated invCursorCacheEquivalence 1713ms
+PASS verify    browserOpfsSqliteStrict packages/storage-browser/formal/browser-opfs-sqlite-strict.qnt step=stepSplitBrainBackendMutant [invNoSplitBrainBackend] violation 7383ms
+PASS violate   richtextYataPeritextEpoch packages/blueprints/formal/richtext-yata-peritext-epoch.qnt step=stepCompactAuthorSpoofMutant [invCompactAuthorEnvelopeBound] violated invCompactAuthorEnvelopeBound 1899ms
+PASS typecheck packages/compaction/formal/bulk-wasm-accelerator-equivalence.qnt ok 870ms
+PASS test      bulkWasmAcceleratorEquivalence packages/compaction/formal/bulk-wasm-accelerator-equivalence.qnt 6 tests 1142ms
+PASS verify    browserOpfsSqliteStrict packages/storage-browser/formal/browser-opfs-sqlite-strict.qnt step=stepHalfStagedCrashMutant [invAtomicSingleCommit] violation 8605ms
+PASS hold      bulkWasmAcceleratorEquivalence packages/compaction/formal/bulk-wasm-accelerator-equivalence.qnt held 14458ms
+PASS violate   bulkWasmAcceleratorEquivalence packages/compaction/formal/bulk-wasm-accelerator-equivalence.qnt step=stepSkipNonMalleablePrecheckMutant [invBatchVerifyStrictSoundness] violated invBatchVerifyStrictSoundness 848ms
+PASS verify    browserOpfsSqliteStrict packages/storage-browser/formal/browser-opfs-sqlite-strict.qnt step=stepPartialMemberInstallMutant [invCoalescedMemberInstallAtomic] violation 8958ms
+PASS violate   bulkWasmAcceleratorEquivalence packages/compaction/formal/bulk-wasm-accelerator-equivalence.qnt step=stepAcceptOnBatchRejectMutant [invBatchVerifyStrictSoundness] violated invBatchVerifyStrictSoundness 835ms
+PASS violate   bulkWasmAcceleratorEquivalence packages/compaction/formal/bulk-wasm-accelerator-equivalence.qnt step=stepDivergentDeflateOutputMutant [invBitExactDeflateParity] violated invBitExactDeflateParity 921ms
+PASS violate   bulkWasmAcceleratorEquivalence packages/compaction/formal/bulk-wasm-accelerator-equivalence.qnt step=stepUnboundedWasmAllocMutant [invBoundedWasmScratchMemory] violated invBoundedWasmScratchMemory 876ms
+PASS typecheck packages/node/formal/wan-chaos-256w-convergence.qnt ok 1253ms
+PASS test      wanChaos256wConvergence packages/node/formal/wan-chaos-256w-convergence.qnt 5 tests 1281ms
+PASS verify    richtextYataPeritextEpoch packages/blueprints/formal/richtext-yata-peritext-epoch.qnt inductive=inductiveSafety [safety] hold 25581ms
+PASS verify    richtextYataPeritextEpoch packages/blueprints/formal/richtext-yata-peritext-epoch.qnt step=stepNonCommutativeTieBreakMutant [invStrongEventualConsistency] violation 13352ms
+PASS hold      richtextYataPeritextEpoch packages/blueprints/formal/richtext-yata-peritext-epoch.qnt held 76084ms
+PASS violate   wanChaos256wConvergence packages/node/formal/wan-chaos-256w-convergence.qnt step=stepSilentDropOnLossMutant [invWanConvergenceAfterHeal] violated invWanConvergenceAfterHeal 1037ms
+PASS violate   wanChaos256wConvergence packages/node/formal/wan-chaos-256w-convergence.qnt step=stepMinoritySealPartitionMutant [invBftSafetyUnderWanPartition] violated invBftSafetyUnderWanPartition 1068ms
+PASS violate   wanChaos256wConvergence packages/node/formal/wan-chaos-256w-convergence.qnt step=stepEphemeralRegressOnReorderMutant [invEphemeralMonotoneUnderReorder] violated invEphemeralMonotoneUnderReorder 1090ms
+PASS verify    richtextYataPeritextEpoch packages/blueprints/formal/richtext-yata-peritext-epoch.qnt step=stepRetainTombstoneOnCompactMutant [invZeroTombstonesAfterCompaction] violation 11259ms
+PASS violate   wanChaos256wConvergence packages/node/formal/wan-chaos-256w-convergence.qnt step=stepEphemeralBypassAuthMutant [invEphemeralMonotoneUnderReorder] violated invEphemeralMonotoneUnderReorder 1039ms
+PASS violate   wanChaos256wConvergence packages/node/formal/wan-chaos-256w-convergence.qnt step=stepUnbounded256wProofMutant [invProofCapUnder256Writers] violated invProofCapUnder256Writers 1096ms
+PASS verify    richtextYataPeritextEpoch packages/blueprints/formal/richtext-yata-peritext-epoch.qnt step=stepInvalidMarkBoundsMutant [invPeritextMarkBoundsValid] violation 11045ms
+PASS verify    richtextYataPeritextEpoch packages/blueprints/formal/richtext-yata-peritext-epoch.qnt step=stepNonDeterministicRebaseMutant [invDisplacedRebaseConvergent] violation 9781ms
+PASS verify    richtextYataPeritextEpoch packages/blueprints/formal/richtext-yata-peritext-epoch.qnt step=stepDropMarkOnCompactMutant [invZeroTombstonesAfterCompaction] violation 9631ms
+PASS verify    richtextYataPeritextEpoch packages/blueprints/formal/richtext-yata-peritext-epoch.qnt step=stepStaleCursorMisplaceMutant [invCursorCacheEquivalence] violation 9191ms
+PASS verify    richtextYataPeritextEpoch packages/blueprints/formal/richtext-yata-peritext-epoch.qnt step=stepCompactAuthorSpoofMutant [invCompactAuthorEnvelopeBound] violation 9204ms
+PASS verify    bulkWasmAcceleratorEquivalence packages/compaction/formal/bulk-wasm-accelerator-equivalence.qnt inductive=inductiveSafety [safety] hold 9568ms
+PASS hold      wanChaos256wConvergence packages/node/formal/wan-chaos-256w-convergence.qnt held 104707ms
+PASS verify    bulkWasmAcceleratorEquivalence packages/compaction/formal/bulk-wasm-accelerator-equivalence.qnt step=stepSkipNonMalleablePrecheckMutant [invBatchVerifyStrictSoundness] violation 24822ms
+PASS verify    bulkWasmAcceleratorEquivalence packages/compaction/formal/bulk-wasm-accelerator-equivalence.qnt step=stepAcceptOnBatchRejectMutant [invBatchVerifyStrictSoundness] violation 70525ms
+PASS verify    bulkWasmAcceleratorEquivalence packages/compaction/formal/bulk-wasm-accelerator-equivalence.qnt step=stepDivergentDeflateOutputMutant [invBitExactDeflateParity] violation 48655ms
+PASS verify    bulkWasmAcceleratorEquivalence packages/compaction/formal/bulk-wasm-accelerator-equivalence.qnt step=stepUnboundedWasmAllocMutant [invBoundedWasmScratchMemory] violation 44176ms
+PASS verify    wanChaos256wConvergence packages/node/formal/wan-chaos-256w-convergence.qnt inductive=inductiveSafety [safety] hold 31539ms
+PASS verify    wanChaos256wConvergence packages/node/formal/wan-chaos-256w-convergence.qnt step=stepSilentDropOnLossMutant [invWanConvergenceAfterHeal] violation 113791ms
+PASS verify    wanChaos256wConvergence packages/node/formal/wan-chaos-256w-convergence.qnt step=stepMinoritySealPartitionMutant [invBftSafetyUnderWanPartition] violation 112059ms
+PASS verify    wanChaos256wConvergence packages/node/formal/wan-chaos-256w-convergence.qnt step=stepEphemeralRegressOnReorderMutant [invEphemeralMonotoneUnderReorder] violation 126234ms
+PASS verify    wanChaos256wConvergence packages/node/formal/wan-chaos-256w-convergence.qnt step=stepEphemeralBypassAuthMutant [invEphemeralMonotoneUnderReorder] violation 60555ms
+PASS verify    wanChaos256wConvergence packages/node/formal/wan-chaos-256w-convergence.qnt step=stepUnbounded256wProofMutant [invProofCapUnder256Writers] violation 80930ms
+
+quint-ci nightly: 65 checks, 0 failed, wall 875s, cpu-serial 1141s, jobs 2

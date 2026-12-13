@@ -1,6 +1,6 @@
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { durableIssuancePruningMaintenanceForStore } from "@ts-drp/issuance-store/maintenance";
-import { digestBlob } from "@ts-drp/storage";
+import { type BlobDigest, digestBlob, type GenerationId, type StorageObjectId } from "@ts-drp/storage";
 import {
 	createOpfsBrowserRoomAheDurableStore,
 	createOpfsBrowserRoomDurableIssuanceStore,
@@ -61,8 +61,11 @@ interface MockOpfsSahpoolEngine {
  * of `opfs-sahpool` (G12): a second open on the same room path while held throws
  * `OpfsSqliteError("OPFS_LOCK_CONTENTION")`, and close releases the lock cleanly
  * while preserving all committed SQLite data on disk.
+ * @param rootDir - Temporary directory for the test database.
+ * @param onGet - Optional observer for single-row query counts.
+ * @returns An injectable engine and test controls.
  */
-function createMockOpfsSahpoolEngine(rootDir: string): MockOpfsSahpoolEngine {
+function createMockOpfsSahpoolEngine(rootDir: string, onGet?: (sql: string) => void): MockOpfsSahpoolEngine {
 	const heldLocks = new Set<string>();
 	const existingDirs = new Set<string>();
 	const rawDbs = new Map<string, DatabaseSync>();
@@ -107,6 +110,7 @@ function createMockOpfsSahpoolEngine(rootDir: string): MockOpfsSahpoolEngine {
 				return {
 					get(...params: readonly SqlParamValue[]): SqlRow | undefined {
 						if (closed) throw new OpfsSqliteError("STORE_CLOSED", "SQLite DB closed");
+						onGet?.(sql);
 						const row = getStmt(sql).get(...(params as never[]));
 						return row === undefined ? undefined : (row as SqlRow);
 					},
@@ -1034,6 +1038,227 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			await journal.close();
 			await ahe.close();
 			session.releaseRef();
+		}
+		expect(mock.heldLocks.size).toBe(0);
+	});
+
+	it("bounds staging metadata reads and verifies each persisted promotion and blob in one query", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "opfs-w4-mi-reads-"));
+		tempDirs.push(dir);
+		const reads: string[] = [];
+		const mock = createMockOpfsSahpoolEngine(dir, (sql) => reads.push(sql));
+		setOpfsSqliteTestEngineForTests(mock.engine);
+		const databaseName = "w4-mi-reads-room";
+		const session = await acquireOpfsRoomSession(databaseName);
+		const ahe = await createOpfsBrowserRoomAheDurableStore({ databaseName });
+		try {
+			const objectId = createLiveJournalMaterial().objectId as StorageObjectId;
+			const generationId = "f".repeat(64) as GenerationId;
+			const expectedHead = { kind: "none" as const, objectId };
+			const blobs = Array.from({ length: 4 }, (_, i) => {
+				const bytes = encodeCanonical({ i, payload: new Uint8Array(4096).fill(i) });
+				const digest = digestBlob(bytes);
+				if (!digest.ok) throw new Error(digest.reason);
+				return { digest: digest.value, bytes };
+			});
+			const input = {
+				objectId,
+				generationId,
+				baseExpectedHead: expectedHead,
+				closure: blobs.map(({ digest, bytes }) => ({ digest, byteLength: bytes.byteLength })),
+				blobs,
+				promotedDigests: blobs.map(({ digest }) => digest),
+			};
+			const stage = Reflect.get(ahe, Symbol.for("ts-drp.storage-browser.aheCommitStagedGenerationBatch")) as (
+				input: unknown
+			) => Promise<unknown>;
+			mock.resetCommitCount();
+			expect(await stage({ ...input, promotedDigests: input.promotedDigests.slice(1) })).toMatchObject({
+				ok: false,
+				reason: "BLOB_UNPROMOTED",
+				failedStepKind: "completeGeneration",
+			});
+			expect(mock.commitCount).toBe(0);
+
+			expect(await ahe.recoverActiveGeneration(objectId)).toMatchObject({ ok: true, value: { kind: "empty" } });
+			reads.length = 0;
+			expect(await stage(input)).toMatchObject({ ok: true, value: { generation: { state: "Complete" } } });
+			expect(mock.commitCount).toBe(1);
+			// One metadata pair for begin and one after it, plus the head certificate check.
+			expect(reads.filter((sql) => sql.includes("FROM ahe_generations"))).toHaveLength(2);
+			expect(reads.filter((sql) => sql.includes("FROM ahe_objects"))).toHaveLength(3);
+			const referenceReads = (): number => reads.filter((sql) => /FROM ahe_(?:blobs|promotions)/u.test(sql)).length;
+			// Each put reads a blob, each promotion reads both tables, completion reads one joined row.
+			expect(referenceReads()).toBe(4 * blobs.length);
+
+			// Inject a dangling promotion between commits. A missing blob is distinct from an absent promotion.
+			const { digest, bytes } = requireDefined(blobs[0]);
+			session.db.exec("PRAGMA foreign_keys = OFF");
+			session.db.prepare("DELETE FROM ahe_blobs WHERE digest = ?").run(digest);
+			session.db.exec("PRAGMA foreign_keys = ON");
+			const swap = { objectId, generationId, expectedHead };
+			expect(await ahe.swapHead(swap)).toEqual({ ok: false, reason: "BLOB_MISSING" });
+			expect(mock.commitCount).toBe(1);
+			session.db.prepare("INSERT INTO ahe_blobs (digest, bytes) VALUES (?, ?)").run(digest, bytes);
+			reads.length = 0;
+			expect(await ahe.swapHead(swap)).toMatchObject({ ok: true });
+			expect(mock.commitCount).toBe(2);
+			expect(referenceReads()).toBe(blobs.length);
+
+			session.db.prepare("UPDATE ahe_blobs SET bytes = ? WHERE digest = ?").run(new Uint8Array(bytes.length), digest);
+			expect(await ahe.recoverActiveGeneration(objectId)).toEqual({ ok: false, reason: "ADOPTED_BLOB_CORRUPT" });
+			expect(await ahe.recoverActiveGeneration(objectId)).toEqual({ ok: false, reason: "STORE_POISONED" });
+		} finally {
+			await ahe.close();
+			session.releaseRef();
+		}
+	});
+
+	it("distinguishes ADOPTED_BLOB_MISSING and ADOPTED_BLOB_UNPROMOTED after swapHead and resumes staged batches without beginGeneration", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "opfs-w4-closure-modes-"));
+		tempDirs.push(dir);
+		const reads: string[] = [];
+		const mock = createMockOpfsSahpoolEngine(dir, (sql) => reads.push(sql));
+		setOpfsSqliteTestEngineForTests(mock.engine);
+
+		const makeBlobs = (seed: number, count: number): Array<{ digest: BlobDigest; bytes: Uint8Array }> =>
+			Array.from({ length: count }, (_, i) => {
+				const bytes = encodeCanonical({ seed, i, payload: new Uint8Array(512).fill(seed + i) });
+				const digest = digestBlob(bytes);
+				if (!digest.ok) throw new Error(digest.reason);
+				return { digest: digest.value, bytes };
+			});
+
+		// 1. ADOPTED_BLOB_MISSING: dangling promotion after swapHead (blob deleted with foreign_keys = OFF).
+		{
+			const databaseName = "w4-adopted-blob-missing-room";
+			const session = await acquireOpfsRoomSession(databaseName);
+			const ahe = await createOpfsBrowserRoomAheDurableStore({ databaseName });
+			try {
+				const objectId = createLiveJournalMaterial().objectId as StorageObjectId;
+				const generationId = "a".repeat(64) as GenerationId;
+				const expectedHead = { kind: "none" as const, objectId };
+				const blobs = makeBlobs(1, 2);
+				const stage = Reflect.get(ahe, Symbol.for("ts-drp.storage-browser.aheCommitStagedGenerationBatch")) as (
+					input: unknown
+				) => Promise<unknown>;
+				expect(
+					await stage({
+						objectId,
+						generationId,
+						baseExpectedHead: expectedHead,
+						closure: blobs.map(({ digest, bytes }) => ({ digest, byteLength: bytes.byteLength })),
+						blobs,
+						promotedDigests: blobs.map(({ digest }) => digest),
+					})
+				).toMatchObject({ ok: true, value: { generation: { state: "Complete" } } });
+				expect(await ahe.swapHead({ objectId, generationId, expectedHead })).toMatchObject({ ok: true });
+
+				const missingDigest = requireDefined(blobs[0]).digest;
+				session.db.exec("PRAGMA foreign_keys = OFF");
+				session.db.prepare("DELETE FROM ahe_blobs WHERE digest = ?").run(missingDigest);
+				session.db.exec("PRAGMA foreign_keys = ON");
+
+				expect(await ahe.recoverActiveGeneration(objectId)).toEqual({ ok: false, reason: "ADOPTED_BLOB_MISSING" });
+				expect(await ahe.recoverActiveGeneration(objectId)).toEqual({ ok: false, reason: "STORE_POISONED" });
+			} finally {
+				await ahe.close();
+				session.releaseRef();
+			}
+		}
+
+		// 2. ADOPTED_BLOB_UNPROMOTED: missing promotion row after swapHead (blob row still present).
+		{
+			const databaseName = "w4-adopted-blob-unpromoted-room";
+			const session = await acquireOpfsRoomSession(databaseName);
+			const ahe = await createOpfsBrowserRoomAheDurableStore({ databaseName });
+			try {
+				const objectId = createLiveJournalMaterial().objectId as StorageObjectId;
+				const generationId = "b".repeat(64) as GenerationId;
+				const expectedHead = { kind: "none" as const, objectId };
+				const blobs = makeBlobs(2, 2);
+				const stage = Reflect.get(ahe, Symbol.for("ts-drp.storage-browser.aheCommitStagedGenerationBatch")) as (
+					input: unknown
+				) => Promise<unknown>;
+				expect(
+					await stage({
+						objectId,
+						generationId,
+						baseExpectedHead: expectedHead,
+						closure: blobs.map(({ digest, bytes }) => ({ digest, byteLength: bytes.byteLength })),
+						blobs,
+						promotedDigests: blobs.map(({ digest }) => digest),
+					})
+				).toMatchObject({ ok: true, value: { generation: { state: "Complete" } } });
+				expect(await ahe.swapHead({ objectId, generationId, expectedHead })).toMatchObject({ ok: true });
+
+				const unpromotedDigest = requireDefined(blobs[1]).digest;
+				session.db
+					.prepare("DELETE FROM ahe_promotions WHERE object_id = ? AND generation_id = ? AND digest = ?")
+					.run(objectId, generationId, unpromotedDigest);
+
+				expect(await ahe.recoverActiveGeneration(objectId)).toEqual({ ok: false, reason: "ADOPTED_BLOB_UNPROMOTED" });
+				expect(await ahe.recoverActiveGeneration(objectId)).toEqual({ ok: false, reason: "STORE_POISONED" });
+			} finally {
+				await ahe.close();
+				session.releaseRef();
+			}
+		}
+
+		// 3. Resume an already-staged generation via commitStagedGenerationBatch WITHOUT beginGeneration.
+		{
+			const databaseName = "w4-resume-staged-batch-room";
+			const session = await acquireOpfsRoomSession(databaseName);
+			const ahe = await createOpfsBrowserRoomAheDurableStore({ databaseName });
+			try {
+				const objectId = createLiveJournalMaterial().objectId as StorageObjectId;
+				const generationId = "c".repeat(64) as GenerationId;
+				const expectedHead = { kind: "none" as const, objectId };
+				const blobs = makeBlobs(3, 3);
+				const firstBlob = requireDefined(blobs[0]);
+
+				expect(
+					await ahe.beginGeneration({
+						objectId,
+						generationId,
+						baseExpectedHead: expectedHead,
+						closure: blobs.map(({ digest, bytes }) => ({ digest, byteLength: bytes.byteLength })),
+					})
+				).toMatchObject({ ok: true, value: { state: "Staged" } });
+				expect(
+					await ahe.putCachedBlob({ objectId, generationId, digest: firstBlob.digest, bytes: firstBlob.bytes })
+				).toMatchObject({ ok: true });
+				expect(await ahe.promoteReference({ objectId, generationId, digest: firstBlob.digest })).toMatchObject({
+					ok: true,
+				});
+
+				// Omit baseExpectedHead and closure so commitStagedGenerationBatch skips beginGeneration.
+				const remaining = blobs.slice(1);
+				const stage = Reflect.get(ahe, Symbol.for("ts-drp.storage-browser.aheCommitStagedGenerationBatch")) as (
+					input: unknown
+				) => Promise<unknown>;
+				mock.resetCommitCount();
+				reads.length = 0;
+				expect(
+					await stage({
+						objectId,
+						generationId,
+						blobs: remaining,
+						promotedDigests: remaining.map(({ digest }) => digest),
+					})
+				).toMatchObject({ ok: true, value: { generation: { state: "Complete" } } });
+				expect(mock.commitCount).toBe(1);
+				expect(reads.filter((sql) => sql.includes("FROM ahe_generations"))).toHaveLength(1);
+
+				expect(await ahe.swapHead({ objectId, generationId, expectedHead })).toMatchObject({ ok: true });
+				expect(await ahe.recoverActiveGeneration(objectId)).toMatchObject({
+					ok: true,
+					value: { kind: "active", head: { generationId } },
+				});
+			} finally {
+				await ahe.close();
+				session.releaseRef();
+			}
 		}
 		expect(mock.heldLocks.size).toBe(0);
 	});

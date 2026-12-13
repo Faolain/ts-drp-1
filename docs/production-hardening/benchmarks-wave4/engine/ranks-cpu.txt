@@ -1,0 +1,9 @@
+main thread CPU milliseconds
+v22.23.4 darwin arm64
+{ checks: 385, vertices: 27435, ranks: 98969, full: 766 }
+{"n":400,"lanes":64,"merges":0,"batch":1,"shifted":25470,"materialized":0,"old_ms":2.56,"new_ms":1.71,"speedup":1.49,"a":[2.56,4.38,2.18,6.48,2.01],"b":[1.79,1.74,1.67,1.71,1.71]}
+{"n":1023,"lanes":32,"merges":0,"batch":1,"shifted":137995,"materialized":0,"old_ms":7.83,"new_ms":4.51,"speedup":1.74,"a":[8.37,7.18,10.17,7.52,7.83],"b":[4.51,5.21,4.28,4.97,4.33]}
+{"n":4095,"lanes":64,"merges":0,"batch":1,"shifted":2571117,"materialized":0,"old_ms":89.83,"new_ms":24.39,"speedup":3.68,"a":[99.08,102.23,85.77,89.82,89.83],"b":[26.2,24.39,22.79,24.5,20.87]}
+{"n":4095,"lanes":16,"merges":64,"batch":1,"shifted":43359,"materialized":0,"old_ms":22.32,"new_ms":22.83,"speedup":0.98,"a":[25.63,22.22,22.32,20.68,24.59],"b":[26.23,20.2,22.83,21.68,25.18]}
+{"n":4095,"lanes":1,"merges":0,"batch":1,"shifted":0,"materialized":0,"old_ms":18.73,"new_ms":22.41,"speedup":0.84,"a":[17.16,18.73,23.71,18.03,19.4],"b":[18.33,23.28,20.59,22.41,23.53]}
+{"n":4095,"lanes":64,"merges":0,"batch":32,"shifted":2603373,"materialized":0,"old_ms":87.08,"new_ms":21.99,"speedup":3.96,"a":[86.02,85.37,87.91,90.32,87.08],"b":[21.77,24.24,18.72,21.99,22.16]}

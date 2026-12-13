@@ -56,7 +56,8 @@ try {
 		`// ByteLength: ${wasmBytes.byteLength} | SHA-256: ${sha256}`,
 		`export const BULK_WASM_BYTE_LENGTH = ${wasmBytes.byteLength} as const;`,
 		`export const BULK_WASM_SHA256 = "${sha256}" as const;`,
-		`export const BULK_WASM_BASE64 = "${base64}";`,
+		"export const BULK_WASM_BASE64 =",
+		`\t"${base64}";`,
 		"",
 	];
 	writeFileSync(outTsPath, lines.join("\n"), "utf8");

@@ -17,6 +17,7 @@ import budgetContract from "../../../tests/fixtures/phase-0p2-v3/blueprint-opera
 import { prepareGenuineCreatorAdoptionFixture } from "../../../tests/fixtures/phase-6a-v3/creator-adoption-contract.js";
 import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 import { createBrowserDurableIssuanceStore } from "../../storage-browser/src/issuance.js";
+import { AuthorSvMemo } from "../src/internal/author-sequence-vector.js";
 import { createWorkCheckpoint } from "../src/internal/cooperative-work.js";
 
 const staticSourceTexts = new Map<string, string>();
@@ -2033,6 +2034,7 @@ describe("same adoption verification facts through original close custody", () =
 				"deactivateRegistration(registration)",
 				{
 					registration: value,
+					AuthorSvMemo,
 					ordinaryRuntimeCapacityGeometry: new WeakMap(),
 					v3PlaneRegistrations: new WeakMap(),
 					v3EgressAdmissionOwners: new WeakMap(),
@@ -2103,7 +2105,7 @@ describe("same adoption verification facts through original close custody", () =
 		const retire = executeLiveOwner<(registration: unknown) => void>(
 			["retireRetainedReplay", "releaseRetainedReplayPrefix"],
 			"retireRetainedReplay",
-			{}
+			{ AuthorSvMemo }
 		);
 		new Function("existing", "registration", "reusesTransport", "WeakRefConstructor", "retireRetainedReplay", code)(
 			existing,

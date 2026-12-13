@@ -357,8 +357,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 		const viewText =
 			pendingOptimisticBatches.size > 0 ? pageDescriptor.getVisibleText(viewState) : currentSnap.visibleText;
 		const viewMarks = pendingOptimisticBatches.size > 0 ? pageDescriptor.getMarks(viewState) : currentSnap.marks;
-		surface.render(viewState, viewText, viewMarks);
-		surface.renderRemoteCursors(cursorSync.getPeerCursors(viewState));
+		surface.render(viewState, viewText, viewMarks, cursorSync.getPeerCursors(viewState));
 	};
 
 	const enqueueAnchoredSteps = (

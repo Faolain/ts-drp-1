@@ -1,0 +1,63 @@
+--- a/packages/blueprints/src/richtext/adapters/tiptap-prosemirror.ts
++++ b/packages/blueprints/src/richtext/adapters/tiptap-prosemirror.ts
+@@ -634,6 +634,22 @@
+ 		return assoc > 0 ? pos + insertedLen : pos;
+ 	}
+ 	return assoc > 0 ? diffFrom + insertedLen : diffFrom;
++}
++
++/** A start-position merge cursor. Canonical projections have at most seven candidates at each start. */
++function spanMatcher(spans: readonly CompactedMarkSpan[]): (query: CompactedMarkSpan) => boolean {
++	let cursor = 0;
++	let last = -1;
++	const sorted = spans.every((span, i) => i === 0 || spans[i - 1].start <= span.start);
++	return (query) => {
++		if (!sorted || query.start < last) return spans.some((s) => sameMarkSpan(query, s));
++		last = query.start;
++		while (cursor < spans.length && spans[cursor].start < last) cursor += 1;
++		for (let i = cursor; i < spans.length && spans[i].start === last; i++) {
++			if (sameMarkSpan(query, spans[i])) return true;
++		}
++		return false;
++	};
+ }
+ 
+ function sameMarkSpan(a: CompactedMarkSpan, b: CompactedMarkSpan): boolean {
+@@ -676,6 +692,10 @@
+ 		prevMarks.some((span, idx) => !sameMarkSpan(span, nextMarks[idx]));
+ 
+ 	if (marksChanged) {
++		const hasNext = spanMatcher(nextMarks);
++		const hasPrev = textDiff === null ? spanMatcher(prevMarks) : undefined;
++		const covering = textDiff !== null && textDiff.text.length > 0 ?
++			nextMarks.filter((s) => s.start <= textDiff.from && s.end >= textDiff.from + textDiff.text.length) : [];
+ 		const nextLen = nextText.length;
+ 		// Map previous mark ranges through any text replacement so removals target their EXACT post-replace positions!
+ 		for (let i = 0; i < prevMarks.length; i += 1) {
+@@ -706,7 +726,7 @@
+ 				markType: prevSpan.markType,
+ 				...(prevSpan.attrs !== undefined ? { attrs: prevSpan.attrs } : {}),
+ 			};
+-			const stillExact = nextMarks.some((candidate) => sameMarkSpan(mappedSpan, candidate));
++			const stillExact = hasNext(mappedSpan);
+ 			if (!stillExact && mappedStart < mappedEnd) {
+ 				steps.push(
+ 					Object.freeze({
+@@ -733,7 +753,7 @@
+ 			if (inheritsAtInsert) {
+ 				const insStart = textDiff.from;
+ 				const insEnd = textDiff.from + textDiff.text.length;
+-				const coveredInNext = nextMarks.some(
++				const coveredInNext = covering.some(
+ 					(candidate) =>
+ 						candidate.markType === prevSpan.markType &&
+ 						markAttrsEqual(candidate.attrs, prevSpan.attrs) &&
+@@ -758,7 +778,7 @@
+ 		// Add every mark span present in nextMarks not already matched verbatim after mapping.
+ 		for (let i = 0; i < nextMarks.length; i += 1) {
+ 			const nextSpan = nextMarks[i];
+-			const alreadyExact = textDiff === null && prevMarks.some((candidate) => sameMarkSpan(nextSpan, candidate));
++			const alreadyExact = hasPrev?.(nextSpan) === true;
+ 			if (!alreadyExact && nextSpan.start < nextSpan.end) {
+ 				steps.push(
+ 					Object.freeze({

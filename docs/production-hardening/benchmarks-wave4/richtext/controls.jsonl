@@ -1,0 +1,4 @@
+{"mutantKilled":"endpoint","before":[{"start":2,"end":4,"markType":"bold","expand":"none"}],"broken":[{"start":1,"end":4,"markType":"bold","expand":"none"}]}
+{"mutantKilled":"missing-anchor","before":[{"start":3,"end":6,"markType":"bold"}],"broken":[{"start":0,"end":6,"markType":"bold"}]}
+{"mutantKilled":"equal-start","before":[{"stepType":"addMark","from":1,"to":3,"mark":{"type":"italic"}}],"broken":[{"stepType":"removeMark","from":1,"to":3,"mark":{"type":"bold"}},{"stepType":"addMark","from":1,"to":3,"mark":{"type":"bold"}},{"stepType":"addMark","from":1,"to":3,"mark":{"type":"italic"}}]}
+{"schedules":120}

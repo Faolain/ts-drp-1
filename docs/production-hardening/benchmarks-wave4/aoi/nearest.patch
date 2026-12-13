@@ -1,0 +1,96 @@
+--- a/packages/ephemeral/src/aoi-delta.ts
++++ b/packages/ephemeral/src/aoi-delta.ts
+@@ -26,7 +26,8 @@
+ 
+ interface VisibleEntity {
+ 	readonly delta: EntityDelta;
+-	readonly squaredDistance: bigint;
++	readonly squaredDistance: number;
++	readonly residual: number;
+ }
+ 
+ function requireIntegerInRange(value: unknown, minimum: number, maximum: number, name: string): number {
+@@ -50,12 +51,28 @@
+ 	seen.add(entityId);
+ }
+ 
+-function squaredDistance(observerX: number, observerY: number, entityX: number, entityY: number): bigint {
+-	const dx = BigInt(entityX) - BigInt(observerX);
+-	const dy = BigInt(entityY) - BigInt(observerY);
+-	return dx * dx + dy * dy;
++// The exact sum fits in 65 bits. Binary64 rounds each square by at most 1024
++// and their sum by at most 2048. Recover that signed error from the low 16 bits.
++function distanceResidual(dx: number, dy: number, rounded: number): number {
++	if (rounded < 2 ** 53) return 0;
++	return ((Math.imul(dx, dx) + Math.imul(dy, dy) - (rounded | 0)) << 16) >> 16;
+ }
+ 
++function compareVisible(a: VisibleEntity, b: VisibleEntity): number {
++	return a.squaredDistance - b.squaredDistance + (a.residual - b.residual) || a.delta.entityId - b.delta.entityId;
++}
++
++function siftDown(heap: VisibleEntity[], i: number): void {
++	const item = heap[i]!;
++	for (let child = i * 2 + 1; child < heap.length; child = i * 2 + 1) {
++		if (child + 1 < heap.length && compareVisible(heap[child]!, heap[child + 1]!) < 0) child++;
++		if (compareVisible(item, heap[child]!) >= 0) break;
++		heap[i] = heap[child]!;
++		i = child;
++	}
++	heap[i] = item;
++}
++
+ /**
+  * Select a detached, deterministic nearest-entity view for one observer.
+  * @param input Integer observer, radius, bound, and candidate values.
+@@ -69,24 +86,37 @@
+ 	const observerY = requireIntegerInRange(input.observerY, INT32_MIN, INT32_MAX, "observer y");
+ 	const radius = requireIntegerInRange(input.radius, 0, UINT32_MAX, "AOI radius");
+ 	const maxEntities = requireIntegerInRange(input.maxEntities, 1, ENTITY_DELTA_BATCH_MAX_ENTITIES, "AOI entity bound");
+-	const maximumSquaredDistance = BigInt(radius) * BigInt(radius);
++	const maximum = radius * radius;
++	const maxResidual = distanceResidual(radius, 0, maximum);
+ 	const seen = new Set<number>();
+-	const visible: VisibleEntity[] = [];
++	const heap: VisibleEntity[] = [];
+ 
+ 	for (const value of input.entities) {
+ 		if (value === null || typeof value !== "object") throw new TypeError("entity delta differs");
+-		const delta = copyEntityDelta(value);
+-		requireUniqueEntity(delta.entityId, seen);
+-		const distance = squaredDistance(observerX, observerY, delta.x, delta.y);
+-		if (distance <= maximumSquaredDistance) visible.push({ delta, squaredDistance: distance });
++		const entityId = requireIntegerInRange(value.entityId, 0, UINT32_MAX, "entity id");
++		const sequence = requireIntegerInRange(value.sequence, 0, UINT32_MAX, "entity sequence");
++		const x = requireIntegerInRange(value.x, INT32_MIN, INT32_MAX, "entity x");
++		const y = requireIntegerInRange(value.y, INT32_MIN, INT32_MAX, "entity y");
++		requireUniqueEntity(entityId, seen);
++		const dx = x - observerX;
++		const dy = y - observerY;
++		const squaredDistance = dx * dx + dy * dy;
++		const residual = distanceResidual(dx, dy, squaredDistance);
++		if (squaredDistance - maximum + (residual - maxResidual) > 0) continue;
++		if (heap.length === maxEntities) {
++			const worst = heap[0]!;
++			const distanceOrder = squaredDistance - worst.squaredDistance + (residual - worst.residual);
++			if (distanceOrder > 0 || (distanceOrder === 0 && entityId >= worst.delta.entityId)) continue;
++			heap[0] = { delta: { entityId, sequence, x, y }, squaredDistance, residual };
++			siftDown(heap, 0);
++		} else {
++			heap.push({ delta: { entityId, sequence, x, y }, squaredDistance, residual });
++			if (heap.length === maxEntities) {
++				for (let i = (maxEntities >> 1) - 1; i >= 0; i--) siftDown(heap, i);
++			}
++		}
+ 	}
+-
+-	visible.sort((left, right) => {
+-		if (left.squaredDistance < right.squaredDistance) return -1;
+-		if (left.squaredDistance > right.squaredDistance) return 1;
+-		return left.delta.entityId - right.delta.entityId;
+-	});
+-	return Object.freeze(visible.slice(0, maxEntities).map(({ delta }) => delta));
++	return Object.freeze(heap.sort(compareVisible).map(({ delta }) => Object.freeze(delta)));
+ }
+ 
+ /**

@@ -304,7 +304,8 @@ function makeBaseRun(text: string): YataRun {
 }
 
 function materializeRuns(state: RichTextState): YataRun[] {
-	if (state.runs.length > 0) return state.runs.slice();
+	// Canonical arrays are dense. Spread avoids the slow slice path for frozen arrays on V8.
+	if (state.runs.length > 0) return [...state.runs];
 	if (state.base.text.length === 0) return [];
 	return [makeBaseRun(state.base.text)];
 }
@@ -1905,7 +1906,7 @@ function insertMarkOpSorted(markOps: readonly PeritextMarkOp[], op: PeritextMark
 			hi = mid;
 		}
 	}
-	const next = markOps.slice();
+	const next = [...markOps];
 	next.splice(lo, 0, op);
 	return Object.freeze(next);
 }

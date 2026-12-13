@@ -1,0 +1,5 @@
+main thread CPU milliseconds
+v22.23.4 darwin arm64 { real: false }
+{ matchedFolds: 64, matchedRejections: 64 }
+{"n":1023,"lanes":16,"merge":64,"ctrl":0,"old_ms":14.42,"new_ms":4.37,"speedup":3.3,"a":[15.63,14.99,14.27,14.15,14.76,14.42,13.32],"b":[4.15,5.24,3.93,4.26,5.3,4.37,4.69]}
+{"n":1023,"lanes":16,"merge":64,"ctrl":64,"old_ms":25.57,"new_ms":16.15,"speedup":1.58,"a":[23.17,26.84,26.83,24.92,22.02,25.57,26.02],"b":[16.15,14.92,19.43,16.99,17.71,15.52,15.69]}

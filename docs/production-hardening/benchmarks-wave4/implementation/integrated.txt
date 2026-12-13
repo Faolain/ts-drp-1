@@ -1,0 +1,29 @@
+ ✓ tests/settlement-batch-state-refold-native.test.ts (1 test) 42574ms
+ ✓ tests/projection-order-delta-native.test.ts (2 tests) 3431ms
+ ✓ tests/projection-fold-room-native.test.ts (3 tests) 2428ms
+ ✓ packages/blueprints/tests/v3-richtext-delta.test.ts (5 tests) 8ms
+ ✓ packages/blueprints/tests/v3-richtext.test.ts (9 tests) 31ms
+ ✓ packages/canonical/tests/scan-and-fragment-differential.test.ts (12 tests) 1070ms
+ ✓ packages/compaction/tests/archive-availability-repair.test.ts (8 tests) 111ms
+ ✓ packages/compaction/tests/archive-columnar-v2.test.ts (8 tests) 1768ms
+ ✓ packages/compaction/tests/archive-segment-erasure.test.ts (4 tests) 24ms
+ ✓ packages/compaction/tests/archive-verified-paging.test.ts (4 tests) 109ms
+ ✓ packages/compaction/tests/bulk-wasm-accelerator.test.ts (5 tests) 721ms
+ ✓ packages/compaction/tests/ed25519-batch-windows.test.ts (3 tests) 387ms
+ ✓ packages/ephemeral/tests/aoi-selection-differential.test.ts (3 tests) 39ms
+ ✓ packages/node/tests/author-sequence-vector-memo.test.ts (4 tests) 61ms
+ ✓ packages/node/tests/projection-order-refold.test.ts (4 tests) 98ms
+ ✓ tests/w2-binary-sv-rle-bloom-sync.test.ts (6 tests) 189ms
+ ✓ tests/w3-browser-opfs-sqlite-wasm.test.ts (14 tests) 685ms
+ ✓ tests/room-order-tail-native.test.ts (4 tests) 62865ms
+ ✓ tests/wave2-live-wiring.test.ts (10 tests) 1958ms
+ ✓ tests/projection-fold-law.test.ts (7 tests) 167ms
+ ✓ packages/ephemeral/tests/aoi-delta-e4-01-red.test.ts (12 tests) 77ms
+ ✓ packages/compaction/tests/archive.test.ts (9 tests) 35ms
+ ✓ tests/grid-zone-projection-continuation.test.ts (3 tests) 19ms
+ ✓ packages/ephemeral/tests/aoi-projection-e4-03-red.test.ts (11 tests) 30ms
+ ✓ tests/w3-richtext-yata-peritext-blueprint.test.ts (7 tests) 8616ms
+ ✓ packages/ephemeral/tests/targeted-aoi-e4-02-red.test.ts (9 tests) 6ms
+ Test Files  26 passed (26)
+      Tests  167 passed (167)
+   Duration  72.63s (transform 3.69s, setup 0ms, collect 14.37s, tests 127.51s, environment 2ms, prepare 748ms)

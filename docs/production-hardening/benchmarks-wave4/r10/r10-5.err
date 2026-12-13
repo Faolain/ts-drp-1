@@ -1,0 +1,112 @@
+(node:16951) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:16925) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:16933) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:16927) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:16944) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:16962) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:16926) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:16945) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+::v3-ingress not-authenticated
+[r10-8proc:64w] epoch=0/5 issue64=2207ms seal=171.2ms adopt=352.5ms lull=1.3ms install63=3356ms (inst=527ms lull=3ms reop=39ms) elP99=56.2ms creatorOwned=92.7MiB creatorHeap=56.4MiB agg8Owned=480.8MiB maintProofPeak=0.61MiB ordProofPeak=459KiB wire=154KiB+2.3MiB epochWall=6350ms
+::v3-ingress not-authenticated
+[r10-8proc:64w] epoch=1/5 issue64=3172ms seal=183.7ms adopt=494.2ms lull=1.2ms install63=3735ms (inst=661ms lull=12ms reop=155ms) elP99=79.2ms creatorOwned=96.8MiB creatorHeap=58.2MiB agg8Owned=543.9MiB maintProofPeak=0.92MiB ordProofPeak=771KiB wire=228KiB+4.6MiB epochWall=8175ms
+::v3-ingress not-authenticated
+[r10-8proc:64w] epoch=2/5 issue64=4479ms seal=205.7ms adopt=595.7ms lull=346.4ms install63=4276ms (inst=605ms lull=189ms reop=213ms) elP99=95.6ms creatorOwned=97.6MiB creatorHeap=59.4MiB agg8Owned=681.1MiB maintProofPeak=1.19MiB ordProofPeak=1048KiB wire=303KiB+6.8MiB epochWall=10159ms
+::v3-ingress not-authenticated
+[r10-8proc:64w] epoch=3/5 issue64=4276ms seal=246.0ms adopt=606.4ms lull=350.0ms install63=5021ms (inst=698ms lull=205ms reop=262ms) elP99=93.1ms creatorOwned=101.8MiB creatorHeap=63.2MiB agg8Owned=794.5MiB maintProofPeak=1.19MiB ordProofPeak=1048KiB wire=378KiB+9.0MiB epochWall=11329ms
+::v3-ingress not-authenticated
+[r10-8proc:64w] epoch=4/5 issue64=4741ms seal=554.8ms adopt=606.1ms lull=360.8ms install63=5877ms (inst=682ms lull=231ms reop=753ms) elP99=93.3ms creatorOwned=102.9MiB creatorHeap=63.9MiB agg8Owned=901.2MiB maintProofPeak=1.19MiB ordProofPeak=1048KiB wire=453KiB+11.3MiB epochWall=12469ms
+[r10-8proc:64w] epoch=5/5 issue64=4450ms seal=0.0ms adopt=0.0ms lull=0.0ms install63=0ms (inst=0ms lull=0ms reop=0ms) elP99=77.6ms creatorOwned=102.6MiB creatorHeap=63.0MiB agg8Owned=887.4MiB maintProofPeak=1.19MiB ordProofPeak=1048KiB wire=489KiB+11.3MiB epochWall=4700ms
+semanticDigest matches first? true
+(node:17541) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:17544) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:17542) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:17554) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:17560) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:17566) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:17572) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:17540) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+::v3-ingress not-authenticated
+[r10-8proc:64w] epoch=0/5 issue64=2197ms seal=165.3ms adopt=321.1ms lull=1.1ms install63=2898ms (inst=509ms lull=3ms reop=74ms) elP99=55.3ms creatorOwned=92.8MiB creatorHeap=56.5MiB agg8Owned=482.1MiB maintProofPeak=0.61MiB ordProofPeak=459KiB wire=154KiB+2.3MiB epochWall=5788ms
+::v3-ingress not-authenticated
+[r10-8proc:64w] epoch=1/5 issue64=2899ms seal=141.0ms adopt=393.0ms lull=0.1ms install63=4492ms (inst=705ms lull=10ms reop=170ms) elP99=66.0ms creatorOwned=97.4MiB creatorHeap=58.8MiB agg8Owned=547.7MiB maintProofPeak=0.92MiB ordProofPeak=771KiB wire=228KiB+4.6MiB epochWall=8498ms
+::v3-ingress not-authenticated
+[r10-8proc:64w] epoch=2/5 issue64=4500ms seal=222.4ms adopt=583.0ms lull=347.1ms install63=4632ms (inst=641ms lull=238ms reop=242ms) elP99=100.9ms creatorOwned=98.9MiB creatorHeap=60.7MiB agg8Owned=686.6MiB maintProofPeak=1.19MiB ordProofPeak=1048KiB wire=303KiB+6.8MiB epochWall=10539ms
+::v3-ingress not-authenticated
+[r10-8proc:64w] epoch=3/5 issue64=4290ms seal=216.3ms adopt=542.0ms lull=334.3ms install63=5010ms (inst=732ms lull=209ms reop=228ms) elP99=92.3ms creatorOwned=102.1MiB creatorHeap=63.6MiB agg8Owned=796.3MiB maintProofPeak=1.19MiB ordProofPeak=1048KiB wire=378KiB+9.0MiB epochWall=11198ms
+::v3-ingress not-authenticated
+[r10-8proc:64w] epoch=4/5 issue64=4370ms seal=480.3ms adopt=573.6ms lull=384.6ms install63=5529ms (inst=784ms lull=243ms reop=645ms) elP99=95.4ms creatorOwned=103.4MiB creatorHeap=64.4MiB agg8Owned=903.7MiB maintProofPeak=1.19MiB ordProofPeak=1048KiB wire=453KiB+11.3MiB epochWall=11620ms
+[r10-8proc:64w] epoch=5/5 issue64=4292ms seal=0.0ms adopt=0.0ms lull=0.0ms install63=0ms (inst=0ms lull=0ms reop=0ms) elP99=94.0ms creatorOwned=103.9MiB creatorHeap=64.3MiB agg8Owned=891.0MiB maintProofPeak=1.19MiB ordProofPeak=1048KiB wire=489KiB+11.3MiB epochWall=4551ms
+semanticDigest matches first? false
+(node:18180) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:18181) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:18205) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:18193) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:18182) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:18179) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:18195) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:18211) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+::v3-ingress not-authenticated
+[r10-8proc:64w] epoch=0/5 issue64=2393ms seal=165.9ms adopt=328.1ms lull=1.2ms install63=2623ms (inst=455ms lull=3ms reop=71ms) elP99=55.2ms creatorOwned=92.7MiB creatorHeap=56.4MiB agg8Owned=482.3MiB maintProofPeak=0.61MiB ordProofPeak=459KiB wire=154KiB+2.3MiB epochWall=5734ms
+::v3-ingress not-authenticated
+[r10-8proc:64w] epoch=1/5 issue64=2964ms seal=140.5ms adopt=394.1ms lull=1.8ms install63=4391ms (inst=713ms lull=10ms reop=161ms) elP99=69.5ms creatorOwned=97.4MiB creatorHeap=58.8MiB agg8Owned=547.6MiB maintProofPeak=0.92MiB ordProofPeak=771KiB wire=228KiB+4.6MiB epochWall=8444ms
+::v3-ingress not-authenticated
+[r10-8proc:64w] epoch=2/5 issue64=4648ms seal=245.2ms adopt=732.1ms lull=388.4ms install63=4610ms (inst=646ms lull=215ms reop=227ms) elP99=98.8ms creatorOwned=99.1MiB creatorHeap=61.0MiB agg8Owned=685.3MiB maintProofPeak=1.19MiB ordProofPeak=1048KiB wire=303KiB+6.8MiB epochWall=10871ms
+::v3-ingress not-authenticated
+[r10-8proc:64w] epoch=3/5 issue64=4237ms seal=254.0ms adopt=640.2ms lull=421.5ms install63=4776ms (inst=736ms lull=212ms reop=217ms) elP99=98.7ms creatorOwned=102.2MiB creatorHeap=63.7MiB agg8Owned=796.0MiB maintProofPeak=1.19MiB ordProofPeak=1048KiB wire=378KiB+9.0MiB epochWall=11272ms
+::v3-ingress not-authenticated
+[r10-8proc:64w] epoch=4/5 issue64=4770ms seal=550.0ms adopt=652.6ms lull=374.0ms install63=5992ms (inst=828ms lull=247ms reop=684ms) elP99=99.1ms creatorOwned=103.9MiB creatorHeap=64.9MiB agg8Owned=904.4MiB maintProofPeak=1.19MiB ordProofPeak=1048KiB wire=453KiB+11.3MiB epochWall=12655ms
+[r10-8proc:64w] epoch=5/5 issue64=4708ms seal=0.0ms adopt=0.0ms lull=0.0ms install63=0ms (inst=0ms lull=0ms reop=0ms) elP99=91.5ms creatorOwned=103.0MiB creatorHeap=63.4MiB agg8Owned=890.3MiB maintProofPeak=1.19MiB ordProofPeak=1048KiB wire=489KiB+11.3MiB epochWall=4967ms
+semanticDigest matches first? false
+(node:18839) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:18821) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:18852) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:18840) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:18820) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:18822) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:18824) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:18851) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+::v3-ingress not-authenticated
+[r10-8proc:64w] epoch=0/5 issue64=2193ms seal=192.6ms adopt=404.8ms lull=1.3ms install63=3366ms (inst=549ms lull=3ms reop=50ms) elP99=55.7ms creatorOwned=92.6MiB creatorHeap=56.4MiB agg8Owned=481.9MiB maintProofPeak=0.61MiB ordProofPeak=459KiB wire=154KiB+2.3MiB epochWall=6422ms
+::v3-ingress not-authenticated
+[r10-8proc:64w] epoch=1/5 issue64=3286ms seal=170.3ms adopt=579.9ms lull=1.2ms install63=4612ms (inst=698ms lull=10ms reop=148ms) elP99=70.2ms creatorOwned=94.8MiB creatorHeap=56.2MiB agg8Owned=545.1MiB maintProofPeak=0.92MiB ordProofPeak=771KiB wire=228KiB+4.6MiB epochWall=9304ms
+::v3-ingress not-authenticated
+[r10-8proc:64w] epoch=2/5 issue64=4346ms seal=235.9ms adopt=663.5ms lull=328.0ms install63=4761ms (inst=603ms lull=191ms reop=192ms) elP99=93.1ms creatorOwned=98.6MiB creatorHeap=60.4MiB agg8Owned=682.9MiB maintProofPeak=1.19MiB ordProofPeak=1048KiB wire=303KiB+6.8MiB epochWall=10594ms
+::v3-ingress not-authenticated
+[r10-8proc:64w] epoch=3/5 issue64=4201ms seal=249.6ms adopt=638.4ms lull=354.9ms install63=4773ms (inst=660ms lull=193ms reop=254ms) elP99=90.0ms creatorOwned=101.7MiB creatorHeap=63.2MiB agg8Owned=795.1MiB maintProofPeak=1.19MiB ordProofPeak=1048KiB wire=378KiB+9.0MiB epochWall=11067ms
+::v3-ingress not-authenticated
+[r10-8proc:64w] epoch=4/5 issue64=4040ms seal=495.6ms adopt=516.2ms lull=347.6ms install63=5687ms (inst=659ms lull=222ms reop=664ms) elP99=79.8ms creatorOwned=103.0MiB creatorHeap=64.0MiB agg8Owned=900.7MiB maintProofPeak=1.19MiB ordProofPeak=1048KiB wire=453KiB+11.3MiB epochWall=11390ms
+[r10-8proc:64w] epoch=5/5 issue64=4070ms seal=0.0ms adopt=0.0ms lull=0.0ms install63=0ms (inst=0ms lull=0ms reop=0ms) elP99=72.2ms creatorOwned=103.6MiB creatorHeap=64.0MiB agg8Owned=888.2MiB maintProofPeak=1.19MiB ordProofPeak=1048KiB wire=489KiB+11.3MiB epochWall=4309ms
+semanticDigest matches first? false

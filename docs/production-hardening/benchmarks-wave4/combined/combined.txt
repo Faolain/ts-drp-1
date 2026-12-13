@@ -1,0 +1,810 @@
+Checking 01-copy.patch
+Checking 02-projection.patch
+Checking 03-adapter.patch
+Checking blocks.patch
+Checking refold.patch
+Checking archive.patch
+Checking tmp.LWXFIvqbvh
+Checking nearest.patch
+Checking projection.patch
+Checking editor.patch
+Built bulk-wasm-bytes.ts (27817 bytes, sha256=d163cc0693c12ca662d09b931af477060b27d27e87f3ea2c3699af2a9e36a221)
+
+> ts-drp@0.11.0 build:packages /tmp/benchmark
+> pnpm --filter '@ts-drp/*' build
+
+Scope: 41 of 51 workspace projects
+packages/canonical build$ tsc -b tsconfig.build.json
+packages/ephemeral build$ tsc -b tsconfig.build.json
+packages/ephemeral build: Done
+packages/errors build$ tsc -b tsconfig.build.json
+packages/errors build: Done
+packages/membership build$ tsc -b tsconfig.build.json
+packages/membership build: Done
+packages/room-worker build$ tsc -b tsconfig.build.json
+packages/room-worker build: Done
+packages/types build$ tsc -b tsconfig.build.json && node build.mjs
+packages/canonical build: Done
+packages/types build: Done
+packages/blueprints build$ tsc -b tsconfig.build.json && node build.mjs
+packages/logger build$ tsc -b tsconfig.build.json && node build.mjs
+packages/logger build: Done
+packages/outcome-commit build$ tsc -b tsconfig.build.json
+packages/outcome-commit build: Done
+packages/protocol-v3 build$ tsc -b tsconfig.build.json
+packages/protocol-v3 build: Done
+packages/rendezvous build$ tsc -b tsconfig.build.json
+packages/rendezvous build: Done
+packages/test-utils build$ tsc -b tsconfig.build.json
+packages/test-utils build: Done
+packages/utils prebuild$ node -p "'export const VERSION = ' + JSON.stringify(require('./package.json').version) + ';'" > src/version.ts
+packages/utils prebuild: Done
+packages/utils build$ tsc -b tsconfig.build.json && node build.mjs
+packages/utils build: Done
+packages/blueprints build: Done
+packages/blueprint-catalog build$ tsc -b tsconfig.build.json
+packages/compaction build$ tsc -b tsconfig.build.json
+packages/blueprint-catalog build: Done
+packages/interval-runner prebuild$ node -p "'export const VERSION = ' + JSON.stringify(require('./package.json').version) + ';'" > src/version.ts
+packages/interval-runner prebuild: Done
+packages/interval-runner build$ tsc -b tsconfig.build.json && node build.mjs
+packages/interval-runner build: Done
+packages/issuance-store build$ tsc -b tsconfig.build.json
+packages/issuance-store build: Done
+packages/keychain build$ tsc -b tsconfig.build.json && node build.mjs
+packages/keychain build: Done
+packages/message-queue prebuild$ node -p "'export const VERSION = ' + JSON.stringify(require('./package.json').version) + ';'" > src/version.ts
+packages/message-queue prebuild: Done
+packages/message-queue build$ tsc -b tsconfig.build.json
+packages/message-queue build: Done
+packages/protocol-v2 build$ tsc -b tsconfig.build.json
+packages/protocol-v2 build: Done
+packages/relay-policy build$ tsc -b tsconfig.build.json
+packages/relay-policy build: Done
+packages/routing-browser build$ tsc -b tsconfig.build.json
+packages/routing-browser build: Done
+packages/storage build$ tsc -b tsconfig.build.json
+packages/storage build: Done
+packages/tracer build$ tsc -b tsconfig.build.json && node build.mjs
+packages/tracer build: Done
+packages/validation prebuild$ node -p "'export const VERSION = ' + JSON.stringify(require('./package.json').version) + ';'" > src/version.ts
+packages/validation prebuild: Done
+packages/validation build$ tsc -b tsconfig.build.json && node build.mjs
+packages/validation build: Done
+packages/compaction build: Done
+packages/control-plane build$ tsc -b tsconfig.build.json
+packages/blueprint-toolchain build$ tsc -b tsconfig.build.json
+packages/control-plane build: Done
+packages/interval-discovery prebuild$ node -p "'export const VERSION = ' + JSON.stringify(require('./package.json').version) + ';'" > src/version.ts
+packages/blueprint-toolchain build: Done
+packages/interval-reconnect prebuild$ node -p "'export const VERSION = ' + JSON.stringify(require('./package.json').version) + ';'" > src/version.ts
+packages/interval-discovery prebuild: Done
+packages/interval-discovery build$ tsc -b tsconfig.build.json
+packages/interval-reconnect prebuild: Done
+packages/interval-reconnect build$ tsc -b tsconfig.build.json
+packages/interval-discovery build: Done
+packages/live-journal build$ tsc -b tsconfig.build.json
+packages/interval-reconnect build: Done
+packages/network build$ tsc -b tsconfig.build.json && node build.mjs
+packages/live-journal build: Done
+packages/seal build$ tsc -b tsconfig.build.json
+packages/seal build: Done
+packages/worker-host build$ tsc -b tsconfig.build.json
+packages/network build: Done
+packages/worker-host build: Done
+packages/routing-node build$ tsc -b tsconfig.build.json
+packages/routing-node build: Done
+packages/node build$ tsc -b tsconfig.build.json && node build.mjs
+packages/node build: Done
+examples/browser-network build$ tsc --noEmit -p tsconfig.build.json
+packages/network-spike build$ tsc -b tsconfig.build.json
+packages/network-spike build: Done
+packages/storage-browser build$ tsc -b tsconfig.build.json
+packages/storage-browser build: Done
+packages/storage-node build$ tsc -b tsconfig.build.json
+packages/storage-node build: Done
+examples/browser-network build: Done
+examples/v3-room build$ tsc --noEmit -p tsconfig.build.json
+packages/cli prebuild$ node -p "'export const VERSION = ' + JSON.stringify(require('./package.json').version) + ';'" > src/version.ts
+packages/cli prebuild: Done
+packages/cli build$ tsc -b tsconfig.build.json
+packages/cli build: Done
+examples/v3-room build: Done
+
+> ts-drp-example-richtext-editor@0.11.0 typecheck /tmp/benchmark/examples/richtext-editor
+> tsc --noEmit
+
+
+ RUN  v3.1.1 /tmp/benchmark
+      Coverage enabled with v8
+
+stdout | tests/w3-richtext-yata-peritext-blueprint.test.ts > Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blueprint (v3-richtext.v1) > syncs compact binary live cursors over real @ts-drp/ephemeral wireVersion: 4 in <= 73 B frames with relative-position & epoch-rollover mapping
+[RICHTEXT-EPHEMERAL-V4] steadySelectionFrameBytes=55B (limit <=73B) rolloverCollapsedFrameBytes=84B
+
+stdout | tests/w3-richtext-yata-peritext-blueprint.test.ts > Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blueprint (v3-richtext.v1) > benchmarks keystroke insert/delete/mark latency (us/op) and 10,000-edit 10-epoch size with 0 tombstones
+[RICHTEXT-BENCH] insert p50=5.0us p95=6.7us | delete p50=5.5us p95=12.9us | mark p50=7.1us p95=15.4us | 10k-edits-10-epochs visibleLen=1765 serializedBytes=12927B tombstones=0
+
+(node:20603) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:20603) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+stdout | tests/room-order-tail-native.test.ts > an in-order move's order work stays flat as the epoch grows
+P3_ORDER_WORK [{"total":73,"ordered":14,"validated":11,"copied":30,"expanded":14,"compared":4,"tail":0,"rebuilt":3,"crossChecked":0,"diverged":0},{"total":85,"ordered":17,"validated":12,"copied":36,"expanded":15,"compared":5,"tail":1,"rebuilt":2,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0},{"total":6,"ordered":0,"validated":2,"copied":2,"expanded":2,"compared":0,"tail":2,"rebuilt":0,"crossChecked":0,"diverged":0}]
+
+stdout | tests/room-order-tail-native.test.ts > a received vertex that ranks before the carried last vertex rebuilds the full ordering
+P3_ORDER_CONCURRENT [{"ordered":51,"validated":28,"copied":98,"expanded":31,"compared":10,"tail":1,"rebuilt":5,"crossChecked":1,"diverged":0},{"ordered":50,"validated":34,"copied":95,"expanded":15,"compared":5,"tail":3,"rebuilt":1,"crossChecked":3,"diverged":0},{"ordered":68,"validated":42,"copied":123,"expanded":19,"compared":7,"tail":3,"rebuilt":1,"crossChecked":3,"diverged":0},{"ordered":86,"validated":50,"copied":151,"expanded":23,"compared":9,"tail":3,"rebuilt":1,"crossChecked":3,"diverged":0},{"ordered":104,"validated":58,"copied":179,"expanded":27,"compared":11,"tail":3,"rebuilt":1,"crossChecked":3,"diverged":0},{"ordered":122,"validated":66,"copied":207,"expanded":31,"compared":13,"tail":3,"rebuilt":1,"crossChecked":3,"diverged":0},{"ordered":140,"validated":74,"copied":235,"expanded":35,"compared":15,"tail":3,"rebuilt":1,"crossChecked":3,"diverged":0},{"ordered":158,"validated":82,"copied":263,"expanded":39,"compared":17,"tail":3,"rebuilt":1,"crossChecked":3,"diverged":0},{"ordered":176,"validated":90,"copied":291,"expanded":43,"compared":19,"tail":3,"rebuilt":1,"crossChecked":3,"diverged":0},{"ordered":194,"validated":98,"copied":319,"expanded":47,"compared":21,"tail":3,"rebuilt":1,"crossChecked":3,"diverged":0}]
+
+stderr | tests/room-order-tail-native.test.ts > in debug mode a carried order that appends a vertex ranked before its tail refuses the move
+::v3-ingress queue-rejected
+::v3-ingress queue-rejected
+
+stderr | tests/room-order-tail-native.test.ts > in debug mode a carried order that appends a vertex ranked before its tail refuses the move
+::v3-ingress sink-rejected
+
+ ✓ tests/w3-richtext-yata-peritext-blueprint.test.ts (7 tests) 23810ms
+   ✓ Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blueprint (v3-richtext.v1) > converges 100% across 2,000 concurrent 8-writer ops + Peritext marks + 10 hard epoch compactions (0 tombstones every cut)  606ms
+   ✓ Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blueprint (v3-richtext.v1) > regression suite for Codex Pass-1 P1/P2 findings (coalesce delete, canonical run partitioning, surrogate rebase, native PM steps/slices/mark mapping, CM6 disjoint selection, explicit mark expand, replaceRange cap, compactEpoch boundary)  7412ms
+   ✓ Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blueprint (v3-richtext.v1) > 50,000-op randomized differential fuzz: compact wire + incremental cursor cache matches verbose + cold uncached fold bit-for-bit across 8 writers, all 7 marks, 10 epoch cuts, and displaced rebases  15608ms
+(node:20727) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:20727) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+stdout | tests/projection-order-delta-native.test.ts > the application projection order encodes per move independently of the epoch's length
+PROJECTION_ORDER_ENCODES {"writer.issue":{"early":0,"deep":0},"creator.admit":{"early":0,"deep":0}}
+
+stdout | tests/projection-order-delta-native.test.ts > every extended order equals the full derivation (debug cross-check on)
+PROJECTION_ORDER_CROSS_CHECKS {"checks":48,"largest":27}
+
+ ✓ tests/projection-order-delta-native.test.ts (2 tests) 4060ms
+   ✓ the application projection order encodes per move independently of the epoch's length  3160ms
+   ✓ every extended order equals the full derivation (debug cross-check on)  900ms
+stdout | packages/compaction/tests/archive-columnar-v2.test.ts > Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Chunks & Compress-Before-7c-AEAD > encrypts v2 compressed columnar chunks before Phase 7c AEAD with per-chunk AAD, erasure, and measured speedup vs v1
+[PHASE7C-V1-VS-V2-BENCH] {"recordsPerSegment":1000,"iters":30,"v1CiphertextBytes":699663,"v2CiphertextBytes":74681,"v2ContentCiphertextBytes":10665,"ciphertextReductionX":9.37,"v1EncMs":176.26,"v2EncMs":21.18,"encSpeedupX":8.32,"v1DecMs":111.06,"v2DecFullMs":31.1,"v2DecContentOnlyMs":29.7,"decFullSpeedupX":3.57,"decContentOnlySpeedupX":3.74}
+
+ ✓ packages/compaction/tests/archive-columnar-v2.test.ts (5 tests) 3464ms
+   ✓ Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Chunks & Compress-Before-7c-AEAD > proves differential RFC 1951 deflate-raw parity between native node:zlib and pure-TS fallback + zip-bomb defense  811ms
+   ✓ Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Chunks & Compress-Before-7c-AEAD > passes 1,024-case random multi-author DAG fuzz suite with 100% bit-exact canonical round-trip and Ed25519 signature verification  1902ms
+   ✓ Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Chunks & Compress-Before-7c-AEAD > encrypts v2 compressed columnar chunks before Phase 7c AEAD with per-chunk AAD, erasure, and measured speedup vs v1  707ms
+(node:21014) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:21014) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+stdout | tests/projection-fold-room-native.test.ts > folds each in-order move: the operations handed to the application per move do not grow with the epoch
+P1_FOLD_ROOM [{"full":3,"fullOperations":7,"fold":3,"foldOperations":3},{"full":3,"fullOperations":11,"fold":2,"foldOperations":2},{"full":2,"fullOperations":10,"fold":2,"foldOperations":2},{"full":2,"fullOperations":12,"fold":2,"foldOperations":2},{"full":2,"fullOperations":14,"fold":2,"foldOperations":2},{"full":2,"fullOperations":16,"fold":2,"foldOperations":2},{"full":2,"fullOperations":18,"fold":2,"foldOperations":2},{"full":2,"fullOperations":20,"fold":2,"foldOperations":2},{"full":2,"fullOperations":22,"fold":2,"foldOperations":2},{"full":2,"fullOperations":24,"fold":2,"foldOperations":2},{"full":2,"fullOperations":26,"fold":2,"foldOperations":2},{"full":2,"fullOperations":28,"fold":2,"foldOperations":2},{"full":2,"fullOperations":30,"fold":2,"foldOperations":2},{"full":2,"fullOperations":32,"fold":2,"foldOperations":2},{"full":2,"fullOperations":34,"fold":2,"foldOperations":2},{"full":2,"fullOperations":36,"fold":2,"foldOperations":2},{"full":2,"fullOperations":38,"fold":2,"foldOperations":2},{"full":2,"fullOperations":40,"fold":2,"foldOperations":2},{"full":2,"fullOperations":42,"fold":2,"foldOperations":2},{"full":2,"fullOperations":44,"fold":2,"foldOperations":2},{"full":2,"fullOperations":46,"fold":2,"foldOperations":2},{"full":2,"fullOperations":48,"fold":2,"foldOperations":2},{"full":2,"fullOperations":50,"fold":2,"foldOperations":2},{"full":2,"fullOperations":52,"fold":2,"foldOperations":2}]
+
+stdout | tests/projection-fold-room-native.test.ts > with the debug cross-check off, a steady move hands the application only its new rows
+P1_FOLD_ROOM_NODEBUG [{"full":0,"fullOperations":0,"fold":3,"foldOperations":3},{"full":1,"fullOperations":3,"fold":2,"foldOperations":2},{"full":0,"fullOperations":0,"fold":2,"foldOperations":2},{"full":0,"fullOperations":0,"fold":2,"foldOperations":2},{"full":0,"fullOperations":0,"fold":2,"foldOperations":2},{"full":0,"fullOperations":0,"fold":2,"foldOperations":2},{"full":0,"fullOperations":0,"fold":2,"foldOperations":2},{"full":0,"fullOperations":0,"fold":2,"foldOperations":2},{"full":0,"fullOperations":0,"fold":2,"foldOperations":2},{"full":0,"fullOperations":0,"fold":2,"foldOperations":2},{"full":0,"fullOperations":0,"fold":2,"foldOperations":2},{"full":0,"fullOperations":0,"fold":2,"foldOperations":2}]
+
+stderr | tests/projection-fold-room-native.test.ts > in debug mode a fold that disagrees with the full projection refuses the move
+::v3-ingress sink-rejected
+
+ ✓ tests/projection-fold-room-native.test.ts (3 tests) 2869ms
+   ✓ folds each in-order move: the operations handed to the application per move do not grow with the epoch  1526ms
+   ✓ with the debug cross-check off, a steady move hands the application only its new rows  1010ms
+   ✓ in debug mode a fold that disagrees with the full projection refuses the move  332ms
+ ✓ packages/canonical/tests/scan-and-fragment-differential.test.ts (11 tests) 1933ms
+   ✓ scanCanonicalFields differential and fuzz parity vs decodeCanonical > matches decodeCanonical results and exact error refusals across 3,000 random valid/malformed/limit cases  325ms
+   ✓ CanonicalEncodedFragment splicing differential, fuzz, and resource-limit parity > splices branded fragments byte-identically across 2,000 random nested structures  1529ms
+ ✓ packages/compaction/tests/bulk-wasm-accelerator.test.ts (5 tests) 1597ms
+   ✓ Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Batch Ed25519) > proves 100% bit-for-bit deflateRawWasm === deflateRawPure parity across 2,000+ diverse & edge-case inputs and zlib round-trip  807ms
+   ✓ Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Batch Ed25519) > enforces strict zip215:false Ed25519 batch verification against malleated S+L, non-canonical R/A, all 8 small-order torsion points, and 1-of-1,000 poisoned fallback, cross-checked against Keychain  561ms
+ ✓ packages/ephemeral/tests/aoi-delta-e4-01-red.test.ts (12 tests) 168ms
+ ✓ packages/blueprints/tests/v3-richtext.test.ts (9 tests) 39ms
+ ✓ tests/room-order-tail-native.test.ts (4 tests) 63243ms
+   ✓ an in-order move's order work stays flat as the epoch grows  1572ms
+   ✓ in debug mode every carried tail is cross-checked against the full ordering  614ms
+   ✓ a received vertex that ranks before the carried last vertex rebuilds the full ordering  774ms
+   ✓ in debug mode a carried order that appends a vertex ranked before its tail refuses the move  60282ms
+ ✓ packages/ephemeral/tests/aoi-projection-e4-03-red.test.ts (11 tests) 31ms
+
+ Test Files  10 passed (10)
+      Tests  69 passed (69)
+   Start at  03:01:31
+   Duration  72.46s (transform 3.88s, setup 0ms, collect 7.20s, tests 101.21s, environment 1ms, prepare 445ms)
+
+ % Coverage report from v8
+-------------------|---------|----------|---------|---------|-------------------
+File               | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s
+-------------------|---------|----------|---------|---------|-------------------
+All files          |   23.21 |    55.59 |      46 |   23.21 |
+ ...talog/fixtures |       0 |        0 |       0 |       0 |
+  ...validation.ts |       0 |        0 |       0 |       0 | 1-649
+ ...nt-catalog/src |       0 |    33.33 |   33.33 |       0 |
+  bytes.ts         |       0 |        0 |       0 |       0 | 1-57
+  ...validation.ts |       0 |        0 |       0 |       0 | 1-666
+  index.ts         |       0 |      100 |     100 |       0 | 2-85
+ ...ueprint/canvas |       0 |      100 |     100 |       0 |
+  blueprint.ts     |       0 |      100 |     100 |       0 | 3-123
+ blueprints/src    |   10.11 |       50 |   33.33 |   10.11 |
+  index.ts         |       0 |        0 |       0 |       0 | 1-3
+  ...nvas-types.ts |       0 |        0 |       0 |       0 |
+  v3-canvas.ts     |   10.46 |      100 |       0 |   10.46 | 90-176
+ ...nts/src/AddMul |       0 |        0 |       0 |       0 |
+  index.ts         |       0 |        0 |       0 |       0 | 1-73
+ ...prints/src/Map |       0 |        0 |       0 |       0 |
+  index.ts         |       0 |        0 |       0 |       0 | 1-147
+ ...prints/src/Set |       0 |        0 |       0 |       0 |
+  index.ts         |       0 |        0 |       0 |       0 | 1-51
+ ...s/src/richtext |    89.7 |    81.62 |      97 |    89.7 |
+  compact-ops.ts   |    82.2 |    67.98 |     100 |    82.2 | ...24,864-865,888
+  index.ts         |     100 |      100 |     100 |     100 |
+  ...proved-ops.ts |     100 |      100 |     100 |     100 |
+  ...-blueprint.ts |   91.32 |    72.05 |   96.15 |   91.32 | ...65-966,972-973
+  types.ts         |     100 |      100 |     100 |     100 |
+  yata-peritext.ts |   90.94 |     85.3 |   96.49 |   90.94 | ...4285,4316-4317
+ ...htext/adapters |   87.89 |    74.59 |   93.22 |   87.89 |
+  codemirror6.ts   |   83.81 |    81.66 |   92.85 |   83.81 | ...72-373,398-402
+  ...al-cursors.ts |   86.12 |    56.77 |   91.66 |   86.12 | ...95-496,547-548
+  ...rosemirror.ts |   91.48 |    79.45 |   95.23 |   91.48 | ...05,715,758-761
+ canonical/src     |   82.17 |     64.7 |     100 |   82.17 |
+  decode-scope.ts  |       0 |      100 |     100 |       0 | 6
+  ...ash-stream.ts |   84.55 |       60 |     100 |   84.55 | ...17-118,132-133
+  ...ng-capture.ts |       0 |      100 |     100 |       0 | 3
+  exact.ts         |     100 |      100 |     100 |     100 |
+  index.ts         |     100 |      100 |     100 |     100 |
+  ...umentation.ts |       0 |      100 |     100 |       0 | 3
+  resource.ts      |       0 |      100 |     100 |       0 | 3
+ ...l/src/internal |   63.07 |    79.04 |   71.55 |   63.07 |
+  codec.ts         |   63.07 |    79.04 |   71.55 |   63.07 | ...4000,4007-4009
+ cli/src           |       0 |    33.33 |   33.33 |       0 |
+  program.ts       |       0 |        0 |       0 |       0 | 1-14
+  run.ts           |       0 |      100 |     100 |       0 | 3-57
+  v3-canvas.ts     |       0 |        0 |       0 |       0 | 1-239
+ compaction/src    |   64.16 |    61.86 |   78.27 |   64.16 |
+  ...ailability.ts |   35.56 |    39.09 |   64.28 |   35.56 | ...1344,1350-1686
+  ...e-columnar.ts |   86.84 |    76.11 |   97.95 |   86.84 | ...1835,1881-1884
+  ...encryption.ts |    62.3 |    58.86 |   73.33 |    62.3 | ...1780,1795-1802
+  ...ive-paging.ts |   61.22 |    45.73 |   86.95 |   61.22 | ...1033,1052-1065
+  archive.ts       |   85.73 |    62.97 |   93.75 |   85.73 | ...1894,1946-1953
+  ...print-fold.ts |   83.18 |    58.69 |      85 |   83.18 | ...02-303,312-315
+  ...t-snapshot.ts |   50.45 |       70 |   73.33 |   50.45 | ...95-196,221-294
+  ct-merkle.ts     |   70.78 |    59.29 |   83.87 |   70.78 | ...91-492,528-529
+  ...te-carrier.ts |   85.71 |    54.54 |     100 |   85.71 | ...52,55-56,65-66
+  ...commitment.ts |   81.43 |    51.54 |   88.23 |   81.43 | ...67-469,471-472
+  index.ts         |     100 |      100 |     100 |     100 |
+  linearize.ts     |   37.48 |    59.18 |      30 |   37.48 | ...90-893,901-919
+  ...ne-receipt.ts |       0 |        0 |       0 |       0 | 1-232
+  ...hot-stream.ts |       0 |        0 |       0 |       0 | 1-303
+  state.ts         |   28.57 |      100 |       0 |   28.57 | 3-5,13-14
+  types.ts         |       0 |        0 |       0 |       0 |
+ ...sm-accelerator |   88.11 |    76.28 |   93.93 |   88.11 |
+  ...wasm-bytes.ts |     100 |      100 |     100 |     100 |
+  index.ts         |   88.06 |    76.28 |   93.93 |   88.06 | ...01-902,917-929
+ control-plane/src |    27.7 |    38.09 |   35.36 |    27.7 |
+  anchor-trust.ts  |   88.47 |    38.65 |   93.54 |   88.47 | ...25-726,729-730
+  ...st-advance.ts |    3.07 |      100 |       0 |    3.07 | 43-146,154-188
+  ...nt-advance.ts |    6.91 |      100 |       0 |    6.91 | 39-133,141-231
+  index.ts         |    1.41 |       25 |       0 |    1.41 | ...7-312,405-1083
+  ...ed-disable.ts |    10.4 |        0 |       0 |    10.4 | 140-450
+ ephemeral/src     |   25.63 |    83.91 |    38.8 |   25.63 |
+  aoi-delta.ts     |    98.5 |     90.9 |     100 |    98.5 | 83-84
+  ...projection.ts |      94 |    81.25 |   94.44 |      94 | ...76-479,495-501
+  index.ts         |    3.57 |      100 |       0 |    3.57 | ...1153,1162-2073
+ errors/src        |   94.48 |      100 |      50 |   94.48 |
+  index.ts         |   94.48 |      100 |      50 |   94.48 | 147-153
+ ...gin-ts-drp/src |       0 |      100 |     100 |       0 |
+  index.ts         |       0 |      100 |     100 |       0 | 3-930
+ ...-discovery/src |       0 |        0 |       0 |       0 |
+  index.ts         |       0 |        0 |       0 |       0 | 1-269
+ ...-reconnect/src |       0 |        0 |       0 |       0 |
+  index.ts         |       0 |        0 |       0 |       0 | 1-86
+ ...val-runner/src |       0 |        0 |       0 |       0 |
+  index.ts         |       0 |        0 |       0 |       0 | 1-144
+ ...ance-store/src |       0 |     7.69 |    7.69 |       0 |
+  ...-key-width.ts |       0 |        0 |       0 |       0 | 1-39
+  conformance.ts   |       0 |        0 |       0 |       0 | 1-590
+  contract.ts      |       0 |        0 |       0 |       0 | 1-2355
+  index.ts         |       0 |        0 |       0 |       0 | 1-4
+  maintenance.ts   |       0 |        0 |       0 |       0 | 1-353
+  ...ntry-width.ts |       0 |        0 |       0 |       0 | 1-78
+  ...age-header.ts |       0 |        0 |       0 |       0 | 1-56
+  retirement.ts    |       0 |        0 |       0 |       0 | 1-5596
+  ...nce-blocks.ts |       0 |        0 |       0 |       0 | 1-700
+  ...erve-width.ts |       0 |        0 |       0 |       0 | 1-120
+  terminal.ts      |       0 |        0 |       0 |       0 | 1-183
+  types.ts         |       0 |        0 |       0 |       0 | 1-362
+  verified-once.ts |       0 |      100 |     100 |       0 | 35-191
+ keychain/src      |   39.34 |    32.75 |   45.16 |   39.34 |
+  finality.ts      |   17.44 |    15.38 |   16.66 |   17.44 | ...92-293,315-476
+  index.ts         |     100 |      100 |     100 |     100 |
+  keychain.ts      |   64.84 |    37.77 |   63.15 |   64.84 | ...86-390,397-401
+ live-journal/src  |       0 |    14.28 |   14.28 |       0 |
+  contract.ts      |       0 |        0 |       0 |       0 | 1-1522
+  index.ts         |       0 |        0 |       0 |       0 | 1-60
+  ...al-capture.ts |       0 |      100 |     100 |       0 | 3-78
+  limits.ts        |       0 |        0 |       0 |       0 | 1-11
+  retirement.ts    |       0 |        0 |       0 |       0 | 1-4231
+  ...und-append.ts |       0 |        0 |       0 |       0 | 1-173
+  types.ts         |       0 |        0 |       0 |       0 | 1-136
+ logger/src        |       0 |      100 |     100 |       0 |
+  index.ts         |       0 |      100 |     100 |       0 | 2-42
+ membership/src    |       0 |      100 |     100 |       0 |
+  index.ts         |       0 |      100 |     100 |       0 | 35-109
+ message-queue/src |       0 |        0 |       0 |       0 |
+  channel.ts       |       0 |        0 |       0 |       0 | 1-163
+  index.ts         |       0 |        0 |       0 |       0 | 1-3
+  ...ue-manager.ts |       0 |        0 |       0 |       0 | 1-139
+  message-queue.ts |       0 |        0 |       0 |       0 | 1-182
+ network-spike/src |       0 |       30 |      30 |       0 |
+  ...ixture-cli.ts |       0 |        0 |       0 |       0 | 1-81
+  campaign-plan.ts |       0 |      100 |     100 |       0 | 4-20
+  ...primitives.ts |       0 |      100 |     100 |       0 | 4-102
+  cli.ts           |       0 |        0 |       0 |       0 | 1-13
+  contract.ts      |       0 |      100 |     100 |       0 | 4-112
+  evidence.ts      |       0 |        0 |       0 |       0 | 1-653
+  ...mpaign-cli.ts |       0 |        0 |       0 |       0 | 1-33
+  fixture.ts       |       0 |        0 |       0 |       0 | 1-103
+  ...ixture-cli.ts |       0 |        0 |       0 |       0 | 1-76
+  index.ts         |       0 |        0 |       0 |       0 | 1-56
+  ...outing-cli.ts |       0 |        0 |       0 |       0 | 1-129
+  probe-cli.ts     |       0 |        0 |       0 |       0 | 1-24
+  ...mpaign-cli.ts |       0 |      100 |     100 |       0 | 3-86
+  ...astructure.ts |       0 |      100 |     100 |       0 | 2
+  ...c-only-cli.ts |       0 |      100 |     100 |       0 | 3-36
+  record-cli.ts    |       0 |        0 |       0 |       0 | 1-20
+  redaction.ts     |       0 |        0 |       0 |       0 | 1-142
+  registry-cli.ts  |       0 |        0 |       0 |       0 | 1-9
+  relay-cli.ts     |       0 |        0 |       0 |       0 | 1-14
+  schemas.ts       |       0 |        0 |       0 |       0 | 1-433
+ ...rc/browser-dht |       0 |        0 |       0 |       0 |
+  index.ts         |       0 |        0 |       0 |       0 | 1-446
+ ...ilure-campaign |       0 |        0 |       0 |       0 |
+  ...int-driver.ts |       0 |        0 |       0 |       0 | 1-454
+  index.ts         |       0 |        0 |       0 |       0 | 1-1784
+ ...spike/src/grid |       0 |    66.66 |   66.66 |       0 |
+  fixture.ts       |       0 |        0 |       0 |       0 | 1-1068
+  ...-directory.ts |       0 |      100 |     100 |       0 | 10-64
+  index.ts         |       0 |      100 |     100 |       0 | 12-462
+ ...c/node-routing |       0 |       50 |      50 |       0 |
+  fixture.ts       |       0 |        0 |       0 |       0 | 1-230
+  ...c-evidence.ts |       0 |      100 |     100 |       0 | 2-277
+ ...pike/src/probe |       0 |       40 |      40 |       0 |
+  events.ts        |       0 |        0 |       0 |       0 | 1-271
+  fixture.ts       |       0 |        0 |       0 |       0 | 1-132
+  index.ts         |       0 |        0 |       0 |       0 | 1-32
+  kernel.ts        |       0 |      100 |     100 |       0 | 3-591
+  manual-clock.ts  |       0 |      100 |     100 |       0 | 10-104
+ ...ublic-campaign |       0 |    16.66 |   16.66 |       0 |
+  config.ts        |       0 |        0 |       0 |       0 | 1-343
+  ...tor-module.ts |       0 |        0 |       0 |       0 | 1-17
+  index.ts         |       0 |        0 |       0 |       0 | 1-24
+  report.ts        |       0 |        0 |       0 |       0 | 1-349
+  ...wed-driver.ts |       0 |      100 |     100 |       0 | 18-119
+  runner.ts        |       0 |        0 |       0 |       0 | 1-862
+ ...rc/public-only |       0 |     37.5 |    37.5 |       0 |
+  ...er-fixture.ts |       0 |      100 |     100 |       0 | 2-188
+  browser-peer.ts  |       0 |      100 |     100 |       0 | 2-77
+  browser.ts       |       0 |        0 |       0 |       0 | 1-6
+  contract.ts      |       0 |        0 |       0 |       0 | 1-413
+  index.ts         |       0 |        0 |       0 |       0 | 1
+  ...-publisher.ts |       0 |      100 |     100 |       0 | 2-201
+  node.ts          |       0 |        0 |       0 |       0 | 1
+  ...er-locator.ts |       0 |        0 |       0 |       0 | 1-81
+ ...ike/src/record |       0 |        0 |       0 |       0 |
+  fixture.ts       |       0 |        0 |       0 |       0 | 1-180
+ ...e/src/registry |       0 |        0 |       0 |       0 |
+  fixture.ts       |       0 |        0 |       0 |       0 | 1-352
+ ...pike/src/relay |       0 |        0 |       0 |       0 |
+  fixture.ts       |       0 |        0 |       0 |       0 | 1-325
+ network/src       |    0.05 |    66.66 |   61.53 |    0.05 |
+  ...ion-budget.ts |       0 |      100 |     100 |       0 | 8-1079
+  ...ct-message.ts |       0 |      100 |     100 |       0 | 15-129
+  ...t-sessions.ts |       0 |      100 |     100 |       0 | 27-669
+  index.ts         |       0 |        0 |       0 |       0 | 1-2
+  node.ts          |       0 |        0 |       0 |       0 | 1-3686
+  peer-selector.ts |       0 |        0 |       0 |       0 | 1-311
+  seal.ts          |       0 |      100 |     100 |       0 | 3-30
+  ...t-transfer.ts |   30.76 |      100 |       0 |   30.76 | 35-43
+  ...iagnostics.ts |       0 |      100 |     100 |       0 | 13-212
+  stream.ts        |       0 |      100 |     100 |       0 | 22-137
+  sync.ts          |       0 |        0 |       0 |       0 | 1-535
+  ...ble-webrtc.ts |       0 |      100 |     100 |       0 | 2-1942
+  ...figuration.ts |       0 |      100 |     100 |       0 | 3-124
+ ...rk/src/metrics |       0 |      100 |     100 |       0 |
+  prometheus.ts    |       0 |      100 |     100 |       0 | 18-279
+ node              |       0 |        0 |       0 |       0 |
+  ...old.config.ts |       0 |        0 |       0 |       0 | 1-16
+ node/src          |   29.14 |    39.49 |   45.67 |   29.14 |
+  ...ig.browser.ts |       0 |        0 |       0 |       0 |
+  config.ts        |       0 |      100 |     100 |       0 | 2-75
+  ...n-activate.ts |    5.79 |      100 |       0 |    5.79 | 85-701
+  ...ion-commit.ts |     1.1 |        0 |       0 |     1.1 | ...1090,1092-1093
+  ...on-recover.ts |       0 |        0 |       0 |       0 | 1-63
+  ...tion-stage.ts |      50 |      100 |       0 |      50 | 11-12,20-21
+  ...r-adoption.ts |       4 |     7.47 |    6.02 |       4 | ...7355,7357-7358
+  creator-close.ts |   28.35 |    35.38 |    49.6 |   28.35 | ...7809,7820-7821
+  creator-seal.ts  |       0 |        0 |       0 |       0 | 1-298
+  ephemeral.ts     |       0 |        0 |       0 |       0 | 1-406
+  handlers.ts      |       0 |        0 |       0 |       0 | 1-18
+  index.ts         |       0 |        0 |       0 |       0 | 1-1553
+  logger.ts        |       0 |      100 |     100 |       0 | 4-10
+  ...gner-close.ts |     100 |      100 |     100 |     100 |
+  ...cache.node.ts |       0 |      100 |     100 |       0 | 4-24
+  room-network.ts  |       0 |        0 |       0 |       0 | 1-3128
+  run.browser.ts   |       0 |        0 |       0 |       0 |
+  runtime.ts       |       0 |        0 |       0 |       0 | 1-231
+  ...t-transfer.ts |    5.61 |      100 |       0 |    5.61 | ...0-475,482-1119
+  ...lope-scope.ts |   88.07 |    41.93 |     100 |   88.07 | ...,96-97,139-140
+  ...-authority.ts |   48.78 |    42.85 |      50 |   48.78 | ...36,40-50,54-55
+  v3-live.ts       |   38.67 |    41.47 |   55.59 |   38.67 | ...30,39552-39962
+  v3-room-host.ts  |   68.96 |       20 |      50 |   68.96 | ...42-144,162-175
+  v3-room.ts       |   32.15 |     37.6 |   39.64 |   32.15 | ...43,14446-14458
+ ...c/applications |    12.7 |    66.66 |      25 |    12.7 |
+  canvas.ts        |    12.7 |    66.66 |      25 |    12.7 | 69-133,142-331
+ node/src/internal |   26.94 |     53.5 |   43.59 |   26.94 |
+  ...ive-bridge.ts |    5.06 |      100 |       0 |    5.06 | ...64-803,813-894
+  ...nce-vector.ts |    4.62 |      100 |       0 |    4.62 | ...62-911,918-959
+  ...ch-cleanup.ts |    3.47 |      100 |       0 |    3.47 | ...1033,1061-1373
+  ...ative-work.ts |   42.04 |    66.66 |      50 |   42.04 | ...33-240,269-280
+  ...ion-intent.ts |   10.21 |       50 |    5.55 |   10.21 | ...57-470,474-496
+  ...on-recover.ts |   36.84 |       50 |      50 |   36.84 | 96-107
+  ...references.ts |     6.1 |      100 |       0 |     6.1 | ...45-148,158-176
+  ...tion-stage.ts |   41.17 |       50 |      50 |   41.17 | 35-44,52-61
+  ...ion-replay.ts |   51.48 |    53.42 |   66.66 |   51.48 | ...99-403,408-411
+  ...se-history.ts |   25.47 |       75 |      40 |   25.47 | ...0,38-71,92-144
+  ...membership.ts |   10.66 |      100 |   17.64 |   10.66 | ...08-366,394-627
+  ...lback-data.ts |   32.82 |    53.51 |   55.76 |   32.82 | ...82,41491-41899
+  ...t-boundary.ts |     3.2 |      100 |       0 |     3.2 | 29-165
+  ...ertificate.ts |      29 |      100 |       0 |      29 | 70-78,82-167
+  ...membership.ts |    7.56 |      100 |       0 |    7.56 | ...01-117,129-247
+  ...provenance.ts |     100 |    66.66 |     100 |     100 | 23
+  ...overy-pool.ts |   10.25 |      100 |       0 |   10.25 | ...2,65-76,87-112
+  ...-room-head.ts |   68.51 |    32.14 |   71.42 |   68.51 | ...42-143,154-159
+  ...pshot-data.ts |   55.09 |    63.36 |   65.51 |   55.09 | ...07-625,637-661
+  ...ce-custody.ts |    36.8 |    46.66 |   35.29 |    36.8 | ...95-743,750-792
+  ...essor-live.ts |   35.22 |       50 |      40 |   35.22 | ...56-261,280-291
+  ...or-serving.ts |    4.54 |      100 |       0 |    4.54 | ...93-182,206-208
+  ...-transport.ts |    6.97 |      100 |       0 |    6.97 | ...5-907,914-1096
+  ...on-advance.ts |    4.19 |    78.57 |   11.76 |    4.19 | ...5264,5276-5786
+  deferred-seed.ts |   69.04 |     62.5 |      60 |   69.04 | ...93-194,196-213
+  ...lose-retry.ts |   49.05 |    57.14 |   66.66 |   49.05 | ...57-58,61-84,88
+  lull-passes.ts   |   13.72 |      100 |   16.66 |   13.72 | ...1,93-94,96-170
+  move-trace.ts    |   26.66 |       50 |   16.66 |   26.66 | ...28-133,143-144
+  ...room-close.ts |    1.23 |      100 |       0 |    1.23 | ...1714,1727-1748
+  ...on-overlay.ts |    1.42 |      100 |       0 |    1.42 | ...35-785,806-891
+  ...-pool-auto.ts |    5.33 |      100 |       0 |    5.33 | 47-55,68-131
+  ...-scheduled.ts |   22.64 |       60 |   27.27 |   22.64 | ...57-170,172-173
+  ...ublication.ts |   16.66 |      100 |       0 |   16.66 | 38-42
+  ...order-work.ts |     100 |      100 |     100 |     100 |
+  ...ion-ledger.ts |    4.54 |      100 |       0 |    4.54 | ...46-151,158-159
+  ...retirement.ts |   26.66 |      100 |       0 |   26.66 | ...06-107,117-119
+  ...eclamation.ts |   67.25 |       40 |   57.89 |   67.25 | ...65-868,876-888
+  ...eservation.ts |   35.48 |    18.18 |     100 |   35.48 | ...22-140,143-157
+  ...inactivity.ts |     100 |      100 |     100 |     100 |
+  ...parameters.ts |   82.95 |    42.46 |     100 |   82.95 | ...05-306,321-322
+  v3-topic.ts      |     100 |       50 |     100 |     100 | 20,25
+  ...os-harness.ts |       0 |      100 |     100 |       0 | 106-653
+ node/src/rpc      |       0 |    33.33 |   33.33 |       0 |
+  v3-daemon.ts     |       0 |      100 |     100 |       0 | 4-81
+  ...m-registry.ts |       0 |        0 |       0 |       0 | 1-340
+  v3-service.ts    |       0 |        0 |       0 |       0 | 1-378
+ ...ome-commit/src |       0 |        0 |       0 |       0 |
+  index.ts         |       0 |        0 |       0 |       0 | 1-822
+ protocol-v2/src   |       0 |     12.5 |    12.5 |       0 |
+  admission.ts     |       0 |      100 |     100 |       0 | 3-566
+  canonical.ts     |       0 |        0 |       0 |       0 | 1
+  crypto-suite.ts  |       0 |        0 |       0 |       0 | 1-100
+  hash.ts          |       0 |        0 |       0 |       0 | 1-14
+  index.ts         |       0 |        0 |       0 |       0 | 1-55
+  protocol.ts      |       0 |        0 |       0 |       0 | 1-257
+  registry.ts      |       0 |        0 |       0 |       0 | 1-667
+  signature.ts     |       0 |        0 |       0 |       0 | 1-102
+ protocol-v3/src   |   31.38 |    45.12 |    37.6 |   31.38 |
+  ...-singleton.ts |     100 |      100 |     100 |     100 |
+  ...horization.ts |     100 |      100 |     100 |     100 |
+  binary-acl-v4.ts |    6.52 |      100 |       0 |    6.52 | ...92-811,821-871
+  ...pplication.ts |     100 |      100 |     100 |     100 |
+  ...fied-close.ts |    3.04 |      100 |       0 |    3.04 | ...99-675,682-801
+  ...napshot-v2.ts |    10.2 |    77.77 |    6.66 |    10.2 | ...1461,1469-1699
+  ...-frontiers.ts |    6.19 |      100 |       0 |    6.19 | ...14-383,393-592
+  ...-frontiers.ts |   37.14 |    63.41 |   33.33 |   37.14 | ...-996,1004-1005
+  ...checkpoint.ts |   16.74 |      100 |       0 |   16.74 | ...78-179,187-307
+  creator-close.ts |   37.13 |    32.96 |   39.47 |   37.13 | ...1407,1410-1411
+  ...retirement.ts |   21.91 |       80 |   16.66 |   21.91 | ...22-477,485-489
+  index.ts         |   42.76 |    44.19 |   54.16 |   42.76 | ...5417,5419-5420
+  ...umentation.ts |       0 |      100 |     100 |       0 | 6
+  latched-acl.ts   |   67.68 |    53.06 |      65 |   67.68 | ...32-533,561-562
+  public.ts        |     100 |      100 |     100 |     100 |
+  ...parameters.ts |   45.45 |    22.22 |   66.66 |   45.45 | ...72-73,83,85-86
+  seal.ts          |   18.04 |    34.14 |      36 |   18.04 | ...5-905,921-1039
+  ...nt-profile.ts |     100 |       50 |     100 |     100 | 16
+  ...t-transfer.ts |   76.92 |    34.54 |   92.85 |   76.92 | ...44-445,453-455
+ ...3/src/internal |   36.85 |    58.74 |   43.03 |   36.85 |
+  ...-exactness.ts |   86.66 |    66.66 |     100 |   86.66 | 27-28
+  ...ng-request.ts |   42.85 |      100 |       0 |   42.85 | 16-19
+  ...ive-append.ts |   97.35 |    42.42 |     100 |   97.35 | ...84-185,205-206
+  ...-promotion.ts |   34.29 |    30.43 |      50 |   34.29 | ...14,316-385,390
+  ...ng-request.ts |   16.12 |      100 |       0 |   16.12 | ...,87-94,102-111
+  ...checkpoint.ts |   27.36 |      100 |   16.66 |   27.36 | ...76-111,119-129
+  ...ent-limits.ts |     100 |      100 |     100 |     100 |
+  ...rce-expiry.ts |   39.47 |      100 |   16.66 |   39.47 | ...21-335,344-348
+  ...ict-native.ts |   94.55 |    81.69 |     100 |   94.55 | ...98,200-202,238
+  ...519-verify.ts |   73.61 |    64.28 |      50 |   73.61 | ...23-124,154-155
+  ...-webcrypto.ts |   16.31 |    28.57 |   11.11 |   16.31 | ...75-422,425-426
+  ...ng-request.ts |   17.62 |       60 |      25 |   17.62 | ...07-319,345-351
+  ...entication.ts |   42.66 |    57.14 |      60 |   42.66 | ...7,76-91,95-119
+  ...ty-custody.ts |   47.93 |     62.5 |   38.46 |   47.93 | ...28-235,243-252
+  ...y-identity.ts |   55.55 |      100 |      50 |   55.55 | 25-28
+  ...ng-request.ts |   11.26 |      100 |       0 |   11.26 | ...,90-94,102-111
+  shared-state.ts  |    2.89 |      100 |       0 |    2.89 | ...50-753,761-766
+  vertex-digest.ts |   76.42 |       60 |   95.23 |   76.42 | ...71-372,377-378
+ relay-policy/src  |       0 |       75 |      75 |       0 |
+  index.ts         |       0 |      100 |     100 |       0 | 2-2068
+  libp2p-client.ts |       0 |      100 |     100 |       0 | 2-490
+  protocol.ts      |       0 |        0 |       0 |       0 | 1-12
+  types.ts         |       0 |        0 |       0 |       0 |
+ rendezvous/src    |       0 |    36.84 |   36.84 |       0 |
+  ...ess-policy.ts |       0 |        0 |       0 |       0 | 1-350
+  ...-directory.ts |       0 |      100 |     100 |       0 | 2-88
+  dns-resolver.ts  |       0 |        0 |       0 |       0 | 1-62
+  ensemble.ts      |       0 |      100 |     100 |       0 | 3-533
+  http-registry.ts |       0 |      100 |     100 |       0 | 10-190
+  index.ts         |       0 |        0 |       0 |       0 | 1-16
+  invite.ts        |       0 |        0 |       0 |       0 | 1-400
+  ...peer-cache.ts |       0 |      100 |     100 |       0 | 16-84
+  namespace.ts     |       0 |        0 |       0 |       0 | 1-73
+  node.ts          |       0 |        0 |       0 |       0 | 1-53
+  ...-transport.ts |       0 |      100 |     100 |       0 | 9-419
+  nostr.ts         |       0 |        0 |       0 |       0 | 1-570
+  peer-cache.ts    |       0 |        0 |       0 |       0 | 1-322
+  ...nciliation.ts |       0 |      100 |     100 |       0 | 9-57
+  ...d-producer.ts |       0 |        0 |       0 |       0 | 1-141
+  record.ts        |       0 |        0 |       0 |       0 | 1-523
+  registry.ts      |       0 |        0 |       0 |       0 | 1-1134
+  ...est-budget.ts |       0 |      100 |     100 |       0 | 2-40
+  service.ts       |       0 |        0 |       0 |       0 | 1-233
+ room-worker/src   |       0 |    91.66 |   91.66 |       0 |
+  client.ts        |       0 |      100 |     100 |       0 | 6-675
+  contract.ts      |       0 |      100 |     100 |       0 | 7-136
+  ephemeral.ts     |       0 |      100 |     100 |       0 | 30-120
+  errors.ts        |       0 |      100 |     100 |       0 | 13-286
+  frame-meter.ts   |       0 |      100 |     100 |       0 | 10-176
+  index.ts         |       0 |        0 |       0 |       0 | 1-38
+  page.ts          |       0 |      100 |     100 |       0 | 8-227
+  protocol.ts      |       0 |      100 |     100 |       0 | 6-298
+  rtc-page.ts      |       0 |      100 |     100 |       0 | 49-349
+  rtc-worker.ts    |       0 |      100 |     100 |       0 | 16-603
+  server.ts        |       0 |      100 |     100 |       0 | 7-621
+  worker.ts        |       0 |      100 |     100 |       0 | 14-84
+ ...ng-browser/src |       0 |        0 |       0 |       0 |
+  index.ts         |       0 |        0 |       0 |       0 | 1-748
+ routing-node/src  |       0 |       50 |      50 |       0 |
+  constants.ts     |       0 |      100 |     100 |       0 | 12-20
+  index.ts         |       0 |        0 |       0 |       0 | 1-919
+ seal/src          |   26.54 |    54.36 |   47.05 |   26.54 |
+  creator.ts       |   43.57 |    54.36 |   60.37 |   43.57 | ...2004,2034-2035
+  index.ts         |    1.84 |      100 |       0 |    1.84 | 86-140,150-892
+  pacemaker.ts     |    3.24 |      100 |       0 |    3.24 | ...18-128,136-468
+  storage-port.ts  |     100 |      100 |     100 |     100 |
+ seal/src/internal |   22.45 |    63.01 |   22.35 |   22.45 |
+  ...ose-intent.ts |   60.52 |    33.33 |      50 |   60.52 | ...57-65,78,81,84
+  ...orage-data.ts |    5.76 |      100 |       0 |    5.76 | 37-284
+  ...ote-intent.ts |    35.1 |    66.66 |    31.7 |    35.1 | ...1034,1043-1049
+  ...rage-codec.ts |   15.48 |       60 |   17.39 |   15.48 | ...18,521,524,526
+  ...orage-data.ts |    7.07 |      100 |       0 |    7.07 | 46-148,156-195
+ storage-browser   |       0 |        0 |       0 |       0 |
+  ...red.config.ts |       0 |        0 |       0 |       0 | 1-17
+  ...red.config.ts |       0 |        0 |       0 |       0 | 1-17
+  ...red.config.ts |       0 |        0 |       0 |       0 | 1-15
+  ...red.config.ts |       0 |        0 |       0 |       0 | 1-15
+  ...een.config.ts |       0 |        0 |       0 |       0 | 1-15
+  ...red.config.ts |       0 |        0 |       0 |       0 | 1-15
+  ...ion.config.ts |       0 |        0 |       0 |       0 | 1-21
+  ...tch.config.ts |       0 |        0 |       0 |       0 | 1-15
+  ...ite.config.ts |       0 |        0 |       0 |       0 | 1-15
+  ...ead.config.ts |       0 |        0 |       0 |       0 | 1-18
+  ...tch.config.ts |       0 |        0 |       0 |       0 | 1-15
+  ...ool.config.ts |       0 |        0 |       0 |       0 | 1-17
+  ...ema.config.ts |       0 |        0 |       0 |       0 | 1-24
+  ...ter.config.ts |       0 |        0 |       0 |       0 | 1-30
+  ...ure.config.ts |       0 |        0 |       0 |       0 | 1-24
+  ...ory.config.ts |       0 |        0 |       0 |       0 | 1-25
+  ...ath.config.ts |       0 |        0 |       0 |       0 | 1-20
+  ...ent.config.ts |       0 |        0 |       0 |       0 | 1-14
+  ...ity.config.ts |       0 |        0 |       0 |       0 | 1-18
+  ...nce.config.ts |       0 |        0 |       0 |       0 | 1-14
+  ...ult.config.ts |       0 |        0 |       0 |       0 | 1-20
+  ...ity.config.ts |       0 |        0 |       0 |       0 | 1-14
+  ...ust.config.ts |       0 |        0 |       0 |       0 | 1-18
+  ...ion.config.ts |       0 |        0 |       0 |       0 | 1-15
+  ...ath.config.ts |       0 |        0 |       0 |       0 | 1-19
+  ...nal.config.ts |       0 |        0 |       0 |       0 | 1-19
+  ...ine.config.ts |       0 |        0 |       0 |       0 | 1-18
+  ...fer.config.ts |       0 |        0 |       0 |       0 | 1-18
+  ...ote.config.ts |       0 |        0 |       0 |       0 | 1-18
+  ...nge.config.ts |       0 |        0 |       0 |       0 | 1-18
+  ...tor.config.ts |       0 |        0 |       0 |       0 | 1-18
+  ...ose.config.ts |       0 |        0 |       0 |       0 | 1-18
+  ...arn.config.ts |       0 |        0 |       0 |       0 | 1-18
+  ...mit.config.ts |       0 |        0 |       0 |       0 | 1-19
+  ...ion.config.ts |       0 |        0 |       0 |       0 | 1-19
+  ...uct.config.ts |       0 |        0 |       0 |       0 | 1-18
+  ...och.config.ts |       0 |        0 |       0 |       0 | 1-18
+  ...ion.config.ts |       0 |        0 |       0 |       0 | 1-15
+  ...ing.config.ts |       0 |        0 |       0 |       0 | 1-19
+  ...xit.config.ts |       0 |        0 |       0 |       0 | 1-19
+  ...ion.config.ts |       0 |        0 |       0 |       0 | 1-15
+  ...ess.config.ts |       0 |        0 |       0 |       0 | 1-15
+  ...ert.config.ts |       0 |        0 |       0 |       0 | 1-10
+  ...-v2.config.ts |       0 |        0 |       0 |       0 | 1-40
+  ...ion.config.ts |       0 |        0 |       0 |       0 | 1-20
+  ...ive.config.ts |       0 |        0 |       0 |       0 | 1-19
+  ...ery.config.ts |       0 |        0 |       0 |       0 | 1-24
+  ...ner.config.ts |       0 |        0 |       0 |       0 | 1-21
+  ...ion.config.ts |       0 |        0 |       0 |       0 | 1-24
+ ...ge-browser/src |     0.1 |       50 |   21.05 |     0.1 |
+  archive.ts       |       0 |        0 |       0 |       0 | 1-1686
+  index.ts         |       0 |      100 |     100 |       0 | 2-39
+  ...aintenance.ts |       0 |      100 |     100 |       0 | 4-15
+  issuance.ts      |       0 |      100 |     100 |       0 | 4-34
+  live-journal.ts  |       0 |        0 |       0 |       0 | 1-3518
+  maintenance.ts   |       0 |      100 |     100 |       0 | 15-288
+  room-head.ts     |       0 |        0 |       0 |       0 | 1-460
+  seal-evidence.ts |     100 |      100 |     100 |     100 |
+  seal-signing.ts  |    3.01 |      100 |       0 |    3.01 | 36-332
+  seal-vote.ts     |     100 |      100 |     100 |     100 |
+  ...t-transfer.ts |       0 |        0 |       0 |       0 | 1-3534
+ ...r/src/internal |    2.13 |       45 |    2.65 |    2.13 |
+  ...eclamation.ts |       0 |        0 |       0 |       0 | 1-979
+  ...ance-store.ts |       0 |        0 |       0 |       0 | 1-5134
+  idb-adapter.ts   |       0 |        0 |       0 |       0 | 1-2316
+  ...st-control.ts |       0 |        0 |       0 |       0 | 1-112
+  ...eservation.ts |    2.74 |        0 |       0 |    2.74 | ...2-938,962-1205
+  ...y-dispatch.ts |       0 |      100 |     100 |       0 | 9-56
+  ...nt-control.ts |       0 |        0 |       0 |       0 | 1-507
+  ...-retention.ts |    3.65 |      100 |       0 |    3.65 | ...49-150,167-340
+  schema-idb.ts    |   22.87 |      100 |    2.27 |   22.87 | ...1035,1043-1086
+  ...ence-store.ts |    3.12 |      100 |       0 |    3.12 | 48-81,85-311
+  ...e-dispatch.ts |       0 |        0 |       0 |       0 | 1-142
+  ...vote-store.ts |    0.84 |      100 |       0 |    0.84 | 130-183,187-1849
+  ...st-control.ts |       0 |        0 |       0 |       0 | 1-608
+  ...ng-backend.ts |    6.25 |      100 |       0 |    6.25 | 10-58
+  ...retirement.ts |    2.58 |       50 |       0 |    2.58 | ...1359,1379-1593
+  ...ge-manager.ts |       0 |      100 |     100 |       0 | 5-7
+ ...rc/opfs-sqlite |       0 |    11.11 |   11.11 |       0 |
+  ahe-store.ts     |       0 |        0 |       0 |       0 | 1-2281
+  engine.ts        |       0 |        0 |       0 |       0 | 1-503
+  index.ts         |       0 |        0 |       0 |       0 | 1-33
+  ...ance-store.ts |       0 |        0 |       0 |       0 | 1-4318
+  ...rnal-store.ts |       0 |        0 |       0 |       0 | 1-1763
+  room-database.ts |       0 |        0 |       0 |       0 | 1-1263
+  ...retirement.ts |       0 |      100 |     100 |       0 | 5-491
+  signing-store.ts |       0 |        0 |       0 |       0 | 1-2012
+  ...shot-store.ts |       0 |        0 |       0 |       0 | 1-2176
+ storage-node/src  |   12.23 |    51.11 |   25.32 |   12.23 |
+  archive.ts       |    1.73 |      100 |       0 |    1.73 | ...1-171,175-1436
+  index.ts         |     100 |      100 |     100 |     100 |
+  ...aintenance.ts |       0 |      100 |     100 |       0 | 4-15
+  issuance.ts      |     100 |      100 |     100 |     100 |
+  live-journal.ts  |    2.41 |      100 |       0 |    2.41 | ...4258,4262-4266
+  maintenance.ts   |    12.9 |      100 |       0 |    12.9 | ...2,71-74,82-218
+  room-head.ts     |    26.8 |    35.05 |   40.62 |    26.8 | ...1126,1129-1244
+  seal-evidence.ts |   27.32 |       60 |   36.36 |   27.32 | ...96-198,201-207
+  seal-vote.ts     |    6.15 |       60 |   22.22 |    6.15 | ...83-885,888-894
+  ...t-transfer.ts |   24.35 |    56.17 |   45.28 |   24.35 | ...3205,3208-3216
+  ...umentation.ts |       0 |      100 |     100 |       0 | 4-87
+  v3-room-host.ts  |   12.14 |       50 |   34.61 |   12.14 | ...45-286,292-898
+ ...e/src/internal |   37.22 |    56.97 |   55.67 |   37.22 |
+  ...eclamation.ts |    6.75 |    66.66 |    8.69 |    6.75 | ...25-601,606-939
+  bounded-read.ts  |     100 |    87.17 |     100 |     100 | 32-34,80,82-83
+  ...e-scaffold.ts |   51.17 |    54.48 |   70.12 |   51.17 | ...1786,1789-1891
+  ...on-account.ts |   53.84 |       50 |   33.33 |   53.84 | 22-24,27-29
+  host-slice.ts    |     100 |    66.66 |     100 |     100 | 20
+  ...image-memo.ts |    7.22 |        0 |       0 |    7.22 | ...00-325,336-342
+  ...pend-image.ts |    8.69 |      100 |    12.5 |    8.69 | ...29-135,147-252
+  ...dual-image.ts |    7.57 |      100 |       0 |    7.57 | ...02-209,219-225
+  ...on-catalog.ts |    2.89 |       50 |       0 |    2.89 | ...,76-81,91-1464
+  ...n-lifetime.ts |     8.8 |     37.5 |      60 |     8.8 | ...2,47-71,86-374
+  ...eservation.ts |   71.95 |    43.83 |   73.91 |   71.95 | ...89-395,408-409
+  ...riter-gate.ts |   52.72 |       50 |      50 |   52.72 | 69-88,96-101
+  ...ance-store.ts |   46.34 |    54.89 |   66.96 |   46.34 | ...8077,8080-8278
+  ...nt-control.ts |   67.21 |    41.66 |     100 |   67.21 | ...,75-86,107-109
+  room-database.ts |   16.65 |    93.93 |      10 |   16.65 | ...2153,2156-2160
+  ...-retention.ts |    3.44 |      100 |       0 |    3.44 | ...13-114,119-277
+  schema-sqlite.ts |   95.58 |       56 |     100 |   95.58 | ...67-168,179-180
+  ...g-database.ts |   76.45 |       57 |   75.75 |   76.45 | ...32-638,645-646
+  signing-lease.ts |   96.38 |    47.05 |     100 |   96.38 | 101,104-105
+  ...retirement.ts |   21.57 |    42.66 |   38.88 |   21.57 | ...1154,1157-1374
+  ...dency-lock.ts |    5.63 |      100 |       0 |    5.63 | 14-85
+  ...e-filename.ts |     100 |       80 |     100 |     100 | 12
+  ...e-iterator.ts |   75.67 |    66.66 |      75 |   75.67 | 36-38,44-49
+  ...e-revision.ts |   92.04 |    82.97 |     100 |   92.04 | ...89-290,303-305
+  ...ment-cache.ts |    87.5 |    73.07 |     100 |    87.5 | ...46-148,153-155
+ ...l/durable-host |   41.24 |     63.9 |   62.82 |   41.24 |
+  codec.ts         |   76.56 |    67.03 |   83.33 |   76.56 | ...64-268,277-302
+  host.ts          |   66.56 |    62.76 |   58.46 |   66.56 | ...1325,1400-1441
+  protocol.ts      |     100 |      100 |     100 |     100 |
+  worker.ts        |       0 |      100 |     100 |       0 | 14-1037
+ storage/src       |   24.99 |    60.54 |   20.17 |   24.99 |
+  adapter.ts       |    2.27 |      100 |       0 |    2.27 | ...77-611,621-789
+  archive.ts       |       0 |        0 |       0 |       0 |
+  capacity.ts      |    1.89 |      100 |       0 |    1.89 | ...11-232,240-416
+  codecs.ts        |    8.91 |      100 |       0 |    8.91 | ...67-186,196-212
+  contract.ts      |       0 |        0 |       0 |       0 | 1-441
+  index.ts         |     100 |      100 |     100 |     100 |
+  maintenance.ts   |   30.16 |    36.06 |   25.92 |   30.16 | ...36-871,881-886
+  memory.ts        |   22.68 |      100 |       0 |   22.68 | ...39-246,253-254
+  ...nt-control.ts |   53.55 |    72.78 |   61.76 |   53.55 | ...1364,1368-1371
+  room-head.ts     |    8.31 |      100 |       0 |    8.31 | ...14-618,632-663
+  ...-retention.ts |   28.69 |      100 |       0 |   28.69 | ...46-347,386-409
+  ...t-transfer.ts |   23.58 |    51.51 |   25.45 |   23.58 | ...1592-1670,1735
+  types.ts         |     100 |      100 |     100 |     100 |
+  values.ts        |   63.88 |    61.53 |   33.33 |   63.88 | ...93-104,151-153
+ ...e/src/internal |   18.09 |    66.66 |   18.01 |   18.09 |
+  bounded-read.ts  |   11.98 |     91.3 |   16.66 |   11.98 | ...1148,1157-1205
+  ...e-verifier.ts |   11.11 |      100 |       0 |   11.11 | ...29-135,144-156
+  ...bytes-memo.ts |    22.1 |      100 |      25 |    22.1 | ...09-126,135-147
+  ...sted-state.ts |    8.53 |      100 |       0 |    8.53 | ...45-123,152-161
+  transition.ts    |    8.94 |      100 |       0 |    8.94 | ...48-749,752-779
+  validation.ts    |   78.19 |    57.35 |   72.22 |   78.19 | ...99-300,308-313
+ test-utils/src    |       0 |    28.57 |   28.57 |       0 |
+  ...-generator.ts |       0 |        0 |       0 |       0 | 1-55
+  ...te-machine.ts |       0 |        0 |       0 |       0 | 1-59
+  index.ts         |       0 |        0 |       0 |       0 | 1-3
+  ...ty-harness.ts |       0 |      100 |     100 |       0 | 12-505
+  ...comparison.ts |       0 |        0 |       0 |       0 | 1-271
+  shadow-runner.ts |       0 |        0 |       0 |       0 | 1-326
+  ...-telemetry.ts |       0 |      100 |     100 |       0 | 4-307
+ tracer/src        |       0 |        0 |       0 |       0 |
+  ...er.browser.ts |       0 |        0 |       0 |       0 | 1-13
+  ...xt-manager.ts |       0 |        0 |       0 |       0 | 1-12
+  index.ts         |       0 |        0 |       0 |       0 | 1-312
+ types/src         |       0 |    89.47 |   89.47 |       0 |
+  acl.ts           |       0 |      100 |     100 |       0 | 3-26
+  bitset.ts        |       0 |        0 |       0 |       0 |
+  constants.ts     |       0 |        0 |       0 |       0 | 1-2
+  ...-discovery.ts |       0 |        0 |       0 |       0 |
+  ...-reconnect.ts |       0 |        0 |       0 |       0 |
+  drp.ts           |       0 |      100 |     100 |       0 | 11-19
+  enum.ts          |       0 |        0 |       0 |       0 | 1-14
+  finality.ts      |       0 |        0 |       0 |       0 |
+  hashgraph.ts     |       0 |      100 |     100 |       0 | 9-43
+  index.ts         |       0 |      100 |     100 |       0 | 5-39
+  ...val-runner.ts |       0 |        0 |       0 |       0 |
+  keychain.ts      |       0 |        0 |       0 |       0 |
+  logger.ts        |       0 |        0 |       0 |       0 |
+  message-queue.ts |       0 |        0 |       0 |       0 |
+  metrics.ts       |       0 |        0 |       0 |       0 |
+  network.ts       |       0 |        0 |       0 |       0 |
+  node.ts          |       0 |        0 |       0 |       0 |
+  object.ts        |       0 |        0 |       0 |       0 |
+  ...te-machine.ts |       0 |        0 |       0 |       0 |
+ utils/src         |       0 |      100 |     100 |       0 |
+  index.ts         |       0 |      100 |     100 |       0 | 14-172
+ utils/src/debug   |       0 |       50 |      50 |       0 |
+  ...visualizer.ts |       0 |      100 |     100 |       0 | 33-298
+  index.ts         |       0 |        0 |       0 |       0 | 1
+ utils/src/hash    |       0 |        0 |       0 |       0 |
+  index.ts         |       0 |        0 |       0 |       0 | 1-17
+ ...mory-benchmark |       0 |      100 |     100 |       0 |
+  index.ts         |       0 |      100 |     100 |       0 | 6-94
+ ...omise/deferred |       0 |      100 |     100 |       0 |
+  index.ts         |       0 |      100 |     100 |       0 | 5-19
+ ...romise/timeout |       0 |      100 |     100 |       0 |
+  index.ts         |       0 |      100 |     100 |       0 | 23-28
+ .../serialization |       0 |        0 |       0 |       0 |
+  equality.ts      |       0 |        0 |       0 |       0 | 1-595
+  index.ts         |       0 |        0 |       0 |       0 | 1-73
+ utils/src/set     |       0 |      100 |     100 |       0 |
+  index.ts         |       0 |      100 |     100 |       0 | 8-22
+ validation/src    |       0 |    33.33 |   33.33 |       0 |
+  errors.ts        |       0 |        0 |       0 |       0 | 1-69
+  index.ts         |       0 |        0 |       0 |       0 | 1-2
+  vertex.ts        |       0 |      100 |     100 |       0 | 2-126
+ ...on/src/schemas |       0 |        0 |       0 |       0 |
+  message.ts       |       0 |        0 |       0 |       0 | 1-10
+ worker-host       |       0 |        0 |       0 |       0 |
+  ...ake.config.ts |       0 |        0 |       0 |       0 | 1-17
+  ...oad.config.ts |       0 |        0 |       0 |       0 | 1-14
+ worker-host/src   |       0 |    22.22 |   22.22 |       0 |
+  error.ts         |       0 |        0 |       0 |       0 | 1-85
+  executor.ts      |       0 |        0 |       0 |       0 | 1-348
+  host.ts          |       0 |        0 |       0 |       0 | 1-593
+  index.ts         |       0 |        0 |       0 |       0 | 1-12
+  metrics.ts       |       0 |        0 |       0 |       0 | 1-149
+  ...oad.worker.ts |       0 |        0 |       0 |       0 | 1-80
+  ring-buffer.ts   |       0 |      100 |     100 |       0 | 6-142
+  wire.ts          |       0 |      100 |     100 |       0 | 2-208
+  worker.ts        |       0 |        0 |       0 |       0 | 1-254
+-------------------|---------|----------|---------|---------|-------------------
+ERROR: Coverage for lines (23.21%) does not meet global threshold (70%)

@@ -1,0 +1,11 @@
+{
+  version: 'v22.23.4',
+  platform: 'darwin',
+  arch: 'arm64',
+  cpu: 'Apple M1 Max',
+  base: '6f96c68a56438a4d40388aaeec1826ff105e5f1c1b7de11a777488dcc3dc7b5d',
+  trial: 'd0313df1439efaf8b195300b0e657c92fed229757499c00733999d64aef7cad1',
+  bytes: 27794
+}
+N U wave4_thread_ms trial_thread_ms ratio paired_median paired_p25 paired_p75 wave4_wall_ms trial_wall_ms
+PASS 34 datasets, 21366 signatures, both APIs + node:crypto per item

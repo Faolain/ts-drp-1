@@ -304,6 +304,29 @@ describe("scanCanonicalFields differential and fuzz parity vs decodeCanonical", 
 		});
 	});
 
+	it("validates skipped integer widths, minimality, limits and inexact values like a full decode", () => {
+		const cases = [
+			encodeCanonical({ value: [0, -64, 64, 2 ** 27, 2 ** 48 - 1, -(2 ** 48), 2 ** 48, Number.MAX_SAFE_INTEGER] }),
+			encodeCanonical({ value: "\uFEFFmessage" }),
+			encodeCanonical({ value: new Map([[1, new Set([true, false])]]) }),
+		];
+		// One string key "a", followed by a truncated or non-minimal integer of each width.
+		for (let width = 1; width <= 10; width++) {
+			const bytes = Uint8Array.of(8, 1, 5, 1, 97, 3, ...new Array<number>(width).fill(0x80));
+			cases.push(bytes, Uint8Array.of(...bytes, 0));
+		}
+		const unsafe = encodeCanonical({ value: Number.MAX_SAFE_INTEGER });
+		unsafe[unsafe.length - 8] |= 1; // The next zigzag value maps to -2^53.
+		cases.push(unsafe);
+		for (const bytes of cases) {
+			for (const limits of LIMITS) {
+				expect(outcome(() => scanCanonicalFieldSlices(bytes, [], [], limits)?.exact)).toEqual(
+					outcome(() => decodeCanonicalExactness(bytes, limits).exact)
+				);
+			}
+		}
+	});
+
 	it("scanCanonicalFieldSlices extracts exact canonical field bytes without re-encoding", () => {
 		const appState = {
 			blocks: Array.from({ length: 50 }, (_, i) => ({ id: `blk-${i}`, x: i, y: i * 2 })),

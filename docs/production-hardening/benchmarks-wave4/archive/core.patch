@@ -1,0 +1,242 @@
+diff --git a/packages/canonical/src/exact.ts b/packages/canonical/src/exact.ts
+index 2ff1402..4f7640b 100644
+--- a/packages/canonical/src/exact.ts
++++ b/packages/canonical/src/exact.ts
+@@ -10,6 +10,7 @@ export {
+ 	canonicalWidth,
+ 	createCanonicalWalker,
+ 	decodeCanonicalExactness,
++	isExactCanonicalObject,
+ 	encodeCanonicalFragment,
+ 	encodeCanonicalSized,
+ 	getCanonicalEncodedFragmentBytes,
+diff --git a/packages/canonical/src/internal/codec.ts b/packages/canonical/src/internal/codec.ts
+index e53af0c..779eac4 100644
+--- a/packages/canonical/src/internal/codec.ts
++++ b/packages/canonical/src/internal/codec.ts
+@@ -2616,6 +2616,22 @@ export function decodeCanonicalExactness(
+ 	return Object.freeze({ value, exact });
+ }
+ 
++/** Check an object without materializing it. A false result requires the normal decode path. */
++export function isExactCanonicalObject(input: Uint8Array): boolean {
++	if (decodeScopes > 0 || callObserver !== undefined) return false;
++	const bytes = intrinsicDecoderBytes(input);
++	if (bytes[0] !== TAG.OBJECT || bytes.byteLength > DEFAULT_LIMITS.maxBytes) return false;
++	const reader = new Reader(bytes, DEFAULT_LIMITS);
++	try {
++		skipValue(reader, 0);
++	} catch (error) {
++		// Retain the original decoder's exact diagnostic and failure ordering.
++		if (error instanceof CanonicalDecodingError) return false;
++		throw error;
++	}
++	return reader.exact && reader.offset === bytes.byteLength;
++}
++
+ /** Zero-allocation subtree validator/skipper matching decodeInternal's exact errors and limits. */
+ function skipValue(reader: Reader, depth: number): void {
+ 	if (depth > reader.limits.maxDepth) {
+@@ -2633,6 +2649,18 @@ function skipValue(reader: Reader, depth: number): void {
+ 		case TAG.TRUE:
+ 			return;
+ 		case TAG.INTEGER: {
++			// Up to seven groups carry at most 49 bits, always a safe zigzag value.
++			// Check minimality without allocating a BigInt for timestamps. Keep
++			// the original range and error checks for longer or incomplete values.
++			const start = reader.offset;
++			const stop = Math.min(start + 7, bytes.byteLength);
++			for (let i = start; i < stop; i++) {
++				const byte = bytes[i]!;
++				if (byte >= 128) continue;
++				if (i > start && byte === 0) throw new CanonicalDecodingError("non-minimal varuint");
++				reader.offset = i + 1;
++				return;
++			}
+ 			const encoded = reader.varUint();
+ 			if (typeof encoded !== "number") {
+ 				const magnitude = encoded >> BigInt(1);
+diff --git a/packages/compaction/src/archive-columnar.ts b/packages/compaction/src/archive-columnar.ts
+index 96c339e..baefe3a 100644
+--- a/packages/compaction/src/archive-columnar.ts
++++ b/packages/compaction/src/archive-columnar.ts
+@@ -1,6 +1,6 @@
+ import { sha256 as nobleSha256 } from "@noble/hashes/sha2";
+ import { compareBytes, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+-import { decodeCanonicalExactness } from "@ts-drp/canonical/exact";
++import { decodeCanonicalExactness, isExactCanonicalObject } from "@ts-drp/canonical/exact";
+ import { vertexCanonicalBytes } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
+ 
+ import { copyExactByteCarrier } from "./exact-byte-carrier.js";
+@@ -366,6 +366,15 @@ export function inflateRawBoundedPure(input: Uint8Array, maxDecompressedBytes: n
+ 	};
+ 
+ 	const decodeSymbol = (table: HuffmanTable): number => {
++		if (table === FIXED_DIST_TABLE) return FIXED_DIST_LOOKUP[readBits(5)];
++		if (table === FIXED_LIT_TABLE && bytePos + 1 < input.byteLength) {
++			// Peek two bytes. Only consume the matched code, never the next
++			// block header or a trailing byte. Keep the original tail path.
++			const lookahead = bitBuf | ((input[bytePos] | (input[bytePos + 1] << 8)) << bitCount);
++			const symbol = FIXED_LIT_LOOKUP[lookahead & 511];
++			readBits(FIXED_LIT_BITS[symbol]);
++			return symbol;
++		}
+ 		let code = 0;
+ 		let first = 0;
+ 		let index = 0;
+@@ -476,6 +485,11 @@ export function inflateRawBoundedPure(input: Uint8Array, maxDecompressedBytes: n
+ 					if (dist > outPos) throw new TypeError("RFC 1951 back-reference exceeds output history");
+ 					ensureCapacity(outPos + matchLen);
+ 					let src = outPos - dist;
++					if (matchLen >= 16 && matchLen <= dist) {
++						out.copyWithin(outPos, src, src + matchLen);
++						outPos += matchLen;
++						continue;
++					}
+ 					for (let k = 0; k < matchLen; k++) {
+ 						out[outPos++] = out[src++];
+ 					}
+@@ -522,8 +536,15 @@ const FIXED_LIT_BITS = new Uint8Array(288);
+ })();
+ 
+ const FIXED_DIST_CODES = new Uint8Array(30);
++const FIXED_LIT_LOOKUP = new Uint16Array(512);
++const FIXED_DIST_LOOKUP = new Uint8Array(32);
+ ((): void => {
+ 	for (let i = 0; i < 30; i++) FIXED_DIST_CODES[i] = reverseBits(i, 5);
++	for (let sym = 0; sym < 32; sym++) FIXED_DIST_LOOKUP[reverseBits(sym, 5)] = sym;
++	for (let sym = 0; sym < 288; sym++) {
++		const step = 1 << FIXED_LIT_BITS[sym];
++		for (let i = FIXED_LIT_CODES[sym]; i < 512; i += step) FIXED_LIT_LOOKUP[i] = sym;
++	}
+ })();
+ 
+ function deflateRawStoredPure(input: Uint8Array): Uint8Array {
+@@ -877,12 +898,22 @@ class ByteReader {
+ 	}
+ 
+ 	readVaruint(): number {
++		const byte = this.#buf[this.#pos];
++		if (byte < 128) {
++			this.#pos++;
++			return byte;
++		}
+ 		const bi = this.readVaruintBigInt();
+ 		if (bi > MAX_SAFE_BIGINT) throw new RangeError("varuint exceeds MAX_SAFE_INTEGER");
+ 		return Number(bi);
+ 	}
+ 
+ 	readZigZag(): number {
++		const byte = this.#buf[this.#pos];
++		if (byte < 128) {
++			this.#pos++;
++			return (byte >>> 1) ^ -(byte & 1);
++		}
+ 		const u = this.readVaruintBigInt();
+ 		const signed = (u & BI_ONE) === BI_ZERO ? u >> BI_ONE : -((u + BI_ONE) >> BI_ONE);
+ 		if (signed < -MAX_SAFE_BIGINT || signed > MAX_SAFE_BIGINT) {
+@@ -1017,8 +1048,10 @@ function assembleCanonicalVertexBytes(
+ 		settlementSourceBytes: Uint8Array | null;
+ 	}>
+ ): Uint8Array {
+-	const encLogicalTime = encodeCanonical(input.logicalTime);
+-	const encAuthorSeq = encodeCanonical(input.authorSequence);
++	// Both are checked non-negative safe integers. Multiplying by 2 is exact
++	// even when the result exceeds MAX_SAFE_INTEGER since it is always even.
++	const encodedTime = input.logicalTime * 2;
++	const encodedSeq = input.authorSequence * 2;
+ 	const fieldCount = input.settlementSourceBytes !== null ? 11 : 10;
+ 	const depCount = input.dependencies.length;
+ 	const depArrayHeaderLen = 1 + varuintWidth(depCount);
+@@ -1041,14 +1074,14 @@ function assembleCanonicalVertexBytes(
+ 		KEY_OPERATION.byteLength +
+ 		input.opBytes.byteLength +
+ 		KEY_LOGICAL_TIME.byteLength +
+-		encLogicalTime.byteLength +
++		1 + varuintWidth(encodedTime) +
+ 		KEY_DEPENDENCIES.byteLength +
+ 		depArrayHeaderLen +
+ 		depItemsLen +
+ 		KEY_PROTOCOL_MAJOR.byteLength +
+ 		VAL_PROTOCOL_MAJOR_3.byteLength +
+ 		KEY_AUTHOR_SEQUENCE.byteLength +
+-		encAuthorSeq.byteLength;
++		1 + varuintWidth(encodedSeq);
+ 	if (input.settlementSourceBytes !== null) {
+ 		total += KEY_SETTLEMENT_SOURCE.byteLength + input.settlementSourceBytes.byteLength;
+ 	}
+@@ -1090,8 +1123,8 @@ function assembleCanonicalVertexBytes(
+ 
+ 	out.set(KEY_LOGICAL_TIME, p);
+ 	p += KEY_LOGICAL_TIME.byteLength;
+-	out.set(encLogicalTime, p);
+-	p += encLogicalTime.byteLength;
++	out[p++] = 0x03;
++	p = writeVaruintToArray(encodedTime, out, p);
+ 
+ 	out.set(KEY_DEPENDENCIES, p);
+ 	p += KEY_DEPENDENCIES.byteLength;
+@@ -1113,8 +1146,8 @@ function assembleCanonicalVertexBytes(
+ 
+ 	out.set(KEY_AUTHOR_SEQUENCE, p);
+ 	p += KEY_AUTHOR_SEQUENCE.byteLength;
+-	out.set(encAuthorSeq, p);
+-	p += encAuthorSeq.byteLength;
++	out[p++] = 0x03;
++	p = writeVaruintToArray(encodedSeq, out, p);
+ 
+ 	if (input.settlementSourceBytes !== null) {
+ 		out.set(KEY_SETTLEMENT_SOURCE, p);
+@@ -1737,18 +1770,16 @@ export function decodeColumnarArchiveContentChunk(
+ 		}
+ 
+ 		const prevSeq = lastAuthorSeq.get(authorIdx) ?? 0;
+-		const nextSeqBi = BigInt(prevSeq) + BigInt(authorSeqDeltas[c]);
+-		if (nextSeqBi < BI_ZERO || nextSeqBi > MAX_SAFE_BIGINT) {
++		const authorSequence = prevSeq + authorSeqDeltas[c];
++		if (!Number.isSafeInteger(authorSequence) || authorSequence < 0) {
+ 			throw new TypeError("columnar authorSequence out of valid safe integer range");
+ 		}
+-		const authorSequence = Number(nextSeqBi);
+ 		lastAuthorSeq.set(authorIdx, authorSequence);
+ 
+-		const nextLogicalTimeBi = BigInt(prevLogicalTime) + BigInt(logicalTimeDeltas[c]);
+-		if (nextLogicalTimeBi < BI_ONE || nextLogicalTimeBi > MAX_SAFE_BIGINT) {
++		const logicalTime = prevLogicalTime + logicalTimeDeltas[c];
++		if (!Number.isSafeInteger(logicalTime) || logicalTime < 1) {
+ 			throw new TypeError("columnar logicalTime out of valid safe integer range");
+ 		}
+-		const logicalTime = Number(nextLogicalTimeBi);
+ 		prevLogicalTime = logicalTime;
+ 
+ 		const dc = depCounts[c];
+@@ -1782,17 +1813,23 @@ export function decodeColumnarArchiveContentChunk(
+ 		const opLen = opLengths[c];
+ 		const opBytes = opBlob.subarray(opOffset, opOffset + opLen);
+ 		opOffset += opLen;
+-		const { value: opVal, exact: opExact } = decodeCanonicalExactness(opBytes, canonicalLimits);
+-		if (!isPlainObject(opVal) || (!opExact && compareBytes(encodeCanonical(opVal, canonicalLimits), opBytes) !== 0)) {
+-			throw new TypeError("columnar vertex operation is not a canonical plain object");
++		// The framing checks already bound each slice by maxDecompressedBytes.
++		// Default canonical depth and item limits equal canonicalLimits here.
++		if (!isExactCanonicalObject(opBytes)) {
++			const { value: opVal, exact: opExact } = decodeCanonicalExactness(opBytes, canonicalLimits);
++			if (!isPlainObject(opVal) || (!opExact && compareBytes(encodeCanonical(opVal, canonicalLimits), opBytes) !== 0)) {
++				throw new TypeError("columnar vertex operation is not a canonical plain object");
++			}
+ 		}
+ 
+ 		let settlementSourceBytes: Uint8Array | null = null;
+ 		if (hasSettlementSource && settlementPresence[c] === 1) {
+ 			const sb = settlementSlices[settlementCursor++];
+-			const { value: sVal, exact: sExact } = decodeCanonicalExactness(sb, canonicalLimits);
+-			if (!isPlainObject(sVal) || (!sExact && compareBytes(encodeCanonical(sVal, canonicalLimits), sb) !== 0)) {
+-				throw new TypeError("columnar vertex settlementSource is not a canonical plain object");
++			if (!isExactCanonicalObject(sb)) {
++				const { value: sVal, exact: sExact } = decodeCanonicalExactness(sb, canonicalLimits);
++				if (!isPlainObject(sVal) || (!sExact && compareBytes(encodeCanonical(sVal, canonicalLimits), sb) !== 0)) {
++					throw new TypeError("columnar vertex settlementSource is not a canonical plain object");
++				}
+ 			}
+ 			settlementSourceBytes = sb;
+ 		}

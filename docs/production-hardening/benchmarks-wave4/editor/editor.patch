@@ -1,0 +1,198 @@
+--- a/examples/richtext-editor/src/richtext-editor-surface.ts
++++ b/examples/richtext-editor/src/richtext-editor-surface.ts
+@@ -50,8 +50,37 @@
+ 	return "#";
+ }
+ 
++// resolveRichTextMarks emits sorted, nonempty spans, at most one per type at a point.
++// Keep their input order and end expired intervals before activating a shared start.
+ function sliceTextByMarks(visibleText: string, marks: readonly CompactedMarkSpan[]): readonly TextSegment[] {
+ 	const len = visibleText.length;
++	if (!len) return [];
++	let previous = 0;
++	for (const mark of marks) {
++		if (!Number.isSafeInteger(mark.start) || !Number.isSafeInteger(mark.end) || !(mark.start >= previous && mark.start < mark.end && mark.end <= len)) {
++			return sliceUnordered(visibleText, marks);
++		}
++		previous = mark.start;
++	}
++	const segments: TextSegment[] = [];
++	let active: CompactedMarkSpan[] = [];
++	let next = 0;
++	let start = 0;
++	while (start < len) {
++		active = active.filter((mark) => mark.end > start);
++		while (next < marks.length && marks[next].start === start) {
++			active.push(marks[next++]);
++		}
++		let end = marks[next]?.start ?? len;
++		for (const mark of active) end = Math.min(end, mark.end);
++		segments.push({ start, end, text: visibleText.slice(start, end), marks: active });
++		start = end;
++	}
++	return segments;
++}
++
++function sliceUnordered(visibleText: string, marks: readonly CompactedMarkSpan[]): readonly TextSegment[] {
++	const len = visibleText.length;
+ 	if (len === 0) return [];
+ 	const boundaries = new Set<number>([0, len]);
+ 	for (const mark of marks) {
+@@ -309,14 +338,45 @@
+ 	let lastSelection: LocalSelectionRange = { anchor: 0, head: 0, start: 0, end: 0 };
+ 	let latestCursors: ReadonlyMap<string, RemotePeerCursor> = new Map();
+ 	let rendering = false;
++
++	// Never use cached endpoints after native input, IME changes, or structural mutations.
++	// The observer callback handles previous tasks, takeRecords handles the current one.
++	type Leaf = { node: Text; start: number; end: number };
++	let leaves: Leaf[] | null = null;
++	let leafStarts = new WeakMap<Node, number>();
++	const observer = new MutationObserver(() => { leaves = null; });
++	const observe = (): void => {
++		observer.observe(editorEl, { subtree: true, childList: true, characterData: true });
++	};
++	const validLeaves = (): Leaf[] | null => {
++		if (observer.takeRecords().length) leaves = null;
++		return leaves;
++	};
++	const pointAt = (offset: number): { node: Node; offset: number } => {
++		const items = validLeaves();
++		if (!items?.length) return offsetToDomPoint(editorEl, offset);
++		let low = 0;
++		let high = items.length - 1;
++		while (low < high) {
++			const mid = (low + high) >>> 1;
++			if (items[mid].end < offset) low = mid + 1;
++			else high = mid;
++		}
++		const leaf = items[low];
++		return { node: leaf.node, offset: Math.min(leaf.end, Math.max(0, offset)) - leaf.start };
++	};
++	const offsetAt = (node: Node, offset: number): number | null => {
++		const start = validLeaves() ? leafStarts.get(node) : undefined;
++		return start === undefined ? domPointToOffset(editorEl, node, offset) : start + offset;
++	};
+ 
+ 	const readDomSelection = (maxLen = lastRenderedText.length): LocalSelectionRange => {
+ 		const sel = window.getSelection();
+ 		if (sel === null || sel.rangeCount === 0 || sel.anchorNode === null || sel.focusNode === null) {
+ 			return lastSelection;
+ 		}
+-		const a = domPointToOffset(editorEl, sel.anchorNode, sel.anchorOffset);
+-		const h = domPointToOffset(editorEl, sel.focusNode, sel.focusOffset);
++		const a = offsetAt(sel.anchorNode, sel.anchorOffset);
++		const h = offsetAt(sel.focusNode, sel.focusOffset);
+ 		if (a === null || h === null) return lastSelection;
+ 		const anchor = Math.max(0, Math.min(a, maxLen));
+ 		const head = Math.max(0, Math.min(h, maxLen));
+@@ -336,8 +396,8 @@
+ 		if (document.activeElement !== editorEl) return;
+ 		const sel = window.getSelection();
+ 		if (sel === null) return;
+-		const startPt = offsetToDomPoint(editorEl, a);
+-		const endPt = offsetToDomPoint(editorEl, h);
++		const startPt = pointAt(a);
++		const endPt = pointAt(h);
+ 		try {
+ 			sel.setBaseAndExtent(startPt.node, startPt.offset, endPt.node, endPt.offset);
+ 		} catch {
+@@ -350,9 +410,13 @@
+ 	};
+ 
+ 	const paintRemoteCursors = (): void => {
+-		cursorOverlayEl.replaceChildren();
++		// Overlay children are absolutely positioned. Read all ranges before one live DOM write.
++		const overlay = document.createDocumentFragment();
+ 		const overlayRect = cursorOverlayEl.getBoundingClientRect();
+-		if (overlayRect.width === 0 && overlayRect.height === 0) return;
++		if (overlayRect.width === 0 && overlayRect.height === 0) {
++			cursorOverlayEl.replaceChildren();
++			return;
++		}
+ 
+ 		for (const cursor of latestCursors.values()) {
+ 			const start = Math.max(
+@@ -366,8 +430,8 @@
+ 
+ 			if (end > start && lastRenderedText.length > 0) {
+ 				const range = document.createRange();
+-				const startPt = offsetToDomPoint(editorEl, start);
+-				const endPt = offsetToDomPoint(editorEl, end);
++				const startPt = pointAt(start);
++				const endPt = pointAt(end);
+ 				range.setStart(startPt.node, startPt.offset);
+ 				range.setEnd(endPt.node, endPt.offset);
+ 				for (const rect of Array.from(range.getClientRects())) {
+@@ -379,7 +443,7 @@
+ 					hl.style.width = `${Math.max(2, rect.width)}px`;
+ 					hl.style.height = `${Math.max(16, rect.height)}px`;
+ 					hl.style.backgroundColor = `${cursor.color}38`;
+-					cursorOverlayEl.appendChild(hl);
++					overlay.appendChild(hl);
+ 				}
+ 			}
+ 
+@@ -389,7 +453,7 @@
+ 			let caretTop = 18;
+ 			let caretHeight = 22;
+ 			if (lastRenderedText.length > 0) {
+-				const pt = offsetToDomPoint(editorEl, headOffset);
++				const pt = pointAt(headOffset);
+ 				const caretRange = document.createRange();
+ 				caretRange.setStart(pt.node, pt.offset);
+ 				caretRange.collapse(true);
+@@ -421,8 +485,9 @@
+ 			label.style.backgroundColor = cursor.color;
+ 			label.textContent = cursor.name || cursor.sender.slice(0, 8);
+ 			caret.appendChild(label);
+-			cursorOverlayEl.appendChild(caret);
++			overlay.appendChild(caret);
+ 		}
++		cursorOverlayEl.replaceChildren(overlay);
+ 	};
+ 
+ 	let preInputRange: LocalSelectionRange | null = null;
+@@ -437,8 +502,8 @@
+ 		const ranges = typeof event.getTargetRanges === "function" ? event.getTargetRanges() : [];
+ 		const target = ranges[0];
+ 		if (target !== undefined) {
+-			const start = domPointToOffset(editorEl, target.startContainer, target.startOffset);
+-			const end = domPointToOffset(editorEl, target.endContainer, target.endOffset);
++			const start = offsetAt(target.startContainer, target.startOffset);
++			const end = offsetAt(target.endContainer, target.endOffset);
+ 			if (start !== null && end !== null) {
+ 				const lo = Math.min(start, end);
+ 				const hi = Math.max(start, end);
+@@ -472,10 +537,21 @@
+ 		try {
+ 			const frag = document.createDocumentFragment();
+ 			const segments = sliceTextByMarks(visibleText, marks);
++			const nextLeaves: Leaf[] = [];
++			leafStarts = new WeakMap();
++			const normalize = visibleText.includes("\r");
+ 			for (const seg of segments) {
+-				frag.appendChild(createMarkedNode(seg));
++				const root = createMarkedNode(seg);
++				frag.appendChild(root);
++				let node = root;
++				while (node.firstChild) node = node.firstChild;
++				nextLeaves.push({ node: node as Text, start: seg.start, end: seg.end });
++				if (!normalize) leafStarts.set(node, seg.start);
+ 			}
++			observer.disconnect();
+ 			editorEl.replaceChildren(frag);
++			leaves = nextLeaves;
++			observe();
+ 			lastState = state;
+ 			lastRenderedText = visibleText;
+ 			lastRenderedMarks = marks;
+@@ -634,6 +710,8 @@
+ 			onSelectionChange(lastSelection);
+ 		},
+ 		destroy(): void {
++			observer.disconnect();
++			leaves = null;
+ 			editorEl.removeEventListener("beforeinput", handleBeforeInput);
+ 			editorEl.removeEventListener("compositionstart", handleCompositionStart);
+ 			editorEl.removeEventListener("input", handleInput);
