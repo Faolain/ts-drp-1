@@ -24,6 +24,22 @@ const CONTROL_BUNDLE = ["check-freeze.mjs", "freeze-policy.json", "profile.json"
 const CONTROL_WORKFLOWS = Array.from({ length: 5 }, (_, index) => `.github/workflows/control-${index + 1}.yml`);
 const CONTROL_LEGACY = Array.from({ length: 5 }, (_, index) => `legacy/artifact-${index + 1}.txt`);
 const SUCCESSOR_CHECKER = `${CONTROL_OWNER}/check-freeze.mjs`;
+const TEMP_CLEANUP_RM_OPTIONS = Object.freeze({
+	force: true,
+	maxRetries: 8,
+	recursive: true,
+	retryDelay: 50,
+});
+
+/** Removes a temporary directory tree with retries for transient Linux ENOTEMPTY/EBUSY races. */
+export function removeTemporaryTree(path, remove = rmSync) {
+	remove(path, TEMP_CLEANUP_RM_OPTIONS);
+}
+
+function disableBackgroundGc(root) {
+	git(root, "config", "gc.auto", "0");
+	git(root, "config", "gc.autoDetach", "false");
+}
 
 function command(root, executable, args, options = {}) {
 	return spawnSync(executable, args, {
@@ -74,7 +90,7 @@ function put(root, path, bytes) {
 
 function commit(root, message, allowEmpty = false) {
 	git(root, "add", "-A");
-	const args = ["commit", "-q", "-m", message];
+	const args = ["-c", "gc.auto=0", "-c", "gc.autoDetach=false", "commit", "-q", "-m", message];
 	if (allowEmpty) args.push("--allow-empty");
 	git(root, ...args);
 	return git(root, "rev-parse", "HEAD");
@@ -83,6 +99,7 @@ function commit(root, message, allowEmpty = false) {
 function initializeControl(repositoryRoot) {
 	const root = mkdtempSync(join(tmpdir(), "ts-drp-freeze-successor-control-"));
 	git(root, "init", "-q");
+	disableBackgroundGc(root);
 	git(root, "config", "user.name", "freeze-successor-control");
 	git(root, "config", "user.email", "freeze-successor@example.invalid");
 	for (const path of CONTROL_LEGACY) put(root, path, "legacy\n");
@@ -142,7 +159,7 @@ export function runControlledPositive(repositoryRoot, topology, mode) {
 		}
 		return { ...executeControl(state, upstream), cleanupPath: state.root };
 	} finally {
-		rmSync(state.root, { force: true, recursive: true });
+		removeTemporaryTree(state.root);
 	}
 }
 
@@ -191,7 +208,7 @@ export function runControlledMutation(repositoryRoot, mutation) {
 		commit(state.root, "mutated candidate");
 		return executeControl(state, state.base);
 	} finally {
-		rmSync(state.root, { force: true, recursive: true });
+		removeTemporaryTree(state.root);
 	}
 }
 
@@ -202,6 +219,7 @@ export async function runHistoricalBaselines(repositoryRoot, predecessors) {
 		const cloned = command(root, "git", ["clone", "--shared", "--no-checkout", repositoryRoot, "repository"]);
 		if (cloned.status !== 0) throw new Error(`${cloned.stdout}\n${cloned.stderr}`);
 		const clone = resolve(root, "repository");
+		disableBackgroundGc(clone);
 		git(clone, "config", "advice.detachedHead", "false");
 		const results = [];
 		for (const predecessor of predecessors) {
@@ -223,7 +241,7 @@ export async function runHistoricalBaselines(repositoryRoot, predecessors) {
 		}
 		return results;
 	} finally {
-		rmSync(root, { force: true, recursive: true });
+		removeTemporaryTree(root);
 	}
 }
 
@@ -523,10 +541,11 @@ function isolatedClone(repositoryRoot, revision, label) {
 	const parent = realpathSync(mkdtempSync(join(tmpdir(), `ts-drp-freeze-${label}-`)));
 	const cloned = command(parent, "git", ["clone", "--shared", "--no-checkout", repositoryRoot, "repository"]);
 	if (cloned.status !== 0) {
-		rmSync(parent, { force: true, recursive: true });
+		removeTemporaryTree(parent);
 		throw new Error(`${cloned.stdout}\n${cloned.stderr}`);
 	}
 	const root = resolve(parent, "repository");
+	disableBackgroundGc(root);
 	git(root, "checkout", "-q", "--detach", revision);
 	git(root, "config", "user.name", "freeze-successor-integration");
 	git(root, "config", "user.email", "freeze-successor@example.invalid");
@@ -554,7 +573,7 @@ function exactRootRun(repositoryRoot, evidence, revision, base, expectedStdout, 
 			statusBefore,
 		};
 	} finally {
-		rmSync(state.parent, { force: true, recursive: true });
+		removeTemporaryTree(state.parent);
 	}
 }
 
@@ -622,7 +641,7 @@ export async function runCurrentRootDriftMutants(repositoryRoot, contract, readi
 				...result,
 			});
 		} finally {
-			rmSync(state.parent, { force: true, recursive: true });
+			removeTemporaryTree(state.parent);
 		}
 		await yieldToEventLoop();
 	}
@@ -645,7 +664,7 @@ export async function runRootChildPreloadPassthrough(repositoryRoot, contract, r
 			)),
 		};
 	} finally {
-		rmSync(state.parent, { force: true, recursive: true });
+		removeTemporaryTree(state.parent);
 	}
 }
 
@@ -720,7 +739,7 @@ export async function runOrdinaryClassBMutations(repositoryRoot, contract, readi
 						: await executeRepositoryCandidate(state.root, contract, upstream);
 			results.push({ name, result });
 		} finally {
-			rmSync(state.parent, { force: true, recursive: true });
+			removeTemporaryTree(state.parent);
 		}
 		await yieldToEventLoop();
 	}
@@ -763,6 +782,7 @@ export async function runControlledMixedCensusDiagnostics(repositoryRoot, paths)
 	);
 	try {
 		git(root, "init", "-q");
+		disableBackgroundGc(root);
 		git(root, "config", "user.name", "controlled-census");
 		git(root, "config", "user.email", "controlled-census@example.invalid");
 		const rows = [];
@@ -796,7 +816,7 @@ export async function runControlledMixedCensusDiagnostics(repositoryRoot, paths)
 		}
 		return rows;
 	} finally {
-		rmSync(root, { force: true, recursive: true });
+		removeTemporaryTree(root);
 	}
 }
 
@@ -840,7 +860,7 @@ async function executeCurrentCandidate(repositoryRoot, contract, upstream, merge
 			result: await executeRepositoryCandidate(state.root, contract, upstream),
 		};
 	} finally {
-		rmSync(state.parent, { force: true, recursive: true });
+		removeTemporaryTree(state.parent);
 	}
 }
 
@@ -1101,7 +1121,7 @@ async function executeWithRootChildPreload(repositoryRoot, root, contract, upstr
 			})),
 		};
 	} finally {
-		rmSync(preloadRoot, { force: true, recursive: true });
+		removeTemporaryTree(preloadRoot);
 	}
 }
 
@@ -1109,15 +1129,16 @@ function cloneCandidateRepository(repositoryRoot, contract) {
 	const parent = realpathSync(mkdtempSync(join(tmpdir(), "ts-drp-freeze-successor-candidate-")));
 	const cloned = command(parent, "git", ["clone", "--shared", "--no-checkout", repositoryRoot, "repository"]);
 	if (cloned.status !== 0) {
-		rmSync(parent, { force: true, recursive: true });
+		removeTemporaryTree(parent);
 		throw new Error(`${cloned.stdout}\n${cloned.stderr}`);
 	}
 	const root = resolve(parent, "repository");
+	disableBackgroundGc(root);
 	git(root, "config", "user.name", "freeze-successor-candidate-control");
 	git(root, "config", "user.email", "freeze-successor-candidate@example.invalid");
 	const intermediary = intermediaryChainEvidence(repositoryRoot, contract);
 	if (!intermediary.valid || intermediary.correctiveRed.commit === undefined) {
-		rmSync(parent, { force: true, recursive: true });
+		removeTemporaryTree(parent);
 		throw new Error("candidate repository requires the authenticated exact-four corrective RED");
 	}
 	git(root, "checkout", "-q", "--detach", intermediary.correctiveRed.commit);
@@ -1597,7 +1618,7 @@ export async function runRepositoryCandidatePartition(repositoryRoot, contract, 
 		}
 		return { available: true, immutable, inventory, negatives, positives };
 	} finally {
-		rmSync(state.parent, { force: true, recursive: true });
+		removeTemporaryTree(state.parent);
 	}
 }
 
