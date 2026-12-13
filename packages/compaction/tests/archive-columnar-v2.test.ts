@@ -1,4 +1,4 @@
-import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { CanonicalDecodingError, compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { openCanonicalDecodeScope } from "@ts-drp/canonical/decode-scope";
 import { observeCanonicalCalls } from "@ts-drp/canonical/instrumentation";
 import {
@@ -14,6 +14,7 @@ import {
 	archiveAppendMatchesCut,
 	captureCreatorArchiveAppendBinding,
 } from "../../protocol-v3/src/internal/creator-archive-append.js";
+import { checkColumnarObject } from "../src/archive-columnar.js";
 import { verifyArchiveSegmentDigestIntegrity } from "../src/archive.js";
 import { buildMerkleTree, inclusionProof } from "../src/ct-merkle.js";
 import { type CloseSetHistoryCommitmentInput, deriveCloseSetHistoryCommitment } from "../src/history-commitment.js";
@@ -324,6 +325,90 @@ describe("Columnar content reconstruction", () => {
 			const changed = replace(encodeCanonical(delta).subarray(1), encodeCanonical(delta + 1).subarray(1));
 			expect(() => read(changed)).toThrow(`columnar ${field} out of valid safe integer range`);
 		}
+	});
+
+	it("enforces tightened canonical limits in checkColumnarObject and rejects multi-member deflate streams", () => {
+		const nested = encodeCanonical({ a: { b: { c: [1, 2, 3] } } });
+		// Default limits keep the zero-copy scanner fast path with zero full decodes.
+		const close = openCanonicalDecodeScope();
+		let decodes = 0;
+		observeCanonicalCalls((kind) => {
+			if (kind === "decode") decodes++;
+		});
+		try {
+			checkColumnarObject(nested, { maxBytes: nested.byteLength, maxDepth: 128, maxItems: 1_000_000 }, "operation");
+			expect(decodes).toBe(0);
+		} finally {
+			observeCanonicalCalls(undefined);
+			close();
+		}
+
+		// Tightened maxDepth, maxItems, or maxBytes MUST NOT be bypassed by the zero-copy fast path.
+		for (const [limits, expectedLimit] of [
+			[{ maxBytes: nested.byteLength, maxDepth: 2, maxItems: 1_000_000 }, "depth"],
+			[{ maxBytes: nested.byteLength, maxDepth: 128, maxItems: 3 }, "items"],
+			[{ maxBytes: nested.byteLength - 1, maxDepth: 128, maxItems: 1_000_000 }, "bytes"],
+		] as const) {
+			let caught: unknown;
+			try {
+				checkColumnarObject(nested, limits, "operation");
+			} catch (error) {
+				caught = error;
+			}
+			expect(caught).toBeInstanceOf(CanonicalDecodingError);
+			expect((caught as CanonicalDecodingError).resourceLimit).toBe(expectedLimit);
+		}
+
+		// Multi-member RFC 1951 deflate-raw streams (two concatenated valid streams) MUST fail closed.
+		const partA = new TextEncoder().encode("first-member-payload");
+		const partB = new TextEncoder().encode("second-member-payload");
+		const multiPure = Uint8Array.of(...deflateRawPure(partA), ...deflateRawPure(partB));
+		const multiZlib = Uint8Array.of(
+			...new Uint8Array(nodeDeflateRawSync(partA, { level: 6 })),
+			...new Uint8Array(nodeDeflateRawSync(partB, { level: 6 }))
+		);
+		for (const stream of [multiPure, multiZlib]) {
+			expect(() => decompressDeflateRawBounded(stream, 1024)).toThrow(/trailing data/);
+			expect(() => inflateRawBoundedPure(stream, 1024)).toThrow(/trailing data/);
+		}
+
+		// Appending a second valid deflate-raw member onto a real columnar contentChunk MUST be rejected.
+		const frame = {
+			objectId: "room:multi-member",
+			epoch: 0,
+			startOrdinal: 0,
+			recordCount: 1,
+			maxDecompressedBytes: 65536,
+		};
+		const anchor = "cd".repeat(32);
+		const preimage = encodeCanonical({
+			kind: "drp-vertex",
+			protocolMajor: 3,
+			objectId: frame.objectId,
+			epoch: frame.epoch,
+			anchor,
+			author: "alice",
+			authorSequence: 0,
+			logicalTime: 1,
+			dependencies: [anchor],
+			operation: { action: "ping" },
+		});
+		const { contentChunk } = encodeColumnarArchiveSegmentChunks({
+			...frame,
+			records: [
+				{
+					ordinal: 0,
+					exactCanonicalPreimageBytes: preimage,
+					detachedSignature: new Uint8Array(64),
+					vertexDigest: hex(hashDomain("ts-drp/vertex/v3", preimage)),
+				},
+			],
+			forcePureFallback: true,
+		});
+		const appendedMember = Uint8Array.of(...contentChunk, ...deflateRawPure(Uint8Array.of(1, 2, 3)));
+		expect(() => decodeColumnarArchiveContentChunk({ ...frame, contentChunk: appendedMember })).toThrow(
+			/trailing data/
+		);
 	});
 });
 

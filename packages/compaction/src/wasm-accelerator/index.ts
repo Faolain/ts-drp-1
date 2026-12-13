@@ -296,15 +296,20 @@ export function digestReconstructedVertexWasm(bytes: Uint8Array): string | null 
 	if (len === 0 || len > MAX_WASM_VERTEX_BYTES) return null;
 	const wasm = getWasmAccelerator();
 	if (wasm === null || typeof wasm.hashVertexPreimage32 !== "function") return null;
-	const base = wasm.ensureScratchBytes(len + 32, MAX_WASM_VERTEX_BYTES + 32);
-	if (base === 0) return null;
-	const memory = new Uint8Array(wasm.memory.buffer);
-	memory.set(bytes, base);
-	const out = base + len;
-	wasm.hashVertexPreimage32(base, len, out);
-	let digest = "";
-	for (let i = 0; i < 32; i++) digest += DIGEST_HEX_BYTES[memory[out + i]];
-	return digest;
+	try {
+		const base = wasm.ensureScratchBytes(len + 32, MAX_WASM_VERTEX_BYTES + 32);
+		if (base === 0) return null;
+		const memory = new Uint8Array(wasm.memory.buffer);
+		memory.set(bytes, base);
+		const out = base + len;
+		wasm.hashVertexPreimage32(base, len, out);
+		const memAfter = memory.buffer === wasm.memory.buffer ? memory : new Uint8Array(wasm.memory.buffer);
+		let digest = "";
+		for (let i = 0; i < 32; i++) digest += DIGEST_HEX_BYTES[memAfter[out + i]];
+		return digest;
+	} catch {
+		return null;
+	}
 }
 
 export interface ColumnarPackWasmRecordInput {

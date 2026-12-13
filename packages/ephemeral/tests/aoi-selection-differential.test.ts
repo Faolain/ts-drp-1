@@ -92,3 +92,79 @@ it("interleaves leaves and upserts by ID across chunks and keeps the original ke
 	expect(() => sender.encode({ sequence: 3, entities: sparse })).toThrow(TypeError);
 	expect(sender.encode({ sequence: 3, entities: [] })).toHaveLength(3);
 });
+
+it("resolves binary64 double-rounding inversions at radius boundary and heap replacement", () => {
+	const MIN = -2147483648;
+
+	// Case A (must exclude): dx^2 + dy^2 = r^2 + 406, yet float64(dx^2 + dy^2) - float64(r^2) = -2048.
+	const caseAEntity: EntityDelta = { entityId: 1, sequence: 1, x: MIN + 4292721569, y: MIN + 277973 };
+	const caseAInput: AoiSelectionInput = {
+		observerX: MIN,
+		observerY: MIN,
+		radius: 4292721578,
+		maxEntities: 1,
+		entities: [caseAEntity],
+	};
+	expect(selectAoiEntityDeltas(caseAInput)).toEqual([]);
+	expect(selectAoiEntityDeltas(caseAInput)).toEqual(reference(caseAInput));
+
+	// Case B (must include): dx^2 + dy^2 = r^2 exactly, yet float64(dx^2 + dy^2) - float64(r^2) = +2048.
+	const caseBEntity: EntityDelta = { entityId: 2, sequence: 1, x: MIN + 707255037, y: MIN + 4234284684 };
+	const caseBInput: AoiSelectionInput = {
+		observerX: MIN,
+		observerY: MIN,
+		radius: 4292944965,
+		maxEntities: 1,
+		entities: [caseBEntity],
+	};
+	expect(selectAoiEntityDeltas(caseBInput)).toEqual([caseBEntity]);
+	expect(selectAoiEntityDeltas(caseBInput)).toEqual(reference(caseBInput));
+
+	// In-radius heap-replacement inversion: closer^2 = farther^2 - 2, yet float64 rounds closer higher by +2048.
+	// Include a third in-radius entity so entities.length > 2 * maxEntities exercises the max-heap path,
+	// as well as the 2-entity direct-sort path across all arrival orders.
+	const closer: EntityDelta = { entityId: 99, sequence: 1, x: MIN + 3037000001, y: MIN + 3037000001 };
+	const farther: EntityDelta = { entityId: 1, sequence: 1, x: MIN + 3037000000, y: MIN + 3037000002 };
+	const filler: EntityDelta = { entityId: 50, sequence: 1, x: MIN + 3037000002, y: MIN + 3037000002 };
+	const base = { observerX: MIN, observerY: MIN, radius: 0xffff_ffff, maxEntities: 1 };
+	const orders: readonly (readonly EntityDelta[])[] = [
+		[farther, closer],
+		[closer, farther],
+		[farther, filler, closer],
+		[closer, filler, farther],
+		[filler, farther, closer],
+		[filler, closer, farther],
+	];
+	for (const entities of orders) {
+		const input: AoiSelectionInput = { ...base, entities };
+		expect(selectAoiEntityDeltas(input)).toEqual([closer]);
+		expect(selectAoiEntityDeltas(input)).toEqual(reference(input));
+	}
+});
+
+it("rejects sparse arrays with holes at start, middle, or end on createAoiProjectionSender().encode", () => {
+	const item = (entityId: number): EntityDelta => ({ entityId, sequence: 1, x: entityId, y: -entityId });
+	const startHole: EntityDelta[] = [];
+	startHole[1] = item(1);
+	startHole[2] = item(2);
+
+	const middleHole: EntityDelta[] = [item(1)];
+	middleHole[2] = item(2);
+
+	const endHole: EntityDelta[] = [item(1), item(2)];
+	endHole.length = 3;
+
+	const allHoles = new Array<EntityDelta>(2);
+
+	// Reject on initial keyframe batch AND after an established keyframe (delta merge path).
+	for (const sparse of [startHole, middleHole, endHole, allHoles]) {
+		const freshSender = createAoiProjectionSender({ generation: 1, maxPayloadBytes: 25 + 4 * 17 });
+		expect(() => freshSender.encode({ sequence: 0, entities: sparse })).toThrow(TypeError);
+
+		const deltaSender = createAoiProjectionSender({ generation: 1, maxPayloadBytes: 25 + 4 * 17 });
+		expect(deltaSender.encode({ sequence: 0, entities: [item(1), item(3)] })).toHaveLength(1);
+		expect(() => deltaSender.encode({ sequence: 1, entities: sparse })).toThrow(TypeError);
+		// Rejected call MUST NOT advance sender sequence or corrupt subsequent valid deltas.
+		expect(deltaSender.encode({ sequence: 1, entities: [item(1), item(2)] })).toHaveLength(1);
+	}
+});

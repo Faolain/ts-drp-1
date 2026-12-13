@@ -1508,19 +1508,36 @@ export function encodeColumnarArchiveSegmentChunks(
 	});
 }
 
+const DEFAULT_CANONICAL_MAX_BYTES = 256 * 1024 * 1024;
+const DEFAULT_CANONICAL_MAX_DEPTH = 128;
+const DEFAULT_CANONICAL_MAX_ITEMS = 1_000_000;
 const NO_FIELDS: readonly string[] = Object.freeze([]);
 
-// Neither field is materialized in the output. Requesting no fields still checks
-// every nested value, the root object tag, canonical ordering and resource limits.
-function checkColumnarObject(
+/**
+ * Validates that a columnar `operation` or `settlementSource` byte slice is an exact
+ * canonical plain object within `limits`. Neither field is materialized when the scanner
+ * confirms exactness, while custom or tighter limits are forwarded explicitly.
+ * @param bytes - Candidate canonical object bytes.
+ * @param limits - Canonical decoder resource limits to enforce.
+ * @param field - Columnar vertex field label for error diagnostics.
+ */
+export function checkColumnarObject(
 	bytes: Uint8Array,
-	limits: CanonicalLimits,
+	limits: Partial<CanonicalLimits>,
 	field: "operation" | "settlementSource"
 ): void {
+	const useDefaultScannerLimits =
+		(limits.maxDepth === undefined || limits.maxDepth === DEFAULT_CANONICAL_MAX_DEPTH) &&
+		(limits.maxItems === undefined || limits.maxItems === DEFAULT_CANONICAL_MAX_ITEMS) &&
+		(limits.maxBytes === undefined ||
+			(bytes.byteLength <= limits.maxBytes && bytes.byteLength <= DEFAULT_CANONICAL_MAX_BYTES));
 	try {
-		// The bounded frame already enforces maxBytes on these private slices. The scanner's
-		// defaults use the same item and depth limits, and larger slices fall through.
-		if (scanCanonicalFieldSlices(bytes, NO_FIELDS, NO_FIELDS)?.exact === true) return;
+		// Pass undefined limits only when they match the scanner defaults (and maxBytes is
+		// already satisfied) to avoid an extra defensive copy on these private slices.
+		const scanned = useDefaultScannerLimits
+			? scanCanonicalFieldSlices(bytes, NO_FIELDS, NO_FIELDS)
+			: scanCanonicalFieldSlices(bytes, NO_FIELDS, NO_FIELDS, limits);
+		if (scanned?.exact === true) return;
 	} catch (error) {
 		// Preserve the decoder's failure order and diagnostics for malformed inputs.
 		if (!(error instanceof CanonicalDecodingError)) throw error;

@@ -82,7 +82,7 @@ import {
 	type RoomRetentionSelection,
 } from "@ts-drp/storage/room-head";
 
-import { bytesToHex, randomHex, type SqliteSyncDb, syncPromise } from "./engine.js";
+import { bytesToHex, OpfsSqliteError, randomHex, type SqliteSyncDb, syncPromise } from "./engine.js";
 import {
 	acquireOpfsRoomSession,
 	OPFS_ROOM_TABLES,
@@ -530,6 +530,12 @@ function verifyAheClosure(
 		req !== null;
 		req = storageAdapterClosureVerifier.next(session)
 	) {
+		if (req.kind !== "promotion") {
+			throw new OpfsSqliteError(
+				"UNEXPECTED_CLOSURE_VERIFIER_REQUEST",
+				`Unexpected closure verification request kind: ${req.kind}`
+			);
+		}
 		const row = db
 			.prepare(
 				`SELECT b.bytes FROM ${t.promotions} p LEFT JOIN ${t.blobs} b ON b.digest = p.digest
