@@ -1,10 +1,17 @@
-import { AMINO_DHT_PROTOCOL, type RoutingMeasurement } from "@ts-drp/routing-node";
+import {
+	AMINO_DHT_PROTOCOL,
+	createNodeRouting,
+	namespaceCid,
+	type NodeRouting,
+	type RoutingMeasurement,
+	type RoutingPeer,
+} from "@ts-drp/routing-node";
 import { build } from "esbuild";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { runLocalAminoFixture } from "../src/node-routing/fixture.js";
+import { runLocalAminoFixture, waitForProviderVisibility } from "../src/node-routing/fixture.js";
 import { assertSanitizedEvidenceOutputRoot, createPublicCanaryArtifacts } from "../src/node-routing/public-evidence.js";
 import { parseProbeJsonLines, type ProbeEvent } from "../src/probe/index.js";
 
@@ -83,6 +90,88 @@ describe("Node routing spike fixtures", () => {
 			/specs\/done\/public-network-spike\/evidence$/u
 		);
 	});
+
+	it("polls across delayed one-way ADD_PROVIDER ingest, returns providerVisible: false when missing, and honors abort", async () => {
+		const cid = await namespaceCid("drp/phase-02/delayed-fixture-provider");
+		const expectedPeerId = "12D3KooWJ5w8fHqYvP6SgT4DcNeRuXMxLPrTbW1YsAqkH8u9mZ2R";
+		const unrelatedPeerId = "12D3KooWUnrelatedPeerIdForMissingProviderCheck999999";
+
+		vi.useFakeTimers();
+		try {
+			let delayedAttempts = 0;
+			const delayedServer: Pick<NodeRouting, "findProviders"> = {
+				findProviders(): AsyncIterable<RoutingPeer> {
+					delayedAttempts += 1;
+					if (delayedAttempts < 3) return toAsyncIterable([]);
+					return toAsyncIterable([routingPeer(expectedPeerId)]);
+				},
+			};
+			const delayedPending = waitForProviderVisibility(
+				delayedServer,
+				cid,
+				expectedPeerId,
+				new AbortController().signal,
+				{ maxWaitMs: 500, pollIntervalMs: 100 }
+			);
+			await vi.advanceTimersByTimeAsync(200);
+			const delayedResult = await delayedPending;
+			expect(delayedAttempts).toBe(3);
+			expect(delayedResult.providerVisible).toBe(true);
+			expect(delayedResult.providers.map(({ peerId }) => peerId)).toEqual([expectedPeerId]);
+
+			let missingAttempts = 0;
+			const missingServer: Pick<NodeRouting, "findProviders"> = {
+				findProviders(): AsyncIterable<RoutingPeer> {
+					missingAttempts += 1;
+					return toAsyncIterable([routingPeer(unrelatedPeerId)]);
+				},
+			};
+			const missingPending = waitForProviderVisibility(
+				missingServer,
+				cid,
+				expectedPeerId,
+				new AbortController().signal,
+				{ maxWaitMs: 250, pollIntervalMs: 100 }
+			);
+			await vi.advanceTimersByTimeAsync(250);
+			const missingResult = await missingPending;
+			expect(missingAttempts).toBe(4);
+			expect(missingResult.providerVisible).toBe(false);
+			expect(missingResult.providers.map(({ peerId }) => peerId)).toEqual([unrelatedPeerId]);
+
+			const abortController = new AbortController();
+			const abortedPending = waitForProviderVisibility(missingServer, cid, expectedPeerId, abortController.signal, {
+				maxWaitMs: 5_000,
+				pollIntervalMs: 100,
+			});
+			const rejection = expect(abortedPending).rejects.toThrow("fixture provider wait aborted");
+			abortController.abort(new Error("fixture provider wait aborted"));
+			await rejection;
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("reports providerVisible: false against a real local DHT server when a CID was never provided", async () => {
+		const server = await createNodeRouting({
+			limits: { maxResults: 1 },
+			mode: "server",
+			network: "local",
+		});
+		try {
+			const unpublishedCid = await namespaceCid("drp/phase-02/never-provided");
+			const observation = await waitForProviderVisibility(
+				server,
+				unpublishedCid,
+				TEST_PEER_ID,
+				AbortSignal.timeout(3_000),
+				{ maxWaitMs: 150, pollIntervalMs: 50 }
+			);
+			expect(observation).toEqual({ providers: [], providerVisible: false });
+		} finally {
+			await server.stop();
+		}
+	}, 10_000);
 });
 
 describe("network-spike browser bundle firewall", () => {
@@ -106,6 +195,32 @@ describe("network-spike browser bundle firewall", () => {
 		expect(inputs.some((input) => input.includes("/routing-node/src/index.ts"))).toBe(false);
 	});
 });
+
+function routingPeer(peerId: string): RoutingPeer {
+	return {
+		addressDecisions: [],
+		addresses: [],
+		inputAddressCount: 0,
+		peerId,
+		truncatedAddressCount: 0,
+	};
+}
+
+function toAsyncIterable<Value>(values: readonly Value[]): AsyncIterable<Value> {
+	return {
+		[Symbol.asyncIterator](): AsyncIterator<Value> {
+			let index = 0;
+			return {
+				next(): Promise<IteratorResult<Value>> {
+					if (index >= values.length) return Promise.resolve({ done: true, value: undefined });
+					const value = values[index];
+					index += 1;
+					return Promise.resolve({ done: false, value });
+				},
+			};
+		},
+	};
+}
 
 function measurement(): RoutingMeasurement {
 	return {

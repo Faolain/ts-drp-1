@@ -12,6 +12,7 @@ import type { Libp2p } from "libp2p";
 import { describe, expect, it } from "vitest";
 
 import { DRPNode } from "../../node/src/index.js";
+import { waitForProviderVisibility } from "../src/node-routing/fixture.js";
 import {
 	PublicOnlyNodePublisher,
 	type PublicOnlyNodePublisherError,
@@ -152,7 +153,11 @@ it("proves one real DRP identity owns local Amino publication, a real relay list
 			},
 			getCircuitAddresses: (): readonly string[] => network.getMultiaddrs(),
 			lookupProviders: async function* (cid, signal): ReturnType<PublicOnlyNodePublisherOptions["lookupProviders"]> {
-				for await (const provider of dhtServer.findProviders(cid, signal)) {
+				// ADD_PROVIDER is a one-way Kademlia RPC (no response frame), so routing.provide()
+				// resolves before dhtServer finishes ingesting the provider record. Poll within a
+				// bounded window until dhtServer observes this publisher's record.
+				const { providers } = await waitForProviderVisibility(dhtServer, cid, network.peerId, signal);
+				for (const provider of providers) {
 					providerObservations.push(provider);
 					yield provider;
 				}

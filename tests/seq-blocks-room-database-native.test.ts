@@ -350,12 +350,7 @@ describe.runIf(!INNER)("Cross-feature: Slice 14b room-database x Reserved Sequen
 		const creator = await fixture.open(0);
 		// Deliver one escaped wire envelope (seq 1st crashed move) directly to Creator BEFORE writer reopens.
 		const escapedEnv = crashed.envelopes[0];
-		const escapedMsg = Message.create({
-			data: new Uint8Array(Buffer.from(escapedEnv.wireHex, "hex")),
-			objectId: escapedEnv.topic,
-			sender: required(fixture.roster[1]).peerId,
-			type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
-		});
+		const escapedWire = new Uint8Array(Buffer.from(escapedEnv.wireHex, "hex"));
 		const writerGapBroadcasts: Array<{ authorSequence: number; from?: number; to?: number }> = [];
 		const writer = await fixture.open(1, {
 			reopen: true,
@@ -377,6 +372,30 @@ describe.runIf(!INNER)("Cross-feature: Slice 14b room-database x Reserved Sequen
 
 		linkSuccessorProtocol(creator, writer);
 
+		const deliverRawWire = async (
+			target: Awaited<ReturnType<typeof fixture.open>>,
+			wireBytes: Uint8Array,
+			senderIndex: number,
+			until?: () => boolean,
+			timeoutMs = 5_000
+		) => {
+			const msg = Message.create({
+				data: wireBytes,
+				objectId: escapedEnv.topic,
+				sender: required(fixture.roster[senderIndex]).peerId,
+				type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
+			});
+			target.deliver(msg);
+			if (until === undefined) {
+				await new Promise((r) => setTimeout(r, 150));
+				return;
+			}
+			const deadline = Date.now() + timeoutMs;
+			while (!until() && Date.now() < deadline) {
+				await new Promise((r) => setTimeout(r, 20));
+			}
+		};
+
 		// Deliver writer's pre-crash startup rows (< baseSeq; ends with control op $drp.author-fence.v1) + escaped wire envelope to Creator.
 		const baseSeq = escapedEnv.authorSequence;
 		const writerStartupRows = (await fixture.publishedAfter(1, null)).filter((r) => r.commit.authorSequence < baseSeq);
@@ -384,19 +403,15 @@ describe.runIf(!INNER)("Cross-feature: Slice 14b room-database x Reserved Sequen
 			creator.inject(writerStartupRows, 1);
 			await new Promise((r) => setTimeout(r, 150));
 		}
-		creator.deliver(escapedMsg);
-		await new Promise((r) => setTimeout(r, 150));
+		await deliverRawWire(creator, escapedWire, 1, () =>
+			creator.room.projection().blocks.some((b) => b.id === "roomdb-sigkill-blk-0")
+		);
 		expect(creator.room.projection().blocks.map((b) => b.id)).toContain("roomdb-sigkill-blk-0");
 
 		// Deliver escaped own envelope back to reopened writer -> R1 exact-byte adopt!
-		const escapedForWriter = Message.create({
-			data: new Uint8Array(Buffer.from(escapedEnv.wireHex, "hex")),
-			objectId: escapedEnv.topic,
-			sender: required(fixture.roster[0]).peerId,
-			type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
-		});
-		writer.deliver(escapedForWriter);
-		await new Promise((r) => setTimeout(r, 150));
+		await deliverRawWire(writer, escapedWire, 0, () =>
+			writer.room.projection().blocks.some((b) => b.id === "roomdb-sigkill-blk-0")
+		);
 		expect(writer.room.projection().blocks.map((b) => b.id)).toContain("roomdb-sigkill-blk-0");
 
 		// Track SQLite COMMITs on steady-state post-recovery write-behind moves on room-database.

@@ -18,6 +18,12 @@ const RUNNER = "packages/protocol-v3/scripts/governed-freeze-job.mjs";
 const EVALUATOR = "packages/protocol-v3/scripts/governed-freeze.mjs";
 const BASE_EXPRESSION = /^\$\{\{\s*github\.event\.pull_request\.base\.sha(?:\s*\|\|\s*github\.event\.before)?\s*\}\}$/u;
 const MISSING_ROW = 999_999;
+const TEMP_CLEANUP_RM_OPTIONS = Object.freeze({
+	force: true,
+	maxRetries: 8,
+	recursive: true,
+	retryDelay: 50,
+});
 
 // The freeze workflows of rows 188-196 (row 187's artifact profile and numeric determinism jobs run their policies
 // through their own checkers and are covered by tests/governed-freeze.test.ts).
@@ -69,12 +75,28 @@ function sha256(bytes: Buffer | string): string {
 }
 
 function git(root: string, ...args: string[]): string {
-	return execFileSync("git", ["-c", "user.name=gate", "-c", "user.email=gate@example.invalid", ...args], {
-		cwd: root,
-		encoding: "utf8",
-		maxBuffer: 64 * 1024 * 1024,
-		stdio: ["ignore", "pipe", "pipe"],
-	}).trim();
+	return execFileSync(
+		"git",
+		[
+			"-c",
+			"commit.gpgsign=false",
+			"-c",
+			"gc.auto=0",
+			"-c",
+			"gc.autoDetach=false",
+			"-c",
+			"user.name=gate",
+			"-c",
+			"user.email=gate@example.invalid",
+			...args,
+		],
+		{
+			cwd: root,
+			encoding: "utf8",
+			maxBuffer: 64 * 1024 * 1024,
+			stdio: ["ignore", "pipe", "pipe"],
+		}
+	).trim();
 }
 
 function readJson<T>(root: string, path: string): T {
@@ -177,7 +199,13 @@ describe("governed freeze families (decision rows 188-197)", () => {
 		for (const workflow of FREEZE_WORKFLOWS) paths.add(`.github/workflows/${workflow}`);
 		const parent = mkdtempSync(join(tmpdir(), "ts-drp-governed-freeze-families-"));
 		clone = join(parent, "repo");
-		execFileSync("git", ["clone", "-q", "--shared", "--no-checkout", ROOT, clone], { stdio: "ignore" });
+		execFileSync(
+			"git",
+			["-c", "gc.auto=0", "-c", "gc.autoDetach=false", "clone", "-q", "--shared", "--no-checkout", ROOT, clone],
+			{ stdio: "ignore" }
+		);
+		git(clone, "config", "gc.auto", "0");
+		git(clone, "config", "gc.autoDetach", "false");
 		git(clone, "config", "core.sparseCheckout", "true");
 		const gitDirectory = resolve(clone, git(clone, "rev-parse", "--git-dir"));
 		mkdirSync(join(gitDirectory, "info"), { recursive: true });
@@ -187,7 +215,7 @@ describe("governed freeze families (decision rows 188-197)", () => {
 	}, 120_000);
 
 	afterAll(() => {
-		if (clone !== "") rmSync(dirname(clone), { force: true, recursive: true });
+		if (clone !== "") rmSync(dirname(clone), TEMP_CLEANUP_RM_OPTIONS);
 	});
 
 	it("finds a governed command in every freeze workflow, and every governed policy is run by one", () => {

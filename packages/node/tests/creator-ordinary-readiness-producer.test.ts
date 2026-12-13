@@ -18,36 +18,73 @@ import { CREATOR_SETTLEMENT_RETAINED_FENCE_RESERVE } from "../src/internal/creat
 // Execute the actual boundary producer bodies. Authentication/storage and the
 // original numerical width laws are controlled premises here, not proved by
 // this unit test. Native integrated scenarios remain required.
-const source = readFileSync(new URL("../src/v3-live.ts", import.meta.url), "utf8");
-const tree = ts.createSourceFile("producer.ts", source, ts.ScriptTarget.Latest, true);
+const staticSourceTexts = new Map<string, string>();
+const staticSourceTrees = new Map<string, ts.SourceFile>();
+const declarationCache = new Map<string, string>();
+const roomVariableCache = new Map<string, string>();
+const transpiledBodies = new Map<string, string>();
+let sourceParseCount = 0;
+
+function readStaticSource(relativePath: string): string {
+	let text = staticSourceTexts.get(relativePath);
+	if (text === undefined) {
+		text = readFileSync(new URL(relativePath, import.meta.url), "utf8");
+		staticSourceTexts.set(relativePath, text);
+	}
+	return text;
+}
+
+function staticSourceTree(relativePath: string): ts.SourceFile {
+	let cached = staticSourceTrees.get(relativePath);
+	if (cached === undefined) {
+		cached = ts.createSourceFile(relativePath, readStaticSource(relativePath), ts.ScriptTarget.Latest, true);
+		staticSourceTrees.set(relativePath, cached);
+		sourceParseCount += 1;
+	}
+	return cached;
+}
+
+function transpileBody(body: string, moduleKind?: ts.ModuleKind): string {
+	const key = `${moduleKind ?? "default"}\0${body}`;
+	let js = transpiledBodies.get(key);
+	if (js === undefined) {
+		js = ts.transpileModule(body, {
+			compilerOptions:
+				moduleKind === undefined
+					? { target: ts.ScriptTarget.ES2022 }
+					: { target: ts.ScriptTarget.ES2022, module: moduleKind },
+		}).outputText;
+		transpiledBodies.set(key, js);
+	}
+	return js;
+}
+
+const tree = staticSourceTree("../src/v3-live.ts");
 // Run the body synchronously and deliver thrown errors as rejected promises, like the native doubles.
 function immediate<T>(run: () => T): Promise<T> {
 	return new Promise<T>((resolve) => resolve(run()));
 }
 function declaration(name: string): string {
+	let text = declarationCache.get(name);
+	if (text !== undefined) return text;
 	const nodes = tree.statements.filter(
 		(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 	);
 	if (nodes.length !== 1) throw new Error(`missing actual producer:${name}:${nodes.length}`);
-	return nodes[0].getText(tree);
+	text = nodes[0].getText(tree);
+	declarationCache.set(name, text);
+	return text;
 }
 
 describe("finishing readiness versus a certified window", () => {
 	it("keeps an absent observational currency token from changing product failure handling", () => {
-		const observer = ts.createSourceFile(
-			"observer.ts",
-			readFileSync(new URL("../../../tests/fixtures/startup-discovery/critical-observer.ts", import.meta.url), "utf8"),
-			ts.ScriptTarget.Latest,
-			true
-		);
+		const observer = staticSourceTree("../../../tests/fixtures/startup-discovery/critical-observer.ts");
 		const fn = observer.statements.find(
 			(node): node is ts.FunctionDeclaration =>
 				ts.isFunctionDeclaration(node) && node.name?.text === "nativeCurrencyEnd"
 		);
 		if (fn === undefined) throw Error("missing native currency observation end");
-		const js = ts.transpileModule(`${fn.getText(observer)}\nreturn nativeCurrencyEnd;`, {
-			compilerOptions: { target: ts.ScriptTarget.ES2022 },
-		}).outputText;
+		const js = transpileBody(`${fn.getText(observer)}\nreturn nativeCurrencyEnd;`);
 		const end = new Function(js)();
 		expect(() => end(undefined)).not.toThrow();
 		const state: { future?: object } = {},
@@ -60,12 +97,7 @@ describe("finishing readiness versus a certified window", () => {
 		expect(state.future).toEqual({});
 	});
 	it("requires the private source, exact reader/identity and an actual window certificate for maintenance elision", () => {
-		const rollback = ts.createSourceFile(
-			"rollback.ts",
-			readFileSync(new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url), "utf8"),
-			ts.ScriptTarget.Latest,
-			true
-		);
+		const rollback = staticSourceTree("../src/internal/creator-closed-rollback-data.ts");
 		const names = ["creatorOrdinaryIssuanceSourceFacts", "creatorOrdinaryIssuanceSourceReadinessPrepared"];
 		const bodies = names
 			.map((name) => {
@@ -77,9 +109,7 @@ describe("finishing readiness versus a certified window", () => {
 			})
 			.join("\n");
 		const owners = new WeakMap<object, unknown>();
-		const js = ts.transpileModule(`${bodies}\nreturn creatorOrdinaryIssuanceSourceReadinessPrepared;`, {
-			compilerOptions: { target: ts.ScriptTarget.ES2022 },
-		}).outputText;
+		const js = transpileBody(`${bodies}\nreturn creatorOrdinaryIssuanceSourceReadinessPrepared;`);
 		const ready = new Function("maintenanceTerminalCustody", js)(owners) as (
 			source: object,
 			reader: object,
@@ -305,20 +335,14 @@ function fixture(
 			},
 		],
 	]);
-	const rollback = ts.createSourceFile(
-		"rollback.ts",
-		readFileSync(new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url), "utf8"),
-		ts.ScriptTarget.Latest,
-		true
-	);
+	const rollback = staticSourceTree("../src/internal/creator-closed-rollback-data.ts");
 	const resolverNode = rollback.statements.find(
 		(node) => ts.isFunctionDeclaration(node) && node.name?.text === "resolveCreatorOrdinarySourceCapture"
 	);
 	if (!resolverNode) throw Error("missing actual compound resolver");
-	const resolverJs = ts.transpileModule(
-		`${resolverNode.getText(rollback).replace(/^export /, "")}\nreturn resolveCreatorOrdinarySourceCapture;`,
-		{ compilerOptions: { target: ts.ScriptTarget.ES2022 } }
-	).outputText;
+	const resolverJs = transpileBody(
+		`${resolverNode.getText(rollback).replace(/^export /, "")}\nreturn resolveCreatorOrdinarySourceCapture;`
+	);
 	const resolveCreatorOrdinarySourceCapture = new Function("maintenanceTerminalCustody", resolverJs)(
 		maintenanceTerminalCustody
 	);
@@ -410,9 +434,7 @@ function fixture(
 		},
 	};
 	const bodies = `${declaration("creatorJournalCensusRows")}\n${declaration("captureOrdinaryReadinessPreparationForSizing")}\n${declaration("captureOrdinaryIssuanceRuntimeApplicationControls")}\nreturn captureOrdinaryIssuanceRuntimeApplicationControls;`;
-	const js = ts.transpileModule(bodies, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
-	}).outputText;
+	const js = transpileBody(bodies, ts.ModuleKind.ESNext);
 	const capture = new Function(
 		"createWorkCheckpoint",
 		"yieldToHost",
@@ -499,18 +521,8 @@ describe("original whole-hold boundary readiness producer", () => {
 	it("retains complete all-scope PRE/derivative coverage and refuses missing, duplicate or conflicting local witnesses", () => {
 		// Original nominal/native authentication is a controlled premise, not
 		// supplied by this data validator. Exercise its complete actual body.
-		const rollback = ts.createSourceFile(
-				"rollback.ts",
-				readFileSync(new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url), "utf8"),
-				ts.ScriptTarget.Latest,
-				true
-			),
-			runtime = ts.createSourceFile(
-				"runtime.ts",
-				readFileSync(new URL("../src/internal/runtime-reclamation.ts", import.meta.url), "utf8"),
-				ts.ScriptTarget.Latest,
-				true
-			);
+		const rollback = staticSourceTree("../src/internal/creator-closed-rollback-data.ts"),
+			runtime = staticSourceTree("../src/internal/runtime-reclamation.ts");
 		const body = (tree: ts.SourceFile, name: string): string => {
 			const node = tree.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === name);
 			if (!node) throw Error(`missing actual geometry:${name}`);
@@ -523,10 +535,9 @@ describe("original whole-hold boundary readiness producer", () => {
 				record: decodeCanonical,
 				closedRetirementHex: (hex: string) => new Uint8Array(Buffer.from(hex, "hex")),
 			}),
-			js = ts.transpileModule(
-				`${body(runtime, "creatorAuthenticatedEpochVertexFields")}\n${body(rollback, "creatorOrdinaryCapturedEpochGeometryFits")}\n${body(rollback, "creatorOrdinaryReadinessJournalGeometryIsCompleteForSizing")}\nreturn creatorOrdinaryReadinessJournalGeometryIsCompleteForSizing;`,
-				{ compilerOptions: { target: ts.ScriptTarget.ES2022 } }
-			).outputText,
+			js = transpileBody(
+				`${body(runtime, "creatorAuthenticatedEpochVertexFields")}\n${body(rollback, "creatorOrdinaryCapturedEpochGeometryFits")}\n${body(rollback, "creatorOrdinaryReadinessJournalGeometryIsCompleteForSizing")}\nreturn creatorOrdinaryReadinessJournalGeometryIsCompleteForSizing;`
+			),
 			validate = new Function(
 				"createWorkCheckpoint",
 				"yieldToHost",
@@ -842,10 +853,9 @@ function nativeMetadataReadinessFixture(): {
 						},
 					},
 	};
-	const js = ts.transpileModule(
-		`${declaration("prepareCreatorOrdinaryNativeMetadataForReadiness")}\nreturn prepareCreatorOrdinaryNativeMetadataForReadiness;`,
-		{ compilerOptions: { target: ts.ScriptTarget.ES2022 } }
-	).outputText;
+	const js = transpileBody(
+		`${declaration("prepareCreatorOrdinaryNativeMetadataForReadiness")}\nreturn prepareCreatorOrdinaryNativeMetadataForReadiness;`
+	);
 	const prepare = new Function(
 		"createWorkCheckpoint",
 		"yieldToHost",
@@ -1128,10 +1138,9 @@ function readinessMaintenanceBoundary(): {
 				return [];
 			}),
 	};
-	const js = ts.transpileModule(
-		`${declaration("creatorRetirementResumeRequested")}\n${declaration("runCreatorOrdinaryReadinessMaintenance")}\nreturn runCreatorOrdinaryReadinessMaintenance;`,
-		{ compilerOptions: { target: ts.ScriptTarget.ES2022 } }
-	).outputText;
+	const js = transpileBody(
+		`${declaration("creatorRetirementResumeRequested")}\n${declaration("runCreatorOrdinaryReadinessMaintenance")}\nreturn runCreatorOrdinaryReadinessMaintenance;`
+	);
 	const run = new Function(
 		"createWorkCheckpoint",
 		"yieldToHost",
@@ -1202,10 +1211,7 @@ describe("quiescent readiness maintenance through the original queue", () => {
 			currentRegistration: (): boolean => f.state.current,
 			nativeBranchDisplacedSource: (): undefined => undefined,
 		};
-		const js = ts.transpileModule(
-			`${declaration("captureCreatorRecoveryRuntime")}\nreturn captureCreatorRecoveryRuntime;`,
-			{ compilerOptions: { target: ts.ScriptTarget.ES2022 } }
-		).outputText;
+		const js = transpileBody(`${declaration("captureCreatorRecoveryRuntime")}\nreturn captureCreatorRecoveryRuntime;`);
 		const capture = new Function(
 			"createWorkCheckpoint",
 			"yieldToHost",
@@ -1646,12 +1652,7 @@ function terminalJournalAcknowledgement(): {
 	labels: { throughEpoch: number; decisionDigest: string; sourceProofDigest: string };
 	run(): Promise<void>;
 } {
-	const rollback = ts.createSourceFile(
-		"rollback.ts",
-		readFileSync(new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url), "utf8"),
-		ts.ScriptTarget.Latest,
-		true
-	);
+	const rollback = staticSourceTree("../src/internal/creator-closed-rollback-data.ts");
 	const fn = rollback.statements.find(
 		(node) => ts.isFunctionDeclaration(node) && node.name?.text === "acknowledgeClosedJournalDrain"
 	);
@@ -1709,9 +1710,7 @@ function terminalJournalAcknowledgement(): {
 			}
 		},
 	};
-	const js = ts.transpileModule(`${fn.getText(rollback)}\nreturn acknowledgeClosedJournalDrain;`, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022 },
-	}).outputText;
+	const js = transpileBody(`${fn.getText(rollback)}\nreturn acknowledgeClosedJournalDrain;`);
 	const ack = new Function(
 		"createWorkCheckpoint",
 		"yieldToHost",
@@ -1832,12 +1831,7 @@ function terminalVerificationCustody(): {
 	state: { aheHeld: boolean; checks: number; participants: Map<number, boolean>; calls: string[] };
 	run(classify?: () => Promise<void>, ack?: () => Promise<void>): Promise<void>;
 } {
-	const rollback = ts.createSourceFile(
-		"rollback.ts",
-		readFileSync(new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url), "utf8"),
-		ts.ScriptTarget.Latest,
-		true
-	);
+	const rollback = staticSourceTree("../src/internal/creator-closed-rollback-data.ts");
 	const matches: ts.ArrowFunction[] = [];
 	function visit(node: ts.Node): void {
 		if (
@@ -1960,9 +1954,7 @@ function terminalVerificationCustody(): {
 			expect(actual).toBe(expected);
 		},
 	};
-	const js = ts.transpileModule(`return ${matches[0].getText(rollback)};`, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022 },
-	}).outputText;
+	const js = transpileBody(`return ${matches[0].getText(rollback)};`);
 	const verify = new Function(
 		"createWorkCheckpoint",
 		"yieldToHost",
@@ -2043,12 +2035,7 @@ function closeReadinessJob(
 	ready(): boolean;
 	currentSource(): object | undefined;
 } {
-	const close = ts.createSourceFile(
-		"close.ts",
-		readFileSync(new URL("../src/creator-close.ts", import.meta.url), "utf8"),
-		ts.ScriptTarget.Latest,
-		true
-	);
+	const close = staticSourceTree("../src/creator-close.ts");
 	const matches: ts.ArrowFunction[] = [];
 	function visit(node: ts.Node): void {
 		if (
@@ -2091,7 +2078,7 @@ function closeReadinessJob(
 	 const creatorOrdinaryIssuanceSourceReadinessPrepared=(source,_reader,requireCertificate=false)=>source.prepared&&(!requireCertificate||source.certified);
 	 const run=${matches[0].getText(close)};
 	 return {run,stop:()=>{stopping=true;},jobs:maintenanceJobs,ready:()=>ordinaryTemplateReady,currentSource:()=>ordinaryProofSource};`;
-	const js = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+	const js = transpileBody(body);
 	return {
 		calls,
 		completionModes,
@@ -2243,12 +2230,7 @@ function readinessRecoveryAcquisition(): {
 	runWithoutHold(): Promise<boolean>;
 	runLegacy(): Promise<boolean>;
 } {
-	const rollback = ts.createSourceFile(
-		"rollback.ts",
-		readFileSync(new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url), "utf8"),
-		ts.ScriptTarget.Latest,
-		true
-	);
+	const rollback = staticSourceTree("../src/internal/creator-closed-rollback-data.ts");
 	const fn = rollback.statements.find(
 		(node): node is ts.FunctionDeclaration =>
 			ts.isFunctionDeclaration(node) && node.name?.text === "reconcileSnapshotRecoveryRoles"
@@ -2516,9 +2498,7 @@ function readinessRecoveryAcquisition(): {
 			ts.isFunctionDeclaration(node) && node.name?.text === "creatorClosedReconciliationRoleBasis"
 	);
 	if (basis === undefined) throw Error("missing original held-source role basis");
-	const js = ts.transpileModule(`${basis.getText(rollback)}\n${prefix}\nreturn reconcileSnapshotRecoveryRoles;`, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022 },
-	}).outputText;
+	const js = transpileBody(`${basis.getText(rollback)}\n${prefix}\nreturn reconcileSnapshotRecoveryRoles;`);
 	const reconcile = new Function(
 		"createWorkCheckpoint",
 		"yieldToHost",
@@ -2549,12 +2529,7 @@ function readinessRecoveryAcquisition(): {
 }
 
 describe("readiness-owned no-effect snapshot readback", () => {
-	const rollback = ts.createSourceFile(
-		"rollback.ts",
-		readFileSync(new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url), "utf8"),
-		ts.ScriptTarget.Latest,
-		true
-	);
+	const rollback = staticSourceTree("../src/internal/creator-closed-rollback-data.ts");
 	const fn = (name: string): ts.FunctionDeclaration => {
 		const node = rollback.statements.find(
 			(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
@@ -2574,7 +2549,7 @@ describe("readiness-owned no-effect snapshot readback", () => {
 		return nodes[0];
 	};
 	const execute = <T>(body: string, bindings: Record<string, unknown>): T => {
-		const js = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+		const js = transpileBody(body);
 		return new Function(
 			"createWorkCheckpoint",
 			"yieldToHost",
@@ -2929,12 +2904,7 @@ describe("readiness-owned no-effect snapshot readback", () => {
 
 describe("readiness-owned recovery source acquisition", () => {
 	it("enrolls only reconciliation's genuine current journal observation after every original RAW charge", () => {
-		const rollback = ts.createSourceFile(
-			"rollback.ts",
-			readFileSync(new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url), "utf8"),
-			ts.ScriptTarget.Latest,
-			true
-		);
+		const rollback = staticSourceTree("../src/internal/creator-closed-rollback-data.ts");
 		const fn = rollback.statements.find(
 			(node): node is ts.FunctionDeclaration =>
 				ts.isFunctionDeclaration(node) && node.name?.text === "reconcileSnapshotRecoveryRoles"
@@ -2960,9 +2930,7 @@ describe("readiness-owned recovery source acquisition", () => {
 			!charge.getText(rollback).includes("sourceFrame.accounting.charge")
 		)
 			throw Error("journal enrollment no longer follows original RAW charge loop");
-		const js = ts.transpileModule(`${charge.getText(rollback)}\n${enrollment.getText(rollback)}`, {
-			compilerOptions: { target: ts.ScriptTarget.ES2022 },
-		}).outputText;
+		const js = transpileBody(`${charge.getText(rollback)}\n${enrollment.getText(rollback)}`);
 		for (const declineAt of [-1, 0, 3, 4]) {
 			const calls: unknown[] = [],
 				row = Uint8Array.of(1),
@@ -3026,12 +2994,7 @@ describe("readiness-owned recovery source acquisition", () => {
 		// Run the actual protected-image boundary and original strict guard.
 		// Native lineage/authentication are controlled premises, not supplied by
 		// these syntactically well-formed candidate bytes.
-		const rollback = ts.createSourceFile(
-			"rollback.ts",
-			readFileSync(new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url), "utf8"),
-			ts.ScriptTarget.Latest,
-			true
-		);
+		const rollback = staticSourceTree("../src/internal/creator-closed-rollback-data.ts");
 		const acquire = rollback.statements.find(
 			(node): node is ts.FunctionDeclaration =>
 				ts.isFunctionDeclaration(node) && node.name?.text === "acquireClosedData"
@@ -3061,12 +3024,11 @@ describe("readiness-owned recovery source acquisition", () => {
 		);
 		if (boundary === undefined || kinds === undefined || declarations.some((value) => value === undefined))
 			throw Error("missing original protected-role syntax boundary");
-		const js = ts.transpileModule(
+		const js = transpileBody(
 			`${kinds.getText(rollback)}\n${declarations.map((node) => expectPresent(node).getText(rollback)).join("\n")}\n` +
 				`let protectedImage,rows;const protectedUnion=true,wholeFloor={ok:true,state:{}},input={objectId:"room"},parsing=undefined;\n` +
-				`${boundary.getText(rollback)}\nreturn rows;`,
-			{ compilerOptions: { target: ts.ScriptTarget.ES2022 } }
-		).outputText;
+				`${boundary.getText(rollback)}\nreturn rows;`
+		);
 		class RoleRefusal extends Error {
 			constructor(readonly result: { kind: string }) {
 				super(result.kind);
@@ -3349,12 +3311,7 @@ describe("readiness-owned recovery source acquisition", () => {
 	});
 
 	it("forwards the exact optional readiness trust through the original public reconciliation wrapper", async () => {
-		const rollback = ts.createSourceFile(
-			"rollback.ts",
-			readFileSync(new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url), "utf8"),
-			ts.ScriptTarget.Latest,
-			true
-		);
+		const rollback = staticSourceTree("../src/internal/creator-closed-rollback-data.ts");
 		const fn = rollback.statements.find(
 			(node) => ts.isFunctionDeclaration(node) && node.name?.text === "reconcileCreatorSnapshotRecoveryRoles"
 		);
@@ -3363,10 +3320,9 @@ describe("readiness-owned recovery source acquisition", () => {
 			input = {},
 			hold = {},
 			trust = { currentEpoch: 3 };
-		const js = ts.transpileModule(
-			`${fn.getText(rollback).replace(/^export\s+/, "")}\nreturn reconcileCreatorSnapshotRecoveryRoles;`,
-			{ compilerOptions: { target: ts.ScriptTarget.ES2022 } }
-		).outputText;
+		const js = transpileBody(
+			`${fn.getText(rollback).replace(/^export\s+/, "")}\nreturn reconcileCreatorSnapshotRecoveryRoles;`
+		);
 		const reconcile = new Function("reconcileSnapshotRecoveryRoles", js)((...args: unknown[]) => {
 			calls.push(args);
 			return Promise.resolve(false);
@@ -3381,12 +3337,7 @@ describe("readiness-owned recovery source acquisition", () => {
 
 describe("original joined readiness job metadata ordering", () => {
 	it("passes the live sealing owner's exact trust and fresh close hold without enabling readiness-only acknowledgments", async () => {
-		const close = ts.createSourceFile(
-			"close.ts",
-			readFileSync(new URL("../src/creator-close.ts", import.meta.url), "utf8"),
-			ts.ScriptTarget.Latest,
-			true
-		);
+		const close = staticSourceTree("../src/creator-close.ts");
 		const calls: ts.CallExpression[] = [];
 		const visit = (node: ts.Node): void => {
 			if (
@@ -3414,9 +3365,7 @@ describe("original joined readiness job metadata ordering", () => {
 				input = {},
 				actor = {},
 				capacity = { value: { generations: [{}, {}] } };
-			const js = ts.transpileModule(`return ${calls[0].getText(close)};`, {
-				compilerOptions: { target: ts.ScriptTarget.ES2022 },
-			}).outputText;
+			const js = transpileBody(`return ${calls[0].getText(close)};`);
 			const invoke = new Function(
 				"registration",
 				"input",
@@ -3435,12 +3384,7 @@ describe("original joined readiness job metadata ordering", () => {
 	});
 
 	it("cannot substitute inherited-classification progress for terminal cross-store reconstruction", async () => {
-		const rollback = ts.createSourceFile(
-			"rollback.ts",
-			readFileSync(new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url), "utf8"),
-			ts.ScriptTarget.Latest,
-			true
-		);
+		const rollback = staticSourceTree("../src/internal/creator-closed-rollback-data.ts");
 		const fn = rollback.statements.find(
 			(node) => ts.isFunctionDeclaration(node) && node.name?.text === "reconcileSnapshotRecoveryRoles"
 		);
@@ -3470,9 +3414,7 @@ describe("original joined readiness job metadata ordering", () => {
 				return Promise.resolve();
 			},
 		};
-		const js = ts.transpileModule(`${fn.getText(rollback)}\nreturn reconcileSnapshotRecoveryRoles;`, {
-			compilerOptions: { target: ts.ScriptTarget.ES2022 },
-		}).outputText;
+		const js = transpileBody(`${fn.getText(rollback)}\nreturn reconcileSnapshotRecoveryRoles;`);
 		const reconcile = new Function(
 			"createWorkCheckpoint",
 			"yieldToHost",
@@ -3486,12 +3428,7 @@ describe("original joined readiness job metadata ordering", () => {
 	});
 
 	it("delivers terminal completion only after the original bounded verifier finishes every fresh-summary pass", async () => {
-		const close = ts.createSourceFile(
-			"close.ts",
-			readFileSync(new URL("../src/creator-close.ts", import.meta.url), "utf8"),
-			ts.ScriptTarget.Latest,
-			true
-		);
+		const close = staticSourceTree("../src/creator-close.ts");
 		const fn = close.statements.find(
 			(node) => ts.isFunctionDeclaration(node) && node.name?.text === "reconcileCreatorBoundedRecoveryMaintenance"
 		);
@@ -3560,10 +3497,9 @@ describe("original joined readiness job metadata ordering", () => {
 					};
 				},
 			};
-			const js = ts.transpileModule(
-				`${fn.getText(close)}\n${opener.getText(close)}\nreturn reconcileCreatorBoundedRecoveryMaintenance;`,
-				{ compilerOptions: { target: ts.ScriptTarget.ES2022 } }
-			).outputText;
+			const js = transpileBody(
+				`${fn.getText(close)}\n${opener.getText(close)}\nreturn reconcileCreatorBoundedRecoveryMaintenance;`
+			);
 			const reconcile = new Function(
 				"createWorkCheckpoint",
 				"yieldToHost",
@@ -3596,12 +3532,7 @@ describe("original joined readiness job metadata ordering", () => {
 	});
 
 	it("joins its finite maintenance owner on sealing failure and preserves a simultaneous release failure", async () => {
-		const close = ts.createSourceFile(
-			"close.ts",
-			readFileSync(new URL("../src/creator-close.ts", import.meta.url), "utf8"),
-			ts.ScriptTarget.Latest,
-			true
-		);
+		const close = staticSourceTree("../src/creator-close.ts");
 		const fn = close.statements.find(
 			(node) => ts.isFunctionDeclaration(node) && node.name?.text === "reconcileCreatorBoundedRecoveryMaintenance"
 		);
@@ -3612,10 +3543,9 @@ describe("original joined readiness job metadata ordering", () => {
 			(node) => ts.isFunctionDeclaration(node) && node.name?.text === "openCreatorBoundedRecoveryMaintenance"
 		);
 		if (!opener) throw Error("missing bounded maintenance opener");
-		const js = ts.transpileModule(
-			`${fn.getText(close)}\n${opener.getText(close)}\nreturn reconcileCreatorBoundedRecoveryMaintenance;`,
-			{ compilerOptions: { target: ts.ScriptTarget.ES2022 } }
-		).outputText;
+		const js = transpileBody(
+			`${fn.getText(close)}\n${opener.getText(close)}\nreturn reconcileCreatorBoundedRecoveryMaintenance;`
+		);
 		for (const failCleanup of [false, true]) {
 			const primary = new Error("fresh seal failed"),
 				cleanup = new Error("maintenance release failed");
@@ -3889,9 +3819,10 @@ describe("original joined readiness job metadata ordering", () => {
 
 // The original room barrier bodies, with controlled lifecycle/storage owners.
 // This proves wiring/order, not actual native retirement or readiness capacity.
-const roomSource = readFileSync(new URL("../src/v3-room.ts", import.meta.url), "utf8");
-const roomTree = ts.createSourceFile("room.ts", roomSource, ts.ScriptTarget.Latest, true);
+const roomTree = staticSourceTree("../src/v3-room.ts");
 function roomVariable(name: string): string {
+	let text = roomVariableCache.get(name);
+	if (text !== undefined) return text;
 	const matches: ts.VariableStatement[] = [];
 	function visit(node: ts.Node): void {
 		if (
@@ -3905,7 +3836,9 @@ function roomVariable(name: string): string {
 	}
 	visit(roomTree);
 	if (matches.length !== 1) throw new Error(`missing room boundary:${name}:${matches.length}`);
-	return matches[0].getText(roomTree);
+	text = matches[0].getText(roomTree);
+	roomVariableCache.set(name, text);
+	return text;
 }
 function roomBoundary(
 	options: { profile?: string; receiveOnly?: boolean; prepare?(plane: object): Promise<void> } = {}
@@ -3930,9 +3863,7 @@ function roomBoundary(
 	 ${roomVariable("rebasePromise")}
 	 return {done:rebasePromise,swap:()=>{activeHandle={};},failure:()=>terminalFailure,issueBarrier:()=>poolMaintenanceBarrier};
 	`;
-	const js = ts.transpileModule(body, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
-	}).outputText;
+	const js = transpileBody(body, ts.ModuleKind.ESNext);
 	return { plane, calls, ...new Function("options", "plane", "calls", js)(options, plane, calls) } as {
 		plane: object;
 		calls: string[];
@@ -3996,5 +3927,24 @@ describe("room explicit readiness boundary wiring", () => {
 		await expect(room.done).rejects.toThrow("ordinary readiness owner changed");
 		expect(room.calls.at(-1)).toBe("shutdown");
 		expect(room.failure()).toBeInstanceOf(TypeError);
+	});
+	it("parses each static source file once and keeps cached transpilations isolated per fixture bindings", () => {
+		const parsesBefore = sourceParseCount;
+		const first = staticSourceTree("../src/internal/creator-closed-rollback-data.ts");
+		const second = staticSourceTree("../src/internal/creator-closed-rollback-data.ts");
+		expect(second).toBe(first);
+		expect(sourceParseCount).toBe(parsesBefore);
+		expect(sourceParseCount).toBe(staticSourceTrees.size);
+		const probeBody = "return () => { state.count += 1; return state.count; };";
+		const js = transpileBody(probeBody);
+		expect(transpileBody(probeBody)).toBe(js);
+		const leftState = { count: 0 };
+		const rightState = { count: 10 };
+		const left = new Function("state", js)(leftState) as () => number;
+		const right = new Function("state", js)(rightState) as () => number;
+		expect(left()).toBe(1);
+		expect(right()).toBe(11);
+		expect(leftState.count).toBe(1);
+		expect(rightState.count).toBe(11);
 	});
 });
