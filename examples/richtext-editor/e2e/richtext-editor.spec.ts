@@ -205,7 +205,17 @@ test("Test 1: 2 Chromium peers sync v3-richtext.v1 text + Peritext marks + v4 cu
 		expect(preCompactCreator.tombstones).toBeGreaterThan(0);
 		expect(preCompactMember.tombstones).toBeGreaterThan(0);
 
+		// Wait for both peers' sibling raw WebRTC DataChannel (`ts-drp-ephemeral/1`) to finish
+		// its handshake before sending unreliable v4 cursor frames (same gate as threejs-arena).
+		await expect
+			.poll(async () => (await readSnapshot(creatorPage, true)).ephemeral.rawLinks, { timeout: 30_000 })
+			.toBeGreaterThanOrEqual(1);
+		await expect
+			.poll(async () => (await readSnapshot(memberPage, true)).ephemeral.rawLinks, { timeout: 30_000 })
+			.toBeGreaterThanOrEqual(1);
+
 		// Publish live v4 cursor/selections and verify remote sync with wire frame <= 73 B!
+		// Re-emit on each poll miss because v4 cursors use unreliable (`maxRetransmits: 0`) frames.
 		await Promise.all([
 			creatorPage.evaluate(() => window.__richtextDebug?.setCursor(0, 5)),
 			memberPage.evaluate(() => window.__richtextDebug?.setCursor(6, 9)),
@@ -215,7 +225,11 @@ test("Test 1: 2 Chromium peers sync v3-richtext.v1 text + Peritext marks + v4 cu
 			.poll(
 				async () => {
 					const tel = await readTelemetry(creatorPage);
-					return tel.remoteCursors[memberPeerId] !== undefined && (tel.lastRecvCursorWireBytes ?? 999) <= 73;
+					if (tel.remoteCursors[memberPeerId] !== undefined && (tel.lastRecvCursorWireBytes ?? 999) <= 73) {
+						return true;
+					}
+					await memberPage.evaluate(() => window.__richtextDebug?.setCursor(6, 9));
+					return false;
 				},
 				{ timeout: 20_000 }
 			)
@@ -224,7 +238,11 @@ test("Test 1: 2 Chromium peers sync v3-richtext.v1 text + Peritext marks + v4 cu
 			.poll(
 				async () => {
 					const tel = await readTelemetry(memberPage);
-					return tel.remoteCursors[creatorPeerId] !== undefined && (tel.lastRecvCursorWireBytes ?? 999) <= 73;
+					if (tel.remoteCursors[creatorPeerId] !== undefined && (tel.lastRecvCursorWireBytes ?? 999) <= 73) {
+						return true;
+					}
+					await creatorPage.evaluate(() => window.__richtextDebug?.setCursor(0, 5));
+					return false;
 				},
 				{ timeout: 20_000 }
 			)

@@ -76,8 +76,15 @@ interface ZoneApi {
 	snapshot(): ZoneSnapshot;
 }
 
+interface GridSessionSnapshot {
+	readonly connections?: readonly Readonly<{ readonly peerId: string }>[];
+	readonly controlPlaneEvents?: readonly Readonly<{ readonly kind?: string; readonly outcome?: string }>[];
+	readonly relayReservations?: readonly unknown[];
+}
+
 declare global {
 	interface Window {
+		readonly __TS_DRP_GRID_SESSION__?: Readonly<{ snapshot(): GridSessionSnapshot }>;
 		readonly __TS_DRP_V3_ZONE__?: ZoneApi;
 	}
 }
@@ -87,8 +94,30 @@ async function openGrid(page: Page): Promise<void> {
 	// written against (its synchronous snapshot and the page's own node), so it opts out with
 	// `?mainThread`. The worker default is covered by tests/room-worker-grid.pw.ts and the FPS gate.
 	await page.goto("/?mainThread");
-	await page.waitForFunction(() => window.__TS_DRP_V3_ZONE__ !== undefined);
+	await page.waitForFunction(
+		() => window.__TS_DRP_GRID_SESSION__ !== undefined && window.__TS_DRP_V3_ZONE__ !== undefined
+	);
 	await expect(page.locator("#loadingMessage")).toBeHidden();
+}
+
+async function waitForPeerReady(page: Page): Promise<void> {
+	await expect
+		.poll(
+			async () =>
+				page.evaluate(() => {
+					const session = window.__TS_DRP_GRID_SESSION__?.snapshot();
+					const reservations = session?.relayReservations ?? [];
+					const events = session?.controlPlaneEvents ?? [];
+					const connections = session?.connections ?? [];
+					return (
+						reservations.length >= 1 &&
+						connections.length >= 1 &&
+						events.some((event) => event.kind === "rendezvous-registration" && event.outcome === "accepted")
+					);
+				}),
+			{ timeout: 30_000 }
+		)
+		.toBe(true);
 }
 
 async function zone(page: Page): Promise<ZoneSnapshot> {
@@ -107,14 +136,32 @@ test("one real observer receives 32 targeted entities below the routed downstrea
 	const creatorContext = await browser.newContext();
 	const observerContext = await browser.newContext();
 	const excludedContext = await browser.newContext();
-	await installGridRoomHeadAuthority([creatorContext, observerContext, excludedContext]);
+	// Three distinct players, each with its own external room-head account (matching E4-03 / E5-02):
+	// sharing one account across independent players causes whichever player advances the floor first
+	// to lock out the others.
+	await Promise.all([
+		installGridRoomHeadAuthority([creatorContext]),
+		installGridRoomHeadAuthority([observerContext], undefined, "create-then-reopen"),
+		installGridRoomHeadAuthority([excludedContext], undefined, "create-then-reopen"),
+	]);
 	const creator = await creatorContext.newPage();
 	const observer = await observerContext.newPage();
 	const excluded = await excludedContext.newPage();
 	try {
-		await Promise.all([openGrid(creator), openGrid(observer), openGrid(excluded)]);
-		const observerEnrollment = (await zone(observer)).enrollment;
-		const excludedEnrollment = (await zone(excluded)).enrollment;
+		await openGrid(creator);
+		await waitForPeerReady(creator);
+		await Promise.all([openGrid(observer), openGrid(excluded)]);
+		await Promise.all([waitForPeerReady(observer), waitForPeerReady(excluded)]);
+		const [creatorInitial, observerInitial, excludedInitial] = await Promise.all([
+			zone(creator),
+			zone(observer),
+			zone(excluded),
+		]);
+		const creatorPeerId = creatorInitial.localPeerId;
+		const observerPeerId = observerInitial.localPeerId;
+		const excludedPeerId = excludedInitial.localPeerId;
+		const observerEnrollment = observerInitial.enrollment;
+		const excludedEnrollment = excludedInitial.enrollment;
 		await creator.evaluate(
 			async ({ excludedMember, observerMember }) => {
 				const api = window.__TS_DRP_V3_ZONE__;
@@ -124,28 +171,31 @@ test("one real observer receives 32 targeted entities below the routed downstrea
 			{ excludedMember: excludedEnrollment, observerMember: observerEnrollment }
 		);
 		const created = await zone(creator);
-		await Promise.all([
-			observer.evaluate(async (invite) => {
-				const api = window.__TS_DRP_V3_ZONE__;
-				if (api === undefined) throw new Error("E402_ZONE_API_ABSENT");
-				await api.join(invite);
-			}, created.invite),
-			excluded.evaluate(async (invite) => {
-				const api = window.__TS_DRP_V3_ZONE__;
-				if (api === undefined) throw new Error("E402_ZONE_API_ABSENT");
-				await api.join(invite);
-			}, created.invite),
-		]);
-		await expect.poll(async () => (await zone(creator)).durableVertexCount).toBe(3);
-		await expect.poll(async () => (await zone(observer)).durableVertexCount).toBe(3);
-		await expect.poll(async () => (await zone(excluded)).durableVertexCount).toBe(3);
-		const observerPeerId = (await zone(observer)).localPeerId;
-		const excludedPeerId = (await zone(excluded)).localPeerId;
+		// Join observer and excluded sequentially after all peers are relay/rendezvous-ready so
+		// each joiner's room-presence discovery and durable join vertex converge cleanly even on 2-vCPU CI.
+		await observer.evaluate(async (invite) => {
+			const api = window.__TS_DRP_V3_ZONE__;
+			if (api === undefined) throw new Error("E402_ZONE_API_ABSENT");
+			await api.join(invite);
+		}, created.invite);
+		await expect.poll(async () => (await zone(creator)).durableVertexCount, { timeout: 30_000 }).toBe(2);
+		await excluded.evaluate(async (invite) => {
+			const api = window.__TS_DRP_V3_ZONE__;
+			if (api === undefined) throw new Error("E402_ZONE_API_ABSENT");
+			await api.join(invite);
+		}, created.invite);
+		await expect.poll(async () => (await zone(creator)).durableVertexCount, { timeout: 30_000 }).toBe(3);
+		await expect.poll(async () => (await zone(observer)).durableVertexCount, { timeout: 30_000 }).toBe(3);
+		await expect.poll(async () => (await zone(excluded)).durableVertexCount, { timeout: 30_000 }).toBe(3);
 		await expect
 			.poll(async () => (await zone(creator)).rawTransport.links.map(({ peerId }) => peerId).sort())
 			.toEqual([excludedPeerId, observerPeerId].sort());
-
-		const creatorPeerId = (await zone(creator)).localPeerId;
+		await expect
+			.poll(async () => (await zone(observer)).rawTransport.links.map(({ peerId }) => peerId))
+			.toContain(creatorPeerId);
+		await expect
+			.poll(async () => (await zone(excluded)).rawTransport.links.map(({ peerId }) => peerId))
+			.toContain(creatorPeerId);
 		const durableBaseline = (await zone(creator)).durableVertexCount;
 		const senderBytesBaseline = (await zone(creator)).rawTransport.routedBytesSent;
 		const receiverBytesBaseline = (await zone(observer)).rawTransport.routedBytesReceived;
