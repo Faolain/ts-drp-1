@@ -114,7 +114,9 @@ export function zoneCellPlacement(
 const FABRIC_CAMPAIGN_INTERVAL_MS = 33;
 const FABRIC_CAMPAIGN_SAMPLE_COUNT = 600;
 const FABRIC_RELIABLE_OBSERVATION_TAIL_MS = 15_000;
-const ZONE_EPHEMERAL_OPTIONS = Object.freeze({
+/** `@ts-drp/ephemeral` `wireVersion: 4` compact channel config for Grid movement, AOI projection, and fabric frames. */
+export const ZONE_EPHEMERAL_OPTIONS = Object.freeze({
+	wireVersion: 4 as const,
 	maxMessageBytes: 65_536,
 	maxSequencedKeys: 9,
 	maxSequencedSenders: 2,

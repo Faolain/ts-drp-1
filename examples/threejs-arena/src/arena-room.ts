@@ -82,8 +82,9 @@ export const ARENA_ROOM_PARAMETERS = Object.freeze({
 	maxApplicationStateBytes: 98_304,
 });
 
-/** Ephemeral channel config supporting continuous 60-128 Hz 3D poses + instant pulse tracers. */
+/** `@ts-drp/ephemeral` `wireVersion: 4` compact channel config supporting continuous 60-128 Hz 3D poses + instant pulse tracers. */
 export const ARENA_EPHEMERAL_OPTIONS: EphemeralChannelOptions = Object.freeze({
+	wireVersion: 4 as const,
 	maxMessageBytes: 1_024,
 	maxSequencedKeys: 16,
 	maxSequencedSenders: 16,
@@ -125,6 +126,7 @@ export type ArenaRoomHeadAuthorityFactory = (
 ) => V3RoomHeadAuthority | Promise<V3RoomHeadAuthority>;
 
 export interface ArenaEphemeralTelemetry {
+	readonly wireVersion: 4;
 	readonly generation: number;
 	readonly rolloverRebinds: number;
 	readonly authorizedPeers: readonly string[];
@@ -318,6 +320,7 @@ export function createArenaRoom(
 			durableVertexCount: projection.acceptedDigests.length,
 			enrollment,
 			ephemeral: Object.freeze({
+				wireVersion: 4 as const,
 				generation: ephemeralManager.generation(),
 				rolloverRebinds,
 				authorizedPeers: ephemeralManager.authorizedPeers(),

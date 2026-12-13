@@ -8,8 +8,8 @@ const SAMPLE_INTERVAL_MS = 33;
 const TARGETED_READY = readFileSync("packages/ephemeral/src/index.ts", "utf8").includes("publishTo(");
 const ZONE_SOURCE = readFileSync("examples/grid/src/v3-zone.ts", "utf8");
 const ROUTE_HEADER_BYTES = 33;
-const AUTHORITY_HEADER_BYTES = 73;
-const EPHEMERAL_HEADER_BYTES = 16;
+// Compact v4 ephemeral frame header: 1 B version (4) + 1 B flags/class + 32 B contextTag + 1 B epoch varint (saves 54 B vs v3).
+const COMPACT_EPHEMERAL_HEADER_BYTES = 35;
 const PROJECTION_HEADER_BYTES = 25;
 const PROJECTION_RECORD_BYTES = 17;
 const MAX_ENTITY_COUNT = 32;
@@ -204,8 +204,7 @@ test("one real observer receives 32 targeted entities below the routed downstrea
 		const excludedRoutedBytes = excludedAfter.rawTransport.routedBytesReceived - excludedBytesBaseline;
 		const expectedRoutedBytesPerBatch =
 			ROUTE_HEADER_BYTES +
-			AUTHORITY_HEADER_BYTES +
-			EPHEMERAL_HEADER_BYTES +
+			COMPACT_EPHEMERAL_HEADER_BYTES +
 			PROJECTION_HEADER_BYTES +
 			MAX_ENTITY_COUNT * PROJECTION_RECORD_BYTES;
 		expect(routedBytesSent).toBe(expectedRoutedBytesPerBatch * SAMPLE_COUNT);
