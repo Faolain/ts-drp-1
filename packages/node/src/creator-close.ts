@@ -2,7 +2,10 @@ import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-
 import { canonicalValuesEqual, canonicalWidth, scanCanonicalFields } from "@ts-drp/canonical/exact";
 import {
 	type AccumulatorSnapshot,
+	ARCHIVE_SCHEMA_VERSION_V1,
+	ARCHIVE_SCHEMA_VERSION_V2,
 	type ArchiveLimits,
+	type ArchiveSchemaVersion,
 	type ClosedEpochArchive,
 	deriveClosedEpochArchiveAppend,
 	deriveCloseSetHistoryCommitment,
@@ -377,7 +380,11 @@ export interface CreatorLiveCloseHandle {
 
 export interface BindCreatorLiveCloseInput {
 	/** Local archive custody only; shared validity/authority remains in the exact creator-certified Cut. */
-	readonly archive?: Readonly<{ store: ArchiveStorage; limits: ArchiveLimits }>;
+	readonly archive?: Readonly<{
+		store: ArchiveStorage;
+		limits: ArchiveLimits;
+		schemaVersion?: ArchiveSchemaVersion;
+	}>;
 	/** Original room's pure settlement-plan/clock constructor, not authority. */
 	readonly prospectiveSettlementPreview?: CreatorRoomSettlementPreview;
 	/** Optional original application's pure local bound; never wire validity or proof credit. */
@@ -732,7 +739,8 @@ export interface V3CreatorCloseRegistration {
 	prepareClosedEpochArchive(
 		hold: CreatorSnapshotRecoveryCloseHold,
 		limits: ArchiveLimits,
-		sharedAccounting?: CreatorClosedRollbackProofAccounting
+		sharedAccounting?: CreatorClosedRollbackProofAccounting,
+		schemaVersion?: ArchiveSchemaVersion
 	): Promise<ClosedEpochArchive | undefined>;
 	/** Exact closed owner readout for OPTIONAL next-close activation. It does
 	 * not confer target signing authority and never emits future preimages. */
@@ -770,6 +778,54 @@ function archiveCapacityPromiseCovers(promise: ArchiveCapacityPromise, needed: A
 	);
 }
 
+const ARCHIVE_V2_SPLIT_DESCRIPTOR_ALLOWANCE_BYTES = 96;
+
+function resolveLiveArchiveSchemaVersion(
+	limits: ArchiveLimits,
+	schemaVersion?: ArchiveSchemaVersion
+): ArchiveSchemaVersion {
+	if (schemaVersion === undefined) {
+		return limits.maxChunks >= 2 ? ARCHIVE_SCHEMA_VERSION_V2 : ARCHIVE_SCHEMA_VERSION_V1;
+	}
+	if (schemaVersion !== ARCHIVE_SCHEMA_VERSION_V1 && schemaVersion !== ARCHIVE_SCHEMA_VERSION_V2) {
+		throw new TypeError(`unsupported archive schemaVersion: ${String(schemaVersion)}`);
+	}
+	return schemaVersion;
+}
+
+function adjustArchiveSizingForSchemaVersion(
+	measured: ReturnType<typeof measureArchiveAppendCapacityForSizing>,
+	schemaVersion: ArchiveSchemaVersion
+): ReturnType<typeof measureArchiveAppendCapacityForSizing> {
+	if (schemaVersion !== ARCHIVE_SCHEMA_VERSION_V2 || measured.segments.length === 0) return measured;
+	// Columnar v2 splits contentChunk and signatureChunk into distinct chunks, so every segment
+	// carries at least 2 chunks (4 artifacts total: descriptor + indexEntry + contentChunk +
+	// signatureChunk). Only single-chunk v1 segments grow from 3 to 4 artifacts (+1 chunk entry
+	// <= 96 bytes in the descriptor); multi-chunk segments already account for >= 2 chunks.
+	const segmentCount = measured.segments.length;
+	const extraArtifacts = Math.max(0, segmentCount * 4 - measured.artifactCount);
+	if (extraArtifacts === 0) return measured;
+	const extraDescriptorBytes = extraArtifacts * ARCHIVE_V2_SPLIT_DESCRIPTOR_ALLOWANCE_BYTES;
+	let remainingExtra = extraArtifacts;
+	const segments = Object.freeze(
+		measured.segments.map((segment) => {
+			if (remainingExtra <= 0) return segment;
+			remainingExtra--;
+			return Object.freeze({
+				descriptorByteLength: segment.descriptorByteLength + ARCHIVE_V2_SPLIT_DESCRIPTOR_ALLOWANCE_BYTES,
+				indexEntryByteLength: segment.indexEntryByteLength,
+			});
+		})
+	);
+	return Object.freeze({
+		artifactBytes: measured.artifactBytes + extraDescriptorBytes,
+		artifactCount: measured.artifactCount + extraArtifacts,
+		indexEntries: measured.indexEntries,
+		maxArtifactBytes: Math.max(measured.maxArtifactBytes, ...segments.map((segment) => segment.descriptorByteLength)),
+		segments,
+	});
+}
+
 /** Private close-owner preparation, not portable authority or permission to prune/release history. */
 export async function prepareCreatorClosedArchiveAppend(
 	input: Readonly<{
@@ -777,6 +833,7 @@ export async function prepareCreatorClosedArchiveAppend(
 		hold: CreatorSnapshotRecoveryCloseHold;
 		archiveStore: ArchiveStorage;
 		limits: ArchiveLimits;
+		schemaVersion?: ArchiveSchemaVersion;
 		commitment: Awaited<ReturnType<typeof deriveCloseSetHistoryCommitment>>;
 		/** Same genuine admission/maintenance ledger; never a parallel archive byte counter. */
 		accounting: CreatorClosedRollbackProofAccounting;
@@ -801,6 +858,7 @@ export async function prepareCreatorClosedArchiveAppend(
 	const limits = decodeCanonical(
 		encodeCanonical(input.limits, { maxBytes: 1024, maxDepth: 4, maxItems: 32 })
 	) as unknown as ArchiveLimits;
+	const schemaVersion = resolveLiveArchiveSchemaVersion(limits, input.schemaVersion);
 	const expectedCommitment = Object.freeze({
 		anchorHash: input.commitment.anchorHash,
 		closeSetRoot: input.commitment.closeSetRoot,
@@ -847,7 +905,7 @@ export async function prepareCreatorClosedArchiveAppend(
 				throw new TypeError("archive predecessor frontier/inclusion full proof charge is exhausted");
 			if (previous.size !== 0 && (last === undefined || last.leafIndex !== previous.size - 1))
 				throw new TypeError("archive append certified predecessor frontier is missing");
-			const source = await registration.prepareClosedEpochArchive(sourceHold, limits, accounting);
+			const source = await registration.prepareClosedEpochArchive(sourceHold, limits, accounting, schemaVersion);
 			if (
 				source === undefined ||
 				source.objectId !== registration.currentTrust.objectId ||
@@ -913,15 +971,18 @@ export async function prepareCreatorClosedArchiveAppend(
 			sourceHold,
 			accounting
 		);
-		const measuredContinuation = measureArchiveAppendCapacityForSizing({
-			objectId: registration.currentTrust.objectId,
-			epoch: registration.currentTrust.currentEpoch + 1,
-			limits,
-			records: continuationLengths.map((preimageByteLength, index) => ({
-				ordinal: append.binding.historySize + index,
-				preimageByteLength,
-			})),
-		});
+		const measuredContinuation = adjustArchiveSizingForSchemaVersion(
+			measureArchiveAppendCapacityForSizing({
+				objectId: registration.currentTrust.objectId,
+				epoch: registration.currentTrust.currentEpoch + 1,
+				limits,
+				records: continuationLengths.map((preimageByteLength, index) => ({
+					ordinal: append.binding.historySize + index,
+					preimageByteLength,
+				})),
+			}),
+			schemaVersion
+		);
 		const { segments: _segments, ...continuation } = measuredContinuation;
 		const current = {
 			artifactBytes: append.artifacts.reduce((n, artifact) => n + artifact.bytes.byteLength, 0),
@@ -3041,34 +3102,41 @@ async function prepareCreatorIssuanceMaintenanceQuote(
 			// including the received candidate and prepared current continuation.
 			// Do not reserve all hypothetical future ordinary maxEpoch admissions.
 			const limits = input.archive.limits;
-			const measuredCurrent = measureArchiveAppendCapacityForSizing({
-				objectId: registration.currentTrust.objectId,
-				epoch: registration.currentTrust.currentEpoch,
-				limits,
-				records: material.commitment.closeSetEntries.map((row) => ({
-					ordinal: row.ordinal,
-					preimageByteLength: row.authenticatedCanonicalPreimageByteLength,
-				})),
-			});
-			const { segments, ...current } = measuredCurrent;
-			const continuationPlans = postAdoptionCensusSizing.map((variant) =>
+			const schemaVersion = resolveLiveArchiveSchemaVersion(limits, input.archive.schemaVersion);
+			const measuredCurrent = adjustArchiveSizingForSchemaVersion(
 				measureArchiveAppendCapacityForSizing({
 					objectId: registration.currentTrust.objectId,
-					epoch: registration.currentTrust.currentEpoch + 1,
+					epoch: registration.currentTrust.currentEpoch,
 					limits,
-					// Completing the existing authenticated fence does not grant fresh
-					// ordinary capacity or create another self-perpetuating fence debt.
-					// The original settlement constructor has already refused unresolved
-					// replacements; existing native promise surplus is never refunded.
-					records: (planEffect?.kind === "fence" &&
-					status.capacityPromise?.declaration.sourceEpoch === registration.currentTrust.currentEpoch - 1
-						? []
-						: (variant.archiveContinuationPreimageByteLengths ?? [])
-					).map((preimageByteLength, index) => ({
-						ordinal: material.commitment.historySize + index,
-						preimageByteLength,
+					records: material.commitment.closeSetEntries.map((row) => ({
+						ordinal: row.ordinal,
+						preimageByteLength: row.authenticatedCanonicalPreimageByteLength,
 					})),
-				})
+				}),
+				schemaVersion
+			);
+			const { segments, ...current } = measuredCurrent;
+			const continuationPlans = postAdoptionCensusSizing.map((variant) =>
+				adjustArchiveSizingForSchemaVersion(
+					measureArchiveAppendCapacityForSizing({
+						objectId: registration.currentTrust.objectId,
+						epoch: registration.currentTrust.currentEpoch + 1,
+						limits,
+						// Completing the existing authenticated fence does not grant fresh
+						// ordinary capacity or create another self-perpetuating fence debt.
+						// The original settlement constructor has already refused unresolved
+						// replacements; existing native promise surplus is never refunded.
+						records: (planEffect?.kind === "fence" &&
+						status.capacityPromise?.declaration.sourceEpoch === registration.currentTrust.currentEpoch - 1
+							? []
+							: (variant.archiveContinuationPreimageByteLengths ?? [])
+						).map((preimageByteLength, index) => ({
+							ordinal: material.commitment.historySize + index,
+							preimageByteLength,
+						})),
+					}),
+					schemaVersion
+				)
 			);
 			// Independent maxima are a conservative local quota bound only; they
 			// never manufacture a source witness or an accepted target operation.
@@ -4823,12 +4891,17 @@ export async function bindCreatorLiveClose(
 		const archive =
 			input.archive === undefined
 				? undefined
-				: Object.freeze({
-						store: input.archive.store,
-						limits: decodeCanonical(
+				: ((): NonNullable<BindCreatorLiveCloseInput["archive"]> => {
+						const limits = decodeCanonical(
 							encodeCanonical(input.archive.limits, { maxBytes: 1024, maxDepth: 4, maxItems: 32 })
-						) as unknown as ArchiveLimits,
-					});
+						) as unknown as ArchiveLimits;
+						const schemaVersion = resolveLiveArchiveSchemaVersion(limits, input.archive.schemaVersion);
+						return Object.freeze({
+							store: input.archive.store,
+							limits,
+							schemaVersion,
+						});
+					})();
 		if (archive !== undefined && input.promotionContext === undefined)
 			return Object.freeze({ ok: false as const, reason: "CREATOR_ARCHIVE_SOURCE_OWNER_UNAVAILABLE" });
 		const existing = bindings.get(input.plane);
@@ -5737,6 +5810,7 @@ export async function bindCreatorLiveClose(
 							hold: closeHold,
 							archiveStore: archive.store,
 							limits: archive.limits,
+							...(archive.schemaVersion === undefined ? {} : { schemaVersion: archive.schemaVersion }),
 							commitment: derivedCommitment,
 							accounting: archiveAccounting,
 						});

@@ -9,24 +9,33 @@ import {
 } from "@ts-drp/canonical/exact";
 import {
 	applyArchiveOverlayMutation,
+	type ArchiveContentRecord,
 	type ArchiveLimits,
 	type ArchiveOverlayEntry,
 	type ArchiveOverlayMutation,
 	type ArchivePageReadMode,
 	type ArchiveRecord,
+	type ArchiveSchemaVersion,
 	type ColdJoinArchivePin,
 	type ColdJoinPinErrorCode,
 	type ColdJoinPinFloor,
 	type ColdJoinPinResult,
 	CompactMerkleAccumulator,
+	createVerifiedArchiveContentPager,
 	createVerifiedArchivePager,
 	EMPTY_MERKLE_ROOT,
+	fetchVerifiedArchiveContentPage,
 	fetchVerifiedArchivePage,
 	resolveArchivedPageWithOverlay,
 	type ResolvedArchivedItem,
 	type UntrustedArchivePageFetchResult,
 	type UntrustedArchivePageResponse,
 	type UntrustedArchivePageSource,
+	type VerifiedArchiveContentPage,
+	type VerifiedArchiveContentPager,
+	type VerifiedArchiveContentPageResult,
+	type VerifiedArchiveContentPagerOptions,
+	type VerifiedArchiveContentPageViewResult,
 	type VerifiedArchivePage,
 	type VerifiedArchivePageErrorCode,
 	type VerifiedArchivePager,
@@ -5014,19 +5023,28 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					pinnedGenesisAnchorDigest: material.pinnedGenesisAnchorDigest,
 				})
 			);
-			const record = exactRecord(opened, ["store", "limits"]);
+			const record =
+				exactRecord(opened, ["store", "limits"]) ?? exactRecord(opened, ["store", "limits", "schemaVersion"]);
 			if (record === undefined || record.store === null || typeof record.store !== "object")
 				throw new TypeError("v3 creator archive custody is unavailable");
 			const store = record.store as NonNullable<BindCreatorLiveCloseInput["archive"]>["store"];
 			const close = store.close;
 			if (typeof close !== "function") throw new TypeError("v3 creator archive cannot join close");
 			creatorCloseStoreClosers.push(() => Reflect.apply(close, store, []));
+			const rawSchemaVersion = record.schemaVersion;
+			if (rawSchemaVersion !== undefined && rawSchemaVersion !== 1 && rawSchemaVersion !== 2) {
+				throw new TypeError("v3 creator archive schemaVersion is invalid");
+			}
 			// Capture only the bounded local construction policy. The original native
 			// store remains the sole capacity/currency owner; no wire authority is minted.
 			const limits = decodeCanonical(
 				encodeCanonical(record.limits, { maxBytes: 1024, maxDepth: 4, maxItems: 32 })
 			) as NonNullable<BindCreatorLiveCloseInput["archive"]>["limits"];
-			return Object.freeze({ store, limits: Object.freeze(limits) });
+			return Object.freeze({
+				store,
+				limits: Object.freeze(limits),
+				...(rawSchemaVersion === undefined ? {} : { schemaVersion: rawSchemaVersion }),
+			});
 		});
 		return creatorArchiveTask;
 	};
@@ -14974,18 +14992,23 @@ export {
 	createArchiveStorageSegmentProvider,
 	createCompositeArchiveSegmentTransport,
 	createHttpArchiveMirrorTransport,
+	createVerifiedArchiveContentPager,
 	createVerifiedArchivePager,
 	createVerifiedArchivePageSource,
+	fetchVerifiedArchiveContentPage,
 	fetchVerifiedArchivePage,
 	resolveArchivedPageWithOverlay,
 	verifyColdJoinPin,
 };
 export type {
+	ArchiveContentRecord,
 	ArchiveLimits,
 	ArchiveManifest,
 	ArchiveOverlayEntry,
 	ArchiveOverlayMutation,
+	ArchivePageReadMode,
 	ArchiveRecord,
+	ArchiveSchemaVersion,
 	ArchiveSegmentFetchRequest,
 	ArchiveSegmentFetchResult,
 	ArchiveSegmentTransport,
@@ -15000,6 +15023,11 @@ export type {
 	UntrustedArchivePageFetchResult,
 	UntrustedArchivePageResponse,
 	UntrustedArchivePageSource,
+	VerifiedArchiveContentPage,
+	VerifiedArchiveContentPager,
+	VerifiedArchiveContentPageResult,
+	VerifiedArchiveContentPagerOptions,
+	VerifiedArchiveContentPageViewResult,
 	VerifiedArchivePage,
 	VerifiedArchivePageErrorCode,
 	VerifiedArchivePageResult,

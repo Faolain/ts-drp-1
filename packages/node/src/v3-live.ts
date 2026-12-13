@@ -11,7 +11,10 @@ import {
 } from "@ts-drp/canonical/exact";
 import {
 	type AccumulatorSnapshot,
+	ARCHIVE_SCHEMA_VERSION_V1,
+	ARCHIVE_SCHEMA_VERSION_V2,
 	type ArchiveLimits,
+	type ArchiveSchemaVersion,
 	CausalityIndex,
 	type ClosedEpochArchive,
 	CompactMerkleAccumulator,
@@ -34760,7 +34763,8 @@ function prepareCreatorClosedArchive(
 	previousHistorySnapshot: AccumulatorSnapshot,
 	hold: CreatorSnapshotRecoveryCloseHold,
 	limits: ArchiveLimits,
-	sharedAccounting?: CreatorClosedRollbackProofAccounting
+	sharedAccounting?: CreatorClosedRollbackProofAccounting,
+	schemaVersion?: ArchiveSchemaVersion
 ): Promise<ClosedEpochArchive | undefined> {
 	const facts = fullRecoveryCloseHoldFacts(hold);
 	if (
@@ -34774,6 +34778,15 @@ function prepareCreatorClosedArchive(
 	const capturedLimits = decodeCanonical(
 		encodeCanonical(limits, { maxBytes: 1024, maxDepth: 4, maxItems: 32 })
 	) as unknown as ArchiveLimits;
+	const resolvedSchemaVersion: ArchiveSchemaVersion =
+		schemaVersion === undefined
+			? capturedLimits.maxChunks >= 2
+				? ARCHIVE_SCHEMA_VERSION_V2
+				: ARCHIVE_SCHEMA_VERSION_V1
+			: schemaVersion;
+	if (resolvedSchemaVersion !== ARCHIVE_SCHEMA_VERSION_V1 && resolvedSchemaVersion !== ARCHIVE_SCHEMA_VERSION_V2) {
+		return Promise.reject(new TypeError(`unsupported archive schemaVersion: ${String(resolvedSchemaVersion)}`));
+	}
 	const available = (): boolean =>
 		recoveryCloseHolds.get(hold) === facts &&
 		!facts.releasing &&
@@ -34807,6 +34820,7 @@ function prepareCreatorClosedArchive(
 				})
 			),
 			limits: capturedLimits,
+			schemaVersion: resolvedSchemaVersion,
 		});
 		await facts.check();
 		return available() ? archive : undefined;
@@ -35185,8 +35199,18 @@ function creatorCloseRegistration(
 		prepareClosedEpochArchive: (
 			hold: Parameters<V3CreatorCloseRegistration["prepareClosedEpochArchive"]>[0],
 			limits: Parameters<V3CreatorCloseRegistration["prepareClosedEpochArchive"]>[1],
-			sharedAccounting?: CreatorClosedRollbackProofAccounting
-		) => prepareCreatorClosedArchive(registration, closePlane, previousHistorySnapshot, hold, limits, sharedAccounting),
+			sharedAccounting?: CreatorClosedRollbackProofAccounting,
+			schemaVersion?: ArchiveSchemaVersion
+		) =>
+			prepareCreatorClosedArchive(
+				registration,
+				closePlane,
+				previousHistorySnapshot,
+				hold,
+				limits,
+				sharedAccounting,
+				schemaVersion
+			),
 		readArchiveCloseContinuationPreimageByteLengths: async (
 			hold: CreatorSnapshotRecoveryCloseHold,
 			book: CreatorClosedRollbackProofAccounting

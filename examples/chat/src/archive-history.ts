@@ -1,19 +1,24 @@
 import { decodeCanonical } from "@ts-drp/canonical";
 import {
+	type ArchiveContentRecord,
 	type ArchiveLimits,
 	archiveManifestToColdJoinPin,
 	type ArchiveOverlayMutation,
-	type ArchiveRecord,
+	type ArchivePageReadMode,
 	type ArchiveSegmentTransport,
 	type ColdJoinArchivePin,
 	type ColdJoinPinFloor,
 	type ColdJoinPinResult,
+	createVerifiedArchiveContentPager,
 	createVerifiedArchivePager,
 	createVerifiedArchivePageSource,
 	type ResolvedArchivedItem,
 	type V3RoomSession,
+	type VerifiedArchiveContentPage,
+	type VerifiedArchiveContentPager,
 	type VerifiedArchivePage,
 	type VerifiedArchivePageErrorCode,
+	type VerifiedArchivePager,
 	type VerifiedArchivePagerStats,
 } from "@ts-drp/node/v3-room";
 
@@ -58,12 +63,14 @@ export interface ArchivedChatHistoryMessage extends ShippingChatHistoryMessage {
 	readonly edited: boolean;
 }
 
-export type ChatArchivePageLoadResult =
+export type ChatArchivePageLoadResult<
+	TPage extends VerifiedArchivePage | VerifiedArchiveContentPage = VerifiedArchivePage,
+> =
 	| Readonly<{
 			ok: true;
 			fromCache: boolean;
 			leafIndex: number;
-			page: VerifiedArchivePage;
+			page: TPage;
 			messages: readonly ArchivedChatHistoryMessage[];
 			resolvedItems: readonly ResolvedArchivedItem<ArchivedChatRecordValue>[];
 	  }>
@@ -79,6 +86,7 @@ export interface ChatArchiveHistoryClientOptions {
 	readonly limits?: ArchiveLimits | undefined;
 	readonly maxCachePages?: number | undefined;
 	readonly initialFloor?: ColdJoinPinFloor | undefined;
+	readonly readMode?: ArchivePageReadMode | undefined;
 }
 
 export interface ChatArchiveHistoryStats extends VerifiedArchivePagerStats {
@@ -86,7 +94,9 @@ export interface ChatArchiveHistoryStats extends VerifiedArchivePagerStats {
 	readonly nextOlderLeafIndex: number | null;
 }
 
-export interface ChatArchiveHistoryClient {
+export interface ChatArchiveHistoryClient<
+	TPage extends VerifiedArchivePage | VerifiedArchiveContentPage = VerifiedArchivePage,
+> {
 	bootstrapFromPin(pin: ColdJoinArchivePin): ColdJoinPinResult;
 	bootstrapFromSession(
 		session: Pick<V3RoomSession, "objectId" | "archiveRootDigest" | "readArchiveManifest">,
@@ -107,12 +117,12 @@ export interface ChatArchiveHistoryClient {
 	): void;
 	applyTombstone(input: Readonly<{ key: string; version: number }>): void;
 	applyOverlay(mutation: ArchiveOverlayMutation<ArchivedChatRecordValue>): void;
-	loadPage(leafIndex: number): Promise<ChatArchivePageLoadResult>;
-	loadOlderPage(): Promise<ChatArchivePageLoadResult>;
+	loadPage(leafIndex: number): Promise<ChatArchivePageLoadResult<TPage>>;
+	loadOlderPage(): Promise<ChatArchivePageLoadResult<TPage>>;
 	loadPageForOrdinal(
 		targetOrdinal: number,
 		options?: Readonly<{ hintLeafIndex?: number | undefined }>
-	): Promise<ChatArchivePageLoadResult>;
+	): Promise<ChatArchivePageLoadResult<TPage>>;
 	loadedMessages(): readonly ArchivedChatHistoryMessage[];
 	mergeWithLiveWindow(liveMessages: readonly ShippingChatMessage[]): readonly ShippingChatHistoryMessage[];
 	inspect(): ChatArchiveHistoryStats;
@@ -135,7 +145,7 @@ export function chatArchiveMessageKey(author: string, clientOperationId: string)
  * @returns Key and typed `ArchivedChatRecordValue`.
  */
 export function extractArchivedChatRecord(
-	record: ArchiveRecord
+	record: ArchiveContentRecord
 ): Readonly<{ key: string; value: ArchivedChatRecordValue }> {
 	const decoded = decodeCanonical(record.exactCanonicalPreimageBytes) as Record<string, unknown>;
 	const epoch = typeof decoded.epoch === "number" ? decoded.epoch : 0;
@@ -285,17 +295,32 @@ export function mergeChatArchiveWithLiveWindow(
  * @param options - Object identity, peer/mirror transport, segment limits, cache bound, and optional floor.
  * @returns Verified Chat archive history client.
  */
-export function createChatArchiveHistoryClient(options: ChatArchiveHistoryClientOptions): ChatArchiveHistoryClient {
+export function createChatArchiveHistoryClient(
+	options: ChatArchiveHistoryClientOptions & Readonly<{ readMode: "content-only" }>
+): ChatArchiveHistoryClient<VerifiedArchiveContentPage>;
+export function createChatArchiveHistoryClient(
+	options: ChatArchiveHistoryClientOptions & Readonly<{ readMode?: "full" | undefined }>
+): ChatArchiveHistoryClient<VerifiedArchivePage>;
+export function createChatArchiveHistoryClient(
+	options: ChatArchiveHistoryClientOptions
+): ChatArchiveHistoryClient<VerifiedArchivePage | VerifiedArchiveContentPage>;
+export function createChatArchiveHistoryClient(
+	options: ChatArchiveHistoryClientOptions
+): ChatArchiveHistoryClient<VerifiedArchivePage | VerifiedArchiveContentPage> {
 	const limits = options.limits ?? CHAT_ARCHIVE_DEFAULT_LIMITS;
 	const maxCachePages = options.maxCachePages ?? 8;
-	const pager = createVerifiedArchivePager<ArchivedChatRecordValue>({
+	const pagerOptions = {
 		objectId: options.objectId,
 		maxCachePages,
 		limits,
 		source: createVerifiedArchivePageSource(options.transport),
 		extract: extractArchivedChatRecord,
 		...(options.initialFloor === undefined ? {} : { initialFloor: options.initialFloor }),
-	});
+	};
+	const pager: VerifiedArchivePager<ArchivedChatRecordValue> | VerifiedArchiveContentPager<ArchivedChatRecordValue> =
+		options.readMode === "content-only"
+			? createVerifiedArchiveContentPager<ArchivedChatRecordValue>(pagerOptions)
+			: createVerifiedArchivePager<ArchivedChatRecordValue>(pagerOptions);
 	// Keeps only the bounded set of currently cached pages mirrored by leafIndex for merge/display.
 	const cachedResolved = new Map<number, readonly ArchivedChatHistoryMessage[]>();
 	let nextOlderLeafIndex: number | null = null;
@@ -320,7 +345,9 @@ export function createChatArchiveHistoryClient(options: ChatArchiveHistoryClient
 		}
 	};
 
-	const loadPage = async (leafIndex: number): Promise<ChatArchivePageLoadResult> => {
+	const loadPage = async (
+		leafIndex: number
+	): Promise<ChatArchivePageLoadResult<VerifiedArchivePage | VerifiedArchiveContentPage>> => {
 		const result = await pager.getPage(leafIndex);
 		if (!result.ok) return result;
 		const messages = projectVisibleArchivedMessages(result.items);
@@ -335,7 +362,7 @@ export function createChatArchiveHistoryClient(options: ChatArchiveHistoryClient
 		});
 	};
 
-	const client: ChatArchiveHistoryClient = {
+	const client: ChatArchiveHistoryClient<VerifiedArchivePage | VerifiedArchiveContentPage> = {
 		bootstrapFromPin(pin: ColdJoinArchivePin): ColdJoinPinResult {
 			const previousRoot = pager.inspect().pin?.archiveIndexRoot;
 			const result = pager.bootstrap(pin);
@@ -419,7 +446,7 @@ export function createChatArchiveHistoryClient(options: ChatArchiveHistoryClient
 
 		loadPage,
 
-		async loadOlderPage(): Promise<ChatArchivePageLoadResult> {
+		async loadOlderPage(): Promise<ChatArchivePageLoadResult<VerifiedArchivePage | VerifiedArchiveContentPage>> {
 			const pin = pager.inspect().pin;
 			if (pin === null) {
 				return Object.freeze({
@@ -446,7 +473,7 @@ export function createChatArchiveHistoryClient(options: ChatArchiveHistoryClient
 		async loadPageForOrdinal(
 			targetOrdinal: number,
 			opts: Readonly<{ hintLeafIndex?: number | undefined }> = {}
-		): Promise<ChatArchivePageLoadResult> {
+		): Promise<ChatArchivePageLoadResult<VerifiedArchivePage | VerifiedArchiveContentPage>> {
 			const pin = pager.inspect().pin;
 			if (pin === null) {
 				return Object.freeze({
