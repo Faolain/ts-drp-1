@@ -1,0 +1,355 @@
+{
+  "meta": {
+    "reportId": "ts-drp-browser-measurements-c21",
+    "generatedAtUtc": "2026-12-09T07:15:00Z",
+    "sha": "12d1eb35b00f03e119ecdd58df650f991eaae28d",
+    "branch": "codex/phase3a1b-p6-golden-path (cand/int7-c21 0c1230218)",
+    "c20CheckpointSha": "da7f761ef374c5025cbe50e84eb940039f7b1eb4",
+    "c18BaselineSha": "bac4533f7c0d730dbf1ee5acdb22da936767bf73",
+    "boxId": "bx_33jetwpv",
+    "host": {
+      "boxId": "bx_33jetwpv",
+      "os": "Ubuntu 24.04.4 LTS (Linux 6.8.0-117-generic x86_64)",
+      "cpu": "AMD EPYC (8 vCPU x86_64)",
+      "ram": "15.62 GiB",
+      "node": "v22.23.4",
+      "pnpm": "12.26.0",
+      "playwright": "1.65.2",
+      "chromium": "159.0.8154.6",
+      "firefox": "159.0"
+    },
+    "repoModified": false,
+    "allBrowserLegsQuietBelow1PctSteal": true,
+    "queueNotFoundErrorsAcrossAllRuns": 0
+  },
+  "leg1_chromium159_worker_opfs_sqlite_strict_30epoch": {
+    "engine": "chromium",
+    "engineVersion": "159.0.8154.6",
+    "mode": "worker",
+    "storageBackend": "opfs-sqlite-strict",
+    "runtimeQuery": "?roomWorkerMeter&storageBackend=opfs-sqlite-strict",
+    "epochsTarget": 30,
+    "passCount": "3/3",
+    "queueNotFoundErrors": 0,
+    "hostCpuSteal": {
+      "chatAndGridRun": {
+        "samples": 346,
+        "meanStealPct": 0.0283,
+        "p95StealPct": 0.13,
+        "maxStealPct": 0.86,
+        "ge15": 0,
+        "meanIowaitPct": 0.0617,
+        "maxIowaitPct": 1.26,
+        "void": false,
+        "note": "Initial canvas attempt in combined run hit cold Vite dev-server route.fetch ECONNRESET before epoch 0; canvas re-run cleanly immediately after."
+      },
+      "canvasCleanRun": {
+        "samples": 143,
+        "meanStealPct": 0.0081,
+        "p95StealPct": 0.0,
+        "maxStealPct": 0.25,
+        "ge15": 0,
+        "meanIowaitPct": 0.0603,
+        "maxIowaitPct": 0.51,
+        "void": false
+      }
+    },
+    "apps": {
+      "canvas": {
+        "passed": true,
+        "failures": [],
+        "adoptedEpochs": { "creator": 30, "member": 30 },
+        "playMs": 110867,
+        "issueP50Ms": { "creator": 200, "member": null },
+        "renderP95Ms": { "creatorToMember": 1400, "memberToCreator": null },
+        "stageDurationsMs": {
+          "seal": { "p50": 400, "p95": 440, "max": 455.2 },
+          "adopt": { "p50": 900, "p95": 958.7, "max": 958.7 },
+          "install": { "p50": 582.1, "p95": 582.1, "max": 582.1 }
+        },
+        "rolloverIssueLatency": { "creatorWorstP50": 1300, "creatorWorstP95": 1328.9, "memberOver5s": 0 },
+        "framesMs": {
+          "creator": { "p50": 17, "p99": 18, "max": 23.8, "over50": 0, "over100": 0, "stalls": 0 },
+          "member": { "p50": 17, "p99": 18, "max": 22.9, "over50": 0, "over100": 0, "stalls": 0 }
+        },
+        "mainThreadStorageBridge": {
+          "creator": { "count": 726, "totalMs": 76.1, "maxMs": 0.3, "heavyFrames": 3 },
+          "member": { "count": 770, "totalMs": 81.2, "maxMs": 0.3, "heavyFrames": 10 }
+        },
+        "conservation": { "passed": true, "clicks": 317, "paintsShownOnCreator": 317, "differingPixels": 0 },
+        "pageErrors": []
+      },
+      "chat": {
+        "passed": true,
+        "failures": [],
+        "adoptedEpochs": { "creator": 30, "member": 30 },
+        "playMs": 131591,
+        "issueP50Ms": { "creator": 480, "member": 93 },
+        "renderP95Ms": { "memberToCreator": 3500, "creatorToMember": 1600 },
+        "stageDurationsMs": {
+          "seal": { "p50": 430, "p95": 1320.8, "max": 1320.8 },
+          "adopt": { "p50": 900, "p95": 947.6, "max": 947.6 },
+          "install": { "p50": 1600, "p95": 1900, "max": 1915.7 }
+        },
+        "rolloverIssueLatency": {
+          "creatorWorstP50": 1100,
+          "creatorWorstP95": 1300,
+          "memberWorstP50": 1800,
+          "memberWorstP95": 2800,
+          "memberOver5s": 0
+        },
+        "framesMs": {
+          "creator": { "p50": 17, "p99": 36, "max": 57.6, "over50": 9, "over100": 0, "stalls": 0 },
+          "member": { "p50": 17, "p99": 40, "max": 73.1, "over50": 10, "over100": 0, "stalls": 5, "maxStallMs": 58.4 }
+        },
+        "mainThreadStorageBridge": {
+          "creator": { "count": 899, "totalMs": 90.5, "maxMs": 1.0, "heavyFrames": 21 },
+          "member": { "count": 838, "totalMs": 79.6, "maxMs": 0.3, "heavyFrames": 8 }
+        },
+        "conservation": { "passed": true, "creatorMessages": 113, "memberMessages": 195, "missingOnCreator": 0, "missingOnMember": 0, "duplicated": 0 },
+        "pageErrors": []
+      },
+      "grid": {
+        "passed": true,
+        "failures": [],
+        "adoptedEpochs": { "creator": 30, "member": 30 },
+        "playMs": 146905,
+        "issueP50Ms": { "creator": 1000, "member": 98 },
+        "renderP95Ms": { "memberToCreator": 4500, "creatorToMember": 1600 },
+        "stageDurationsMs": {
+          "seal": { "p50": 800, "p95": 1299.5, "max": 1299.5 },
+          "adopt": { "p50": 900, "p95": 992.3, "max": 992.3 },
+          "install": { "p50": 1900, "p95": 2100, "max": 2120.1 }
+        },
+        "rolloverIssueLatency": {
+          "creatorWorstP50": 1500,
+          "creatorWorstP95": 1600,
+          "memberWorstP50": 1700,
+          "memberWorstP95": 2100,
+          "memberOver5s": 0
+        },
+        "framesMs": {
+          "creator": { "p50": 17, "p99": 20, "max": 30.8, "over50": 0, "over100": 0, "stalls": 0 },
+          "member": { "p50": 17, "p99": 21, "max": 30.2, "over50": 0, "over100": 0, "stalls": 0 }
+        },
+        "ephemeralMovementWebRtc": {
+          "keyMismatch": 0,
+          "creatorToMember": { "sent": 1459, "shown": 1395, "shownPct": 95.61, "neverShown": 0, "inputToRemoteRenderP50Ms": 31, "p95Ms": 99 },
+          "memberToCreator": { "sent": 1459, "shown": 1401, "shownPct": 96.02, "neverShown": 0, "inputToRemoteRenderP50Ms": 30, "p95Ms": 93 },
+          "linkDrops": 0
+        },
+        "mainThreadStorageBridge": {
+          "creator": { "count": 12, "totalMs": 1.4, "maxMs": 0.2, "heavyFrames": 0 },
+          "member": { "count": 0, "totalMs": 0, "maxMs": 0, "heavyFrames": 0 }
+        },
+        "conservation": { "passed": true, "placements": 397, "placementsRefused": 0, "expectedBlocks": 64, "identical": true },
+        "pageErrors": []
+      }
+    }
+  },
+  "leg2_firefox159_worker_opfs_sqlite_strict_30epoch": {
+    "engine": "firefox",
+    "engineVersion": "159.0",
+    "mode": "worker",
+    "storageBackend": "opfs-sqlite-strict",
+    "runtimeQuery": "?roomWorkerMeter&storageBackend=opfs-sqlite-strict",
+    "epochsTarget": 30,
+    "passCount": "1/3 strict gate (3/3 completed 30/30 epochs with 100% conservation & 0 pageErrors)",
+    "queueNotFoundErrors": 0,
+    "hostCpuSteal": {
+      "samples": 617,
+      "meanStealPct": 0.0257,
+      "p95StealPct": 0.13,
+      "maxStealPct": 0.51,
+      "ge15": 0,
+      "meanIowaitPct": 1.501,
+      "maxIowaitPct": 38.33,
+      "void": false
+    },
+    "apps": {
+      "canvas": {
+        "passed": true,
+        "failures": [],
+        "adoptedEpochs": { "creator": 30, "member": 30 },
+        "playMs": 136648,
+        "issueP50Ms": { "creator": 470, "member": null },
+        "renderP95Ms": { "creatorToMember": 2100, "memberToCreator": null },
+        "stageDurationsMs": {
+          "seal": { "p50": 600, "p95": 800, "max": 851 },
+          "adopt": { "p50": 1200, "p95": 1600, "max": 1605 },
+          "install": { "p50": 800, "p95": 973, "max": 973 }
+        },
+        "rolloverIssueLatency": { "creatorWorstP50": 1900, "creatorWorstP95": 2198, "memberOver5s": 0 },
+        "framesMs": {
+          "creator": { "p50": 17, "p99": 20, "max": 51, "over50": 1, "over100": 0, "stalls": 0 },
+          "member": { "p50": 17, "p99": 18, "max": 27, "over50": 0, "over100": 0, "stalls": 0 }
+        },
+        "mainThreadStorageBridge": {
+          "creator": { "count": 638, "totalMs": 62, "maxMs": 1, "heavyFrames": 106 },
+          "member": { "count": 796, "totalMs": 94, "maxMs": 1, "heavyFrames": 113 }
+        },
+        "conservation": { "passed": true, "clicks": 390, "paintsShownOnCreator": 390, "differingPixels": 0 },
+        "pageErrors": []
+      },
+      "chat": {
+        "passed": false,
+        "failures": ["member issues above 5000 ms in a rollover window: 1 > 0"],
+        "adoptedEpochs": { "creator": 30, "member": 30 },
+        "playMs": 212249,
+        "issueP50Ms": { "creator": 700, "member": 180 },
+        "renderP95Ms": { "memberToCreator": 6300, "creatorToMember": 2500 },
+        "stageDurationsMs": {
+          "seal": { "p50": 1600, "p95": 2159, "max": 2159 },
+          "adopt": { "p50": 1300, "p95": 2200, "max": 5161 },
+          "install": { "p50": 2300, "p95": 2800, "max": 2949 }
+        },
+        "rolloverIssueLatency": {
+          "creatorWorstP50": 2000,
+          "creatorWorstP95": 3000,
+          "memberWorstP50": 3300,
+          "memberWorstP95": 4800,
+          "memberOver5s": 1
+        },
+        "framesMs": {
+          "creator": { "p50": 17, "p99": 46, "max": 119, "over50": 83, "over100": 1, "stalls": 11, "maxStallMs": 104 },
+          "member": { "p50": 17, "p99": 50, "max": 343, "over50": 111, "over100": 5, "stalls": 10, "maxStallMs": 326 }
+        },
+        "conservation": { "passed": true, "creatorMessages": 120, "memberMessages": 208, "missingOnCreator": 0, "missingOnMember": 0, "duplicated": 0 },
+        "pageErrors": []
+      },
+      "grid": {
+        "passed": false,
+        "failures": ["member issues above 5000 ms in a rollover window: 11 > 0"],
+        "adoptedEpochs": { "creator": 32, "member": 32 },
+        "playMs": 183428,
+        "issueP50Ms": { "creator": 700, "member": 240 },
+        "renderP95Ms": { "memberToCreator": 59857.6, "creatorToMember": 3400 },
+        "stageDurationsMs": {
+          "seal": { "p50": 1200, "p95": 1600, "max": 1625 },
+          "adopt": { "p50": 1300, "p95": 1596, "max": 1596 },
+          "install": { "p50": 4000, "p95": 5700, "max": 5707 }
+        },
+        "rolloverIssueLatency": {
+          "creatorWorstP50": 2100,
+          "creatorWorstP95": 2661,
+          "memberWorstP50": 4700,
+          "memberWorstP95": 9583,
+          "memberOver5s": 11
+        },
+        "framesMs": {
+          "creator": { "p50": 17, "p99": 19, "max": 80, "over50": 1, "over100": 0, "stalls": 1, "maxStallMs": 55 },
+          "member": { "p50": 17, "p99": 19, "max": 47, "over50": 0, "over100": 0, "stalls": 0 }
+        },
+        "ephemeralMovementWebRtc": {
+          "keyMismatch": 0,
+          "creatorToMember": { "sent": 1823, "shown": 1643, "shownPct": 90.13, "neverShown": 0, "inputToRemoteRenderP50Ms": 35, "p95Ms": 120 },
+          "memberToCreator": { "sent": 1823, "shown": 1658, "shownPct": 90.95, "neverShown": 0, "inputToRemoteRenderP50Ms": 33, "p95Ms": 120 },
+          "linkDrops": 0
+        },
+        "mainThreadStorageBridge": {
+          "creator": { "count": 0, "totalMs": 0, "maxMs": 0, "heavyFrames": 0 },
+          "member": { "count": 15, "totalMs": 5, "maxMs": 2, "heavyFrames": 5 }
+        },
+        "conservation": { "passed": true, "placements": 336, "placementsRefused": 0, "expectedBlocks": 64, "identical": true },
+        "pageErrors": []
+      }
+    }
+  },
+  "leg3_opfsSahpoolRealBrowserE2E": {
+    "config": "packages/storage-browser/playwright.opfs-sahpool.config.ts",
+    "passed": true,
+    "passCount": "2/2",
+    "wallSec": 9.9,
+    "hostCpuSteal": {
+      "samples": 11,
+      "meanStealPct": 0.0936,
+      "p95StealPct": 0.13,
+      "maxStealPct": 0.38,
+      "ge15": 0,
+      "meanIowaitPct": 3.2818,
+      "maxIowaitPct": 10.19,
+      "void": false
+    },
+    "chromium": {
+      "version": "159.0.8154.6",
+      "passed": true,
+      "durationSec": 1.5,
+      "crossOriginIsolated": false,
+      "backend": "opfs-sqlite-strict",
+      "workerRestartPersistence": true,
+      "g12ExclusiveLockContentionCode": "OPFS_LOCK_CONTENTION",
+      "distinctRoomConcurrency": true,
+      "cleanReopenAfterRelease": true
+    },
+    "firefox": {
+      "version": "159.0",
+      "passed": true,
+      "durationSec": 4.3,
+      "crossOriginIsolated": false,
+      "backend": "opfs-sqlite-strict",
+      "workerRestartPersistence": true,
+      "g12ExclusiveLockContentionCode": "OPFS_LOCK_CONTENTION",
+      "distinctRoomConcurrency": true,
+      "cleanReopenAfterRelease": true
+    }
+  },
+  "leg4_threejs3dArenaWebglE2E": {
+    "config": "examples/threejs-arena/playwright.config.ts",
+    "passed": true,
+    "passCount": "3/3",
+    "wallMin": 1.4,
+    "hostCpuSteal": {
+      "samples": 86,
+      "meanStealPct": 0.0252,
+      "p95StealPct": 0.13,
+      "maxStealPct": 0.26,
+      "ge15": 0,
+      "meanIowaitPct": 0.165,
+      "maxIowaitPct": 2.3,
+      "void": false
+    },
+    "tests": {
+      "backup1of2Failover": {
+        "passed": true,
+        "preFailoverEpoch": 1,
+        "postFailoverEpoch": 2,
+        "postFailoverNextEpoch": 3,
+        "failoverCount": 1,
+        "failoverRound": 1,
+        "blocksAfterFailover": 5,
+        "consoleErrors": 0
+      },
+      "handoff1of1SoleTransfer": {
+        "passed": true,
+        "consoleErrors": 0
+      },
+      "threejsArenaFullE2E": {
+        "passed": true,
+        "mode": "worker",
+        "webgl": {
+          "creator": { "width": 1280, "height": 800, "distinctColors": 105 },
+          "member": { "width": 1280, "height": 800, "distinctColors": 113 }
+        },
+        "epoch": { "creator": 1, "member": 1 },
+        "rolloverMs": 1046.1,
+        "rolloverRebinds": { "creator": 1, "member": 1 },
+        "ephemeral": {
+          "creatorSent": 64,
+          "creatorReceived": 54,
+          "memberSent": 59,
+          "memberReceived": 54,
+          "creatorPulsesReceived": 2,
+          "memberPulsesReceived": 2,
+          "authorityMismatch": { "creator": 0, "member": 0 }
+        },
+        "durable": {
+          "authorSequenceBlocks": true,
+          "blocksConverged": 10,
+          "creatorIssueMs": [8, 6.3, 5.2, 69.3],
+          "memberIssueMs": [11.8, 5.2, 5.4, 101.2]
+        },
+        "errors": { "creator": 0, "member": 0 }
+      }
+    }
+  }
+}

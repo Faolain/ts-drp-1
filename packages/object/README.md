@@ -1,42 +1,12 @@
-# DRP Objects
+# Retired Object package
 
-This package provides a simple implementation of Distributed Real-Time Programs (DRPs).
-DRPs are a type of composable programs that can be replicated across multiple nodes in a network,
-and can be updated concurrently by multiple clients without the need for coordination.
+Commit `ea4eb1582` removed the Object implementation and its package manifest.
+The current room API lives in [@ts-drp/node/v3-room](../node/src/v3-room.ts).
+See the [Grid checks](../../examples/grid/README.md#verify) for live multi-node coverage.
 
-## Usage
-
-This package is intended to implement all the fuctionalities for the creation of custom DRPs.
-Basic operations for synchronization are provided, but the implementation of the actual program behavior is left to the app developer.
-
-For starting, you can install it using:
-
-```bash
-pnpm install @ts-drp/object
-```
-
-## CPU profiling
-
-### Prerequisites
-
-- Go's `pprof` tooling
-- Graphviz when rendering an SVG
-
-### How to run
-
-```bash
-# One object growing to 1,000 vertices
-pnpm run flamegraph -- 1 1000 false flamegraph-growth.pprof
-
-# Two 500-vertex objects merged in both directions
-pnpm run flamegraph -- 2 500 true flamegraph-merge.pprof
-```
-
-### Visualize Profile
-
-```bash
-go tool pprof -http=:8080 flamegraph-growth.pprof
-```
-
-Open `http://localhost:8080` and select the flame-graph view. The scheduled
-CPU-profile workflow also uploads the raw profiles and rendered SVG call graphs.
+The last tree containing the Object implementation and its original tests is
+`ea4eb1582^`. To inspect them together in a separate checkout, run
+`git worktree add --detach ../ts-drp-object-history ea4eb1582^` at the repository root.
+The remaining source inspection fixtures in this directory are historical.
+The [serializer benchmark](../node/tests/serializer.bench.ts) still runs against
+`@ts-drp/utils` in the Serialization Performance workflow.

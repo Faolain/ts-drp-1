@@ -8,7 +8,10 @@ export default defineConfig({
 		target: "esnext",
 	},
 	plugins: [nodePolyfills()],
+	// The room worker (src/chat-worker.ts) is a module worker.
+	worker: { format: "es", plugins: () => [nodePolyfills()] },
 	optimizeDeps: {
+		exclude: ["@sqlite.org/sqlite-wasm"],
 		esbuildOptions: {
 			target: "esnext",
 		},

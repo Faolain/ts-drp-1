@@ -1,0 +1,49 @@
+name: Protocol v3 blueprint work budget freeze
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  protocol-v3-blueprint-work-budget:
+    name: Require immutable protocol-v3 blueprint work budget supplement
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      NODE_PATH: ${{ github.workspace }}/packages/protocol-v3/node_modules
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+      - name: Install pinned workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Run the governed freeze successor and the head checker
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          SUCCESSOR: packages/protocol-v3/conformance/freeze-successor-v1/check-freeze.mjs
+          SUCCESSOR_POLICY: packages/protocol-v3/conformance/freeze-successor-v1/freeze-policy.json
+          GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/protocol-v3-freeze-successor.json
+        run: |
+          node packages/protocol-v3/scripts/governed-freeze-job.mjs "$GOVERNED_POLICY" "$BASE_SHA" \
+            .github/workflows/protocol-v3-blueprint-work-budget.yml "$SUCCESSOR" "$SUCCESSOR_POLICY"
+          node "$SUCCESSOR" HEAD
+      - name: Run controlled reference and repository RED serially
+        run: |
+          PHASE_0P0_IMPLEMENTATION_MODULE=tests/fixtures/phase-0p0-v3/controlled-blueprint-work-budget.ts \
+            pnpm exec vitest run tests/protocol-v3-blueprint-work-budget-0p0.test.ts \
+              --no-coverage --maxWorkers=1 --minWorkers=1
+          pnpm exec vitest run tests/protocol-v3-blueprint-work-budget-0p0.test.ts \
+            --no-coverage --maxWorkers=1 --minWorkers=1
+      - name: Audit build, type surface and runtime surface
+        run: |
+          pnpm --filter @ts-drp/protocol-v3 build
+          pnpm --filter @ts-drp/protocol-v3 typecheck
+          pnpm --filter @ts-drp/protocol-v3 smoke:public-package

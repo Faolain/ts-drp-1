@@ -1,0 +1,513 @@
+{
+	"$schema": "./node_modules/oxlint/configuration_schema.json",
+	"plugins": ["typescript", "import"],
+	"categories": {
+		"correctness": "off"
+	},
+	"env": {
+		"node": true,
+		"es2021": true
+	},
+	"ignorePatterns": [
+		"**/.env",
+		"**/.DS_Store",
+		"**/.gitignore",
+		"**/.prettierignore",
+		"**/.vscode/*",
+		"**/node_modules/*",
+		"**/dist/*",
+		"**/docs/*",
+		"**/doc/*",
+		"**/bundle/*",
+		"**/coverage/*",
+		"packages/protocol-v2/conformance/ahe-reference/**",
+		"**/.logs/**",
+		"packages/storage-browser/tests/fixtures/legacy-snapshot-transfer.mjs",
+		"packages/storage-node/tests/fixtures/legacy-snapshot-transfer.mjs",
+		"**/.network-spike-raw/*",
+		"**/.tldr/*",
+		"**/flamegraph.*",
+		"**/tsconfig.tsbuildinfo",
+		"**/benchmark-output.txt",
+		"**/*.log",
+		"**/*_pb.js",
+		"**/*_pb.ts",
+		"eslint.config.mjs"
+	],
+	"rules": {
+		"for-direction": "error",
+		"no-async-promise-executor": "error",
+		"no-case-declarations": "error",
+		"no-compare-neg-zero": "error",
+		"no-cond-assign": "error",
+		"no-constant-binary-expression": "error",
+		"no-constant-condition": "error",
+		"no-control-regex": "error",
+		"no-debugger": "error",
+		"no-delete-var": "error",
+		"no-dupe-else-if": "error",
+		"no-duplicate-case": "error",
+		"no-empty": "error",
+		"no-empty-character-class": "error",
+		"no-empty-pattern": "error",
+		"no-empty-static-block": "error",
+		"no-ex-assign": "error",
+		"no-extra-boolean-cast": "error",
+		"no-fallthrough": "error",
+		"no-global-assign": "error",
+		"no-invalid-regexp": "error",
+		"no-irregular-whitespace": "error",
+		"no-loss-of-precision": "error",
+		"no-misleading-character-class": "error",
+		"no-nonoctal-decimal-escape": "error",
+		"no-prototype-builtins": "error",
+		"no-regex-spaces": "error",
+		"no-self-assign": "error",
+		"no-sparse-arrays": "error",
+		"no-unexpected-multiline": "error",
+		"no-unsafe-finally": "error",
+		"no-unused-labels": "error",
+		"no-unused-private-class-members": "error",
+		"no-useless-backreference": "error",
+		"no-useless-catch": "error",
+		"no-useless-escape": "error",
+		"require-yield": "error",
+		"use-isnan": "error",
+		"valid-typeof": "error",
+		"typescript/ban-ts-comment": [
+			"error",
+			{
+				"minimumDescriptionLength": 10
+			}
+		],
+		"no-array-constructor": "error",
+		"typescript/no-duplicate-enum-values": "error",
+		"typescript/no-empty-object-type": "error",
+		"typescript/no-explicit-any": "error",
+		"typescript/no-extra-non-null-assertion": "error",
+		"typescript/no-extraneous-class": "error",
+		"typescript/no-invalid-void-type": "error",
+		"typescript/no-misused-new": "error",
+		"typescript/no-namespace": "error",
+		"typescript/no-non-null-asserted-nullish-coalescing": "error",
+		"typescript/no-non-null-asserted-optional-chain": "error",
+		"typescript/no-non-null-assertion": "error",
+		"typescript/no-require-imports": "error",
+		"typescript/no-this-alias": "error",
+		"typescript/no-unnecessary-type-constraint": "error",
+		"typescript/no-unsafe-declaration-merging": "error",
+		"typescript/no-unsafe-function-type": "error",
+		"no-unused-expressions": "error",
+		"no-unused-vars": [
+			"error",
+			{
+				"args": "all",
+				"varsIgnorePattern": "_",
+				"argsIgnorePattern": "_",
+				"caughtErrors": "all",
+				"caughtErrorsIgnorePattern": "_"
+			}
+		],
+		"no-useless-constructor": "error",
+		"typescript/no-wrapper-object-types": "error",
+		"typescript/prefer-as-const": "error",
+		"typescript/prefer-literal-enum-member": "error",
+		"typescript/prefer-namespace-keyword": "error",
+		"typescript/triple-slash-reference": "error",
+		"typescript/unified-signatures": "error",
+		"import/namespace": "error",
+		"import/default": "error",
+		"import/export": "error",
+		"typescript/explicit-function-return-type": "error",
+		"typescript/method-signature-style": ["error", "method"],
+		"typescript/consistent-type-imports": [
+			"error",
+			{
+				"prefer": "type-imports",
+				"fixStyle": "inline-type-imports"
+			}
+		],
+		"sort-imports": [
+			"error",
+			{
+				"ignoreCase": true,
+				"ignoreDeclarationSort": true,
+				"ignoreMemberSort": false,
+				"allowSeparatedGroups": true
+			}
+		],
+		"import/no-cycle": "error",
+		"import/no-self-import": "error",
+		"import/no-named-default": "error",
+		"import/no-webpack-loader-syntax": "error"
+	},
+	"overrides": [
+		{
+			"files": ["**/*.{js,cjs,mjs,jsx}"],
+			"rules": {
+				"constructor-super": "error",
+				"getter-return": "error",
+				"no-class-assign": "error",
+				"no-const-assign": "error",
+				"no-dupe-class-members": "error",
+				"no-dupe-keys": "error",
+				"no-func-assign": "error",
+				"no-import-assign": "error",
+				"no-new-native-nonconstructor": "error",
+				"no-obj-calls": "error",
+				"no-redeclare": "error",
+				"no-setter-return": "error",
+				"no-this-before-super": "error",
+				"no-undef": "error",
+				"no-unreachable": "error",
+				"no-unsafe-negation": "error",
+				"no-with": "error",
+				"no-unsafe-optional-chaining": "error",
+				"no-shadow-restricted-names": "error",
+				"prefer-const": "error",
+				"import/no-duplicates": "error"
+			}
+		},
+		{
+			"files": ["**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts"],
+			"rules": {
+				"no-var": "error",
+				"prefer-rest-params": "error",
+				"prefer-spread": "error"
+			}
+		},
+		{
+			"files": ["packages/compaction/src/**/*.ts", "packages/protocol-v2/src/**/*.ts"],
+			"rules": {
+				"no-restricted-globals": [
+					"error",
+					{
+						"name": "structuredClone",
+						"message": "Consensus state must use deepCloneCanonical."
+					},
+					{
+						"name": "Buffer",
+						"message": "Consensus bytes must use Uint8Array and explicit-endian DataView operations."
+					}
+				],
+				"no-restricted-properties": [
+					"error",
+					{
+						"object": "globalThis",
+						"property": "structuredClone",
+						"message": "Consensus state must use deepCloneCanonical."
+					}
+				]
+			}
+		},
+		{
+			"files": ["packages/object/src/publication/publisher.ts"],
+			"rules": {
+				"no-restricted-globals": ["error", "structuredClone", "Buffer"],
+				"no-restricted-properties": [
+					"error",
+					{
+						"object": "JSON",
+						"property": "parse",
+						"message": "Serialization is outside publication."
+					},
+					{
+						"object": "JSON",
+						"property": "stringify",
+						"message": "Serialization is outside publication."
+					},
+					{
+						"object": "globalThis",
+						"property": "structuredClone",
+						"message": "Copies use the measured leaf."
+					}
+				],
+				"no-restricted-imports": [
+					"error",
+					{
+						"paths": [
+							{
+								"name": "es-toolkit",
+								"message": "Publication copies must use PublicationCapability."
+							},
+							{
+								"name": "@msgpack/msgpack",
+								"message": "Publication equality must use PublicationCapability."
+							},
+							{
+								"name": "node:v8",
+								"message": "Serialization is outside publication."
+							},
+							{
+								"name": "@ts-drp/utils/serialization",
+								"message": "Decode-capable serialization is outside publication."
+							},
+							{
+								"name": "@ts-drp/utils/serialization/equality",
+								"message": "Publication equality must use PublicationCapability."
+							},
+							{
+								"name": "../state-materialize.js",
+								"message": "Publication may depend only on the sink-free state store."
+							}
+						]
+					}
+				]
+			}
+		},
+		{
+			"files": ["packages/object/src/publication/copy-capability.ts", "packages/object/src/state-payload.ts"],
+			"rules": {
+				"no-restricted-globals": ["error", "structuredClone", "Buffer"],
+				"no-restricted-properties": [
+					"error",
+					{
+						"object": "JSON",
+						"property": "parse",
+						"message": "Serialization is outside publication."
+					},
+					{
+						"object": "JSON",
+						"property": "stringify",
+						"message": "Serialization is outside publication."
+					},
+					{
+						"object": "globalThis",
+						"property": "structuredClone",
+						"message": "Copies use the measured leaf."
+					}
+				],
+				"no-restricted-imports": [
+					"error",
+					{
+						"paths": [
+							{
+								"name": "@msgpack/msgpack",
+								"message": "The capability uses the encode-only equality export."
+							},
+							{
+								"name": "node:v8",
+								"message": "The capability cannot acquire a round-trip codec."
+							},
+							{
+								"name": "@ts-drp/utils",
+								"message": "The capability imports only the equality subpath."
+							},
+							{
+								"name": "@ts-drp/utils/serialization",
+								"message": "Decode-capable serialization is outside publication."
+							}
+						]
+					}
+				]
+			}
+		},
+		{
+			"files": ["packages/object/src/state-store.ts"],
+			"rules": {
+				"no-restricted-globals": ["error", "structuredClone", "Buffer"],
+				"no-restricted-properties": [
+					"error",
+					{
+						"object": "JSON",
+						"property": "parse",
+						"message": "Serialization is outside publication."
+					},
+					{
+						"object": "JSON",
+						"property": "stringify",
+						"message": "Serialization is outside publication."
+					},
+					{
+						"object": "globalThis",
+						"property": "structuredClone",
+						"message": "Copies use the measured leaf."
+					}
+				],
+				"no-restricted-imports": [
+					"error",
+					{
+						"paths": [
+							{
+								"name": "es-toolkit",
+								"message": "The publication store does not copy values."
+							},
+							{
+								"name": "@msgpack/msgpack",
+								"message": "The publication store does not serialize values."
+							},
+							{
+								"name": "node:v8",
+								"message": "The publication store does not serialize values."
+							},
+							{
+								"name": "@ts-drp/utils",
+								"message": "The publication store has no utility runtime dependency."
+							},
+							{
+								"name": "@ts-drp/utils/serialization",
+								"message": "Serialization is outside the store."
+							},
+							{
+								"name": "@ts-drp/utils/serialization/equality",
+								"message": "Equality belongs only in the capability."
+							}
+						]
+					}
+				]
+			}
+		},
+		{
+			"files": ["packages/utils/src/serialization/equality.ts"],
+			"rules": {
+				"no-restricted-globals": ["error", "structuredClone", "Buffer"],
+				"no-restricted-properties": [
+					"error",
+					{
+						"object": "JSON",
+						"property": "parse",
+						"message": "Serialization is outside publication."
+					},
+					{
+						"object": "JSON",
+						"property": "stringify",
+						"message": "Serialization is outside publication."
+					},
+					{
+						"object": "globalThis",
+						"property": "structuredClone",
+						"message": "Copies use the measured leaf."
+					}
+				],
+				"no-restricted-imports": [
+					"error",
+					{
+						"paths": [
+							{
+								"name": "es-toolkit",
+								"message": "Equality does not copy values."
+							},
+							{
+								"name": "node:v8",
+								"message": "Equality is encode-only."
+							},
+							{
+								"name": "@ts-drp/utils/serialization",
+								"message": "Equality cannot acquire decoding."
+							},
+							{
+								"name": "@msgpack/msgpack",
+								"importNames": ["decode"],
+								"message": "Equality is encode-only."
+							}
+						]
+					}
+				]
+			}
+		},
+		{
+			"files": ["tests/fixtures/phase-0j-a/**/*.{ts,mjs}"],
+			"rules": {
+				"typescript/explicit-function-return-type": "off"
+			}
+		},
+		{
+			"files": [
+				"tests/fixtures/track-p2-a/date-controls/blueprint.ts",
+				"tests/fixtures/track-p2-a/forward-counter/blueprint.ts",
+				"tests/fixtures/track-p2-a/literal-controls/blueprint.ts",
+				"tests/fixtures/track-p2-ab-operation-abi/blueprint.ts"
+			],
+			"rules": {
+				"no-unused-vars": "off"
+			}
+		},
+		{
+			"files": [
+				"tests/fixtures/track-p2-a/date-controls/artifact.mjs",
+				"tests/fixtures/track-p2-a/forward-counter/artifact.mjs",
+				"tests/fixtures/track-p2-ab-operation-abi/artifact.mjs"
+			],
+			"rules": {
+				"typescript/explicit-function-return-type": "off"
+			}
+		},
+		{
+			"files": [
+				"tests/fixtures/track-p2-c/ambientBad.ts",
+				"tests/fixtures/track-p2-c/intrinsicMutation.ts",
+				"tests/fixtures/track-p2-c/moduleGlobalDrift.ts",
+				"tests/fixtures/track-p2-c/noncanonicalIntermediate.ts",
+				"tests/fixtures/track-p2-c/sparseIntermediate.ts",
+				"tests/fixtures/track-p2-c/thenable.ts"
+			],
+			"rules": {
+				"typescript/explicit-function-return-type": "off",
+				"no-unused-vars": "off"
+			}
+		},
+		{
+			"files": [
+				"tests/fixtures/track-p2-c/ambientBad.mjs",
+				"tests/fixtures/track-p2-c/intrinsicMutation.mjs",
+				"tests/fixtures/track-p2-c/moduleGlobalDrift.mjs",
+				"tests/fixtures/track-p2-c/noncanonicalIntermediate.mjs",
+				"tests/fixtures/track-p2-c/primary.mjs",
+				"tests/fixtures/track-p2-c/sparseIntermediate.mjs",
+				"tests/fixtures/track-p2-c/thenable.mjs"
+			],
+			"rules": {
+				"typescript/explicit-function-return-type": "off"
+			}
+		},
+		{
+			"files": ["tests/fixtures/track-p2-c/child-preload.mjs"],
+			"rules": {
+				"typescript/explicit-function-return-type": "off"
+			}
+		},
+		{
+			"files": ["tests/fixtures/track-p2-e/message-register/blueprint.ts"],
+			"rules": {
+				"no-unused-vars": "off"
+			}
+		},
+		{
+			"files": ["tests/fixtures/track-p2-e/message-register/artifact.mjs"],
+			"rules": {
+				"typescript/explicit-function-return-type": "off"
+			}
+		},
+		{
+			"files": ["tests/fixtures/track-p2-e/build-synthetic-bundle.mjs"],
+			"rules": {
+				"typescript/explicit-function-return-type": "off"
+			}
+		},
+		{
+			"files": ["packages/storage-node/tests/fixtures/phase-3a1b-p4-node-sql-classifier.mjs"],
+			"rules": {
+				"typescript/explicit-function-return-type": "off"
+			}
+		},
+		{
+			"files": [
+				"examples/**/blueprint.ts",
+				"packages/blueprints/blueprint/**/blueprint.ts",
+				"tests/fixtures/r11-native-games/**/blueprint.ts"
+			],
+			"rules": {
+				"no-unused-vars": [
+					"error",
+					{
+						"args": "all",
+						"varsIgnorePattern": "_|Reducer$",
+						"argsIgnorePattern": "_",
+						"caughtErrors": "all",
+						"caughtErrorsIgnorePattern": "_"
+					}
+				]
+			}
+		}
+	]
+}

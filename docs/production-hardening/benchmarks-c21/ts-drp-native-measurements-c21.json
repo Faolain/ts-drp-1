@@ -1,0 +1,718 @@
+{
+  "metadata": {
+    "track": "Track 13d — Final Wave 1 + Wave 2 + Wave 3 (cand/int7-c21) Native Full-Stack Measurements",
+    "measuredAtUtc": "2026-12-09T07:15:00Z",
+    "commitSha": "12d1eb35b00f03e119ecdd58df650f991eaae28d",
+    "branchRef": "codex/phase3a1b-p6-golden-path (cand/int7-c21 0c1230218)",
+    "c20CheckpointSha": "da7f761ef374c5025cbe50e84eb940039f7b1eb4",
+    "c18BaselineSha": "bac4533f7c0d730dbf1ee5acdb22da936767bf73",
+    "gitTrackedDirty": false,
+    "host": {
+      "boxId": "bx_33jetwpv",
+      "os": "Ubuntu 24.04.4 LTS (Linux 6.8.0-117-generic x86_64)",
+      "cpu": "AMD EPYC (8 vCPU x86_64)",
+      "ram": "15.62 GiB",
+      "node": "v22.23.4",
+      "pnpm": "12.26.0",
+      "playwright": "1.65.2",
+      "chromium": "159.0.8154.6",
+      "firefox": "159.0"
+    },
+    "hostCpuSteal": {
+      "perMoveCounts": {
+        "samples": 16,
+        "meanStealPct": 0.04,
+        "p95StealPct": 0.13,
+        "maxStealPct": 0.25,
+        "ge15": 0,
+        "meanIowaitPct": 5.7794,
+        "maxIowaitPct": 9.29,
+        "void": false
+      },
+      "perMoveTiming": {
+        "samples": 15,
+        "meanStealPct": 0.0427,
+        "p95StealPct": 0.13,
+        "maxStealPct": 0.25,
+        "ge15": 0,
+        "meanIowaitPct": 0.6387,
+        "maxIowaitPct": 2.65,
+        "void": false
+      },
+      "chatV6LanesFlat": {
+        "samples": 3,
+        "meanStealPct": 0.0,
+        "p95StealPct": 0.0,
+        "maxStealPct": 0.0,
+        "ge15": 0,
+        "meanIowaitPct": 0.0,
+        "maxIowaitPct": 0.0,
+        "void": false
+      },
+      "chatV6ExportCache": {
+        "samples": 5,
+        "meanStealPct": 0.0,
+        "p95StealPct": 0.0,
+        "maxStealPct": 0.0,
+        "ge15": 0,
+        "meanIowaitPct": 0.304,
+        "maxIowaitPct": 0.89,
+        "void": false
+      },
+      "w3BinaryAcl256wScale": {
+        "samples": 13,
+        "meanStealPct": 0.0,
+        "p95StealPct": 0.0,
+        "maxStealPct": 0.0,
+        "ge15": 0,
+        "meanIowaitPct": 0.1346,
+        "maxIowaitPct": 0.87,
+        "void": false
+      },
+      "v3RoomEphemeralRollover": {
+        "samples": 10,
+        "meanStealPct": 0.026,
+        "p95StealPct": 0.13,
+        "maxStealPct": 0.13,
+        "ge15": 0,
+        "meanIowaitPct": 0.101,
+        "maxIowaitPct": 0.76,
+        "void": false
+      },
+      "phase7a1MColdJoinV1AndV2": {
+        "samples": 164,
+        "meanStealPct": 0.0126,
+        "p95StealPct": 0.13,
+        "maxStealPct": 0.25,
+        "ge15": 0,
+        "meanIowaitPct": 1.362,
+        "maxIowaitPct": 4.29,
+        "void": false
+      },
+      "legA1_microSyncMirrorArchival": {
+        "samples": 23,
+        "meanStealPct": 0.0057,
+        "p95StealPct": 0.0,
+        "maxStealPct": 0.13,
+        "ge15": 0,
+        "meanIowaitPct": 0.1317,
+        "maxIowaitPct": 1.01,
+        "void": false
+      },
+      "legA2_roomDbDurabilityAndEphemeralV3V4": {
+        "samples": 24,
+        "meanStealPct": 0.0108,
+        "p95StealPct": 0.0,
+        "maxStealPct": 0.13,
+        "ge15": 0,
+        "meanIowaitPct": 1.0329,
+        "maxIowaitPct": 3.58,
+        "void": false
+      },
+      "allLegsQuietBelow1Pct": true
+    }
+  },
+  "section1_microPrimitives": {
+    "nativeFastPathAvailable": true,
+    "syncVerifyPath": "native",
+    "asyncWebCryptoVerifyPath": "webcrypto",
+    "keychainEd25519Sign": {
+      "name": "keychain.signWithLocalAuthor",
+      "iterations": 3000,
+      "totalMs": 302.11,
+      "usPerOp": 100.703,
+      "opsPerSec": 9930
+    },
+    "protocolV3Ed25519VerifyStrictUncached": {
+      "name": "protocol-v3.verifyEd25519StrictTraced(uncached)",
+      "iterations": 3000,
+      "totalMs": 402.848,
+      "usPerOp": 134.283,
+      "opsPerSec": 7447
+    },
+    "protocolV3Ed25519VerifyCold": {
+      "name": "protocol-v3.verifyEd25519(cold-unique)",
+      "iterations": 2000,
+      "totalMs": 293.935,
+      "usPerOp": 146.968,
+      "opsPerSec": 6804
+    },
+    "protocolV3Ed25519VerifyMemoHit": {
+      "name": "protocol-v3.verifyEd25519(memo-hit)",
+      "iterations": 50000,
+      "totalMs": 148.623,
+      "usPerOp": 2.972,
+      "opsPerSec": 336422
+    },
+    "protocolV3Ed25519VerifyWebCrypto": {
+      "name": "protocol-v3.verifyEd25519StrictAsyncTraced(forceWebCrypto)",
+      "iterations": 3000,
+      "totalMs": 981.921,
+      "usPerOp": 327.307,
+      "opsPerSec": 3055
+    },
+    "canonicalSmallBytes": 61,
+    "canonicalEncodeSmall": {
+      "name": "canonical.encodeCanonical(smallOp)",
+      "iterations": 30000,
+      "totalMs": 65.625,
+      "usPerOp": 2.188,
+      "opsPerSec": 457143
+    },
+    "canonicalDecodeSmall": {
+      "name": "canonical.decodeCanonical(smallOp)",
+      "iterations": 30000,
+      "totalMs": 33.332,
+      "usPerOp": 1.111,
+      "opsPerSec": 900043
+    },
+    "canonicalVertexBytes": 477,
+    "canonicalEncodeVertex": {
+      "name": "canonical.encodeCanonical(vertex)",
+      "iterations": 20000,
+      "totalMs": 117.38,
+      "usPerOp": 5.869,
+      "opsPerSec": 170387
+    },
+    "canonicalDecodeVertex": {
+      "name": "canonical.decodeCanonical(vertex)",
+      "iterations": 20000,
+      "totalMs": 80.432,
+      "usPerOp": 4.022,
+      "opsPerSec": 248658
+    },
+    "canonicalScanFieldsEarlyExitSmall": {
+      "name": "canonical.scanCanonicalFields(smallOp, earlyExit:true)",
+      "iterations": 30000,
+      "totalMs": 59.637,
+      "usPerOp": 1.988,
+      "opsPerSec": 503040
+    },
+    "canonicalScanFieldsEarlyExitVertex": {
+      "name": "canonical.scanCanonicalFields(vertex, earlyExit:true)",
+      "iterations": 30000,
+      "totalMs": 107.655,
+      "usPerOp": 3.589,
+      "opsPerSec": 278668
+    },
+    "canonicalHashDomainVertex": {
+      "name": "canonical.hashDomain(vertex)",
+      "iterations": 20000,
+      "totalMs": 33.135,
+      "usPerOp": 1.657,
+      "opsPerSec": 603587
+    },
+    "canonicalHashDomain64KiB": {
+      "name": "canonical.hashDomain(64KiB)",
+      "iterations": 5000,
+      "totalMs": 283.976,
+      "usPerOp": 56.795,
+      "opsPerSec": 17607
+    },
+    "canonicalDomainHashStream64KiB": {
+      "name": "canonical.createDomainHashStream(64KiB)",
+      "iterations": 5000,
+      "totalMs": 253.682,
+      "usPerOp": 50.736,
+      "opsPerSec": 19710
+    },
+    "causalityDag400v64w": {
+      "vertexCount": 400,
+      "writerCount": 64,
+      "causalityIndexBuild": {
+        "name": "CausalityIndex.build(400v,64w)",
+        "iterations": 200,
+        "totalMs": 372.625,
+        "usPerOp": 1863.126,
+        "opsPerSec": 537
+      },
+      "topologicalOrder": {
+        "name": "topologicalOrder(400v,64w)",
+        "iterations": 500,
+        "totalMs": 806.064,
+        "usPerOp": 1612.128,
+        "opsPerSec": 620
+      }
+    },
+    "gapRange512Runs32768Seqs": {
+      "disjointRuns": 512,
+      "totalGapSeqs": 32768,
+      "findCoveringGapRangeHitMid": {
+        "name": "findCoveringGapRange(512runs,hit)",
+        "iterations": 200000,
+        "totalMs": 5.054,
+        "usPerOp": 0.025,
+        "opsPerSec": 39571003
+      },
+      "findCoveringGapRangeMiss": {
+        "name": "findCoveringGapRange(512runs,miss)",
+        "iterations": 200000,
+        "totalMs": 4.925,
+        "usPerOp": 0.025,
+        "opsPerSec": 40605081
+      }
+    }
+  },
+  "section2_perMoveHotPathDurabilityAndChatV6Fix": {
+    "perMoveCostNative": {
+      "passed": true,
+      "counts": {
+        "warmup": 8,
+        "measured": 16,
+        "deepAt": 48,
+        "early": {
+          "writerMove": {
+            "select": 201,
+            "pragma": 24,
+            "insert": 4,
+            "update": 10,
+            "delete": 0,
+            "readTransactions": 22,
+            "writeTransactions": 13,
+            "rolledBackWrites": 4,
+            "prepares": 0,
+            "encodes": 37,
+            "decodes": 23.88,
+            "encodedBytes": 33571.88,
+            "decodedBytes": 9213.88,
+            "rows": 168,
+            "hashedBytes": 1046.63,
+            "verifies": 1,
+            "verifyMemoHits": 3
+          },
+          "byStep": {
+            "writer.issue": {
+              "encodes": 17,
+              "decodes": 10.88,
+              "encodedBytes": 5107.75,
+              "decodedBytes": 3545.81,
+              "rows": 117,
+              "writeTransactions": 5,
+              "verifies": 1,
+              "verifyMemoHits": 2
+            },
+            "creator.admit": {
+              "encodes": 20,
+              "decodes": 13,
+              "encodedBytes": 28464.13,
+              "decodedBytes": 5668.06,
+              "rows": 51,
+              "writeTransactions": 8,
+              "verifies": 0,
+              "verifyMemoHits": 1
+            }
+          }
+        },
+        "deep": {
+          "writerMove": {
+            "select": 201,
+            "pragma": 24,
+            "insert": 4,
+            "update": 10,
+            "delete": 0,
+            "readTransactions": 22,
+            "writeTransactions": 13,
+            "rolledBackWrites": 4,
+            "prepares": 0,
+            "encodes": 37,
+            "decodes": 23.63,
+            "encodedBytes": 33710.5,
+            "decodedBytes": 9209.88,
+            "rows": 168,
+            "hashedBytes": 1049.25,
+            "verifies": 1,
+            "verifyMemoHits": 3
+          }
+        },
+        "deepToEarlyRatios": {
+          "encodes": 1.0,
+          "decodes": 0.9895,
+          "encodedBytes": 1.0041,
+          "decodedBytes": 0.9996,
+          "rows": 1.0,
+          "writeTransactions": 1.0
+        }
+      },
+      "timing": {
+        "early": {
+          "cpuMsPerMove": 54.878,
+          "wallMsPerMove": 48.549
+        },
+        "deep": {
+          "cpuMsPerMove": 57.838,
+          "wallMsPerMove": 55.88
+        }
+      }
+    },
+    "chatV6LanesFlat": {
+      "passed": true,
+      "testsPassed": 4,
+      "moveWork": {
+        "small": { "fold": 54, "foldSetAdds": 21, "reserve": 27, "window": 22 },
+        "large": { "fold": 54, "foldSetAdds": 21, "reserve": 27, "window": 252 }
+      },
+      "reclaimWork": { "window": 255, "fold": 114, "foldSetAdds": 23, "reserve": 57 }
+    },
+    "chatV6PostCanonicalStateBytesFix": {
+      "vitestGateDifferentialSuite": {
+        "passed": true,
+        "testsPassed": 6,
+        "preExportP50Us": 139.4,
+        "postExportP50Us": 151.2,
+        "postExportP95Us": 257.8,
+        "exportedBytes": 14970
+      },
+      "cleanNode8WriterWindow": {
+        "exportedBytes": 17059,
+        "exportMs": 0.789,
+        "preExportUs": { "n": 500, "meanUs": 171.053, "p50Us": 145.854, "p95Us": 199.946, "p99Us": 333.429, "maxUs": 4739.047 },
+        "postExportUs": { "n": 500, "meanUs": 142.414, "p50Us": 123.033, "p95Us": 184.545, "p99Us": 467.263, "maxUs": 2871.523 }
+      },
+      "cleanNodeHeavyReclaimSingleWriterFromLegB1": {
+        "preExportP50Us": 96.11,
+        "postExportP50Us": 80.14,
+        "postExportP95Us": 124.95,
+        "c20PostExportCliffUs": 1829.0,
+        "speedupVsC20CliffX": 22.82
+      }
+    },
+    "nodeSqliteDurabilityRoomDatabase": {
+      "strictLegacyWriter30": {
+        "role": "writer",
+        "mode": "strictLegacy(room-database, no-seq-blocks)",
+        "moves": 30,
+        "submitToSendMs": { "n": 30, "mean": 20.841, "p50": 18.286, "p95": 28.808, "p99": 28.954, "min": 16.313, "max": 31.364 },
+        "issueMs": { "n": 30, "mean": 23.961, "p50": 21.181, "p95": 32.374, "p99": 32.96, "min": 19.14, "max": 34.823 },
+        "preSendSqliteCommits": { "p50": 8, "zeroCommitMoves": 0, "totalMoves": 30 },
+        "totalMoveCommits": { "p50": 11 },
+        "totalMoveBeginImmediate": { "p50": 5 }
+      },
+      "strictSingleCommitWriter30": {
+        "role": "writer",
+        "mode": "strictSingleCommit(room-database, authorSequenceBlocks:1)",
+        "moves": 30,
+        "submitToSendMs": { "n": 30, "mean": 9.926, "p50": 9.613, "p95": 12.465, "p99": 13.263, "min": 7.932, "max": 13.267 },
+        "issueMs": { "n": 30, "mean": 10.101, "p50": 9.79, "p95": 12.672, "p99": 13.424, "min": 8.076, "max": 13.499 },
+        "preSendSqliteCommits": { "p50": 4, "zeroCommitMoves": 0, "totalMoves": 30 },
+        "totalMoveCommits": { "p50": 5 },
+        "totalMoveBeginImmediate": { "p50": 1 }
+      },
+      "strictLegacyCreator30": {
+        "role": "creator",
+        "mode": "strictLegacy(room-database, no-seq-blocks)",
+        "moves": 30,
+        "submitToSendMs": { "n": 30, "mean": 37.009, "p50": 37.796, "p95": 41.593, "p99": 41.81, "min": 30.378, "max": 42.087 },
+        "issueMs": { "n": 30, "mean": 39.633, "p50": 40.281, "p95": 44.446, "p99": 44.448, "min": 32.633, "max": 44.581 },
+        "preSendSqliteCommits": { "p50": 26, "zeroCommitMoves": 0, "totalMoves": 30 },
+        "totalMoveCommits": { "p50": 29 },
+        "totalMoveBeginImmediate": { "p50": 6 }
+      },
+      "strictSingleCommitCreator30": {
+        "role": "creator",
+        "mode": "strictSingleCommit(room-database, authorSequenceBlocks:1)",
+        "moves": 30,
+        "submitToSendMs": { "n": 30, "mean": 28.752, "p50": 27.926, "p95": 33.751, "p99": 34.353, "min": 21.668, "max": 51.622 },
+        "issueMs": { "n": 30, "mean": 28.921, "p50": 28.078, "p95": 33.896, "p99": 34.517, "min": 21.837, "max": 51.879 },
+        "preSendSqliteCommits": { "p50": 20, "zeroCommitMoves": 0, "totalMoves": 30 },
+        "totalMoveCommits": { "p50": 21 },
+        "totalMoveBeginImmediate": { "p50": 3 }
+      },
+      "writeBehindWriterBurst30": {
+        "role": "writer",
+        "mode": "writeBehind(room-database, authorSequenceBlocks:1, burst)",
+        "moves": 30,
+        "submitToSendMs": { "n": 30, "mean": 3.169, "p50": 1.829, "p95": 9.487, "p99": 10.878, "min": 1.62, "max": 10.957 },
+        "issueMs": { "n": 30, "mean": 3.221, "p50": 1.867, "p95": 9.567, "p99": 10.941, "min": 1.656, "max": 11.032 },
+        "preSendSqliteCommits": { "p50": 0, "zeroCommitMoves": 26, "totalMoves": 30 },
+        "totalMoveBeginImmediate": { "p50": 0, "zeroCommitMoves": 26, "totalMoves": 30 }
+      },
+      "writeBehindCreatorBurst30": {
+        "role": "creator",
+        "mode": "writeBehind(room-database, authorSequenceBlocks:1, burst)",
+        "moves": 30,
+        "submitToSendMs": { "n": 30, "mean": 3.11, "p50": 1.809, "p95": 9.112, "p99": 9.316, "min": 1.705, "max": 10.815 },
+        "issueMs": { "n": 30, "mean": 3.151, "p50": 1.851, "p95": 9.158, "p99": 9.372, "min": 1.737, "max": 10.863 },
+        "preSendSqliteCommits": { "p50": 0, "zeroCommitMoves": 25, "totalMoves": 30 },
+        "totalMoveBeginImmediate": { "p50": 0, "zeroCommitMoves": 25, "totalMoves": 30 }
+      },
+      "writeBehindWriterPaced60Hz48": {
+        "role": "writer",
+        "mode": "writeBehind(room-database, authorSequenceBlocks:1, paced@60Hz)",
+        "moves": 48,
+        "submitToSendMs": { "n": 48, "mean": 3.222, "p50": 3.171, "p95": 4.116, "p99": 4.379, "min": 2.288, "max": 4.66 },
+        "issueMs": { "n": 48, "mean": 3.313, "p50": 3.249, "p95": 4.251, "p99": 4.456, "min": 2.356, "max": 4.8 },
+        "preSendSqliteCommits": { "p50": 0, "zeroCommitMoves": 48, "totalMoves": 48 },
+        "totalMoveBeginImmediate": { "p50": 0, "zeroCommitMoves": 48, "totalMoves": 48 }
+      },
+      "writeBehindCreatorPaced60Hz48": {
+        "role": "creator",
+        "mode": "writeBehind(room-database, authorSequenceBlocks:1, paced@60Hz)",
+        "moves": 48,
+        "submitToSendMs": { "n": 48, "mean": 3.976, "p50": 4.12, "p95": 4.583, "p99": 4.83, "min": 2.318, "max": 5.964 },
+        "issueMs": { "n": 48, "mean": 4.067, "p50": 4.213, "p95": 4.67, "p99": 4.932, "min": 2.373, "max": 6.06 },
+        "preSendSqliteCommits": { "p50": 1, "zeroCommitMoves": 0, "totalMoves": 48 },
+        "totalMoveBeginImmediate": { "p50": 0, "zeroCommitMoves": 48, "totalMoves": 48 }
+      }
+    }
+  },
+  "section3_wave3MultiWriterScaling_64_128_256": {
+    "hardProofCaps": {
+      "ordinaryProofCapMiB": 1.25,
+      "maintenanceProofCapMiB": 4.0
+    },
+    "passed": true,
+    "testsPassed": 3,
+    "tiers": [
+      {
+        "writers": 64,
+        "aclV3B": 7099,
+        "aclV4B": 2135,
+        "aclReductionX": 3.33,
+        "frontiersV3SeqB": 4546,
+        "frontiersV4SeqB": 146,
+        "frontiersSeqReductionX": 31.14,
+        "settlementV3B": 4674,
+        "settlementV4B": 210,
+        "settlementReductionX": 22.26,
+        "frontiersV3HeadB": 11586,
+        "frontiersV4HeadB": 2258,
+        "grid10EpV1MiB": 0.798,
+        "grid10EpV2MiB": 0.052,
+        "gridRatioX": 15.23,
+        "chat10EpV1MiB": 0.861,
+        "chat10EpV2MiB": 0.157,
+        "chatRatioX": 5.5,
+        "ordProofV3MiB": 0.797,
+        "ordProofV4MiB": 0.443,
+        "ordHeadroomPct": 64.5,
+        "maintProofV4MiB": 0.863,
+        "encP50Ms": 16.36,
+        "encP95Ms": 24.28,
+        "decP50Ms": 4.13,
+        "decP95Ms": 6.77
+      },
+      {
+        "writers": 128,
+        "aclV3B": 14013,
+        "aclV4B": 4249,
+        "aclReductionX": 3.3,
+        "frontiersV3SeqB": 9091,
+        "frontiersV4SeqB": 283,
+        "frontiersSeqReductionX": 32.12,
+        "settlementV3B": 9347,
+        "settlementV4B": 411,
+        "settlementReductionX": 22.74,
+        "frontiersV3HeadB": 23171,
+        "frontiersV4HeadB": 4507,
+        "grid10EpV1MiB": 0.979,
+        "grid10EpV2MiB": 0.101,
+        "gridRatioX": 9.65,
+        "chat10EpV1MiB": 1.011,
+        "chat10EpV2MiB": 0.187,
+        "chatRatioX": 5.42,
+        "ordProofV3MiB": 1.145,
+        "ordProofV4MiB": 0.685,
+        "ordHeadroomPct": 45.2,
+        "maintProofV4MiB": 1.523,
+        "encP50Ms": 15.12,
+        "encP95Ms": 26.39,
+        "decP50Ms": 4.68,
+        "decP95Ms": 8.23
+      },
+      {
+        "writers": 256,
+        "aclV3B": 27837,
+        "aclV4B": 8473,
+        "aclReductionX": 3.29,
+        "frontiersV3SeqB": 18179,
+        "frontiersV4SeqB": 555,
+        "frontiersSeqReductionX": 32.75,
+        "settlementV3B": 18691,
+        "settlementV4B": 811,
+        "settlementReductionX": 23.05,
+        "frontiersV3HeadB": 46339,
+        "frontiersV4HeadB": 9003,
+        "grid10EpV1MiB": 1.34,
+        "grid10EpV2MiB": 0.2,
+        "gridRatioX": 6.69,
+        "chat10EpV1MiB": 1.305,
+        "chat10EpV2MiB": 0.245,
+        "chatRatioX": 5.33,
+        "ordProofV3MiB": 1.841,
+        "ordProofV4MiB": 1.168,
+        "ordHeadroomPct": 6.6,
+        "maintProofV4MiB": 2.843,
+        "encP50Ms": 18.82,
+        "encP95Ms": 27.46,
+        "decP50Ms": 7.89,
+        "decP95Ms": 11.9
+      }
+    ]
+  },
+  "section4_ephemeralMovementAndRollover": {
+    "v3RoomEphemeralRolloverVitest128Hz": {
+      "passed": true,
+      "testsPassed": 4,
+      "ticks": 128,
+      "delivered": 130,
+      "coalesced": 30,
+      "mismatches": 0,
+      "rateLimited": 0,
+      "latencyMs": { "p50": 0.058, "p95": 0.145, "p99": 0.251, "max": 0.263 }
+    },
+    "ephemeral128HzRolloverV3VsV4": {
+      "v3": {
+        "wireVersion": 3,
+        "payloadBytes": 32,
+        "steadyStateWireFrameBytes": 122,
+        "adjacentRolloverWireFrameBytes": 186,
+        "ticks": 256,
+        "delivered": 256,
+        "rolloverRebinds": 2,
+        "sustainedDrops": 0,
+        "deliveryLatencyMs": { "n": 256, "mean": 0.088, "p50": 0.067, "p95": 0.137, "p99": 0.39, "min": 0.032, "max": 2.873 }
+      },
+      "v4Compact": {
+        "wireVersion": 4,
+        "payloadBytes": 32,
+        "steadyStateWireFrameBytes": 70,
+        "adjacentRolloverWireFrameBytes": 102,
+        "ticks": 256,
+        "delivered": 256,
+        "rolloverRebinds": 2,
+        "sustainedDrops": 0,
+        "deliveryLatencyMs": { "n": 256, "mean": 0.074, "p50": 0.064, "p95": 0.117, "p99": 0.218, "min": 0.03, "max": 1.053 }
+      }
+    }
+  },
+  "section5_syncMirrorAndArchival": {
+    "sync64WriterAndBloom": {
+      "writers": 64,
+      "totalVertices": 256,
+      "missingOps": 32,
+      "v1KnownDigestFrameBytes": 14888,
+      "svV2FrameBytesWithFingerprint": 132,
+      "svV2FrameBytesNoFingerprint": 124,
+      "svV2Scaling": {
+        "w64": { "writers": 64, "noFpBytes": 124, "withFpBytes": 132 },
+        "w128": { "writers": 128, "noFpBytes": 189, "withFpBytes": 197 },
+        "w256": { "writers": 256, "noFpBytes": 317, "withFpBytes": 325 }
+      },
+      "svV2DiffMode": "delta",
+      "svV2OfferedCount": 32,
+      "svV2DuplicateOffers": 0,
+      "svV2CatchUpRttsFor32Ops": 1,
+      "svV2BuildAndEncode": { "iterations": 5000, "totalMs": 3241.895, "usPerOp": 648.379, "opsPerSec": 1542 },
+      "svV2Decode": { "iterations": 20000, "totalMs": 28.77, "usPerOp": 1.438, "opsPerSec": 695174 },
+      "svV2Diff": { "iterations": 5000, "totalMs": 4153.44, "usPerOp": 830.688, "opsPerSec": 1204 },
+      "bloomSync64Heads": {
+        "exactHeadsCanonicalBytes": 4235,
+        "bloomWireBytes": 65,
+        "compressionRatio": 65.15,
+        "planMode": "bloom-filtered",
+        "planOfferedCount": 32,
+        "buildAndEncode": { "iterations": 5000, "totalMs": 736.281, "usPerOp": 147.256, "opsPerSec": 6791 },
+        "decodeAndPlan": { "iterations": 5000, "totalMs": 1323.137, "usPerOp": 264.627, "opsPerSec": 3779 }
+      },
+      "bloomSync256Heads": {
+        "exactHeadsCanonicalBytes": 16908,
+        "bloomWireBytes": 305,
+        "compressionRatio": 55.44,
+        "planMode": "bloom-filtered",
+        "planOfferedCount": 31,
+        "buildAndEncode": { "iterations": 2000, "totalMs": 1803.112, "usPerOp": 901.556, "opsPerSec": 1109 },
+        "decodeAndPlan": { "iterations": 2000, "totalMs": 2037.098, "usPerOp": 1018.549, "opsPerSec": 982 }
+      }
+    },
+    "phase7bMirrorAvailabilityAndAudit": {
+      "probe10kSegments": {
+        "v1CanonicalListBytes": 31771,
+        "rleBitmapAllPresentBytes": 5,
+        "rleBitmapWith2GapsBytes": 11,
+        "compressionRatioAllPresent": 6354.2,
+        "rleEncode10k": { "iterations": 5000, "totalMs": 319.126, "usPerOp": 63.825, "opsPerSec": 15668 },
+        "rleDecode10k": { "iterations": 20000, "totalMs": 38.844, "usPerOp": 1.942, "opsPerSec": 514878 }
+      },
+      "receipt7brSign": { "n": 200, "meanMs": 0.2823, "p50Ms": 0.2716, "p95Ms": 0.3429, "p99Ms": 0.3933 },
+      "receipt7brVerify": { "n": 200, "meanMs": 0.3005, "p50Ms": 0.2718, "p95Ms": 0.4546, "p99Ms": 0.5575 },
+      "auditAvailability1000SegsFastDigestOnly": { "n": 10, "meanMs": 50.9053, "p50Ms": 46.6387, "p95Ms": 60.5935 },
+      "auditAvailability1000SegsFullCanonicalVerify": { "n": 10, "meanMs": 67.4703, "p50Ms": 61.9646, "p95Ms": 86.3825 },
+      "auditSpeedupFastVsFull": 1.33,
+      "mirrorRepairPass4of16Missing": { "n": 20, "meanMs": 1.4076, "p50Ms": 1.3036, "p95Ms": 1.5541 }
+    },
+    "phase7a1MColdJoinE2E": {
+      "passed": true,
+      "testsPassed": 4,
+      "schemaVersion1": {
+        "totalMessages": 1000000,
+        "epochs": 200,
+        "segments": 1000,
+        "totalArchiveBytes": 695801438,
+        "totalArchiveMiB": 663.57,
+        "bootstrapArchiveBytes": 0,
+        "pagedLeaves": [999, 500, 0],
+        "pagedTransferredBytes": 2081132,
+        "pagedTransferPct": 0.2991,
+        "buildMs": 63380,
+        "pagingLatencyMs": 112.03,
+        "rssMiB": 533.6,
+        "cachedPagesAfter3Loads": 2,
+        "maxCachePages": 2,
+        "tamperRefused": true
+      },
+      "schemaVersion2Columnar": {
+        "schemaVersion": 2,
+        "totalMessages": 1000000,
+        "epochs": 200,
+        "segments": 1000,
+        "totalArchiveBytes": 75204358,
+        "totalArchiveMiB": 71.72,
+        "bytesPerMsg": 75.2,
+        "totalContentChunkMiB": 9.93,
+        "totalSignatureChunkMiB": 61.04,
+        "bootstrapArchiveBytes": 0,
+        "scrollback3PageBytes": 34437,
+        "scrollback3PageKiB": 33.63,
+        "scrollbackBytesPerMsg": 11.48,
+        "scrollbackPagingLatencyMs": 83.27,
+        "fullAudit3PageBytes": 226437,
+        "fullAudit3PageKiB": 221.13,
+        "fullAuditPagingLatencyMs": 86.35,
+        "buildMs": 85788
+      },
+      "v2VsV1Ratios": {
+        "totalArchiveCompressionX": 9.25,
+        "scrollback3PageBytesReductionX": 60.43,
+        "fullAudit3PageBytesReductionX": 9.19,
+        "scrollbackLatencySpeedupX": 1.35,
+        "fullAuditLatencySpeedupX": 1.3
+      }
+    },
+    "phase7cAeadV1VsV2AndErasure": {
+      "recordsInSegment": 120,
+      "v1": {
+        "plaintextBytes": 80480,
+        "ciphertextBytes": 80496,
+        "encryptAes256Gcm": { "n": 100, "meanMs": 0.5895, "p50Ms": 0.4735, "p95Ms": 0.9853, "p99Ms": 1.1134 },
+        "commitMerkle": { "n": 100, "meanMs": 0.0361, "p50Ms": 0.0276, "p95Ms": 0.0578, "p99Ms": 0.1264 },
+        "blindMerkleVerify": { "n": 100, "meanMs": 0.3715, "p50Ms": 0.264, "p95Ms": 0.5623, "p99Ms": 2.0683 },
+        "decryptAndVerify": { "n": 100, "meanMs": 0.5925, "p50Ms": 0.454, "p95Ms": 1.0604, "p99Ms": 1.182 },
+        "eraseDekUs": { "n": 100, "meanUs": 7.404, "p50Us": 3.7, "p95Us": 17.561, "p99Us": 79.522 }
+      },
+      "v2CompressBeforeAead": {
+        "columnarPreAeadBytes": 9374,
+        "totalCiphertextBytes": 9406,
+        "contentChunkCiphertextBytes": 1710,
+        "signatureChunkCiphertextBytes": 7696,
+        "ciphertextSavingsRatioVsV1": 8.56,
+        "contentOnlyCiphertextSavingsRatioVsV1": 47.07,
+        "encryptAes256Gcm": { "n": 100, "meanMs": 0.4444, "p50Ms": 0.3855, "p95Ms": 0.7632, "p99Ms": 0.8426 },
+        "commitMerkle": { "n": 100, "meanMs": 0.0364, "p50Ms": 0.0275, "p95Ms": 0.0581, "p99Ms": 0.1308 },
+        "blindMerkleVerify": { "n": 100, "meanMs": 0.1532, "p50Ms": 0.1095, "p95Ms": 0.2435, "p99Ms": 0.6376 },
+        "decryptFullAndVerify": { "n": 100, "meanMs": 0.3999, "p50Ms": 0.3458, "p95Ms": 0.6328, "p99Ms": 0.8528 },
+        "decryptContentOnlyAndVerify": { "n": 100, "meanMs": 0.3145, "p50Ms": 0.2716, "p95Ms": 0.5282, "p99Ms": 0.7373 },
+        "eraseDekUs": { "n": 100, "meanUs": 7.404, "p50Us": 3.7, "p95Us": 17.561, "p99Us": 79.522 }
+      }
+    }
+  }
+}

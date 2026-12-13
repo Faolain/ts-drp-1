@@ -1,0 +1,40 @@
+name: Blueprint shared-state conformance
+
+# Row 183 (owner decisions #30 and #32): every shipped artifact that declares the
+# ecmascript-2024-sync-shared-state-v1 runtime profile answers its own conformance cases
+# identically on the shared, clone and canonical-bytes paths; the parameterized toolchain
+# rebuilds every pinned artifact byte for byte; an older build refuses a shared-state artifact.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  schedule:
+    - cron: "17 4 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  blueprint-shared-state-conformance:
+    name: Shared-state artifacts answer identically on every path
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.24.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter "@ts-drp/blueprint-catalog..." build
+      - name: Both-paths conformance, pinned artifact rebuild, old-build refusal, adoption law
+        run: >-
+          npx vitest run
+          tests/blueprint-shared-state-conformance.test.ts
+          tests/blueprint-shared-state-profile.test.ts
+          tests/blueprint-runtime-profile-rebuild.test.ts
+          --coverage.enabled=false

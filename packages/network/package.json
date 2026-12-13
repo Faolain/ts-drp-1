@@ -18,15 +18,23 @@
 		".": {
 			"types": "./dist/src/index.d.ts",
 			"import": "./dist/src/index.js"
+		},
+		"./snapshot-transfer": {
+			"types": "./dist/src/snapshot-transfer.d.ts",
+			"import": "./dist/src/snapshot-transfer.js"
+		},
+		"./seal": {
+			"types": "./dist/src/seal.d.ts",
+			"import": "./dist/src/seal.js"
 		}
 	},
 	"scripts": {
-		"build": "tsc -b tsconfig.build.json && node build.mjs",
+		"build": "drp-tsc -b tsconfig.build.json && node build.mjs",
 		"clean": "rm -rf dist/ node_modules/",
-		"prepack": "tsc -b",
+		"prepack": "drp-tsc -b",
 		"test": "pnpm --dir ../.. exec vitest run packages/network/tests",
-		"typecheck": "tsc --noEmit",
-		"watch": "tsc -b -w"
+		"typecheck": "drp-tsc --noEmit",
+		"watch": "drp-tsc -b -w"
 	},
 	"devDependencies": {
 		"@ts-drp/keychain": "0.11.0",

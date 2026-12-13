@@ -1,0 +1,23 @@
+{
+	"version": 1,
+	"checker": {
+		"path": "packages/protocol-v2/scripts/check-protocol-freeze.mjs",
+		"sha256": "743fb7133ee7662253ffc7d1357c906e411176a6a144f694078d5e21743a06d8"
+	},
+	"protectedPaths": [
+		"packages/protocol-v2/conformance/ahe-reference/src/**",
+		"packages/protocol-v2/conformance/reference.lock.json",
+		"packages/protocol-v2/conformance/ahe-reference-regen/**",
+		"packages/protocol-v2/conformance/reference-regen.lock.json",
+		"packages/protocol-v2/tests/fixtures/golden-vectors/**",
+		"packages/protocol-v2/registry/**",
+		"packages/protocol-v2/scripts/check-protocol-freeze.mjs",
+		"packages/protocol-v2/conformance/freeze-policy.json",
+		"docs/production-hardening/ts-drp-ahe-review-bundle/SHA256SUMS.txt",
+		".github/CODEOWNERS",
+		"docs/CODEOWNERS"
+	],
+	"regenReferencePath": "packages/protocol-v2/conformance/ahe-reference-regen/**",
+	"regenLockPath": "packages/protocol-v2/conformance/reference-regen.lock.json",
+	"sourceChecksumsPath": "docs/production-hardening/ts-drp-ahe-review-bundle/SHA256SUMS.txt"
+}

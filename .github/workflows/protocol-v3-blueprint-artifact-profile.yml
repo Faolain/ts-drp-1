@@ -1,0 +1,29 @@
+name: Protocol v3 blueprint artifact profile freeze
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  protocol-v3-blueprint-artifact-profile:
+    name: Require immutable protocol-v3 blueprint artifact profile
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Decision row 187: the head checker validates the head bundle and the governed freeze policy (every protected
+      # change pinned, every policy change citing a decision row) against the merge base.
+      - name: Run the governed blueprint artifact profile freeze
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CHECKER: packages/protocol-v3/scripts/check-blueprint-artifact-profile-freeze.mjs
+        run: node "$CHECKER" "$BASE_SHA"

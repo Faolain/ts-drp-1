@@ -1,0 +1,18 @@
+{
+	"extends": "../../../tsconfig.json",
+	"compilerOptions": {
+		"composite": false,
+		"declaration": false,
+		"declarationMap": false,
+		"noEmit": true,
+		"paths": {
+			"@ts-drp/blueprint-catalog": ["../../../packages/blueprint-catalog/src/index.ts"],
+			"@ts-drp/storage": ["../../../packages/storage/src/index.ts"],
+			"@ts-drp/storage/maintenance": ["../../../packages/storage/src/maintenance.ts"],
+			"@ts-drp/storage/snapshot-transfer": ["../../../packages/storage/src/snapshot-transfer.ts"]
+		},
+		"rootDir": "../../..",
+		"tsBuildInfoFile": "../../../.logs/phase-3a1-a-red.tsbuildinfo"
+	},
+	"files": ["private-surface.ts"]
+}

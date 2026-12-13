@@ -1,0 +1,10 @@
+{
+	"extends": "../../../packages/compaction/tsconfig.json",
+	"compilerOptions": {
+		"noEmit": true,
+		"rootDir": "../../..",
+		"tsBuildInfoFile": "../../../packages/compaction/node_modules/.tmp/phase-0p3-public-entry.tsbuildinfo"
+	},
+	"include": ["../../../packages/compaction/src/**/*.ts"],
+	"files": ["public-entry-type-audit.ts"]
+}

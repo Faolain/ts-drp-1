@@ -131,7 +131,7 @@ export class AdmissionPolicy {
 	readonly #nonce: () => Uint8Array;
 	readonly #proofChallenges = new Map<string, StoredChallenge>();
 	readonly #proofLimits: Readonly<ProofOfWorkLimits>;
-	readonly #secret: Uint8Array | undefined;
+	readonly #secret: Uint8Array<ArrayBuffer> | undefined;
 
 	/**
 	 * @param options - One explicit admission mode and its bounded dependencies.
@@ -1077,7 +1077,7 @@ function validateProofLimits(limits: ProofOfWorkLimits): Readonly<ProofOfWorkLim
 	return Object.freeze({ ...limits });
 }
 
-async function hmacBase64Url(secret: Uint8Array, value: Uint8Array): Promise<string> {
+async function hmacBase64Url(secret: Uint8Array<ArrayBuffer>, value: Uint8Array<ArrayBuffer>): Promise<string> {
 	const key = await globalThis.crypto.subtle.importKey("raw", secret, { hash: "SHA-256", name: "HMAC" }, false, [
 		"sign",
 	]);

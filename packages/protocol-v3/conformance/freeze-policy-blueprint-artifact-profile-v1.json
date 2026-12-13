@@ -1,0 +1,37 @@
+{
+	"schemaVersion": "ts-drp-blueprint-artifact-profile-freeze-v1",
+	"profileId": "ts-drp-blueprint-artifact-profile-v1",
+	"frozenTuple": {
+		"checkpoint": "2bd5457ea91091b678ac6c6037752479c8b57d94",
+		"freezePolicyPath": "packages/protocol-v3/conformance/freeze-policy-v3.json",
+		"freezePolicySha256": "54aa7e558743e41f4df095efccb81dc30222c526c36de5e6cd55dbfd380d0129",
+		"protectedPathCount": 47,
+		"protectedPathStatesSha256": "97f110b22e88a0ba5b3c5aefde59c01d1b1ab3430929f9595d632fa2f1af6d66"
+	},
+	"protectedArtifacts": [
+		"docs/protocol/blueprint-artifact-profile-v3.md",
+		"docs/protocol/blueprint-artifact-profile-v3.json",
+		"packages/protocol-v3/supplements/blueprint-artifact-profile-v1/profile.json",
+		"packages/protocol-v3/conformance/freeze-policy-blueprint-artifact-profile-v1.json",
+		"packages/protocol-v3/scripts/check-blueprint-artifact-profile-freeze.mjs",
+		".github/workflows/protocol-v3-blueprint-artifact-profile.yml",
+		"tests/protocol-v3-blueprint-runtime-0j-b.test.ts",
+		"tests/fixtures/phase-0j-b-v3/blueprint-runtime-contract.json",
+		"tests/fixtures/phase-0j-b-v3/chat-blueprint.mjs",
+		"tests/fixtures/phase-0j-b-v3/public-entry-type-audit.ts",
+		"tests/fixtures/phase-0j-b-v3/tsconfig.public-entry-audit.json"
+	],
+	"checkerSha256": "63b853363f8e3680d0615d4d20a7a3d02fef52b3f2c21a185e68671f43aa2afc",
+	"artifactSha256": {
+		"docs/protocol/blueprint-artifact-profile-v3.md": "1ffe2ccd8b5416f5d2d63af62f27a7963115247ff6bceebada0d2148022612ce",
+		"docs/protocol/blueprint-artifact-profile-v3.json": "e1136cd9cb5d24ede01d888255a5914c333da6773e0c13ed31886bce457bfc4f",
+		"packages/protocol-v3/supplements/blueprint-artifact-profile-v1/profile.json": "a9231feff5e27a4852ea4672c89b6b5de94ed6ca6b588973052ab66428cb5434",
+		"packages/protocol-v3/scripts/check-blueprint-artifact-profile-freeze.mjs": "63b853363f8e3680d0615d4d20a7a3d02fef52b3f2c21a185e68671f43aa2afc",
+		".github/workflows/protocol-v3-blueprint-artifact-profile.yml": "a861eaff002e15f04ae1b48696815454efa1d043f9c9293b344349bcc411297b",
+		"tests/protocol-v3-blueprint-runtime-0j-b.test.ts": "a013e84774207f3d34b00bc8100ebfed7dece587acea04cf1df3eb23d7e9b9f2",
+		"tests/fixtures/phase-0j-b-v3/blueprint-runtime-contract.json": "fadbb2622c268023ee0c29ede03b1455f9aa65cd74d713349763698fb9d10fc9",
+		"tests/fixtures/phase-0j-b-v3/chat-blueprint.mjs": "69f15bd856d2aeb2970db15252ab2718fe00b1469f14dab90c91b5347cef758c",
+		"tests/fixtures/phase-0j-b-v3/public-entry-type-audit.ts": "16bb7100eef78791d6cf440dc122c8a7688cf166cd1afb5079f424c45d72c180",
+		"tests/fixtures/phase-0j-b-v3/tsconfig.public-entry-audit.json": "43e3bd46979761347514c75f80e28e6b15692aede6dfd71bdf8bbcb202f9e88a"
+	}
+}

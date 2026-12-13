@@ -1,0 +1,53 @@
+name: Protocol v3 equivocation ACL reputation freeze
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  protocol-v3-equivocation-acl-reputation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      NODE_PATH: ${{ github.workspace }}/packages/protocol-v3/node_modules
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+      - run: pnpm install --frozen-lockfile
+      - name: Freeze provenance
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          SUCCESSOR: packages/protocol-v3/conformance/freeze-successor-v1/check-freeze.mjs
+          SUCCESSOR_POLICY: packages/protocol-v3/conformance/freeze-successor-v1/freeze-policy.json
+          GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/protocol-v3-freeze-successor.json
+          EVIDENCE_CHECKER: packages/protocol-v3/supplements/equivocation-evidence-projection-v1/check-freeze.mjs
+          EVIDENCE_GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/protocol-v3-equivocation-evidence-projection.json
+          DIGEST_CHECKER: packages/protocol-v3/supplements/equivocation-digest-identity-v1/check-freeze.mjs
+          DIGEST_GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/protocol-v3-equivocation-digest-identity.json
+        run: |
+          node packages/protocol-v3/scripts/governed-freeze-job.mjs "$DIGEST_GOVERNED_POLICY" "$BASE_SHA" "$DIGEST_CHECKER"
+          node "$DIGEST_CHECKER"
+          node packages/protocol-v3/scripts/governed-freeze-job.mjs "$EVIDENCE_GOVERNED_POLICY" "$BASE_SHA" "$EVIDENCE_CHECKER"
+          node "$EVIDENCE_CHECKER"
+          node packages/protocol-v3/scripts/governed-freeze-job.mjs "$GOVERNED_POLICY" "$BASE_SHA" \
+            .github/workflows/protocol-v3-equivocation-acl-reputation.yml "$SUCCESSOR" "$SUCCESSOR_POLICY"
+          node "$SUCCESSOR" HEAD
+      - name: Controlled and production contract serially
+        run: |
+          PHASE_0O_B3_IMPLEMENTATION_MODULE=tests/fixtures/phase-0o-b3-v3/controlled-acl-reputation.ts pnpm exec vitest run tests/protocol-v3-equivocation-acl-reputation-0o-b3.test.ts --no-coverage --maxWorkers=1 --minWorkers=1
+          pnpm exec vitest run tests/protocol-v3-equivocation-acl-reputation-0o-b3.test.ts --no-coverage --maxWorkers=1 --minWorkers=1
+      - name: Audit public roots
+        run: |
+          pnpm --filter @ts-drp/protocol-v3 build
+          pnpm exec drp-tsc -p tests/fixtures/phase-0o-b3-v3/tsconfig.public-entry-audit.json
+          pnpm exec drp-tsc -p tests/fixtures/phase-0o-b3-v3/tsconfig.built-package-audit.json
+          node --import tsx tests/fixtures/phase-0o-b3-v3/public-export-contract.mjs

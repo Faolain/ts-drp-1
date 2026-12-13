@@ -1,16 +1,6 @@
 import { type GossipsubMessage } from "@libp2p/gossipsub";
 import { type Libp2p, type Libp2pEvents } from "@libp2p/interface";
-import { AddMulDRP } from "@ts-drp/blueprints";
-import { createACL } from "@ts-drp/object";
-import {
-	type DRPNetworkNodeConfig,
-	type DRPNodeConfig,
-	type IDRPObject,
-	type KeychainOptions,
-	type LoggerOptions,
-	type Message,
-	MessageType,
-} from "@ts-drp/types";
+import { type DRPNetworkNodeConfig, type DRPNodeConfig, type KeychainOptions, type LoggerOptions } from "@ts-drp/types";
 import Benchmark from "benchmark";
 import { promisify } from "util";
 
@@ -223,102 +213,9 @@ async function runMessageBenchmark(numberOfMessages: number, numberOfNodes: numb
 	});
 }
 
-async function runObjectBenchmark(numberOfMessages: number, numberOfNodes: number, time: number): Promise<void> {
-	const suite = new Benchmark.Suite();
-	const nodes = await createNodes(numberOfNodes);
-	const objects: IDRPObject<AddMulDRP>[] = [];
-	const admins = nodes.map((node) => node.networkNode.peerId);
-	const acl = createACL({ admins, permissionless: true });
-	for (let i = 0; i < nodes.length; i++) {
-		const obj = new AddMulDRP();
-		if (i === 0) {
-			objects.push(await nodes[i].createObject({ id: "addmul", drp: obj, acl, log_config: { level: "silent" } }));
-			continue;
-		}
-		objects.push(await nodes[i].connectObject({ id: "addmul", drp: obj, acl, log_config: { level: "silent" } }));
-	}
-
-	await setupMessageHandlers(nodes, objects[0].id);
-
-	let promiseIdx = 0;
-	let promises: { resolver(value: unknown): void; promise: Promise<unknown> }[] | undefined = undefined;
-	const totalMessages = numberOfMessages * (nodes.length - 1);
-	const getPromises = (totalMessages: number): { resolver(value: unknown): void; promise: Promise<unknown> }[] => {
-		if (promises) return promises;
-		promiseIdx = 0;
-		promises = Array(totalMessages)
-			.fill(null)
-			.map(() => {
-				let resolver: (value: unknown) => void;
-				const promise = new Promise((resolve) => {
-					resolver = resolve;
-				});
-				// @ts-expect-error -- resolver is not used
-				return { resolver, promise };
-			});
-		return promises;
-	};
-
-	const onMessage = (msg: Message): Promise<void> => {
-		if (msg.type !== MessageType.MESSAGE_TYPE_UPDATE) return Promise.resolve();
-		getPromises(totalMessages)[promiseIdx++].resolver(true);
-		return Promise.resolve();
-	};
-
-	for (let i = 0; i < nodes.length; i++) {
-		nodes[i].messageQueueManager.subscribe(objects[i].id, onMessage);
-	}
-
-	let index = 0;
-	suite.add(`Send ${numberOfMessages} add in addmul for ${numberOfNodes} nodes in ${time} seconds`, {
-		defer: true,
-		minTime: time,
-		maxTime: time,
-		fn: async (deferred: Benchmark.Deferred) => {
-			const addMul = objects[index % nodes.length].drp;
-			for (let i = 0; i < numberOfMessages; i++) {
-				const a = Math.floor(Math.random() * 10) + 1;
-				addMul?.add(a);
-			}
-			await Promise.all(getPromises(totalMessages).map((p) => p.promise));
-			promises = undefined;
-			index++;
-			deferred.resolve();
-		},
-	});
-
-	return new Promise<void>((resolve) => {
-		suite
-			.on("cycle", (event: Benchmark.Event) => {
-				console.log(String(event.target));
-			})
-			.on("complete", async function (this: Benchmark.Suite) {
-				//const benchmark = this.pop() as unknown as Benchmark.Target;
-				//const totalOps = benchmark.count ?? 0;
-				//const opsPerSec = benchmark.hz ?? 0;
-
-				//console.log("=== Benchmark Result ===");
-				//console.log(`Total Operations: ${totalOps}`);
-				//console.log(`Operations per second: ${opsPerSec.toFixed(2)}`);
-				//console.log(`Benchmark duration: ${(totalOps / opsPerSec).toFixed(2)} seconds`);
-
-				// Cleanup nodes
-				await Promise.all(nodes.map((node): Promise<void> => node.stop().catch(console.error)));
-				if (btNode) {
-					await btNode.stop().catch(console.error);
-					btNode = undefined;
-				}
-				//console.log("done3");
-				resolve();
-			})
-			.run({ async: true });
-	});
-}
-
 async function runBenchmarks(): Promise<void> {
 	try {
 		await runMessageBenchmark(1, 3, 10);
-		await runObjectBenchmark(1, 3, 10);
 		process.exit(0);
 	} catch (error) {
 		console.error("run benchmark error", error);

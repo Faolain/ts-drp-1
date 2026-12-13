@@ -1,0 +1,34 @@
+name: Protocol v3 blueprint numeric determinism freeze
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  protocol-v3-blueprint-numeric-determinism:
+    name: Require immutable protocol-v3 blueprint numeric determinism
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.24.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Run the governed blueprint numeric determinism freeze
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CHECKER_V2: packages/protocol-v3/conformance/blueprint-numeric-determinism-successor-v2/check-freeze.mjs
+        run: |
+          node "$CHECKER_V2" "$BASE_SHA"
+      - run: pnpm exec vitest run tests/eslint-plugin-ts-drp-numeric-determinism-0n-a.test.ts --coverage.enabled=false --exclude '.logs/**'

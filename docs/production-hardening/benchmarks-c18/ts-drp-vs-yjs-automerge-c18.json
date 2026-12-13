@@ -1,0 +1,2146 @@
+{
+  "metadata": {
+    "track": "Track 9b: Apples-to-Apples Benchmark Engineer (ts-drp vs Yjs vs Automerge)",
+    "measuredAtUtc": "2026-12-07T13:06:02.265Z",
+    "tsDrpCommitSha": "bac4533f7c0d730dbf1ee5acdb22da936767bf73",
+    "tsDrpBranchRef": "codex/phase3a1b-p6-golden-path (cand/int7-c18)",
+    "host": {
+      "boxId": "bx_ra3rv9zc",
+      "os": "Linux 6.8.0-117-generic x64",
+      "cpuModel": "AMD EPYC",
+      "vcpus": 8,
+      "ramGiB": 15.62,
+      "nodeVersion": "v22.23.4"
+    },
+    "npmVersions": {
+      "@automerge/automerge": "3.5.0",
+      "lib0": "0.2.120",
+      "y-protocols": "1.0.7",
+      "yjs": "13.6.33"
+    },
+    "repoModified": false,
+    "tmpDirCleaned": true,
+    "boxLockStateAtCompletion": "UNLOCKED_CLEAN",
+    "hostCpuSteal": {
+      "mainSuite": {
+        "sampleCount": 838,
+        "intervalCount": 837,
+        "durationSeconds": 840.9,
+        "overallStealPct": 0.3185,
+        "meanIntervalStealPct": 0.3162,
+        "p95IntervalStealPct": 1.1208,
+        "maxIntervalStealPct": 8.4123,
+        "below15PctThreshold": true
+      },
+      "w3TsDrpSupplement": {
+        "sampleCount": 21,
+        "overallStealPct": 0.1743,
+        "below15PctThreshold": true
+      },
+      "w4AndW3MultiWriterSupplement": {
+        "sampleCount": 161,
+        "overallStealPct": 0.4996,
+        "below15PctThreshold": true
+      },
+      "allRunsBelow15PctThreshold": true
+    },
+    "referenceSources": {
+      "tsDrpNativeMeasurements": "/Users/aristotle/.gemini/antigravity-cli/brain/a555a001-cd8d-4479-becb-281c1dda76e7/scratch/ts-drp-native-measurements-c18.json",
+      "tsDrpBrowserMeasurements": "/Users/aristotle/.gemini/antigravity-cli/brain/a555a001-cd8d-4479-becb-281c1dda76e7/scratch/ts-drp-browser-measurements-c18.json"
+    }
+  },
+  "workload1_singleOpHotPath": {
+    "tier1A_rawUnsignedInMemory": {
+      "grid24x24_1000ops": {
+        "yjsGcTrue": {
+          "gc": true,
+          "localUs": {
+            "n": 1000,
+            "mean": 14.964,
+            "p50": 12.88,
+            "p95": 20.31,
+            "p99": 35.53,
+            "min": 9.88,
+            "max": 917.57
+          },
+          "remoteUs": {
+            "n": 1000,
+            "mean": 14.438,
+            "p50": 10.95,
+            "p95": 18.42,
+            "p99": 44.709,
+            "min": 7.32,
+            "max": 1514.34
+          },
+          "deltaBytes": {
+            "n": 1000,
+            "mean": 64.667,
+            "p50": 65,
+            "p95": 65,
+            "p99": 65,
+            "min": 64,
+            "max": 65
+          },
+          "finalSnapshotBytes": 42755
+        },
+        "yjsGcFalse": {
+          "gc": false,
+          "localUs": {
+            "n": 1000,
+            "mean": 12.443,
+            "p50": 8.06,
+            "p95": 10.45,
+            "p99": 27.89,
+            "min": 4.16,
+            "max": 1980.28
+          },
+          "remoteUs": {
+            "n": 1000,
+            "mean": 10.601,
+            "p50": 7.06,
+            "p95": 9.651,
+            "p99": 24.54,
+            "min": 3.95,
+            "max": 1891.29
+          },
+          "deltaBytes": {
+            "n": 1000,
+            "mean": 64.667,
+            "p50": 65,
+            "p95": 65,
+            "p99": 65,
+            "min": 64,
+            "max": 65
+          },
+          "finalSnapshotBytes": 86755
+        },
+        "automerge": {
+          "localUs": {
+            "n": 1000,
+            "mean": 808.179,
+            "p50": 827.03,
+            "p95": 958.41,
+            "p99": 1012.21,
+            "min": 508.47,
+            "max": 1893.03
+          },
+          "remoteUs": {
+            "n": 1000,
+            "mean": 1005.552,
+            "p50": 970.16,
+            "p95": 1354.39,
+            "p99": 2565.609,
+            "min": 520.58,
+            "max": 3636.01
+          },
+          "deltaBytes": {
+            "n": 1000,
+            "mean": 206.278,
+            "p50": 206,
+            "p95": 215,
+            "p99": 216,
+            "min": 200,
+            "max": 222
+          },
+          "finalSnapshotBytes": 35176
+        },
+        "tsDrpZoneStateCanonical": {
+          "localUs": {
+            "n": 1000,
+            "mean": 103.365,
+            "p50": 103.129,
+            "p95": 129.73,
+            "p99": 162.55,
+            "min": 56.77,
+            "max": 860.28
+          },
+          "remoteUs": {
+            "n": 1000,
+            "mean": 103.914,
+            "p50": 102.011,
+            "p95": 128.96,
+            "p99": 164.76,
+            "min": 55.56,
+            "max": 1290.119
+          },
+          "wireBytes": {
+            "n": 1000,
+            "mean": 60.667,
+            "p50": 61,
+            "p95": 61,
+            "p99": 61,
+            "min": 60,
+            "max": 61
+          },
+          "finalSnapshotBytes": 23580
+        }
+      },
+      "chat32KiB_1000ops": {
+        "yjsGcTrue": {
+          "gc": true,
+          "windowCount": 214,
+          "windowBytes": 32742,
+          "localUs": {
+            "n": 1000,
+            "mean": 16.352,
+            "p50": 11.6,
+            "p95": 22.1,
+            "p99": 76.29,
+            "min": 8.05,
+            "max": 1616.53
+          },
+          "remoteUs": {
+            "n": 1000,
+            "mean": 11.071,
+            "p50": 8.28,
+            "p95": 15.89,
+            "p99": 66.05,
+            "min": 5.54,
+            "max": 1055.21
+          },
+          "deltaBytes": {
+            "n": 1000,
+            "mean": 164.886,
+            "p50": 164,
+            "p95": 166,
+            "p99": 166,
+            "min": 164,
+            "max": 166
+          },
+          "finalSnapshotBytes": 29573
+        },
+        "yjsGcFalse": {
+          "gc": false,
+          "windowCount": 214,
+          "windowBytes": 32742,
+          "localUs": {
+            "n": 1000,
+            "mean": 16.442,
+            "p50": 12.74,
+            "p95": 19.33,
+            "p99": 42.63,
+            "min": 9.96,
+            "max": 1453.36
+          },
+          "remoteUs": {
+            "n": 1000,
+            "mean": 10.157,
+            "p50": 8.5,
+            "p95": 10.4,
+            "p99": 24.44,
+            "min": 7.289,
+            "max": 948.83
+          },
+          "deltaBytes": {
+            "n": 1000,
+            "mean": 164.886,
+            "p50": 164,
+            "p95": 166,
+            "p99": 166,
+            "min": 164,
+            "max": 166
+          },
+          "finalSnapshotBytes": 196955
+        },
+        "automerge": {
+          "windowCount": 214,
+          "windowBytes": 32742,
+          "localUs": {
+            "n": 1000,
+            "mean": 523.312,
+            "p50": 518.39,
+            "p95": 636.43,
+            "p99": 983.28,
+            "min": 329.39,
+            "max": 5019.409
+          },
+          "remoteUs": {
+            "n": 1000,
+            "mean": 660.726,
+            "p50": 627.749,
+            "p95": 860.82,
+            "p99": 1607.52,
+            "min": 372.42,
+            "max": 3017.07
+          },
+          "deltaBytes": {
+            "n": 1000,
+            "mean": 343.625,
+            "p50": 343,
+            "p95": 345,
+            "p99": 345,
+            "min": 342,
+            "max": 349
+          },
+          "finalSnapshotBytes": 45956
+        },
+        "tsDrpChatV6LanesCanonical": {
+          "windowCount": 175,
+          "heavyReclaimLocalUs": {
+            "n": 1000,
+            "mean": 130.147,
+            "p50": 95.86,
+            "p95": 154.29,
+            "p99": 450.39,
+            "min": 46.72,
+            "max": 4836.37
+          },
+          "heavyReclaimRemoteUs": {
+            "n": 1000,
+            "mean": 118.555,
+            "p50": 94.14,
+            "p95": 143.12,
+            "p99": 651.18,
+            "min": 46.59,
+            "max": 5550.65
+          },
+          "lightFoldLocalUs": {
+            "n": 200,
+            "mean": 119.312,
+            "p50": 74.32,
+            "p95": 146.37,
+            "p99": 561.739,
+            "min": 54.43,
+            "max": 5627.17
+          },
+          "lightFoldRemoteUs": {
+            "n": 200,
+            "mean": 93.739,
+            "p50": 72.33,
+            "p95": 139.04,
+            "p99": 198.75,
+            "min": 50.09,
+            "max": 2279.339
+          },
+          "wireBytes": {
+            "n": 1000,
+            "mean": 128.251,
+            "p50": 128,
+            "p95": 129,
+            "p99": 129,
+            "min": 126,
+            "max": 129
+          },
+          "finalSnapshotBytes": 14628
+        }
+      }
+    },
+    "tier1B_productionCrashSafeAndSigned": {
+      "sqlitePragmas": "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=1000;",
+      "crypto": "node:crypto native OpenSSL Ed25519",
+      "primitives": {
+        "ed25519SignUs": {
+          "n": 1000,
+          "mean": 23.761,
+          "p50": 20.83,
+          "p95": 31.151,
+          "p99": 34.88,
+          "min": 20.12,
+          "max": 427.14
+        },
+        "ed25519VerifyUs": {
+          "n": 1000,
+          "mean": 67.999,
+          "p50": 61.1,
+          "p95": 87.7,
+          "p99": 100.12,
+          "min": 59.32,
+          "max": 133.31
+        },
+        "sqliteWalFullSingleCommitMs": {
+          "n": 120,
+          "mean": 5.819,
+          "p50": 5.744,
+          "p95": 10.076,
+          "p99": 10.944,
+          "min": 0.63,
+          "max": 13.989
+        },
+        "sqliteWalFullBatch16CommitMs": {
+          "n": 30,
+          "mean": 4.415,
+          "p50": 4.045,
+          "p95": 7.83,
+          "p99": 11.765,
+          "min": 0.664,
+          "max": 11.765
+        }
+      },
+      "yjsAndAutomergeMeasuredGrid": {
+        "yjsStrict": {
+          "workload": "grid",
+          "mode": "strict",
+          "localSubmitToSendMs": {
+            "n": 320,
+            "mean": 1.206,
+            "p50": 0.843,
+            "p95": 3.138,
+            "p99": 5.71,
+            "min": 0.38,
+            "max": 6.57
+          },
+          "remoteVerifyApplyPersistMs": {
+            "n": 320,
+            "mean": 1.234,
+            "p50": 0.972,
+            "p95": 3.033,
+            "p99": 4.174,
+            "min": 0.432,
+            "max": 5.376
+          }
+        },
+        "yjsWriteBehindK16": {
+          "workload": "grid",
+          "mode": "writeBehindK16",
+          "localSubmitToSendMs": {
+            "n": 320,
+            "mean": 0.227,
+            "p50": 0.044,
+            "p95": 1.328,
+            "p99": 4.699,
+            "min": 0.036,
+            "max": 7.852
+          },
+          "localSteadyZeroCommitMs": {
+            "n": 300,
+            "mean": 0.055,
+            "p50": 0.043,
+            "p95": 0.098,
+            "p99": 0.15,
+            "min": 0.036,
+            "max": 1.328
+          },
+          "localFlushOpMs": {
+            "n": 20,
+            "mean": 2.807,
+            "p50": 1.827,
+            "p95": 7.061,
+            "p99": 7.852,
+            "min": 1.021,
+            "max": 7.852
+          },
+          "remoteVerifyApplyPersistMs": {
+            "n": 320,
+            "mean": 0.254,
+            "p50": 0.108,
+            "p95": 1.292,
+            "p99": 3.641,
+            "min": 0.087,
+            "max": 5.378
+          },
+          "remoteSteadyZeroCommitMs": {
+            "n": 300,
+            "mean": 0.115,
+            "p50": 0.107,
+            "p95": 0.129,
+            "p99": 0.207,
+            "min": 0.087,
+            "max": 1.01
+          },
+          "remoteFlushOpMs": {
+            "n": 20,
+            "mean": 2.349,
+            "p50": 1.742,
+            "p95": 5.351,
+            "p99": 5.378,
+            "min": 0.591,
+            "max": 5.378
+          }
+        },
+        "automergeStrict": {
+          "workload": "grid",
+          "mode": "strict",
+          "localSubmitToSendMs": {
+            "n": 320,
+            "mean": 3.002,
+            "p50": 2.522,
+            "p95": 6.074,
+            "p99": 8.436,
+            "min": 1.286,
+            "max": 9.267
+          },
+          "remoteVerifyApplyPersistMs": {
+            "n": 320,
+            "mean": 3.04,
+            "p50": 2.63,
+            "p95": 5.743,
+            "p99": 7.766,
+            "min": 1.184,
+            "max": 10.174
+          }
+        },
+        "automergeWriteBehindK16": {
+          "workload": "grid",
+          "mode": "writeBehindK16",
+          "localSubmitToSendMs": {
+            "n": 320,
+            "mean": 1.201,
+            "p50": 0.91,
+            "p95": 2.958,
+            "p99": 7.898,
+            "min": 0.55,
+            "max": 9.919
+          },
+          "localSteadyZeroCommitMs": {
+            "n": 300,
+            "mean": 0.922,
+            "p50": 0.902,
+            "p95": 1.185,
+            "p99": 1.446,
+            "min": 0.55,
+            "max": 2.895
+          },
+          "localFlushOpMs": {
+            "n": 20,
+            "mean": 5.4,
+            "p50": 4.634,
+            "p95": 9.906,
+            "p99": 9.919,
+            "min": 2.263,
+            "max": 9.919
+          },
+          "remoteVerifyApplyPersistMs": {
+            "n": 320,
+            "mean": 1.281,
+            "p50": 1.056,
+            "p95": 3.314,
+            "p99": 5.279,
+            "min": 0.63,
+            "max": 8.827
+          },
+          "remoteSteadyZeroCommitMs": {
+            "n": 300,
+            "mean": 1.101,
+            "p50": 1.047,
+            "p95": 1.308,
+            "p99": 3.571,
+            "min": 0.63,
+            "max": 3.945
+          },
+          "remoteFlushOpMs": {
+            "n": 20,
+            "mean": 3.981,
+            "p50": 3.553,
+            "p95": 6.924,
+            "p99": 8.827,
+            "min": 2.028,
+            "max": 8.827
+          }
+        }
+      },
+      "yjsAndAutomergeMeasuredChat": {
+        "yjsStrict": {
+          "workload": "chat",
+          "mode": "strict",
+          "localSubmitToSendMs": {
+            "n": 320,
+            "mean": 1.988,
+            "p50": 1.029,
+            "p95": 7.651,
+            "p99": 9.397,
+            "min": 0.332,
+            "max": 11.851
+          },
+          "remoteVerifyApplyPersistMs": {
+            "n": 320,
+            "mean": 2.049,
+            "p50": 1.077,
+            "p95": 7.111,
+            "p99": 10.214,
+            "min": 0.396,
+            "max": 14.727
+          }
+        },
+        "yjsWriteBehindK16": {
+          "workload": "chat",
+          "mode": "writeBehindK16",
+          "localSubmitToSendMs": {
+            "n": 320,
+            "mean": 0.179,
+            "p50": 0.047,
+            "p95": 1.156,
+            "p99": 3.224,
+            "min": 0.036,
+            "max": 4.281
+          },
+          "localSteadyZeroCommitMs": {
+            "n": 300,
+            "mean": 0.054,
+            "p50": 0.046,
+            "p95": 0.105,
+            "p99": 0.127,
+            "min": 0.036,
+            "max": 0.356
+          },
+          "localFlushOpMs": {
+            "n": 20,
+            "mean": 2.064,
+            "p50": 1.723,
+            "p95": 3.775,
+            "p99": 4.281,
+            "min": 0.829,
+            "max": 4.281
+          },
+          "remoteVerifyApplyPersistMs": {
+            "n": 320,
+            "mean": 0.223,
+            "p50": 0.109,
+            "p95": 1.164,
+            "p99": 2.594,
+            "min": 0.097,
+            "max": 2.932
+          },
+          "remoteSteadyZeroCommitMs": {
+            "n": 300,
+            "mean": 0.12,
+            "p50": 0.108,
+            "p95": 0.141,
+            "p99": 0.235,
+            "min": 0.097,
+            "max": 1.372
+          },
+          "remoteFlushOpMs": {
+            "n": 20,
+            "mean": 1.769,
+            "p50": 1.707,
+            "p95": 2.673,
+            "p99": 2.932,
+            "min": 0.635,
+            "max": 2.932
+          }
+        },
+        "automergeStrict": {
+          "workload": "chat",
+          "mode": "strict",
+          "localSubmitToSendMs": {
+            "n": 320,
+            "mean": 1.592,
+            "p50": 1.35,
+            "p95": 3.048,
+            "p99": 4.314,
+            "min": 0.924,
+            "max": 5.889
+          },
+          "remoteVerifyApplyPersistMs": {
+            "n": 320,
+            "mean": 1.726,
+            "p50": 1.446,
+            "p95": 2.92,
+            "p99": 5.17,
+            "min": 0.945,
+            "max": 7.29
+          }
+        },
+        "automergeWriteBehindK16": {
+          "workload": "chat",
+          "mode": "writeBehindK16",
+          "localSubmitToSendMs": {
+            "n": 320,
+            "mean": 0.772,
+            "p50": 0.576,
+            "p95": 1.784,
+            "p99": 5.262,
+            "min": 0.532,
+            "max": 7.754
+          },
+          "localSteadyZeroCommitMs": {
+            "n": 300,
+            "mean": 0.629,
+            "p50": 0.574,
+            "p95": 0.767,
+            "p99": 2.058,
+            "min": 0.532,
+            "max": 4.641
+          },
+          "localFlushOpMs": {
+            "n": 20,
+            "mean": 2.92,
+            "p50": 2.128,
+            "p95": 7.238,
+            "p99": 7.754,
+            "min": 1.305,
+            "max": 7.754
+          },
+          "remoteVerifyApplyPersistMs": {
+            "n": 320,
+            "mean": 0.833,
+            "p50": 0.725,
+            "p95": 1.53,
+            "p99": 3.548,
+            "min": 0.64,
+            "max": 5.436
+          },
+          "remoteSteadyZeroCommitMs": {
+            "n": 300,
+            "mean": 0.74,
+            "p50": 0.722,
+            "p95": 0.844,
+            "p99": 0.974,
+            "min": 0.64,
+            "max": 3.183
+          },
+          "remoteFlushOpMs": {
+            "n": 20,
+            "mean": 2.221,
+            "p50": 1.621,
+            "p95": 4.031,
+            "p99": 5.436,
+            "min": 1.301,
+            "max": 5.436
+          }
+        }
+      },
+      "tsDrpFullProtocolV3Reference_sameBox_bac4533f7": {
+        "source": "Track 9a-Native section2_perMoveHotPathAndDurability.sb4WriteBehindNativeTest",
+        "guaranteesIncludedBeyondDiyLog": [
+          "G1-G28 crash-safe sequence-block & outbox recovery",
+          "Latched ACL v3 authorization & admission policy enforcement",
+          "Canonical deterministic DAG/lineage & equivocation prevention",
+          "Merkle/receipt authenticity & attested hard epoch compaction readiness"
+        ],
+        "sb4CreatorWriteBehind": {
+          "mode": "writeBehind(authorSequenceBlocks:1)",
+          "submitToSendMs": {
+            "n": 30,
+            "mean": 2.478,
+            "p50": 1.65,
+            "p95": 10.529,
+            "p99": 11.418,
+            "min": 1.169,
+            "max": 11.418
+          },
+          "preSendSqliteCommits": {
+            "p50": 0,
+            "p95": 1,
+            "zeroCommitMoves": 28,
+            "totalMoves": 30
+          }
+        },
+        "sb4WriterWriteBehind": {
+          "mode": "writeBehind(authorSequenceBlocks:1)",
+          "submitToSendMs": {
+            "n": 30,
+            "mean": 2.758,
+            "p50": 1.833,
+            "p95": 13.363,
+            "p99": 13.709,
+            "min": 1.407,
+            "max": 13.709
+          },
+          "preSendSqliteCommits": {
+            "p50": 0,
+            "p95": 1,
+            "zeroCommitMoves": 28,
+            "totalMoves": 30
+          }
+        },
+        "sb4WriterStrict": {
+          "mode": "strict(save-then-send)",
+          "submitToSendMs": {
+            "n": 30,
+            "mean": 9.142,
+            "p50": 8.165,
+            "p95": 17.784,
+            "p99": 19.967,
+            "min": 6.144,
+            "max": 19.967
+          },
+          "preSendSqliteCommits": {
+            "p50": 6,
+            "p95": 6,
+            "zeroCommitMoves": 0,
+            "totalMoves": 30
+          }
+        },
+        "sb4CreatorStrict": {
+          "mode": "strict(save-then-send)",
+          "submitToSendMs": {
+            "n": 30,
+            "mean": 28.074,
+            "p50": 26.392,
+            "p95": 38.042,
+            "p99": 42.581,
+            "min": 18.976,
+            "max": 42.581
+          },
+          "preSendSqliteCommits": {
+            "p50": 18,
+            "p95": 18,
+            "zeroCommitMoves": 0,
+            "totalMoves": 30
+          }
+        }
+      }
+    }
+  },
+  "workload2_ephemeral128HzMovement": {
+    "measured1280PosesAnd10kGrowth": {
+      "tsDrpEphemeralBinary32B": {
+        "payloadMode": "binary32B",
+        "frames": 1280,
+        "delivered": 1280,
+        "e2eUs": {
+          "n": 1280,
+          "mean": 21.018,
+          "p50": 15.39,
+          "p95": 30.68,
+          "p99": 72.74,
+          "min": 11.75,
+          "max": 1216.23
+        },
+        "e2eMs": {
+          "p50": 0.0154,
+          "p95": 0.0307,
+          "p99": 0.0727
+        },
+        "wireBytesPerFrame": {
+          "n": 1280,
+          "mean": 125,
+          "p50": 125,
+          "p95": 125,
+          "p99": 125,
+          "min": 125,
+          "max": 125
+        },
+        "retainedDocGrowthBytesAt1280": 0,
+        "retainedDocGrowthBytesAt10000": 0
+      },
+      "tsDrpEphemeralCanonicalObj": {
+        "payloadMode": "canonicalObj",
+        "frames": 1280,
+        "delivered": 1280,
+        "e2eUs": {
+          "n": 1280,
+          "mean": 34.59,
+          "p50": 27.751,
+          "p95": 51.93,
+          "p99": 197.36,
+          "min": 14.08,
+          "max": 1664.28
+        },
+        "e2eMs": {
+          "p50": 0.0278,
+          "p95": 0.0519,
+          "p99": 0.1974
+        },
+        "wireBytesPerFrame": {
+          "n": 1280,
+          "mean": 191.052,
+          "p50": 193,
+          "p95": 193,
+          "p99": 193,
+          "min": 165,
+          "max": 193
+        },
+        "retainedDocGrowthBytesAt1280": 0,
+        "retainedDocGrowthBytesAt10000": 0
+      },
+      "yjsAwareness": {
+        "frames": 1280,
+        "localEncodeUs": {
+          "n": 1280,
+          "mean": 6.928,
+          "p50": 4.38,
+          "p95": 8.32,
+          "p99": 28.18,
+          "min": 2.36,
+          "max": 893.149
+        },
+        "remoteApplyUs": {
+          "n": 1280,
+          "mean": 3.579,
+          "p50": 3.09,
+          "p95": 5.12,
+          "p99": 17.42,
+          "min": 1.74,
+          "max": 44.51
+        },
+        "e2eUs": {
+          "n": 1280,
+          "mean": 10.506,
+          "p50": 7.52,
+          "p95": 13.52,
+          "p99": 37.73,
+          "min": 4.17,
+          "max": 935.64
+        },
+        "wireBytesPerFrame": {
+          "n": 1280,
+          "mean": 91.685,
+          "p50": 92,
+          "p95": 95,
+          "p99": 95,
+          "min": 78,
+          "max": 95
+        },
+        "baseDocBytes": 2,
+        "retainedDocGrowthBytesAt1280": 0,
+        "retainedDocGrowthBytesAt10000": 0
+      },
+      "yjsMapGcTrue": {
+        "gc": true,
+        "frames": 1280,
+        "localUs": {
+          "n": 1280,
+          "mean": 23.418,
+          "p50": 15.7,
+          "p95": 32.16,
+          "p99": 104.19,
+          "min": 11.96,
+          "max": 1633
+        },
+        "remoteUs": {
+          "n": 1280,
+          "mean": 18.07,
+          "p50": 13.68,
+          "p95": 25.13,
+          "p99": 145.4,
+          "min": 10.48,
+          "max": 751.85
+        },
+        "e2eUs": {
+          "n": 1280,
+          "mean": 41.488,
+          "p50": 29.74,
+          "p95": 57.79,
+          "p99": 274.251,
+          "min": 22.69,
+          "max": 2218.23
+        },
+        "wireBytesPerFrame": {
+          "n": 1280,
+          "mean": 116.625,
+          "p50": 120,
+          "p95": 120,
+          "p99": 120,
+          "min": 70,
+          "max": 120
+        },
+        "baseDocBytes": 2,
+        "docBytesAt1280": 138,
+        "retainedDocGrowthBytesAt1280": 136,
+        "docBytesAt10000": 138,
+        "retainedDocGrowthBytesAt10000": 136
+      },
+      "yjsMapGcFalse": {
+        "gc": false,
+        "frames": 1280,
+        "localUs": {
+          "n": 1280,
+          "mean": 14.111,
+          "p50": 11.7,
+          "p95": 20.96,
+          "p99": 77.53,
+          "min": 6.389,
+          "max": 1069.58
+        },
+        "remoteUs": {
+          "n": 1280,
+          "mean": 12.084,
+          "p50": 9.67,
+          "p95": 12.71,
+          "p99": 42.37,
+          "min": 5.53,
+          "max": 1241.139
+        },
+        "e2eUs": {
+          "n": 1280,
+          "mean": 26.195,
+          "p50": 21.56,
+          "p95": 36.77,
+          "p99": 156.92,
+          "min": 12.12,
+          "max": 1253.259
+        },
+        "wireBytesPerFrame": {
+          "n": 1280,
+          "mean": 116.625,
+          "p50": 120,
+          "p95": 120,
+          "p99": 120,
+          "min": 70,
+          "max": 120
+        },
+        "baseDocBytes": 2,
+        "docBytesAt1280": 113870,
+        "retainedDocGrowthBytesAt1280": 113868,
+        "docBytesAt10000": 889590,
+        "retainedDocGrowthBytesAt10000": 889588
+      },
+      "automergeOverwrite": {
+        "frames": 1280,
+        "localUs": {
+          "n": 1280,
+          "mean": 468.899,
+          "p50": 459.33,
+          "p95": 650,
+          "p99": 1029.62,
+          "min": 235.84,
+          "max": 6373.509
+        },
+        "remoteUs": {
+          "n": 1280,
+          "mean": 1314.267,
+          "p50": 1183.879,
+          "p95": 2500.81,
+          "p99": 2705.29,
+          "min": 335.57,
+          "max": 4464.539
+        },
+        "e2eUs": {
+          "n": 1280,
+          "mean": 1783.167,
+          "p50": 1599.7,
+          "p95": 3046.18,
+          "p99": 3288.12,
+          "min": 714.999,
+          "max": 10363.259
+        },
+        "wireBytesPerFrame": {
+          "n": 1280,
+          "mean": 184.099,
+          "p50": 182,
+          "p95": 193,
+          "p99": 195,
+          "min": 157,
+          "max": 196
+        },
+        "baseDocBytes": 220,
+        "docBytesAt1280": 20488,
+        "retainedDocGrowthBytesAt1280": 20268,
+        "docBytesAt10000": 75624,
+        "retainedDocGrowthBytesAt10000": 75404
+      },
+      "memAfter": {
+        "rssMiB": 170.91,
+        "heapUsedMiB": 23.98,
+        "heapTotalMiB": 54.91,
+        "externalMiB": 13.57,
+        "arrayBuffersMiB": 0.13
+      }
+    },
+    "tsDrpRollover128HzReference_sameBox_bac4533f7": {
+      "source": "Track 9a-Native section3_ephemeralAndLargeArenaMesh.v3RoomEphemeralRollover128Hz",
+      "ticks": 128,
+      "deliveredFrames": 130,
+      "burstCoalescedDrops": 30,
+      "sustainedDrops": 0,
+      "authorityMismatches": 0,
+      "rateLimited": 0,
+      "rolloverRebinds": 2,
+      "latencyMs": {
+        "p50": 0.163,
+        "p95": 0.248,
+        "p99": 0.28,
+        "max": 0.312
+      },
+      "browserReferenceChromium159Worker30Epochs": {
+        "memberToCreatorInputToRemoteRenderMs": {
+          "p50": 15,
+          "p95": 30,
+          "p99": 33,
+          "max": 41.37
+        },
+        "creatorToMemberInputToRemoteRenderMs": {
+          "p50": 14,
+          "p95": 31,
+          "p99": 35,
+          "max": 51.73
+        },
+        "framesOver50ms": 0,
+        "frameP50Ms": 17
+      }
+    }
+  },
+  "workload3_longHistoryScaling_1kTo100k": {
+    "measured": {
+      "grid24x24": {
+        "yjsGcTrue": {
+          "engine": "yjs-gc-true",
+          "workload": "grid",
+          "completed": true,
+          "checkpoints": [
+            {
+              "ops": 1000,
+              "snapshotBytes": 35771,
+              "encodeSnapshotMs": 5.139,
+              "coldJoinHydrateMs": 6.754,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 12.669,
+                "p50": 10.56,
+                "p95": 14.71,
+                "p99": 54.21,
+                "min": 4.06,
+                "max": 475.91
+              },
+              "rssMiB": 76.5,
+              "heapUsedMiB": 12.15,
+              "elapsedMs": 26,
+              "activeItems": 576
+            },
+            {
+              "ops": 10000,
+              "snapshotBytes": 116771,
+              "encodeSnapshotMs": 3.709,
+              "coldJoinHydrateMs": 13.391,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 2.976,
+                "p50": 2.03,
+                "p95": 2.49,
+                "p99": 2.76,
+                "min": 1.67,
+                "max": 420.69
+              },
+              "rssMiB": 90.37,
+              "heapUsedMiB": 16.62,
+              "elapsedMs": 83,
+              "activeItems": 576
+            },
+            {
+              "ops": 50000,
+              "snapshotBytes": 509813,
+              "encodeSnapshotMs": 5.905,
+              "coldJoinHydrateMs": 32.363,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 2.601,
+                "p50": 2.27,
+                "p95": 3.4,
+                "p99": 7.81,
+                "min": 1.74,
+                "max": 42.18
+              },
+              "rssMiB": 130.74,
+              "heapUsedMiB": 48.18,
+              "elapsedMs": 237,
+              "activeItems": 576
+            },
+            {
+              "ops": 100000,
+              "snapshotBytes": 1009813,
+              "encodeSnapshotMs": 7.537,
+              "coldJoinHydrateMs": 97.776,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 2.148,
+                "p50": 2.09,
+                "p95": 2.53,
+                "p99": 3.03,
+                "min": 1.62,
+                "max": 8.53
+              },
+              "rssMiB": 175.51,
+              "heapUsedMiB": 62.09,
+              "elapsedMs": 490,
+              "activeItems": 576
+            }
+          ]
+        },
+        "yjsGcFalse": {
+          "engine": "yjs-gc-false",
+          "workload": "grid",
+          "completed": true,
+          "checkpoints": [
+            {
+              "ops": 1000,
+              "snapshotBytes": 51318,
+              "encodeSnapshotMs": 5.466,
+              "coldJoinHydrateMs": 5.795,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 7.917,
+                "p50": 6.13,
+                "p95": 10.67,
+                "p99": 28.05,
+                "min": 4.06,
+                "max": 380.6
+              },
+              "rssMiB": 75.37,
+              "heapUsedMiB": 12.41,
+              "elapsedMs": 21,
+              "activeItems": 576
+            },
+            {
+              "ops": 10000,
+              "snapshotBytes": 462318,
+              "encodeSnapshotMs": 8.473,
+              "coldJoinHydrateMs": 28.138,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 3.468,
+                "p50": 3.26,
+                "p95": 3.87,
+                "p99": 6.73,
+                "min": 2.68,
+                "max": 46.911
+              },
+              "rssMiB": 91.87,
+              "heapUsedMiB": 19.55,
+              "elapsedMs": 101,
+              "activeItems": 576
+            },
+            {
+              "ops": 50000,
+              "snapshotBytes": 2322026,
+              "encodeSnapshotMs": 24.87,
+              "coldJoinHydrateMs": 64.952,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 2.248,
+                "p50": 2.08,
+                "p95": 2.5,
+                "p99": 3.5,
+                "min": 1.57,
+                "max": 53.24
+              },
+              "rssMiB": 155.49,
+              "heapUsedMiB": 66.3,
+              "elapsedMs": 312,
+              "activeItems": 576
+            },
+            {
+              "ops": 100000,
+              "snapshotBytes": 4655360,
+              "encodeSnapshotMs": 44.78,
+              "coldJoinHydrateMs": 128.193,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 1.863,
+                "p50": 1.8,
+                "p95": 2.21,
+                "p99": 2.6,
+                "min": 1.4,
+                "max": 12.28
+              },
+              "rssMiB": 239.67,
+              "heapUsedMiB": 136.85,
+              "elapsedMs": 654,
+              "activeItems": 576
+            }
+          ]
+        },
+        "automerge": {
+          "engine": "automerge",
+          "workload": "grid",
+          "completed": true,
+          "timedOutAtOps": null,
+          "checkpoints": [
+            {
+              "ops": 1000,
+              "snapshotBytes": 22536,
+              "encodeSnapshotMs": 3.461,
+              "coldJoinHydrateMs": 39.724,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 508.419,
+                "p50": 445.08,
+                "p95": 702.85,
+                "p99": 1152.33,
+                "min": 353.56,
+                "max": 1428.55
+              },
+              "rssMiB": 115.35,
+              "heapUsedMiB": 18.25,
+              "elapsedMs": 522,
+              "activeItems": 576
+            },
+            {
+              "ops": 10000,
+              "snapshotBytes": 187976,
+              "encodeSnapshotMs": 13.569,
+              "coldJoinHydrateMs": 137.405,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 483.634,
+                "p50": 431.51,
+                "p95": 666.05,
+                "p99": 1306.93,
+                "min": 393.01,
+                "max": 2112.66
+              },
+              "rssMiB": 188.2,
+              "heapUsedMiB": 12.09,
+              "elapsedMs": 5458,
+              "activeItems": 576
+            },
+            {
+              "ops": 50000,
+              "snapshotBytes": 927070,
+              "encodeSnapshotMs": 64.481,
+              "coldJoinHydrateMs": 851.646,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 509.624,
+                "p50": 472.84,
+                "p95": 683.97,
+                "p99": 1301.24,
+                "min": 394.88,
+                "max": 1645.36
+              },
+              "rssMiB": 354.95,
+              "heapUsedMiB": 8,
+              "elapsedMs": 25352,
+              "activeItems": 576
+            },
+            {
+              "ops": 100000,
+              "snapshotBytes": 1889391,
+              "encodeSnapshotMs": 108.176,
+              "coldJoinHydrateMs": 1556.319,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 458.378,
+                "p50": 422.08,
+                "p95": 698.51,
+                "p99": 925.34,
+                "min": 383.84,
+                "max": 1273.47
+              },
+              "rssMiB": 564.07,
+              "heapUsedMiB": 8.15,
+              "elapsedMs": 51352,
+              "activeItems": 576
+            }
+          ]
+        },
+        "tsDrpEpochCompacted": {
+          "engine": "ts-drp-epoch-compacted",
+          "workload": "grid",
+          "completed": true,
+          "checkpoints": [
+            {
+              "ops": 1000,
+              "epochsCompacted": 1,
+              "snapshotBytes": 23687,
+              "encodeSnapshotMs": 1.736,
+              "coldJoinHydrateMs": 1.011,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 73.957,
+                "p50": 60.68,
+                "p95": 124.169,
+                "p99": 261.26,
+                "min": 54.63,
+                "max": 309.12
+              },
+              "rssMiB": 116.97,
+              "heapUsedMiB": 15.4,
+              "elapsedMs": 74,
+              "activeItems": 576
+            },
+            {
+              "ops": 10000,
+              "epochsCompacted": 10,
+              "snapshotBytes": 23687,
+              "encodeSnapshotMs": 0.732,
+              "coldJoinHydrateMs": 0.689,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 68.722,
+                "p50": 56.86,
+                "p95": 97.43,
+                "p99": 114.169,
+                "min": 53.54,
+                "max": 432.729
+              },
+              "rssMiB": 129.85,
+              "heapUsedMiB": 18.86,
+              "elapsedMs": 747,
+              "activeItems": 576
+            },
+            {
+              "ops": 50000,
+              "epochsCompacted": 50,
+              "snapshotBytes": 23687,
+              "encodeSnapshotMs": 0.756,
+              "coldJoinHydrateMs": 1.095,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 70.834,
+                "p50": 58.74,
+                "p95": 102.66,
+                "p99": 114.3,
+                "min": 53.11,
+                "max": 707.13
+              },
+              "rssMiB": 155.23,
+              "heapUsedMiB": 30.28,
+              "elapsedMs": 3817,
+              "activeItems": 576
+            },
+            {
+              "ops": 100000,
+              "epochsCompacted": 100,
+              "snapshotBytes": 23687,
+              "encodeSnapshotMs": 1.101,
+              "coldJoinHydrateMs": 0.745,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 81.071,
+                "p50": 65.25,
+                "p95": 111.69,
+                "p99": 119.68,
+                "min": 56.14,
+                "max": 675.83
+              },
+              "rssMiB": 171.48,
+              "heapUsedMiB": 43.17,
+              "elapsedMs": 8237,
+              "activeItems": 576
+            }
+          ]
+        }
+      },
+      "chat32KiBWindow": {
+        "yjsGcTrue": {
+          "engine": "yjs-gc-true",
+          "workload": "chat",
+          "completed": true,
+          "checkpoints": [
+            {
+              "ops": 1000,
+              "snapshotBytes": 29553,
+              "encodeSnapshotMs": 1.99,
+              "coldJoinHydrateMs": 1.388,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 10.512,
+                "p50": 7.95,
+                "p95": 16.21,
+                "p99": 40.74,
+                "min": 6.76,
+                "max": 242.59
+              },
+              "rssMiB": 73.04,
+              "heapUsedMiB": 10.55,
+              "elapsedMs": 16,
+              "activeItems": 217
+            },
+            {
+              "ops": 10000,
+              "snapshotBytes": 29573,
+              "encodeSnapshotMs": 0.848,
+              "coldJoinHydrateMs": 0.853,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 3.502,
+                "p50": 2.79,
+                "p95": 3.06,
+                "p99": 3.37,
+                "min": 2.65,
+                "max": 279.75
+              },
+              "rssMiB": 88.54,
+              "heapUsedMiB": 15.46,
+              "elapsedMs": 60,
+              "activeItems": 214
+            },
+            {
+              "ops": 50000,
+              "snapshotBytes": 29584,
+              "encodeSnapshotMs": 0.685,
+              "coldJoinHydrateMs": 0.431,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 4.279,
+                "p50": 3,
+                "p95": 3.63,
+                "p99": 7.75,
+                "min": 2.72,
+                "max": 538.64
+              },
+              "rssMiB": 112.42,
+              "heapUsedMiB": 19.84,
+              "elapsedMs": 199,
+              "activeItems": 211
+            },
+            {
+              "ops": 100000,
+              "snapshotBytes": 29584,
+              "encodeSnapshotMs": 0.846,
+              "coldJoinHydrateMs": 0.438,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 4.063,
+                "p50": 2.91,
+                "p95": 3.23,
+                "p99": 5.46,
+                "min": 2.6,
+                "max": 542.78
+              },
+              "rssMiB": 128.92,
+              "heapUsedMiB": 35.05,
+              "elapsedMs": 366,
+              "activeItems": 211
+            }
+          ]
+        },
+        "yjsGcFalse": {
+          "engine": "yjs-gc-false",
+          "workload": "chat",
+          "completed": true,
+          "checkpoints": [
+            {
+              "ops": 1000,
+              "snapshotBytes": 135818,
+              "encodeSnapshotMs": 4.677,
+              "coldJoinHydrateMs": 3.716,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 9.161,
+                "p50": 7.42,
+                "p95": 11.93,
+                "p99": 27.04,
+                "min": 6.68,
+                "max": 178.39
+              },
+              "rssMiB": 75.3,
+              "heapUsedMiB": 10.47,
+              "elapsedMs": 21,
+              "activeItems": 217
+            },
+            {
+              "ops": 10000,
+              "snapshotBytes": 1377818,
+              "encodeSnapshotMs": 9.406,
+              "coldJoinHydrateMs": 12.947,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 9.696,
+                "p50": 7.38,
+                "p95": 9.74,
+                "p99": 29.74,
+                "min": 4.6,
+                "max": 359.38
+              },
+              "rssMiB": 109.05,
+              "heapUsedMiB": 12.78,
+              "elapsedMs": 108,
+              "activeItems": 214
+            },
+            {
+              "ops": 50000,
+              "snapshotBytes": 6977821,
+              "encodeSnapshotMs": 41.773,
+              "coldJoinHydrateMs": 42.847,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 114.874,
+                "p50": 97.77,
+                "p95": 122.46,
+                "p99": 703.28,
+                "min": 91.6,
+                "max": 782.9
+              },
+              "rssMiB": 183.89,
+              "heapUsedMiB": 86.59,
+              "elapsedMs": 3013,
+              "activeItems": 211
+            },
+            {
+              "ops": 100000,
+              "snapshotBytes": 13977817,
+              "encodeSnapshotMs": 93.127,
+              "coldJoinHydrateMs": 125.556,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 236.999,
+                "p50": 197.94,
+                "p95": 309,
+                "p99": 918.18,
+                "min": 178.129,
+                "max": 1133.7
+              },
+              "rssMiB": 192.87,
+              "heapUsedMiB": 81.25,
+              "elapsedMs": 12498,
+              "activeItems": 211
+            }
+          ]
+        },
+        "automerge": {
+          "engine": "automerge",
+          "workload": "chat",
+          "completed": true,
+          "timedOutAtOps": null,
+          "checkpoints": [
+            {
+              "ops": 1000,
+              "snapshotBytes": 34021,
+              "encodeSnapshotMs": 5.069,
+              "coldJoinHydrateMs": 61.579,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 337.708,
+                "p50": 297.68,
+                "p95": 479.04,
+                "p99": 1011.559,
+                "min": 259.59,
+                "max": 1512.33
+              },
+              "rssMiB": 139.04,
+              "heapUsedMiB": 14.04,
+              "elapsedMs": 462,
+              "activeItems": 217
+            },
+            {
+              "ops": 10000,
+              "snapshotBytes": 355423,
+              "encodeSnapshotMs": 27.594,
+              "coldJoinHydrateMs": 643.85,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 338.401,
+                "p50": 316.08,
+                "p95": 441.94,
+                "p99": 543.889,
+                "min": 286.84,
+                "max": 1495.78
+              },
+              "rssMiB": 294.4,
+              "heapUsedMiB": 7.58,
+              "elapsedMs": 4090,
+              "activeItems": 214
+            },
+            {
+              "ops": 50000,
+              "snapshotBytes": 1748014,
+              "encodeSnapshotMs": 182.334,
+              "coldJoinHydrateMs": 4029.893,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 966.361,
+                "p50": 947.08,
+                "p95": 1055.78,
+                "p99": 1158.99,
+                "min": 870.34,
+                "max": 2238.96
+              },
+              "rssMiB": 884.02,
+              "heapUsedMiB": 7.63,
+              "elapsedMs": 34593,
+              "activeItems": 211
+            },
+            {
+              "ops": 100000,
+              "snapshotBytes": 3456331,
+              "encodeSnapshotMs": 296.801,
+              "coldJoinHydrateMs": 7350.336,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 1250.326,
+                "p50": 1174.379,
+                "p95": 1567.08,
+                "p99": 1733.97,
+                "min": 1039.16,
+                "max": 2746.26
+              },
+              "rssMiB": 1598.02,
+              "heapUsedMiB": 7.68,
+              "elapsedMs": 96807,
+              "activeItems": 211
+            }
+          ]
+        },
+        "tsDrpEpochCompacted": {
+          "engine": "ts-drp-epoch-compacted",
+          "workload": "chat",
+          "completed": true,
+          "checkpoints": [
+            {
+              "ops": 1000,
+              "epochsCompacted": 1,
+              "snapshotBytes": 14523,
+              "encodeSnapshotMs": 0.904,
+              "coldJoinHydrateMs": 3.45,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 96.234,
+                "p50": 68.3,
+                "p95": 155.49,
+                "p99": 852.639,
+                "min": 47.73,
+                "max": 1508.5
+              },
+              "rssMiB": 137.26,
+              "heapUsedMiB": 26.86,
+              "elapsedMs": 151,
+              "activeItems": 174
+            },
+            {
+              "ops": 10000,
+              "epochsCompacted": 10,
+              "snapshotBytes": 14876,
+              "encodeSnapshotMs": 0.721,
+              "coldJoinHydrateMs": 1.96,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 63.497,
+                "p50": 50.169,
+                "p95": 72.34,
+                "p99": 112.91,
+                "min": 40.58,
+                "max": 1933.469
+              },
+              "rssMiB": 181.16,
+              "heapUsedMiB": 42.65,
+              "elapsedMs": 968,
+              "activeItems": 172
+            },
+            {
+              "ops": 50000,
+              "epochsCompacted": 50,
+              "snapshotBytes": 15102,
+              "encodeSnapshotMs": 0.783,
+              "coldJoinHydrateMs": 1.838,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 87.549,
+                "p50": 65.29,
+                "p95": 97.1,
+                "p99": 144.95,
+                "min": 52.53,
+                "max": 3227.989
+              },
+              "rssMiB": 234.74,
+              "heapUsedMiB": 101.28,
+              "elapsedMs": 5497,
+              "activeItems": 171
+            },
+            {
+              "ops": 100000,
+              "epochsCompacted": 100,
+              "snapshotBytes": 15135,
+              "encodeSnapshotMs": 0.755,
+              "coldJoinHydrateMs": 1.844,
+              "opLatencyUs": {
+                "n": 500,
+                "mean": 95.257,
+                "p50": 70.83,
+                "p95": 111.09,
+                "p99": 144.27,
+                "min": 57.1,
+                "max": 3129.678
+              },
+              "rssMiB": 262.81,
+              "heapUsedMiB": 75.67,
+              "elapsedMs": 11768,
+              "activeItems": 171
+            }
+          ]
+        },
+        "yjsGcTrue8WritersInterleaved": {
+          "engine": "yjs-gc-true-8writers-interleaved",
+          "completed": false,
+          "timedOutAtOps": 39000,
+          "checkpoints": [
+            {
+              "ops": 1000,
+              "partialTimeout": false,
+              "snapshotBytes": 37082,
+              "coldJoinHydrateMs": 5.015,
+              "activeItems": 230,
+              "elapsedMs": 105,
+              "rssMiB": 78.25,
+              "heapUsedMiB": 19.98
+            },
+            {
+              "ops": 10000,
+              "partialTimeout": false,
+              "snapshotBytes": 115896,
+              "coldJoinHydrateMs": 6.904,
+              "activeItems": 227,
+              "elapsedMs": 1374,
+              "rssMiB": 120.44,
+              "heapUsedMiB": 46.88
+            },
+            {
+              "ops": 25000,
+              "partialTimeout": false,
+              "snapshotBytes": 247207,
+              "coldJoinHydrateMs": 19.713,
+              "activeItems": 224,
+              "elapsedMs": 11434,
+              "rssMiB": 152.99,
+              "heapUsedMiB": 72.52
+            },
+            {
+              "ops": 39000,
+              "partialTimeout": true,
+              "snapshotBytes": 369707,
+              "coldJoinHydrateMs": 20.552,
+              "activeItems": 224,
+              "elapsedMs": 35465,
+              "rssMiB": 167.83,
+              "heapUsedMiB": 92.84
+            }
+          ]
+        }
+      }
+    },
+    "tsDrp30EpochEnduranceReference_sameBox_bac4533f7": {
+      "source": "Track 9a-Native section7_native3AppEnduranceConservation30Epochs & section2.perMoveCostNative",
+      "gridLargestOfferBytes": 5346,
+      "chatLargestOfferBytes": 5348,
+      "deepToEarlyRatios": {
+        "select": 1,
+        "rows": 1,
+        "encodes": 1,
+        "decodes": 1,
+        "encodedBytes": 1.0028,
+        "decodedBytes": 1.0018,
+        "hashedBytes": 1.0025
+      }
+    }
+  },
+  "workload4_1MChatColdJoinAndPagination": {
+    "measuredYjsAndAutomerge": {
+      "yjsArrayPerMsg": [
+        {
+          "status": "completed",
+          "engine": "yjs",
+          "count": 100000,
+          "buildMs": 16182.44,
+          "encodeMs": 103.43,
+          "coldJoinDownloadBytes": 10527799,
+          "coldJoinDownloadMiB": 10.04,
+          "builderRssMiB": 266.78,
+          "builderHeapUsedMiB": 162.16,
+          "coldJoinHydrateMs": 146.45,
+          "hydratedCount": 100000,
+          "lastMessagePreview": "archived chat message #99999 (epoch 19)",
+          "coldJoinPeerRssMiB": 123.16,
+          "coldJoinPeerHeapUsedMiB": 30.1
+        },
+        {
+          "status": "completed",
+          "engine": "yjs",
+          "count": 250000,
+          "buildMs": 89089.69,
+          "encodeMs": 204.12,
+          "coldJoinDownloadBytes": 26727795,
+          "coldJoinDownloadMiB": 25.49,
+          "builderRssMiB": 226.49,
+          "builderHeapUsedMiB": 188.9,
+          "coldJoinHydrateMs": 258.35,
+          "hydratedCount": 250000,
+          "lastMessagePreview": "archived chat message #249999 (epoch 49)",
+          "coldJoinPeerRssMiB": 168.02,
+          "coldJoinPeerHeapUsedMiB": 59.14
+        },
+        {
+          "status": "error",
+          "engine": "yjs",
+          "count": 500000,
+          "timeoutMs": 180000,
+          "signal": "SIGTERM",
+          "exitCode": null,
+          "error": "spawnSync node ETIMEDOUT",
+          "stderr": ""
+        }
+      ],
+      "automergePerMsg": [
+        {
+          "status": "completed",
+          "engine": "automerge-per-msg",
+          "count": 10000,
+          "buildMs": 11127.33,
+          "encodeMs": 34.98,
+          "coldJoinDownloadBytes": 332057,
+          "coldJoinDownloadMiB": 0.317,
+          "builderRssMiB": 170.57,
+          "builderHeapUsedMiB": 49.94,
+          "coldJoinHydrateMs": 833.11,
+          "hydratedCount": 10000,
+          "lastMessagePreview": "archived chat message #9999 (epoch 1)",
+          "coldJoinPeerRssMiB": 187.5,
+          "coldJoinPeerHeapUsedMiB": 15.93
+        },
+        {
+          "status": "completed",
+          "engine": "automerge-per-msg",
+          "count": 25000,
+          "buildMs": 72519.09,
+          "encodeMs": 174.45,
+          "coldJoinDownloadBytes": 800197,
+          "coldJoinDownloadMiB": 0.763,
+          "builderRssMiB": 227.39,
+          "builderHeapUsedMiB": 75.94,
+          "coldJoinHydrateMs": 1913.75,
+          "hydratedCount": 25000,
+          "lastMessagePreview": "archived chat message #24999 (epoch 4)",
+          "coldJoinPeerRssMiB": 328.57,
+          "coldJoinPeerHeapUsedMiB": 27.93
+        },
+        {
+          "status": "error",
+          "engine": "automerge-per-msg",
+          "count": 50000,
+          "timeoutMs": 70000,
+          "signal": "SIGTERM",
+          "exitCode": null,
+          "error": "spawnSync node ETIMEDOUT",
+          "stderr": ""
+        }
+      ],
+      "automergeBulk1000LowerBound": [
+        {
+          "status": "completed",
+          "engine": "automerge-bulk1000",
+          "count": 25000,
+          "buildMs": 8567.73,
+          "encodeMs": 63.06,
+          "coldJoinDownloadBytes": 800038,
+          "coldJoinDownloadMiB": 0.763,
+          "builderRssMiB": 210.18,
+          "builderHeapUsedMiB": 59.22,
+          "coldJoinHydrateMs": 1217.45,
+          "hydratedCount": 25000,
+          "lastMessagePreview": "archived chat message #24999 (epoch 4)",
+          "coldJoinPeerRssMiB": 325.76,
+          "coldJoinPeerHeapUsedMiB": 18.81
+        },
+        {
+          "status": "completed",
+          "engine": "automerge-bulk1000",
+          "count": 50000,
+          "buildMs": 28838.24,
+          "encodeMs": 320.53,
+          "coldJoinDownloadBytes": 1514623,
+          "coldJoinDownloadMiB": 1.444,
+          "builderRssMiB": 276.57,
+          "builderHeapUsedMiB": 103.22,
+          "coldJoinHydrateMs": 2530.86,
+          "hydratedCount": 50000,
+          "lastMessagePreview": "archived chat message #49999 (epoch 9)",
+          "coldJoinPeerRssMiB": 570.54,
+          "coldJoinPeerHeapUsedMiB": 42.62
+        },
+        {
+          "status": "error",
+          "engine": "automerge-bulk1000",
+          "count": 100000,
+          "timeoutMs": 70000,
+          "signal": "SIGTERM",
+          "exitCode": null,
+          "error": "spawnSync node ETIMEDOUT",
+          "stderr": ""
+        }
+      ],
+      "yjsArrayChunk1000ColdJoin": [
+        {
+          "status": "completed",
+          "engine": "yjs-chunk1000",
+          "count": 500000,
+          "buildMs": 693.61,
+          "encodeMs": 640.27,
+          "coldJoinDownloadBytes": 53727787,
+          "coldJoinDownloadMiB": 51.239,
+          "builderRssMiB": 357.13,
+          "builderHeapUsedMiB": 101.13,
+          "coldJoinHydrateMs": 764.63,
+          "hydratedCount": 500000,
+          "lastMessagePreview": "archived chat message #499999 (epoch 99)",
+          "coldJoinPeerRssMiB": 244.35,
+          "coldJoinPeerHeapUsedMiB": 109.62
+        },
+        {
+          "status": "completed",
+          "engine": "yjs-chunk1000",
+          "count": 1000000,
+          "buildMs": 2975.68,
+          "encodeMs": 1224.57,
+          "coldJoinDownloadBytes": 108227775,
+          "coldJoinDownloadMiB": 103.214,
+          "builderRssMiB": 599.7,
+          "builderHeapUsedMiB": 201.22,
+          "coldJoinHydrateMs": 1705.99,
+          "hydratedCount": 1000000,
+          "lastMessagePreview": "archived chat message #999999 (epoch 199)",
+          "coldJoinPeerRssMiB": 403.24,
+          "coldJoinPeerHeapUsedMiB": 206.3
+        }
+      ]
+    },
+    "tsDrpPhase7a1MColdJoinReference_sameBox_bac4533f7": {
+      "source": "Track 9a-Native section5_phase7abcArchivalColdJoinRepairErasure.phase7a1MColdJoinGate",
+      "totalMessages": 1000000,
+      "epochs": 200,
+      "segments": 1000,
+      "totalArchiveBytes": 695801438,
+      "totalArchiveMiB": 663.57,
+      "bootstrapArchiveBytes": 0,
+      "pagedLeaves": [
+        999,
+        500,
+        0
+      ],
+      "pagedTransferredBytes": 2081132,
+      "pagedTransferredMiB": 1.985,
+      "pagedTransferPct": 0.2991,
+      "buildMs": 52119,
+      "pagingLatencyMs": 169.16,
+      "rssMiB": 498.6,
+      "cachedPagesAfter3Loads": 2,
+      "maxCachePages": 2,
+      "tamperRefused": true
+    }
+  },
+  "workload5_64WritersConcurrentConvergence": {
+    "measuredUnsignedInMemorySingleProcess": {
+      "yjsGcTrue": {
+        "engine": "yjs-gc-true",
+        "writers": 64,
+        "rounds": 10,
+        "opsPerRoundPerWriter": 10,
+        "totalConcurrentWrites": 6400,
+        "convergedAll64Peers": true,
+        "uniqueDigests": 1,
+        "activeKeys": 576,
+        "totalWallMs": 1923.26,
+        "localWriteMs": 119.21,
+        "remoteSyncApplyMs": 1773.49,
+        "totalProducedDeltaBytes": 385741,
+        "totalFanoutWireBytes": 24301683,
+        "perPeerWireBytesReceived": 379714,
+        "finalSnapshotBytes": 87333,
+        "processRssMiB": 307.38,
+        "processHeapUsedMiB": 217.06,
+        "approxPerPeerHeapMiB": 3.392
+      },
+      "yjsGcFalse": {
+        "engine": "yjs-gc-false",
+        "writers": 64,
+        "rounds": 10,
+        "opsPerRoundPerWriter": 10,
+        "totalConcurrentWrites": 6400,
+        "convergedAll64Peers": true,
+        "uniqueDigests": 1,
+        "activeKeys": 576,
+        "totalWallMs": 2173.78,
+        "localWriteMs": 132.7,
+        "remoteSyncApplyMs": 2003.94,
+        "totalProducedDeltaBytes": 385593,
+        "totalFanoutWireBytes": 24292359,
+        "perPeerWireBytesReceived": 379568,
+        "finalSnapshotBytes": 370519,
+        "processRssMiB": 340.02,
+        "processHeapUsedMiB": 243.46,
+        "approxPerPeerHeapMiB": 3.804
+      },
+      "automerge": {
+        "engine": "automerge",
+        "writers": 64,
+        "rounds": 10,
+        "opsPerRoundPerWriter": 10,
+        "totalConcurrentWrites": 6400,
+        "convergedAll64Peers": true,
+        "uniqueDigests": 1,
+        "activeKeys": 576,
+        "totalWallMs": 128261.24,
+        "localWriteMs": 5314.2,
+        "remoteSyncApplyMs": 122946.63,
+        "totalProducedDeltaBytes": 2759821,
+        "totalFanoutWireBytes": 173868723,
+        "perPeerWireBytesReceived": 2716699,
+        "finalSnapshotBytes": 91520,
+        "processRssMiB": 1081.27,
+        "processHeapUsedMiB": 433.94,
+        "approxPerPeerHeapMiB": 6.78
+      }
+    },
+    "tsDrpR10ShardedReference_sameBox_bac4533f7": {
+      "source": "Track 9a-Native section4_sqliteSlice14bAnd64WriterR10Sharded.roomDatabase",
+      "scopeNote": "Full crash-safe multi-process protocol run: 8 OS processes, 64 writers, SQLite WAL synchronous=FULL, Ed25519 signing/verification, 10 attested epoch compactions, 80 offline cohort returns, 20 displaced recoveries, 2 creator restarts (NOT directly comparable to unsigned single-process in-memory CRDT loops without accounting for durability, crypto, compaction, and restarts).",
+      "writers": 64,
+      "processCount": 8,
+      "targetEpochs": 10,
+      "totalMovesAdmitted": 704,
+      "totalOfflineCohortReturns": 80,
+      "totalDisplacedRecovered": 20,
+      "creatorRestarts": 2,
+      "digestMismatches": 0,
+      "totalWallSeconds": 156.6,
+      "wallSecondsPerEpoch": 15.66,
+      "creatorMemory": {
+        "peakOwnedMiB": 102.67,
+        "peakHeapMiB": 63.03,
+        "peakRssMiB": 409.08
+      },
+      "aggregateShardedMemory": {
+        "aggregateOwnedPeakMiB": 974.3,
+        "aggregateHeapPeakMiB": 579.95,
+        "aggregateRssPeakMiB": 3486.33,
+        "wirePubBytes": 884099,
+        "snapBytes": 23529298
+      }
+    }
+  },
+  "workload6_architecturalAndGuaranteeMatrix": [
+    {
+      "dimension": "Rich-text / collaborative document editing ergonomics",
+      "tsDrp": "No built-in rich-text CRDT (Y.Text / Peritext equivalent); designed for deterministic state-machine rooms, games, chat, structured apps",
+      "yjs": "Best-in-class (Y.Text, Y.XmlFragment, TipTap/ProseMirror/CodeMirror/Monaco ecosystem)",
+      "automerge": "Strong (built-in rich text/Peritext marks, JSON document API, cross-language Rust/JS/Swift)",
+      "winner": "Yjs (ecosystem) & Automerge (rich text / Rust)"
+    },
+    {
+      "dimension": "Raw unsigned in-memory op speed (Tier 1A)",
+      "tsDrp": "74–103 µs p50 (immutable canonical deterministic state + canonical wire codec)",
+      "yjs": "8–13 µs p50 (8–10× faster than ts-drp; mutable in-memory JS structs)",
+      "automerge": "518–827 µs p50 (JS↔WASM boundary + columnar log; 5–8× slower than ts-drp, 40–65× slower than Yjs)",
+      "winner": "Yjs"
+    },
+    {
+      "dimension": "Crash-safe persistent + cryptographically signed op latency (Tier 1B, SQLite WAL FULL + Ed25519)",
+      "tsDrp": "1.65 ms (creator) / 1.83 ms (writer) p50 write-behind (authorSequenceBlocks:1, 0 pre-send commits on 93.3% moves) WITH full G1-G28 crash recovery, ACLs, lineage, epoch compaction; strict 8.17 / 26.39 ms p50",
+      "yjs": "No built-in crypto or crash-safe log. DIY SQLite WAL FULL + Ed25519: 0.84–1.03 ms p50 strict / 0.044–0.047 ms p50 K=16 write-behind (flush p50 1.72–1.83 ms) — append-only log only, zero ACL/lineage/compaction/crash-recovery protocol",
+      "automerge": "No built-in crypto or SQLite WAL. DIY SQLite WAL FULL + Ed25519: 1.35–2.52 ms p50 strict / 0.576–0.910 ms p50 K=16 write-behind (flush p50 2.13–4.63 ms) — append-only log only",
+      "winner": "DIY Yjs+SQLite+Ed25519 for minimal raw append speed; ts-drp for turnkey authenticated crash-safe rooms (within ~1.7 ms p50 while enforcing full protocol invariants)"
+    },
+    {
+      "dimension": "Long-history / endless-world memory & cold-join scaling (100k ops)",
+      "tsDrp": "O(1) constant via attested hard epoch compaction: 23.1 KiB Grid (0.75 ms hydrate) / 14.8 KiB Chat (1.84 ms hydrate) at 100k ops (0% growth)",
+      "yjs": "Grid gc:true grows 28.2× to 986 KiB (97.8 ms hydrate); Grid gc:false grows 90.7× to 4.44 MiB (128.2 ms). Chat 1-writer gc:true stays 28.9 KiB via contiguous GC coalescing, BUT 8-writer interleaved gc:true breaks coalescing (361 KiB & 35s timeout at 39k ops!) and gc:false hits 13.33 MiB (125.6 ms, 26.7× op slowdown)",
+      "automerge": "Retains full edit history: Grid grows 83.8× to 1.80 MiB (1,556 ms hydrate, 564 MiB RSS); Chat grows 101.6× to 3.30 MiB (7,350 ms hydrate, 1,598 MiB RSS, 3.95× op slowdown)",
+      "winner": "ts-drp (decisive O(1) vs O(H) scaling)"
+    },
+    {
+      "dimension": "1,000,000-message chat cold join & historical pagination",
+      "tsDrp": "0 bytes bootstrap archive download (instant live chat); 1.985 MiB (0.2991%) Merkle-verified 3-page demand-paging in 169.16 ms; 498.6 MiB bounded RSS; tamper refused fail-closed",
+      "yjs": "Must download full 103.214 MiB Y.Array before reading latest / sending (1,705.99 ms hydrate, 403.24 MiB peer RSS, zero signatures/tamper checks); 1-msg/tx build scales O(N²) (89.1s at 250k, >180s timeout at 500k)",
+      "automerge": "Must download & load full doc: compact wire (1.44 MiB at 50k), but 50k load already takes 2,531 ms & 570.5 MiB RSS; 1-msg/change build takes 72.5s at 25k (>70s timeout at 50k); 1M infeasible in 6 GiB / 60s",
+      "winner": "ts-drp (decisive: 0 B vs 103.2 MiB bootstrap, 52× less bytes & 10.1× faster than Yjs even for 3-page verified scrollback)"
+    },
+    {
+      "dimension": "128 Hz real-time ephemeral movement",
+      "tsDrp": "@ts-drp/ephemeral: 15.4 µs p50 (binary 32B, 125 B wire) / 27.8 µs p50 (canonical, 193 B wire), 0 B doc growth, epoch/ACL authority-bound + DoS rate-limited + 0 sustained drops across live epoch rollovers (0.163 ms p50 paced; 14–15 ms browser E2E)",
+      "yjs": "y-protocols Awareness: 7.5 µs p50, 92 B wire, 0 B doc growth (2× faster raw CPU, but unsigned & unbound to ACL/epoch). Putting poses in Y.Map costs 29.7 µs + 136 B (gc:true, single-key) or 869 KiB at 10k updates (gc:false)",
+      "automerge": "No built-in ephemeral awareness channel; overwriting pose in doc costs 1,600 µs p50 (104× slower than ts-drp), 182 B wire, and bloats doc by +20.3 KiB (1,280 poses) / +75.4 KiB (10,000 poses)",
+      "winner": "Yjs Awareness for raw unsigned CPU; ts-drp for authenticated, ACL/epoch-bound, rollover-continuous, rate-limited 128 Hz movement"
+    },
+    {
+      "dimension": "Byzantine / equivocation resistance & multi-signer BFT",
+      "tsDrp": "Built-in: Ed25519 signed vertices + latched ACL v3 + equivocation/forged-QC fail-closed refusal + live 3-of-4 BFT pacemaker failover + mid-room 1-of-1→3-of-4, 2-of-3, 1-of-2 backup host promotion & handoff",
+      "yjs": "None (trusts all peers; any client can forge clientIDs, rewrite history, or corrupt shared state)",
+      "automerge": "None natively (content-addressed hash DAG detects accidental corruption, but no built-in ACL, signature verification, equivocation prevention, or BFT quorum finality)",
+      "winner": "ts-drp (only system with built-in Byzantine & BFT guarantees)"
+    },
+    {
+      "dimension": "Cryptographic archival key-erasure & blind Merkle verification",
+      "tsDrp": "Built-in Phase 7c: per-segment WebCrypto AES-256-GCM encryption (0.745 ms/64 KiB) + blind Merkle verification (0.127 ms) + O(1) key erasure (3.3 µs) preserving archiveRoot integrity & blind mirror repair",
+      "yjs": "None built-in (deleting a Y.Doc key leaves tombstones/metadata; external encryption breaks native Yjs merge/compaction)",
+      "automerge": "None built-in (append-only columnar history retains deleted values forever unless entire document is rewritten and re-keyed out-of-band)",
+      "winner": "ts-drp"
+    },
+    {
+      "dimension": "Formal verification",
+      "tsDrp": "229 Quint/Apalache formal models in CI manifest (coverage + lint + bounded model checking for crash recovery, rollover, BFT, archive integrity, memory bounds)",
+      "yjs": "Extensive unit/fuzz/randomized property tests (no formal TLA+/Quint model-checked protocol suite)",
+      "automerge": "Extensive Rust/JS unit & property tests + academic CRDT proofs (no runtime protocol/crash-recovery model-checked suite)",
+      "winner": "ts-drp"
+    }
+  ]
+}

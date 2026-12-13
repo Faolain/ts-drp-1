@@ -1,4 +1,4 @@
-name: Object Performance
+name: Serialization Performance
 on:
   push:
     branches: [main]
@@ -7,13 +7,10 @@ on:
       - "package.json"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
-      - "packages/blueprints/**"
-      - "packages/logger/**"
-      - "packages/object/**"
-      - "packages/tracer/**"
+      - "packages/node/tests/serializer.bench.ts"
+      - "packages/node/package.json"
       - "packages/types/**"
       - "packages/utils/**"
-      - "packages/validation/**"
   pull_request:
     branches: [main]
     paths:
@@ -21,25 +18,22 @@ on:
       - "package.json"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
-      - "packages/blueprints/**"
-      - "packages/logger/**"
-      - "packages/object/**"
-      - "packages/tracer/**"
+      - "packages/node/tests/serializer.bench.ts"
+      - "packages/node/package.json"
       - "packages/types/**"
       - "packages/utils/**"
-      - "packages/validation/**"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: object-performance-${{ github.ref }}
+  group: serialization-performance-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  object-throughput:
-    name: Object throughput (report only)
+  serialization-throughput:
+    name: Serialization throughput (report only)
     continue-on-error: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -56,50 +50,43 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      - name: Restore object benchmark baseline
+      - name: Restore serialization benchmark baseline
         uses: actions/cache/restore@v4
         with:
-          key: ${{ runner.os }}-object-throughput-${{ github.run_id }}
-          path: ./cache/object-throughput
+          key: ${{ runner.os }}-serialization-throughput-${{ github.run_id }}
+          path: ./cache/serialization-throughput
           restore-keys: |
-            ${{ runner.os }}-object-throughput-
+            ${{ runner.os }}-serialization-throughput-
 
-      - name: Run bounded object benchmarks
+      - name: Run bounded serialization benchmarks
         run: |
           set -o pipefail
-          timeout 3m pnpm --dir packages/object run benchmark:throughput | tee object-throughput.txt
+          timeout 3m pnpm --dir packages/node exec tsx tests/serializer.bench.ts | tee serialization-throughput.txt
 
-      - name: Run performance invariants
-        run: >-
-          RUN_PERFORMANCE_TESTS=true
-          pnpm exec vitest --run
-          packages/object/tests/incremental-linearize.test.ts
-          --coverage.enabled=false
-
-      - name: Compare object benchmark results
+      - name: Compare serialization benchmark results
         uses: benchmark-action/github-action-benchmark@v1
         with:
-          name: Object throughput
+          name: Serialization throughput
           tool: benchmarkjs
-          output-file-path: object-throughput.txt
-          external-data-json-path: ./cache/object-throughput/benchmark-data.json
+          output-file-path: serialization-throughput.txt
+          external-data-json-path: ./cache/serialization-throughput/benchmark-data.json
           save-data-file: ${{ github.event_name != 'pull_request' }}
           alert-threshold: "130%"
           fail-on-alert: false
           summary-always: true
 
-      - name: Save object benchmark baseline
+      - name: Save serialization benchmark baseline
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v4
         with:
-          key: ${{ runner.os }}-object-throughput-${{ github.run_id }}
-          path: ./cache/object-throughput
+          key: ${{ runner.os }}-serialization-throughput-${{ github.run_id }}
+          path: ./cache/serialization-throughput
 
-      - name: Upload raw object benchmark output
+      - name: Upload raw serialization benchmark output
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: object-throughput
-          path: object-throughput.txt
+          name: serialization-throughput
+          path: serialization-throughput.txt
           if-no-files-found: warn
           retention-days: 14

@@ -1,0 +1,2955 @@
+{
+  "meta": {
+    "reportId": "ts-drp-browser-measurements-c18",
+    "generatedAtUtc": "2026-12-07T12:34:26Z",
+    "sha": "bac4533f7c0d730dbf1ee5acdb22da936767bf73",
+    "branch": "codex/phase3a1b-p6-golden-path",
+    "boxId": "bx_ebmqetvd",
+    "host": {
+      "os": "Ubuntu Linux 6.8.0-117-generic x86_64",
+      "cpu": "AMD EPYC (8 vCPU)",
+      "ram": "15 GiB",
+      "node": "v22.23.4",
+      "playwright": "1.65.2",
+      "chromium": "159.0.8154.6",
+      "firefox": "159.0"
+    },
+    "lockStateAtCompletion": "UNLOCKED_CLEAN",
+    "repoModified": false,
+    "allLegsStealBelow15Pct": true
+  },
+  "leg1_chromium159_worker_30epoch": {
+    "tag": "c18-cr-w30",
+    "engine": "chromium",
+    "engineVersion": "159.0.8154.6",
+    "mode": "worker (BROWSER_FPS_ROOM_WORKER=1)",
+    "epochsTarget": 30,
+    "appsRun": [
+      "grid",
+      "canvas",
+      "chat"
+    ],
+    "legCpuSteal": {
+      "samples": 294,
+      "meanStealPct": 0.05,
+      "maxStealPct": 0.38,
+      "meanIowaitPct": 0.31,
+      "maxIowaitPct": 6.6,
+      "void": false
+    },
+    "statusLine": "bac4533f chromium r1 rc=0 295s load 2.13 1.89 1.87 :: missingC 0 missingM 0 refused 0 |  \nDONE",
+    "allAppsPassed": true,
+    "apps": {
+      "grid": {
+        "app": "grid",
+        "engine": "chromium",
+        "engineVersion": "159.0.8154.6",
+        "epochsTarget": 30,
+        "epochsCount": "adopted epochs: the creator room's authenticated epoch (room.authority().epoch through the page's own delivery binding)",
+        "rolloversObserved": 30,
+        "openMs": 7524,
+        "playMs": 95721,
+        "placementIssueMs": {
+          "creator": {
+            "count": 154,
+            "p50": 400,
+            "p95": 1300,
+            "p99": 1469,
+            "max": 1469,
+            "meanMs": 504.36,
+            "over50": 148,
+            "over100": 119
+          },
+          "member": {
+            "count": 216,
+            "p50": 38,
+            "p95": 700,
+            "p99": 1300,
+            "max": 1336.7,
+            "meanMs": 171.07,
+            "over50": 74,
+            "over100": 64
+          }
+        },
+        "blockPlacementToRemoteRenderMs": {
+          "memberToCreator": {
+            "count": 216,
+            "p50": 600,
+            "p95": 1900,
+            "p99": 2100,
+            "max": 2202.64,
+            "meanMs": 711.18,
+            "over50": 216,
+            "over100": 210
+          },
+          "creatorToMember": {
+            "count": 140,
+            "p50": 300,
+            "p95": 1300,
+            "p99": 1482.03,
+            "max": 1482.03,
+            "meanMs": 482.02,
+            "over50": 135,
+            "over100": 102
+          }
+        },
+        "stageDurationsMs": {
+          "creator:creator-adopt": {
+            "count": 30,
+            "p50": 600,
+            "p95": 1200,
+            "p99": 1240,
+            "max": 1240,
+            "meanMs": 617.95,
+            "over50": 30,
+            "over100": 30,
+            "failures": 0
+          },
+          "creator:creator-publish": {
+            "count": 30,
+            "p50": 1,
+            "p95": 3,
+            "p99": 8,
+            "max": 8,
+            "meanMs": 0.8,
+            "over50": 0,
+            "over100": 0,
+            "failures": 0
+          },
+          "creator:creator-seal": {
+            "count": 30,
+            "p50": 230,
+            "p95": 900,
+            "p99": 1249.5,
+            "max": 1249.5,
+            "meanMs": 312.69,
+            "over50": 30,
+            "over100": 29,
+            "failures": 0
+          },
+          "member:member-install": {
+            "count": 30,
+            "p50": 800,
+            "p95": 1400,
+            "p99": 1501.7,
+            "max": 1501.7,
+            "meanMs": 816.12,
+            "over50": 30,
+            "over100": 30,
+            "failures": 0
+          }
+        },
+        "frames": {
+          "creator": {
+            "all": {
+              "count": 5802,
+              "p50": 17,
+              "p95": 18,
+              "p99": 19,
+              "max": 21.7,
+              "meanMs": 16.67,
+              "over50": 0,
+              "over100": 0
+            },
+            "inRolloverWindow": {
+              "count": 2381,
+              "p50": 17,
+              "p95": 18,
+              "p99": 19,
+              "max": 20.7,
+              "meanMs": 16.67,
+              "over50": 0,
+              "over100": 0
+            },
+            "outsideRolloverWindow": {
+              "count": 3421,
+              "p50": 17,
+              "p95": 18,
+              "p99": 19,
+              "max": 21.7,
+              "meanMs": 16.67,
+              "over50": 0,
+              "over100": 0
+            }
+          },
+          "member": {
+            "all": {
+              "count": 5802,
+              "p50": 17,
+              "p95": 18,
+              "p99": 19,
+              "max": 23.7,
+              "meanMs": 16.67,
+              "over50": 0,
+              "over100": 0
+            },
+            "inRolloverWindow": {
+              "count": 2380,
+              "p50": 17,
+              "p95": 18,
+              "p99": 19,
+              "max": 23.7,
+              "meanMs": 16.67,
+              "over50": 0,
+              "over100": 0
+            },
+            "outsideRolloverWindow": {
+              "count": 3422,
+              "p50": 17,
+              "p95": 18,
+              "p99": 19,
+              "max": 20.1,
+              "meanMs": 16.67,
+              "over50": 0,
+              "over100": 0
+            }
+          }
+        },
+        "movement": {
+          "memberToCreator": {
+            "sent": 955,
+            "shown": 932,
+            "shownPct": 97.59,
+            "coalesced": 22,
+            "neverShown": 1,
+            "unmatchedRenders": 0,
+            "inputToRemoteRenderMs": {
+              "all": {
+                "count": 932,
+                "p50": 15,
+                "p95": 30,
+                "p99": 33,
+                "max": 41.37,
+                "meanMs": 15.55,
+                "over50": 0,
+                "over100": 0
+              },
+              "inRolloverWindow": {
+                "count": 364,
+                "p50": 14,
+                "p95": 30,
+                "p99": 33,
+                "max": 41.37,
+                "meanMs": 15.23,
+                "over50": 0,
+                "over100": 0
+              },
+              "outsideRolloverWindow": {
+                "count": 568,
+                "p50": 15,
+                "p95": 30,
+                "p99": 33,
+                "max": 33.35,
+                "meanMs": 15.76,
+                "over50": 0,
+                "over100": 0
+              }
+            }
+          },
+          "creatorToMember": {
+            "sent": 955,
+            "shown": 932,
+            "shownPct": 97.59,
+            "coalesced": 22,
+            "neverShown": 1,
+            "unmatchedRenders": 0,
+            "inputToRemoteRenderMs": {
+              "all": {
+                "count": 932,
+                "p50": 14,
+                "p95": 31,
+                "p99": 35,
+                "max": 51.73,
+                "meanMs": 14.14,
+                "over50": 2,
+                "over100": 0
+              },
+              "inRolloverWindow": {
+                "count": 368,
+                "p50": 15,
+                "p95": 32,
+                "p99": 37,
+                "max": 51.73,
+                "meanMs": 14.1,
+                "over50": 1,
+                "over100": 0
+              },
+              "outsideRolloverWindow": {
+                "count": 564,
+                "p50": 14,
+                "p95": 30,
+                "p99": 33,
+                "max": 51.31,
+                "meanMs": 14.17,
+                "over50": 1,
+                "over100": 0
+              }
+            }
+          },
+          "ageOfInformationMs": {
+            "atCreator": {
+              "all": {
+                "count": 957,
+                "p50": 87,
+                "p95": 120,
+                "p99": 210,
+                "max": 805.12,
+                "meanMs": 79.91,
+                "over50": 731,
+                "over100": 249
+              },
+              "inRolloverWindow": {
+                "count": 388,
+                "p50": 86,
+                "p95": 140,
+                "p99": 600,
+                "max": 805.12,
+                "meanMs": 84.49,
+                "over50": 292,
+                "over100": 103
+              },
+              "outsideRolloverWindow": {
+                "count": 569,
+                "p50": 87,
+                "p95": 120,
+                "p99": 130,
+                "max": 201.3,
+                "meanMs": 76.78,
+                "over50": 439,
+                "over100": 146
+              }
+            },
+            "atMember": {
+              "all": {
+                "count": 957,
+                "p50": 75,
+                "p95": 120,
+                "p99": 200,
+                "max": 713.87,
+                "meanMs": 71.78,
+                "over50": 649,
+                "over100": 197
+              },
+              "inRolloverWindow": {
+                "count": 388,
+                "p50": 73,
+                "p95": 130,
+                "p99": 420,
+                "max": 713.87,
+                "meanMs": 73.46,
+                "over50": 247,
+                "over100": 76
+              },
+              "outsideRolloverWindow": {
+                "count": 569,
+                "p50": 78,
+                "p95": 110,
+                "p99": 130,
+                "max": 198.5,
+                "meanMs": 70.63,
+                "over50": 402,
+                "over100": 121
+              }
+            }
+          },
+          "webRtc": {
+            "creator": {
+              "pageCounters": {
+                "sent": 948,
+                "received": 939,
+                "linkDrops": 0
+              },
+              "dataChannelEntries": {
+                "send": 0,
+                "message": 0
+              }
+            },
+            "member": {
+              "pageCounters": {
+                "sent": 939,
+                "received": 948,
+                "linkDrops": 0
+              },
+              "dataChannelEntries": {
+                "send": 0,
+                "message": 0
+              }
+            }
+          }
+        },
+        "conservation": {
+          "passed": true,
+          "placements": 370,
+          "placementsRefused": 0,
+          "expectedBlocks": 64,
+          "creatorBlocks": 64,
+          "memberBlocks": 64,
+          "missingInCreator": 0,
+          "missingInMember": 0,
+          "identical": true
+        },
+        "overBound": {
+          "memberRolloverIssueBoundMs": 5000,
+          "memberOverBoundCount": 0,
+          "memberWindowsWithIssues": 30,
+          "memberWorstPerWindowMs": {
+            "count": 30,
+            "p50": 600,
+            "p95": 1300,
+            "p99": 1336.7,
+            "max": 1336.7,
+            "meanMs": 657.1,
+            "over50": 30,
+            "over100": 30
+          },
+          "creatorWorstPerWindowMs": {
+            "count": 30,
+            "p50": 1000,
+            "p95": 1469,
+            "p99": 1469,
+            "max": 1469,
+            "meanMs": 1038.17,
+            "over50": 30,
+            "over100": 30
+          }
+        },
+        "roomWorker": {
+          "creator": {
+            "libraryMsPerFrame": {
+              "count": 5762,
+              "p50": 0.1,
+              "p95": 0.3,
+              "p99": 0.5,
+              "max": 1.6,
+              "mean": 0.094
+            },
+            "renderMsPerFrame": {
+              "count": 5762,
+              "p50": 0,
+              "p95": 0.4,
+              "p99": 0.7,
+              "max": 1.7,
+              "mean": 0.05
+            },
+            "libraryP99WithinHalfMs": true,
+            "dataChannels": {
+              "peerConnections": 3,
+              "channelsCreated": 28,
+              "channelsReceived": 116,
+              "channelsAttached": 28,
+              "channelsBridged": 0,
+              "syntheticOpens": 0,
+              "attachMs": {
+                "count": 28,
+                "p50": 2.4,
+                "p95": 7.5,
+                "p99": 27.6,
+                "max": 27.6,
+                "mean": 3.764
+              }
+            }
+          },
+          "member": {
+            "libraryMsPerFrame": {
+              "count": 5765,
+              "p50": 0,
+              "p95": 0.2,
+              "p99": 0.4,
+              "max": 6,
+              "mean": 0.055
+            },
+            "renderMsPerFrame": {
+              "count": 5765,
+              "p50": 0,
+              "p95": 0.4,
+              "p99": 0.6,
+              "max": 1.7,
+              "mean": 0.053
+            },
+            "libraryP99WithinHalfMs": true,
+            "dataChannels": {
+              "peerConnections": 3,
+              "channelsCreated": 116,
+              "channelsReceived": 28,
+              "channelsAttached": 116,
+              "channelsBridged": 0,
+              "syntheticOpens": 0,
+              "attachMs": {
+                "count": 116,
+                "p50": 0.3,
+                "p95": 9,
+                "p99": 11.2,
+                "max": 16.1,
+                "mean": 1.385
+              }
+            }
+          }
+        },
+        "workerHeartbeats": [
+          {
+            "role": "creator",
+            "ticks": 9434,
+            "lagMs": 4467.8,
+            "lagMsPerSecond": 46.5,
+            "stallsOver50": 0,
+            "stallsOver100": 0,
+            "longestStallMs": 0,
+            "inRolloverWindow": {
+              "stalls": 0,
+              "longestMs": 0,
+              "totalMs": 0
+            },
+            "outsideRolloverWindow": {
+              "stalls": 0,
+              "longestMs": 0,
+              "totalMs": 0
+            }
+          },
+          {
+            "role": "member",
+            "ticks": 9539,
+            "lagMs": 2669.2,
+            "lagMsPerSecond": 27.8,
+            "stallsOver50": 0,
+            "stallsOver100": 0,
+            "longestStallMs": 0,
+            "inRolloverWindow": {
+              "stalls": 0,
+              "longestMs": 0,
+              "totalMs": 0
+            },
+            "outsideRolloverWindow": {
+              "stalls": 0,
+              "longestMs": 0,
+              "totalMs": 0
+            }
+          }
+        ],
+        "pageErrors": [],
+        "verdict": {
+          "passed": true,
+          "failures": []
+        },
+        "cpuStealSpan": {
+          "samples": 93,
+          "meanStealPct": 0.06,
+          "maxStealPct": 0.26,
+          "meanIowaitPct": 0.05,
+          "maxIowaitPct": 0.8,
+          "void": false
+        }
+      },
+      "canvas": {
+        "app": "canvas",
+        "engine": "chromium",
+        "engineVersion": "159.0.8154.6",
+        "epochsTarget": 30,
+        "epochsCount": "adopted epochs: the creator room's authenticated epoch (room.authority().epoch through the page's own delivery binding)",
+        "rolloversObserved": 30,
+        "openMs": 6360,
+        "playMs": 87312,
+        "placementIssueMs": {
+          "creatorClickToOwnRenderMs": {
+            "count": 250,
+            "p50": 76,
+            "p95": 700,
+            "p99": 900,
+            "max": 1092.6,
+            "meanMs": 194.77,
+            "over50": 247,
+            "over100": 108
+          },
+          "member": null,
+          "note": "none: the shipped Canvas joins its second page as a receive-only observer"
+        },
+        "blockPlacementToRemoteRenderMs": {
+          "creatorToObserverRenderMs": {
+            "count": 250,
+            "p50": 93,
+            "p95": 800,
+            "p99": 1000,
+            "max": 1199.92,
+            "meanMs": 227.39,
+            "over50": 250,
+            "over100": 116
+          }
+        },
+        "stageDurationsMs": {
+          "creator:creator-adopt": {
+            "count": 30,
+            "p50": 600,
+            "p95": 978.6,
+            "p99": 978.6,
+            "max": 978.6,
+            "meanMs": 572.47,
+            "over50": 30,
+            "over100": 30,
+            "failures": 0
+          },
+          "creator:creator-publish": {
+            "count": 30,
+            "p50": 0.9,
+            "p95": 0.9,
+            "p99": 0.9,
+            "max": 0.9,
+            "meanMs": 0.64,
+            "over50": 0,
+            "over100": 0,
+            "failures": 0
+          },
+          "creator:creator-seal": {
+            "count": 30,
+            "p50": 210,
+            "p95": 320,
+            "p99": 322.1,
+            "max": 322.1,
+            "meanMs": 213.87,
+            "over50": 30,
+            "over100": 30,
+            "failures": 0
+          },
+          "member:member-install": {
+            "count": 30,
+            "p50": 220,
+            "p95": 280,
+            "p99": 407.2,
+            "max": 407.2,
+            "meanMs": 218.94,
+            "over50": 30,
+            "over100": 30,
+            "failures": 0
+          }
+        },
+        "frames": {
+          "creator": {
+            "all": {
+              "count": 5257,
+              "p50": 17,
+              "p95": 17,
+              "p99": 18,
+              "max": 21.1,
+              "meanMs": 16.67,
+              "over50": 0,
+              "over100": 0
+            },
+            "inRolloverWindow": {
+              "count": 1443,
+              "p50": 17,
+              "p95": 17,
+              "p99": 18,
+              "max": 21.1,
+              "meanMs": 16.67,
+              "over50": 0,
+              "over100": 0
+            },
+            "outsideRolloverWindow": {
+              "count": 3814,
+              "p50": 17,
+              "p95": 17,
+              "p99": 17,
+              "max": 20,
+              "meanMs": 16.67,
+              "over50": 0,
+              "over100": 0
+            }
+          },
+          "member": {
+            "all": {
+              "count": 5257,
+              "p50": 17,
+              "p95": 17,
+              "p99": 18,
+              "max": 22.9,
+              "meanMs": 16.67,
+              "over50": 0,
+              "over100": 0
+            },
+            "inRolloverWindow": {
+              "count": 1443,
+              "p50": 17,
+              "p95": 17,
+              "p99": 18,
+              "max": 19.8,
+              "meanMs": 16.67,
+              "over50": 0,
+              "over100": 0
+            },
+            "outsideRolloverWindow": {
+              "count": 3814,
+              "p50": 17,
+              "p95": 17,
+              "p99": 17,
+              "max": 22.9,
+              "meanMs": 16.67,
+              "over50": 0,
+              "over100": 0
+            }
+          }
+        },
+        "movement": null,
+        "conservation": {
+          "passed": true,
+          "clicks": 250,
+          "paintsShownOnCreator": 250,
+          "clicksWithoutPaint": 0,
+          "differingPixels": 0
+        },
+        "overBound": {
+          "memberRolloverIssueBoundMs": 5000,
+          "memberOverBoundCount": 0,
+          "memberWindowsWithIssues": 0,
+          "memberWorstPerWindowMs": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null,
+            "meanMs": null,
+            "over50": 0,
+            "over100": 0
+          },
+          "creatorWorstPerWindowMs": {
+            "count": 30,
+            "p50": 600,
+            "p95": 1092.6,
+            "p99": 1092.6,
+            "max": 1092.6,
+            "meanMs": 595.29,
+            "over50": 30,
+            "over100": 30
+          }
+        },
+        "roomWorker": {
+          "creator": {
+            "libraryMsPerFrame": {
+              "count": 5253,
+              "p50": 0,
+              "p95": 0.2,
+              "p99": 0.3,
+              "max": 2,
+              "mean": 0.047
+            },
+            "renderMsPerFrame": {
+              "count": 5253,
+              "p50": 0,
+              "p95": 0,
+              "p99": 0.2,
+              "max": 0.4,
+              "mean": 0.008
+            },
+            "libraryP99WithinHalfMs": true,
+            "dataChannels": {
+              "peerConnections": 2,
+              "channelsCreated": 24,
+              "channelsReceived": 114,
+              "channelsAttached": 24,
+              "channelsBridged": 0,
+              "syntheticOpens": 0,
+              "attachMs": {
+                "count": 24,
+                "p50": 1.7,
+                "p95": 3.9,
+                "p99": 4,
+                "max": 4,
+                "mean": 1.896
+              }
+            }
+          },
+          "member": {
+            "libraryMsPerFrame": {
+              "count": 5255,
+              "p50": 0,
+              "p95": 0.2,
+              "p99": 0.3,
+              "max": 3.3,
+              "mean": 0.027
+            },
+            "renderMsPerFrame": {
+              "count": 5255,
+              "p50": 0,
+              "p95": 0,
+              "p99": 0.2,
+              "max": 0.5,
+              "mean": 0.007
+            },
+            "libraryP99WithinHalfMs": true,
+            "dataChannels": {
+              "peerConnections": 2,
+              "channelsCreated": 114,
+              "channelsReceived": 24,
+              "channelsAttached": 114,
+              "channelsBridged": 0,
+              "syntheticOpens": 0,
+              "attachMs": {
+                "count": 114,
+                "p50": 0.2,
+                "p95": 1.4,
+                "p99": 4.2,
+                "max": 5.4,
+                "mean": 0.468
+              }
+            }
+          }
+        },
+        "workerHeartbeats": [
+          {
+            "role": "creator",
+            "ticks": 8633,
+            "lagMs": 3938.7,
+            "lagMsPerSecond": 45,
+            "stallsOver50": 0,
+            "stallsOver100": 0,
+            "longestStallMs": 0,
+            "inRolloverWindow": {
+              "stalls": 0,
+              "longestMs": 0,
+              "totalMs": 0
+            },
+            "outsideRolloverWindow": {
+              "stalls": 0,
+              "longestMs": 0,
+              "totalMs": 0
+            }
+          },
+          {
+            "role": "member",
+            "ticks": 8730,
+            "lagMs": 2106.9,
+            "lagMsPerSecond": 24.1,
+            "stallsOver50": 0,
+            "stallsOver100": 0,
+            "longestStallMs": 0,
+            "inRolloverWindow": {
+              "stalls": 0,
+              "longestMs": 0,
+              "totalMs": 0
+            },
+            "outsideRolloverWindow": {
+              "stalls": 0,
+              "longestMs": 0,
+              "totalMs": 0
+            }
+          }
+        ],
+        "pageErrors": [],
+        "verdict": {
+          "passed": true,
+          "failures": []
+        },
+        "cpuStealSpan": {
+          "samples": 85,
+          "meanStealPct": 0.04,
+          "maxStealPct": 0.38,
+          "meanIowaitPct": 0.63,
+          "maxIowaitPct": 6.19,
+          "void": false
+        }
+      },
+      "chat": {
+        "app": "chat",
+        "engine": "chromium",
+        "engineVersion": "159.0.8154.6",
+        "epochsTarget": 30,
+        "epochsCount": "adopted epochs: the creator room's authenticated epoch (room.authority().epoch through the page's own delivery binding)",
+        "rolloversObserved": 30,
+        "openMs": 6739,
+        "playMs": 79314,
+        "placementIssueMs": {
+          "creatorEnterToOwnRenderMs": {
+            "count": 124,
+            "p50": 170,
+            "p95": 900,
+            "p99": 1200,
+            "max": 1338.3,
+            "meanMs": 296.81,
+            "over50": 115,
+            "over100": 83
+          },
+          "memberEnterToOwnRenderMs": {
+            "count": 175,
+            "p50": 35,
+            "p95": 700,
+            "p99": 1164,
+            "max": 1164,
+            "meanMs": 179.85,
+            "over50": 80,
+            "over100": 73
+          }
+        },
+        "blockPlacementToRemoteRenderMs": {
+          "memberToCreatorRenderMs": {
+            "count": 175,
+            "p50": 600,
+            "p95": 2000,
+            "p99": 2500,
+            "max": 2671.92,
+            "meanMs": 784.19,
+            "over50": 175,
+            "over100": 173
+          },
+          "creatorToMemberRenderMs": {
+            "count": 124,
+            "p50": 300,
+            "p95": 1000,
+            "p99": 1400,
+            "max": 1617.18,
+            "meanMs": 404.45,
+            "over50": 122,
+            "over100": 101
+          }
+        },
+        "stageDurationsMs": {
+          "creator:creator-adopt": {
+            "count": 30,
+            "p50": 490,
+            "p95": 1100,
+            "p99": 1201.9,
+            "max": 1201.9,
+            "meanMs": 548.08,
+            "over50": 30,
+            "over100": 30,
+            "failures": 0
+          },
+          "creator:creator-publish": {
+            "count": 30,
+            "p50": 1,
+            "p95": 2,
+            "p99": 2.6,
+            "max": 2.6,
+            "meanMs": 0.56,
+            "over50": 0,
+            "over100": 0,
+            "failures": 0
+          },
+          "creator:creator-seal": {
+            "count": 30,
+            "p50": 260,
+            "p95": 600,
+            "p99": 724.2,
+            "max": 724.2,
+            "meanMs": 277.98,
+            "over50": 30,
+            "over100": 29,
+            "failures": 0
+          },
+          "member:member-install": {
+            "count": 30,
+            "p50": 700,
+            "p95": 1200,
+            "p99": 1240.6,
+            "max": 1240.6,
+            "meanMs": 658.28,
+            "over50": 30,
+            "over100": 30,
+            "failures": 0
+          }
+        },
+        "frames": {
+          "creator": {
+            "all": {
+              "count": 4793,
+              "p50": 17,
+              "p95": 19,
+              "p99": 24,
+              "max": 31.9,
+              "meanMs": 16.67,
+              "over50": 0,
+              "over100": 0
+            },
+            "inRolloverWindow": {
+              "count": 2097,
+              "p50": 17,
+              "p95": 18,
+              "p99": 23,
+              "max": 31.9,
+              "meanMs": 16.67,
+              "over50": 0,
+              "over100": 0
+            },
+            "outsideRolloverWindow": {
+              "count": 2696,
+              "p50": 17,
+              "p95": 19,
+              "p99": 24,
+              "max": 29.3,
+              "meanMs": 16.66,
+              "over50": 0,
+              "over100": 0
+            }
+          },
+          "member": {
+            "all": {
+              "count": 4793,
+              "p50": 17,
+              "p95": 19,
+              "p99": 24,
+              "max": 34.3,
+              "meanMs": 16.67,
+              "over50": 0,
+              "over100": 0
+            },
+            "inRolloverWindow": {
+              "count": 2090,
+              "p50": 17,
+              "p95": 19,
+              "p99": 24,
+              "max": 33.7,
+              "meanMs": 16.68,
+              "over50": 0,
+              "over100": 0
+            },
+            "outsideRolloverWindow": {
+              "count": 2703,
+              "p50": 17,
+              "p95": 19,
+              "p99": 25,
+              "max": 34.3,
+              "meanMs": 16.66,
+              "over50": 0,
+              "over100": 0
+            }
+          }
+        },
+        "movement": null,
+        "conservation": {
+          "passed": true,
+          "onCreatorPage": {
+            "creatorMessages": 124,
+            "memberMessages": 175
+          },
+          "onMemberPage": {
+            "creatorMessages": 124,
+            "memberMessages": 175
+          },
+          "missingOnCreator": 0,
+          "missingOnMember": 0,
+          "duplicated": 0
+        },
+        "overBound": {
+          "memberRolloverIssueBoundMs": 5000,
+          "memberOverBoundCount": 0,
+          "memberWindowsWithIssues": 29,
+          "memberWorstPerWindowMs": {
+            "count": 29,
+            "p50": 600,
+            "p95": 1164,
+            "p99": 1164,
+            "max": 1164,
+            "meanMs": 601.56,
+            "over50": 29,
+            "over100": 29
+          },
+          "creatorWorstPerWindowMs": {
+            "count": 30,
+            "p50": 600,
+            "p95": 1200,
+            "p99": 1338.3,
+            "max": 1338.3,
+            "meanMs": 664.68,
+            "over50": 30,
+            "over100": 30
+          }
+        },
+        "roomWorker": {
+          "creator": {
+            "libraryMsPerFrame": {
+              "count": 4790,
+              "p50": 0,
+              "p95": 0.3,
+              "p99": 0.4,
+              "max": 2,
+              "mean": 0.08
+            },
+            "renderMsPerFrame": {
+              "count": 4790,
+              "p50": 0,
+              "p95": 3.5,
+              "p99": 7.9,
+              "max": 16.4,
+              "mean": 0.37
+            },
+            "libraryP99WithinHalfMs": true,
+            "dataChannels": {
+              "peerConnections": 1,
+              "channelsCreated": 13,
+              "channelsReceived": 102,
+              "channelsAttached": 13,
+              "channelsBridged": 0,
+              "syntheticOpens": 0,
+              "attachMs": {
+                "count": 13,
+                "p50": 0.8,
+                "p95": 13,
+                "p99": 13,
+                "max": 13,
+                "mean": 2.746
+              }
+            }
+          },
+          "member": {
+            "libraryMsPerFrame": {
+              "count": 4791,
+              "p50": 0,
+              "p95": 0.2,
+              "p99": 0.4,
+              "max": 0.7,
+              "mean": 0.041
+            },
+            "renderMsPerFrame": {
+              "count": 4791,
+              "p50": 0,
+              "p95": 4.1,
+              "p99": 8.2,
+              "max": 17.4,
+              "mean": 0.418
+            },
+            "libraryP99WithinHalfMs": true,
+            "dataChannels": {
+              "peerConnections": 1,
+              "channelsCreated": 102,
+              "channelsReceived": 13,
+              "channelsAttached": 102,
+              "channelsBridged": 0,
+              "syntheticOpens": 0,
+              "attachMs": {
+                "count": 102,
+                "p50": 0.2,
+                "p95": 1.5,
+                "p99": 9.4,
+                "max": 22.7,
+                "mean": 0.66
+              }
+            }
+          }
+        },
+        "workerHeartbeats": [
+          {
+            "role": "creator",
+            "ticks": 7652,
+            "lagMs": 6205.1,
+            "lagMsPerSecond": 77.7,
+            "stallsOver50": 1,
+            "stallsOver100": 1,
+            "longestStallMs": 198.4,
+            "inRolloverWindow": {
+              "stalls": 0,
+              "longestMs": 0,
+              "totalMs": 0
+            },
+            "outsideRolloverWindow": {
+              "stalls": 1,
+              "longestMs": 198.4,
+              "totalMs": 198.4
+            }
+          },
+          {
+            "role": "member",
+            "ticks": 7783,
+            "lagMs": 4460.5,
+            "lagMsPerSecond": 55.8,
+            "stallsOver50": 0,
+            "stallsOver100": 0,
+            "longestStallMs": 0,
+            "inRolloverWindow": {
+              "stalls": 0,
+              "longestMs": 0,
+              "totalMs": 0
+            },
+            "outsideRolloverWindow": {
+              "stalls": 0,
+              "longestMs": 0,
+              "totalMs": 0
+            }
+          }
+        ],
+        "pageErrors": [],
+        "verdict": {
+          "passed": true,
+          "failures": []
+        },
+        "cpuStealSpan": {
+          "samples": 77,
+          "meanStealPct": 0.04,
+          "maxStealPct": 0.13,
+          "meanIowaitPct": 0.18,
+          "maxIowaitPct": 2.04,
+          "void": false
+        }
+      }
+    }
+  },
+  "leg2_firefox159_worker_30epoch": {
+    "tag": "c18-ff-w30",
+    "engine": "firefox",
+    "engineVersion": "159.0",
+    "mode": "worker (BROWSER_FPS_ROOM_WORKER=1)",
+    "epochsTarget": 30,
+    "appsRun": [
+      "grid",
+      "canvas",
+      "chat"
+    ],
+    "legCpuSteal": {
+      "samples": 533,
+      "meanStealPct": 0.15,
+      "maxStealPct": 1.63,
+      "meanIowaitPct": 0.37,
+      "maxIowaitPct": 21.38,
+      "void": false
+    },
+    "statusLine": "bac4533f firefox r1 rc=1 535s load 3.04 2.56 2.17 :: missingC 0 missingM 0 refused None |  \nDONE",
+    "allAppsPassed": false,
+    "apps": {
+      "grid": {
+        "app": "grid",
+        "engine": "firefox",
+        "engineVersion": "159.0",
+        "epochsTarget": 30,
+        "epochsCount": "adopted epochs: the creator room's authenticated epoch (room.authority().epoch through the page's own delivery binding)",
+        "rolloversObserved": 31,
+        "openMs": 6877,
+        "playMs": 188903,
+        "placementIssueMs": {
+          "creator": {
+            "count": 155,
+            "p50": 900,
+            "p95": 2900,
+            "p99": 4000,
+            "max": 12082,
+            "meanMs": 1168.23,
+            "over50": 155,
+            "over100": 152
+          },
+          "member": {
+            "count": 259,
+            "p50": 150,
+            "p95": 2700,
+            "p99": 4300,
+            "max": 8097,
+            "meanMs": 521.5,
+            "over50": 207,
+            "over100": 154
+          }
+        },
+        "blockPlacementToRemoteRenderMs": {
+          "memberToCreator": {
+            "count": 242,
+            "p50": 5900,
+            "p95": 38558.06,
+            "p99": 38558.06,
+            "max": 38558.06,
+            "meanMs": 6597.85,
+            "over50": 242,
+            "over100": 242
+          },
+          "creatorToMember": {
+            "count": 136,
+            "p50": 1200,
+            "p95": 4200,
+            "p99": 6200,
+            "max": 8675.77,
+            "meanMs": 1575.42,
+            "over50": 136,
+            "over100": 134
+          }
+        },
+        "stageDurationsMs": {
+          "creator:creator-adopt": {
+            "count": 31,
+            "p50": 1300,
+            "p95": 2200,
+            "p99": 2360,
+            "max": 2360,
+            "meanMs": 1282.23,
+            "over50": 31,
+            "over100": 31,
+            "failures": 0
+          },
+          "creator:creator-publish": {
+            "count": 31,
+            "p50": 2,
+            "p95": 6,
+            "p99": 7,
+            "max": 7,
+            "meanMs": 2.61,
+            "over50": 0,
+            "over100": 0,
+            "failures": 0
+          },
+          "creator:creator-seal": {
+            "count": 31,
+            "p50": 1200,
+            "p95": 2700,
+            "p99": 8980,
+            "max": 8980,
+            "meanMs": 1483.48,
+            "over50": 31,
+            "over100": 31,
+            "failures": 0
+          },
+          "member:member-install": {
+            "count": 31,
+            "p50": 2300,
+            "p95": 5200,
+            "p99": 5261,
+            "max": 5261,
+            "meanMs": 2573.81,
+            "over50": 31,
+            "over100": 31,
+            "failures": 0
+          }
+        },
+        "frames": {
+          "creator": {
+            "all": {
+              "count": 11765,
+              "p50": 17,
+              "p95": 18,
+              "p99": 19,
+              "max": 54,
+              "meanMs": 16.67,
+              "over50": 1,
+              "over100": 0
+            },
+            "inRolloverWindow": {
+              "count": 8197,
+              "p50": 17,
+              "p95": 18,
+              "p99": 18,
+              "max": 54,
+              "meanMs": 16.67,
+              "over50": 1,
+              "over100": 0
+            },
+            "outsideRolloverWindow": {
+              "count": 3568,
+              "p50": 17,
+              "p95": 18,
+              "p99": 19,
+              "max": 23,
+              "meanMs": 16.67,
+              "over50": 0,
+              "over100": 0
+            }
+          },
+          "member": {
+            "all": {
+              "count": 11767,
+              "p50": 17,
+              "p95": 18,
+              "p99": 18,
+              "max": 33,
+              "meanMs": 16.67,
+              "over50": 0,
+              "over100": 0
+            },
+            "inRolloverWindow": {
+              "count": 8199,
+              "p50": 17,
+              "p95": 18,
+              "p99": 18,
+              "max": 33,
+              "meanMs": 16.67,
+              "over50": 0,
+              "over100": 0
+            },
+            "outsideRolloverWindow": {
+              "count": 3568,
+              "p50": 17,
+              "p95": 18,
+              "p99": 18,
+              "max": 21,
+              "meanMs": 16.66,
+              "over50": 0,
+              "over100": 0
+            }
+          }
+        },
+        "movement": {
+          "memberToCreator": {
+            "sent": 1883,
+            "shown": 1603,
+            "shownPct": 85.13,
+            "coalesced": 280,
+            "neverShown": 0,
+            "unmatchedRenders": 0,
+            "inputToRemoteRenderMs": {
+              "all": {
+                "count": 1603,
+                "p50": 14,
+                "p95": 94,
+                "p99": 380,
+                "max": 918.53,
+                "meanMs": 27.54,
+                "over50": 135,
+                "over100": 70
+              },
+              "inRolloverWindow": {
+                "count": 1136,
+                "p50": 15,
+                "p95": 98,
+                "p99": 400,
+                "max": 918.53,
+                "meanMs": 29.0,
+                "over50": 99,
+                "over100": 55
+              },
+              "outsideRolloverWindow": {
+                "count": 467,
+                "p50": 14,
+                "p95": 84,
+                "p99": 350,
+                "max": 471.53,
+                "meanMs": 23.97,
+                "over50": 36,
+                "over100": 15
+              }
+            }
+          },
+          "creatorToMember": {
+            "sent": 1883,
+            "shown": 1595,
+            "shownPct": 84.71,
+            "coalesced": 288,
+            "neverShown": 0,
+            "unmatchedRenders": 6,
+            "inputToRemoteRenderMs": {
+              "all": {
+                "count": 1595,
+                "p50": 14,
+                "p95": 84,
+                "p99": 360,
+                "max": 863.0,
+                "meanMs": 25.13,
+                "over50": 125,
+                "over100": 60
+              },
+              "inRolloverWindow": {
+                "count": 1122,
+                "p50": 14,
+                "p95": 74,
+                "p99": 310,
+                "max": 863.0,
+                "meanMs": 24.06,
+                "over50": 83,
+                "over100": 40
+              },
+              "outsideRolloverWindow": {
+                "count": 473,
+                "p50": 14,
+                "p95": 95,
+                "p99": 410,
+                "max": 578.47,
+                "meanMs": 27.68,
+                "over50": 42,
+                "over100": 20
+              }
+            }
+          },
+          "ageOfInformationMs": {
+            "atCreator": {
+              "all": {
+                "count": 1889,
+                "p50": 83,
+                "p95": 420,
+                "p99": 700,
+                "max": 1100.76,
+                "meanMs": 120.84,
+                "over50": 1432,
+                "over100": 626
+              },
+              "inRolloverWindow": {
+                "count": 1321,
+                "p50": 84,
+                "p95": 420,
+                "p99": 800,
+                "max": 1100.76,
+                "meanMs": 120.85,
+                "over50": 986,
+                "over100": 448
+              },
+              "outsideRolloverWindow": {
+                "count": 568,
+                "p50": 82,
+                "p95": 410,
+                "p99": 600,
+                "max": 887.1,
+                "meanMs": 120.83,
+                "over50": 446,
+                "over100": 178
+              }
+            },
+            "atMember": {
+              "all": {
+                "count": 1889,
+                "p50": 84,
+                "p95": 410,
+                "p99": 700,
+                "max": 1138.56,
+                "meanMs": 120.4,
+                "over50": 1451,
+                "over100": 667
+              },
+              "inRolloverWindow": {
+                "count": 1321,
+                "p50": 85,
+                "p95": 410,
+                "p99": 700,
+                "max": 1138.56,
+                "meanMs": 119.85,
+                "over50": 1027,
+                "over100": 486
+              },
+              "outsideRolloverWindow": {
+                "count": 568,
+                "p50": 83,
+                "p95": 400,
+                "p99": 600,
+                "max": 868.56,
+                "meanMs": 121.67,
+                "over50": 424,
+                "over100": 181
+              }
+            }
+          },
+          "webRtc": {
+            "creator": {
+              "pageCounters": {
+                "sent": 1865,
+                "received": 1868,
+                "linkDrops": 0
+              },
+              "dataChannelEntries": {
+                "send": 0,
+                "message": 0
+              }
+            },
+            "member": {
+              "pageCounters": {
+                "sent": 1868,
+                "received": 1865,
+                "linkDrops": 0
+              },
+              "dataChannelEntries": {
+                "send": 0,
+                "message": 0
+              }
+            }
+          }
+        },
+        "conservation": {
+          "passed": true,
+          "placements": 414,
+          "placementsRefused": 0,
+          "expectedBlocks": 64,
+          "creatorBlocks": 64,
+          "memberBlocks": 64,
+          "missingInCreator": 0,
+          "missingInMember": 0,
+          "identical": true
+        },
+        "overBound": {
+          "memberRolloverIssueBoundMs": 5000,
+          "memberOverBoundCount": 3,
+          "memberWindowsWithIssues": 30,
+          "memberWorstPerWindowMs": {
+            "count": 30,
+            "p50": 2300,
+            "p95": 8097,
+            "p99": 8097,
+            "max": 8097,
+            "meanMs": 2926.7,
+            "over50": 30,
+            "over100": 30
+          },
+          "creatorWorstPerWindowMs": {
+            "count": 30,
+            "p50": 2500,
+            "p95": 12082,
+            "p99": 12082,
+            "max": 12082,
+            "meanMs": 2973.53,
+            "over50": 30,
+            "over100": 30
+          }
+        },
+        "roomWorker": {
+          "creator": {
+            "libraryMsPerFrame": {
+              "count": 11402,
+              "p50": 0,
+              "p95": 1,
+              "p99": 2,
+              "max": 3,
+              "mean": 0.113
+            },
+            "renderMsPerFrame": {
+              "count": 11402,
+              "p50": 0,
+              "p95": 1,
+              "p99": 1,
+              "max": 3,
+              "mean": 0.073
+            },
+            "libraryP99WithinHalfMs": false,
+            "dataChannels": {
+              "peerConnections": 2,
+              "channelsCreated": 26,
+              "channelsReceived": 113,
+              "channelsAttached": 26,
+              "channelsBridged": 0,
+              "syntheticOpens": 0,
+              "attachMs": {
+                "count": 26,
+                "p50": 2,
+                "p95": 12,
+                "p99": 21,
+                "max": 21,
+                "mean": 4.385
+              }
+            }
+          },
+          "member": {
+            "libraryMsPerFrame": {
+              "count": 11410,
+              "p50": 0,
+              "p95": 1,
+              "p99": 1,
+              "max": 3,
+              "mean": 0.086
+            },
+            "renderMsPerFrame": {
+              "count": 11410,
+              "p50": 0,
+              "p95": 1,
+              "p99": 2,
+              "max": 6,
+              "mean": 0.1
+            },
+            "libraryP99WithinHalfMs": false,
+            "dataChannels": {
+              "peerConnections": 2,
+              "channelsCreated": 113,
+              "channelsReceived": 26,
+              "channelsAttached": 113,
+              "channelsBridged": 0,
+              "syntheticOpens": 0,
+              "attachMs": {
+                "count": 113,
+                "p50": 1,
+                "p95": 5,
+                "p99": 8,
+                "max": 10,
+                "mean": 1.504
+              }
+            }
+          }
+        },
+        "workerHeartbeats": [
+          {
+            "role": "creator",
+            "ticks": 14456,
+            "lagMs": 46908,
+            "lagMsPerSecond": 246.1,
+            "stallsOver50": 81,
+            "stallsOver100": 76,
+            "longestStallMs": 1016,
+            "inRolloverWindow": {
+              "stalls": 57,
+              "longestMs": 1016,
+              "totalMs": 20139
+            },
+            "outsideRolloverWindow": {
+              "stalls": 24,
+              "longestMs": 518,
+              "totalMs": 7521
+            }
+          },
+          {
+            "role": "member",
+            "ticks": 15560,
+            "lagMs": 36220,
+            "lagMsPerSecond": 190,
+            "stallsOver50": 79,
+            "stallsOver100": 75,
+            "longestStallMs": 685,
+            "inRolloverWindow": {
+              "stalls": 50,
+              "longestMs": 685,
+              "totalMs": 11208
+            },
+            "outsideRolloverWindow": {
+              "stalls": 29,
+              "longestMs": 678,
+              "totalMs": 8650
+            }
+          }
+        ],
+        "pageErrors": [],
+        "verdict": {
+          "passed": false,
+          "failures": [
+            "member issues above 5000 ms in a rollover window: 3 > 0"
+          ]
+        },
+        "cpuStealSpan": {
+          "samples": 192,
+          "meanStealPct": 0.22,
+          "maxStealPct": 1.52,
+          "meanIowaitPct": 0.34,
+          "maxIowaitPct": 3.08,
+          "void": false
+        }
+      },
+      "canvas": {
+        "app": "canvas",
+        "engine": "firefox",
+        "engineVersion": "159.0",
+        "epochsTarget": 30,
+        "epochsCount": "adopted epochs: the creator room's authenticated epoch (room.authority().epoch through the page's own delivery binding)",
+        "rolloversObserved": 30,
+        "openMs": 7263,
+        "playMs": 129822,
+        "placementIssueMs": {
+          "creatorClickToOwnRenderMs": {
+            "count": 371,
+            "p50": 380,
+            "p95": 1700,
+            "p99": 2100,
+            "max": 2460,
+            "meanMs": 583.18,
+            "over50": 371,
+            "over100": 307
+          },
+          "member": null,
+          "note": "none: the shipped Canvas joins its second page as a receive-only observer"
+        },
+        "blockPlacementToRemoteRenderMs": {
+          "creatorToObserverRenderMs": {
+            "count": 371,
+            "p50": 500,
+            "p95": 1900,
+            "p99": 2300,
+            "max": 2745.68,
+            "meanMs": 669.87,
+            "over50": 371,
+            "over100": 346
+          }
+        },
+        "stageDurationsMs": {
+          "creator:creator-adopt": {
+            "count": 30,
+            "p50": 1100,
+            "p95": 1300,
+            "p99": 1620,
+            "max": 1620,
+            "meanMs": 1031.53,
+            "over50": 30,
+            "over100": 30,
+            "failures": 0
+          },
+          "creator:creator-publish": {
+            "count": 30,
+            "p50": 2,
+            "p95": 3,
+            "p99": 4,
+            "max": 4,
+            "meanMs": 2.07,
+            "over50": 0,
+            "over100": 0,
+            "failures": 0
+          },
+          "creator:creator-seal": {
+            "count": 30,
+            "p50": 500,
+            "p95": 750,
+            "p99": 750,
+            "max": 750,
+            "meanMs": 495.43,
+            "over50": 30,
+            "over100": 30,
+            "failures": 0
+          },
+          "member:member-install": {
+            "count": 30,
+            "p50": 400,
+            "p95": 646,
+            "p99": 646,
+            "max": 646,
+            "meanMs": 421.57,
+            "over50": 30,
+            "over100": 30,
+            "failures": 0
+          }
+        },
+        "frames": {
+          "creator": {
+            "all": {
+              "count": 7803,
+              "p50": 17,
+              "p95": 18,
+              "p99": 18,
+              "max": 21,
+              "meanMs": 16.67,
+              "over50": 0,
+              "over100": 0
+            },
+            "inRolloverWindow": {
+              "count": 2782,
+              "p50": 17,
+              "p95": 18,
+              "p99": 18,
+              "max": 20,
+              "meanMs": 16.67,
+              "over50": 0,
+              "over100": 0
+            },
+            "outsideRolloverWindow": {
+              "count": 5021,
+              "p50": 17,
+              "p95": 18,
+              "p99": 18,
+              "max": 21,
+              "meanMs": 16.67,
+              "over50": 0,
+              "over100": 0
+            }
+          },
+          "member": {
+            "all": {
+              "count": 7803,
+              "p50": 17,
+              "p95": 18,
+              "p99": 18,
+              "max": 21,
+              "meanMs": 16.67,
+              "over50": 0,
+              "over100": 0
+            },
+            "inRolloverWindow": {
+              "count": 2781,
+              "p50": 17,
+              "p95": 18,
+              "p99": 18,
+              "max": 21,
+              "meanMs": 16.67,
+              "over50": 0,
+              "over100": 0
+            },
+            "outsideRolloverWindow": {
+              "count": 5022,
+              "p50": 17,
+              "p95": 18,
+              "p99": 18,
+              "max": 20,
+              "meanMs": 16.67,
+              "over50": 0,
+              "over100": 0
+            }
+          }
+        },
+        "movement": null,
+        "conservation": {
+          "passed": true,
+          "clicks": 371,
+          "paintsShownOnCreator": 371,
+          "clicksWithoutPaint": 0,
+          "differingPixels": 0
+        },
+        "overBound": {
+          "memberRolloverIssueBoundMs": 5000,
+          "memberOverBoundCount": 0,
+          "memberWindowsWithIssues": 0,
+          "memberWorstPerWindowMs": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null,
+            "meanMs": null,
+            "over50": 0,
+            "over100": 0
+          },
+          "creatorWorstPerWindowMs": {
+            "count": 30,
+            "p50": 1500,
+            "p95": 2460,
+            "p99": 2460,
+            "max": 2460,
+            "meanMs": 1511.28,
+            "over50": 30,
+            "over100": 30
+          }
+        },
+        "roomWorker": {
+          "creator": {
+            "libraryMsPerFrame": {
+              "count": 7797,
+              "p50": 0,
+              "p95": 1,
+              "p99": 1,
+              "max": 2,
+              "mean": 0.064
+            },
+            "renderMsPerFrame": {
+              "count": 7797,
+              "p50": 0,
+              "p95": 0,
+              "p99": 0,
+              "max": 2,
+              "mean": 0.009
+            },
+            "libraryP99WithinHalfMs": false,
+            "dataChannels": {
+              "peerConnections": 1,
+              "channelsCreated": 18,
+              "channelsReceived": 107,
+              "channelsAttached": 18,
+              "channelsBridged": 0,
+              "syntheticOpens": 0,
+              "attachMs": {
+                "count": 18,
+                "p50": 5,
+                "p95": 11,
+                "p99": 11,
+                "max": 11,
+                "mean": 5.556
+              }
+            }
+          },
+          "member": {
+            "libraryMsPerFrame": {
+              "count": 7800,
+              "p50": 0,
+              "p95": 0,
+              "p99": 1,
+              "max": 2,
+              "mean": 0.033
+            },
+            "renderMsPerFrame": {
+              "count": 7800,
+              "p50": 0,
+              "p95": 0,
+              "p99": 1,
+              "max": 1,
+              "mean": 0.01
+            },
+            "libraryP99WithinHalfMs": false,
+            "dataChannels": {
+              "peerConnections": 1,
+              "channelsCreated": 107,
+              "channelsReceived": 18,
+              "channelsAttached": 107,
+              "channelsBridged": 0,
+              "syntheticOpens": 0,
+              "attachMs": {
+                "count": 107,
+                "p50": 1,
+                "p95": 4,
+                "p99": 6,
+                "max": 32,
+                "mean": 1.383
+              }
+            }
+          }
+        },
+        "workerHeartbeats": [
+          {
+            "role": "creator",
+            "ticks": 10344,
+            "lagMs": 27169,
+            "lagMsPerSecond": 208.9,
+            "stallsOver50": 55,
+            "stallsOver100": 52,
+            "longestStallMs": 520,
+            "inRolloverWindow": {
+              "stalls": 16,
+              "longestMs": 406,
+              "totalMs": 3790
+            },
+            "outsideRolloverWindow": {
+              "stalls": 39,
+              "longestMs": 520,
+              "totalMs": 9981
+            }
+          },
+          {
+            "role": "member",
+            "ticks": 12016,
+            "lagMs": 11047,
+            "lagMsPerSecond": 84.9,
+            "stallsOver50": 28,
+            "stallsOver100": 24,
+            "longestStallMs": 246,
+            "inRolloverWindow": {
+              "stalls": 6,
+              "longestMs": 149,
+              "totalMs": 767
+            },
+            "outsideRolloverWindow": {
+              "stalls": 22,
+              "longestMs": 246,
+              "totalMs": 3093
+            }
+          }
+        ],
+        "pageErrors": [],
+        "verdict": {
+          "passed": true,
+          "failures": []
+        },
+        "cpuStealSpan": {
+          "samples": 127,
+          "meanStealPct": 0.16,
+          "maxStealPct": 1.63,
+          "meanIowaitPct": 0.24,
+          "maxIowaitPct": 0.64,
+          "void": false
+        }
+      },
+      "chat": {
+        "app": "chat",
+        "engine": "firefox",
+        "engineVersion": "159.0",
+        "epochsTarget": 30,
+        "epochsCount": "adopted epochs: the creator room's authenticated epoch (room.authority().epoch through the page's own delivery binding)",
+        "rolloversObserved": 30,
+        "openMs": 5528,
+        "playMs": 164965,
+        "placementIssueMs": {
+          "creatorEnterToOwnRenderMs": {
+            "count": 94,
+            "p50": 700,
+            "p95": 3400,
+            "p99": 4761,
+            "max": 4761,
+            "meanMs": 1059.8,
+            "over50": 94,
+            "over100": 87
+          },
+          "memberEnterToOwnRenderMs": {
+            "count": 205,
+            "p50": 58,
+            "p95": 2200,
+            "p99": 7000,
+            "max": 8267.51,
+            "meanMs": 509.08,
+            "over50": 113,
+            "over100": 87
+          }
+        },
+        "blockPlacementToRemoteRenderMs": {
+          "memberToCreatorRenderMs": {
+            "count": 205,
+            "p50": 3400,
+            "p95": 6000,
+            "p99": 7400,
+            "max": 8706.71,
+            "meanMs": 3129.8,
+            "over50": 205,
+            "over100": 205
+          },
+          "creatorToMemberRenderMs": {
+            "count": 94,
+            "p50": 1100,
+            "p95": 5000,
+            "p99": 7972.82,
+            "max": 7972.82,
+            "meanMs": 1452.13,
+            "over50": 94,
+            "over100": 90
+          }
+        },
+        "stageDurationsMs": {
+          "creator:creator-adopt": {
+            "count": 30,
+            "p50": 1100,
+            "p95": 1600,
+            "p99": 1765,
+            "max": 1765,
+            "meanMs": 1087.43,
+            "over50": 30,
+            "over100": 30,
+            "failures": 0
+          },
+          "creator:creator-publish": {
+            "count": 30,
+            "p50": 2,
+            "p95": 3,
+            "p99": 4,
+            "max": 4,
+            "meanMs": 1.7,
+            "over50": 0,
+            "over100": 0,
+            "failures": 0
+          },
+          "creator:creator-seal": {
+            "count": 30,
+            "p50": 800,
+            "p95": 3100,
+            "p99": 3613,
+            "max": 3613,
+            "meanMs": 1090.23,
+            "over50": 30,
+            "over100": 30,
+            "failures": 0
+          },
+          "member:member-install": {
+            "count": 30,
+            "p50": 1200,
+            "p95": 1700,
+            "p99": 1711,
+            "max": 1711,
+            "meanMs": 1144.03,
+            "over50": 30,
+            "over100": 30,
+            "failures": 0
+          }
+        },
+        "frames": {
+          "creator": {
+            "all": {
+              "count": 10153,
+              "p50": 17,
+              "p95": 18,
+              "p99": 23,
+              "max": 57,
+              "meanMs": 16.68,
+              "over50": 1,
+              "over100": 0
+            },
+            "inRolloverWindow": {
+              "count": 4714,
+              "p50": 17,
+              "p95": 18,
+              "p99": 22,
+              "max": 57,
+              "meanMs": 16.67,
+              "over50": 1,
+              "over100": 0
+            },
+            "outsideRolloverWindow": {
+              "count": 5439,
+              "p50": 17,
+              "p95": 18,
+              "p99": 24,
+              "max": 45,
+              "meanMs": 16.69,
+              "over50": 0,
+              "over100": 0
+            }
+          },
+          "member": {
+            "all": {
+              "count": 10133,
+              "p50": 17,
+              "p95": 18,
+              "p99": 26,
+              "max": 90,
+              "meanMs": 16.71,
+              "over50": 7,
+              "over100": 0
+            },
+            "inRolloverWindow": {
+              "count": 4705,
+              "p50": 17,
+              "p95": 18,
+              "p99": 25,
+              "max": 90,
+              "meanMs": 16.73,
+              "over50": 5,
+              "over100": 0
+            },
+            "outsideRolloverWindow": {
+              "count": 5428,
+              "p50": 17,
+              "p95": 19,
+              "p99": 27,
+              "max": 70,
+              "meanMs": 16.7,
+              "over50": 2,
+              "over100": 0
+            }
+          }
+        },
+        "movement": null,
+        "conservation": {
+          "passed": true,
+          "onCreatorPage": {
+            "creatorMessages": 94,
+            "memberMessages": 205
+          },
+          "onMemberPage": {
+            "creatorMessages": 94,
+            "memberMessages": 205
+          },
+          "missingOnCreator": 0,
+          "missingOnMember": 0,
+          "duplicated": 0
+        },
+        "overBound": {
+          "memberRolloverIssueBoundMs": 5000,
+          "memberOverBoundCount": 5,
+          "memberWindowsWithIssues": 29,
+          "memberWorstPerWindowMs": {
+            "count": 29,
+            "p50": 1900,
+            "p95": 7500,
+            "p99": 8267.51,
+            "max": 8267.51,
+            "meanMs": 2646.35,
+            "over50": 29,
+            "over100": 29
+          },
+          "creatorWorstPerWindowMs": {
+            "count": 30,
+            "p50": 1800,
+            "p95": 4100,
+            "p99": 4761,
+            "max": 4761,
+            "meanMs": 2018.15,
+            "over50": 30,
+            "over100": 30
+          }
+        },
+        "roomWorker": {
+          "creator": {
+            "libraryMsPerFrame": {
+              "count": 9959,
+              "p50": 0,
+              "p95": 1,
+              "p99": 1,
+              "max": 6,
+              "mean": 0.085
+            },
+            "renderMsPerFrame": {
+              "count": 9959,
+              "p50": 0,
+              "p95": 0,
+              "p99": 11,
+              "max": 21,
+              "mean": 0.309
+            },
+            "libraryP99WithinHalfMs": false,
+            "dataChannels": {
+              "peerConnections": 1,
+              "channelsCreated": 21,
+              "channelsReceived": 110,
+              "channelsAttached": 21,
+              "channelsBridged": 0,
+              "syntheticOpens": 0,
+              "attachMs": {
+                "count": 21,
+                "p50": 4,
+                "p95": 8,
+                "p99": 12,
+                "max": 12,
+                "mean": 5.048
+              }
+            }
+          },
+          "member": {
+            "libraryMsPerFrame": {
+              "count": 9942,
+              "p50": 0,
+              "p95": 0,
+              "p99": 1,
+              "max": 3,
+              "mean": 0.04
+            },
+            "renderMsPerFrame": {
+              "count": 9942,
+              "p50": 0,
+              "p95": 0,
+              "p99": 12,
+              "max": 24,
+              "mean": 0.407
+            },
+            "libraryP99WithinHalfMs": false,
+            "dataChannels": {
+              "peerConnections": 1,
+              "channelsCreated": 110,
+              "channelsReceived": 21,
+              "channelsAttached": 110,
+              "channelsBridged": 0,
+              "syntheticOpens": 0,
+              "attachMs": {
+                "count": 110,
+                "p50": 1,
+                "p95": 4,
+                "p99": 7,
+                "max": 56,
+                "mean": 1.618
+              }
+            }
+          }
+        },
+        "workerHeartbeats": [
+          {
+            "role": "creator",
+            "ticks": 12625,
+            "lagMs": 41122,
+            "lagMsPerSecond": 247.3,
+            "stallsOver50": 96,
+            "stallsOver100": 85,
+            "longestStallMs": 883,
+            "inRolloverWindow": {
+              "stalls": 42,
+              "longestMs": 533,
+              "totalMs": 11154
+            },
+            "outsideRolloverWindow": {
+              "stalls": 54,
+              "longestMs": 883,
+              "totalMs": 13200
+            }
+          },
+          {
+            "role": "member",
+            "ticks": 14574,
+            "lagMs": 22199,
+            "lagMsPerSecond": 133.5,
+            "stallsOver50": 59,
+            "stallsOver100": 50,
+            "longestStallMs": 384,
+            "inRolloverWindow": {
+              "stalls": 17,
+              "longestMs": 361,
+              "totalMs": 3326
+            },
+            "outsideRolloverWindow": {
+              "stalls": 42,
+              "longestMs": 384,
+              "totalMs": 6712
+            }
+          }
+        ],
+        "pageErrors": [],
+        "verdict": {
+          "passed": false,
+          "failures": [
+            "member issues above 5000 ms in a rollover window: 5 > 0"
+          ]
+        },
+        "cpuStealSpan": {
+          "samples": 162,
+          "meanStealPct": 0.1,
+          "maxStealPct": 0.39,
+          "meanIowaitPct": 0.31,
+          "maxIowaitPct": 0.9,
+          "void": false
+        }
+      }
+    }
+  },
+  "leg3_ed25519_webcrypto_vs_noble_microbench": {
+    "cpuSteal": {
+      "samples": 7,
+      "meanStealPct": 0.07,
+      "maxStealPct": 0.13,
+      "meanIowaitPct": 6.72,
+      "maxIowaitPct": 20.35,
+      "void": false
+    },
+    "chromium": {
+      "engine": "chromium",
+      "browserVersion": "159.0.8154.6",
+      "errors": [],
+      "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.8154.6 Safari/537.36",
+      "isSecureContext": true,
+      "webCryptoEd25519VerifySupported": true,
+      "webCryptoEd25519SignSupported": true,
+      "cachedPkcs8Imported": true,
+      "messageBytes": 128,
+      "rounds": 5,
+      "opsPerRoundSeq": 200,
+      "webcryptoPathVerifiedCalls": 1000,
+      "signatureParityVerified": true,
+      "sequentialVerify": {
+        "webcrypto": {
+          "medianMsPerOp": 0.0455,
+          "meanMsPerOp": 0.0444,
+          "minMsPerOp": 0.041,
+          "maxMsPerOp": 0.047,
+          "medianOpsPerSec": 21978,
+          "roundsMsPerOp": [
+            0.0455,
+            0.047,
+            0.047,
+            0.0415,
+            0.041
+          ]
+        },
+        "noble": {
+          "medianMsPerOp": 0.2775,
+          "meanMsPerOp": 0.2785,
+          "minMsPerOp": 0.25,
+          "maxMsPerOp": 0.314,
+          "medianOpsPerSec": 3603.6,
+          "roundsMsPerOp": [
+            0.293,
+            0.2775,
+            0.314,
+            0.258,
+            0.25
+          ]
+        },
+        "speedupX": 6.1
+      },
+      "parallelBatchVerify64": {
+        "batchSize": 64,
+        "webcrypto": {
+          "medianMsPerOp": 0.0484,
+          "meanMsPerOp": 0.0603,
+          "minMsPerOp": 0.0406,
+          "maxMsPerOp": 0.1125,
+          "medianOpsPerSec": 20645.2,
+          "roundsMsPerOp": [
+            0.0531,
+            0.0406,
+            0.0469,
+            0.0484,
+            0.1125
+          ]
+        },
+        "prewarmEd25519VerifyBatch": {
+          "medianMsPerOp": 0.0484,
+          "meanMsPerOp": 0.0475,
+          "minMsPerOp": 0.0422,
+          "maxMsPerOp": 0.0531,
+          "medianOpsPerSec": 20645.2,
+          "roundsMsPerOp": [
+            0.0531,
+            0.0484,
+            0.0438,
+            0.0422,
+            0.05
+          ]
+        },
+        "noble": {
+          "medianMsPerOp": 0.2766,
+          "meanMsPerOp": 0.3153,
+          "minMsPerOp": 0.2672,
+          "maxMsPerOp": 0.3828,
+          "medianOpsPerSec": 3615.8,
+          "roundsMsPerOp": [
+            0.275,
+            0.2672,
+            0.375,
+            0.2766,
+            0.3828
+          ]
+        },
+        "speedupX": 5.71,
+        "prewarmSpeedupX": 5.71
+      },
+      "parallelBatchVerify200": {
+        "batchSize": 200,
+        "webcrypto": {
+          "medianMsPerOp": 0.049,
+          "meanMsPerOp": 0.0488,
+          "minMsPerOp": 0.041,
+          "maxMsPerOp": 0.056,
+          "medianOpsPerSec": 20408.2,
+          "roundsMsPerOp": [
+            0.049,
+            0.056,
+            0.047,
+            0.051,
+            0.041
+          ]
+        },
+        "noble": {
+          "medianMsPerOp": 0.3175,
+          "meanMsPerOp": 0.3069,
+          "minMsPerOp": 0.2545,
+          "maxMsPerOp": 0.3485,
+          "medianOpsPerSec": 3149.6,
+          "roundsMsPerOp": [
+            0.3175,
+            0.3485,
+            0.3215,
+            0.2925,
+            0.2545
+          ]
+        },
+        "speedupX": 6.48
+      },
+      "cachedPkcs8Sign": {
+        "webcryptoSequential": {
+          "medianMsPerOp": 0.0205,
+          "meanMsPerOp": 0.0205,
+          "minMsPerOp": 0.0195,
+          "maxMsPerOp": 0.021,
+          "medianOpsPerSec": 48780.5,
+          "roundsMsPerOp": [
+            0.0205,
+            0.021,
+            0.021,
+            0.0205,
+            0.0195
+          ]
+        },
+        "webcryptoParallelBatch200": {
+          "medianMsPerOp": 0.0195,
+          "meanMsPerOp": 0.0197,
+          "minMsPerOp": 0.018,
+          "maxMsPerOp": 0.021,
+          "medianOpsPerSec": 51282.1,
+          "roundsMsPerOp": [
+            0.021,
+            0.018,
+            0.021,
+            0.019,
+            0.0195
+          ]
+        },
+        "nobleSequential": {
+          "medianMsPerOp": 0.0905,
+          "meanMsPerOp": 0.0907,
+          "minMsPerOp": 0.084,
+          "maxMsPerOp": 0.102,
+          "medianOpsPerSec": 11049.7,
+          "roundsMsPerOp": [
+            0.0855,
+            0.0915,
+            0.0905,
+            0.084,
+            0.102
+          ]
+        },
+        "sequentialSpeedupX": 4.41,
+        "parallelBatchSpeedupX": 4.64
+      }
+    },
+    "firefox": {
+      "engine": "firefox",
+      "browserVersion": "159.0",
+      "errors": [],
+      "userAgent": "Mozilla/5.0 (X11; Linux x86_64; rv:159.0) Gecko/20100101 Firefox/159.0",
+      "isSecureContext": true,
+      "webCryptoEd25519VerifySupported": true,
+      "webCryptoEd25519SignSupported": true,
+      "cachedPkcs8Imported": true,
+      "messageBytes": 128,
+      "rounds": 5,
+      "opsPerRoundSeq": 200,
+      "webcryptoPathVerifiedCalls": 1000,
+      "signatureParityVerified": true,
+      "sequentialVerify": {
+        "webcrypto": {
+          "medianMsPerOp": 0.085,
+          "meanMsPerOp": 0.081,
+          "minMsPerOp": 0.075,
+          "maxMsPerOp": 0.085,
+          "medianOpsPerSec": 11764.7,
+          "roundsMsPerOp": [
+            0.085,
+            0.085,
+            0.075,
+            0.075,
+            0.085
+          ]
+        },
+        "noble": {
+          "medianMsPerOp": 0.93,
+          "meanMsPerOp": 0.944,
+          "minMsPerOp": 0.91,
+          "maxMsPerOp": 1.005,
+          "medianOpsPerSec": 1075.3,
+          "roundsMsPerOp": [
+            1.005,
+            0.95,
+            0.93,
+            0.91,
+            0.925
+          ]
+        },
+        "speedupX": 10.94
+      },
+      "parallelBatchVerify64": {
+        "batchSize": 64,
+        "webcrypto": {
+          "medianMsPerOp": 0.0313,
+          "meanMsPerOp": 0.0313,
+          "minMsPerOp": 0.0156,
+          "maxMsPerOp": 0.0469,
+          "medianOpsPerSec": 32000,
+          "roundsMsPerOp": [
+            0.0469,
+            0.0156,
+            0.0313,
+            0.0313,
+            0.0313
+          ]
+        },
+        "prewarmEd25519VerifyBatch": {
+          "medianMsPerOp": 0.0313,
+          "meanMsPerOp": 0.0406,
+          "minMsPerOp": 0.0313,
+          "maxMsPerOp": 0.0625,
+          "medianOpsPerSec": 32000,
+          "roundsMsPerOp": [
+            0.0469,
+            0.0313,
+            0.0625,
+            0.0313,
+            0.0313
+          ]
+        },
+        "noble": {
+          "medianMsPerOp": 0.9531,
+          "meanMsPerOp": 0.95,
+          "minMsPerOp": 0.8906,
+          "maxMsPerOp": 1.0313,
+          "medianOpsPerSec": 1049.2,
+          "roundsMsPerOp": [
+            1.0313,
+            0.9531,
+            0.9688,
+            0.9063,
+            0.8906
+          ]
+        },
+        "speedupX": 30.45,
+        "prewarmSpeedupX": 30.45
+      },
+      "parallelBatchVerify200": {
+        "batchSize": 200,
+        "webcrypto": {
+          "medianMsPerOp": 0.035,
+          "meanMsPerOp": 0.039,
+          "minMsPerOp": 0.03,
+          "maxMsPerOp": 0.055,
+          "medianOpsPerSec": 28571.4,
+          "roundsMsPerOp": [
+            0.04,
+            0.035,
+            0.055,
+            0.035,
+            0.03
+          ]
+        },
+        "noble": {
+          "medianMsPerOp": 0.9,
+          "meanMsPerOp": 0.911,
+          "minMsPerOp": 0.87,
+          "maxMsPerOp": 0.965,
+          "medianOpsPerSec": 1111.1,
+          "roundsMsPerOp": [
+            0.965,
+            0.9,
+            0.9,
+            0.92,
+            0.87
+          ]
+        },
+        "speedupX": 25.71
+      },
+      "cachedPkcs8Sign": {
+        "webcryptoSequential": {
+          "medianMsPerOp": 0.06,
+          "meanMsPerOp": 0.057,
+          "minMsPerOp": 0.045,
+          "maxMsPerOp": 0.065,
+          "medianOpsPerSec": 16666.7,
+          "roundsMsPerOp": [
+            0.055,
+            0.06,
+            0.065,
+            0.06,
+            0.045
+          ]
+        },
+        "webcryptoParallelBatch200": {
+          "medianMsPerOp": 0.02,
+          "meanMsPerOp": 0.023,
+          "minMsPerOp": 0.02,
+          "maxMsPerOp": 0.03,
+          "medianOpsPerSec": 50000,
+          "roundsMsPerOp": [
+            0.025,
+            0.03,
+            0.02,
+            0.02,
+            0.02
+          ]
+        },
+        "nobleSequential": {
+          "medianMsPerOp": 0.225,
+          "meanMsPerOp": 0.231,
+          "minMsPerOp": 0.205,
+          "maxMsPerOp": 0.26,
+          "medianOpsPerSec": 4444.4,
+          "roundsMsPerOp": [
+            0.245,
+            0.22,
+            0.26,
+            0.205,
+            0.225
+          ]
+        },
+        "sequentialSpeedupX": 3.75,
+        "parallelBatchSpeedupX": 11.25
+      }
+    }
+  },
+  "leg4_threejs_arena_and_host_migration_e2e": {
+    "unmodifiedPlaywrightRun1": {
+      "exitCode": 1,
+      "cpuSteal": {
+        "samples": 46,
+        "meanStealPct": 0.13,
+        "maxStealPct": 0.38,
+        "meanIowaitPct": 0.33,
+        "maxIowaitPct": 4.63,
+        "void": false
+      },
+      "specs": {
+        "hostMigrationBackup1of2Failover": {
+          "passed": false
+        },
+        "hostMigrationHandoff1of1": {
+          "passed": true
+        },
+        "threejsArenaFullE2E": {
+          "passed": true
+        }
+      },
+      "threejsArenaMetrics": {
+        "mode": "worker",
+        "webgl": {
+          "creator": {
+            "width": 1280,
+            "height": 800,
+            "distinctColors": 115
+          },
+          "member": {
+            "width": 1280,
+            "height": 800,
+            "distinctColors": 110
+          }
+        },
+        "epoch": {
+          "creator": 1,
+          "member": 1
+        },
+        "rolloverMs": 761.3,
+        "rolloverRebinds": {
+          "creator": 1,
+          "member": 1
+        },
+        "ephemeral": {
+          "creatorSent": 62,
+          "creatorReceived": 53,
+          "memberSent": 58,
+          "memberReceived": 59,
+          "creatorPulsesReceived": 2,
+          "memberPulsesReceived": 2,
+          "authorityMismatch": {
+            "creator": 1,
+            "member": 0
+          }
+        },
+        "durable": {
+          "authorSequenceBlocks": true,
+          "blocksConverged": 10,
+          "creatorIssueMs": [
+            10.7,
+            3.3,
+            11,
+            3.9
+          ],
+          "memberIssueMs": [
+            8.2,
+            4.2,
+            4.7,
+            19.5
+          ]
+        },
+        "errors": {
+          "creator": 0,
+          "member": 0
+        }
+      },
+      "hostMigrationBackupSummary": {
+        "scenario": "3d-arena-backup-1of2-failover",
+        "preFailoverEpoch": 1,
+        "postFailoverEpoch": 2,
+        "postFailoverNextEpoch": 3,
+        "failoverCount": 1,
+        "failoverRound": 1,
+        "blocksAfterFailover": 5,
+        "screenshot": "/home/user/int7/e2e/screenshots/member-failover-3d.png"
+      },
+      "transientMemberRendezvousConsoleErrorCount": 2
+    },
+    "unmodifiedPlaywrightRun2": {
+      "exitCode": 1,
+      "cpuSteal": {
+        "samples": 46,
+        "meanStealPct": 0.12,
+        "maxStealPct": 0.5,
+        "meanIowaitPct": 0.01,
+        "maxIowaitPct": 0.13,
+        "void": false
+      },
+      "specs": {
+        "hostMigrationBackup1of2Failover": {
+          "passed": true
+        },
+        "hostMigrationHandoff1of1": {
+          "passed": false
+        },
+        "threejsArenaFullE2E": {
+          "passed": true
+        }
+      },
+      "threejsArenaMetrics": {
+        "mode": "worker",
+        "webgl": {
+          "creator": {
+            "width": 1280,
+            "height": 800,
+            "distinctColors": 107
+          },
+          "member": {
+            "width": 1280,
+            "height": 800,
+            "distinctColors": 115
+          }
+        },
+        "epoch": {
+          "creator": 1,
+          "member": 1
+        },
+        "rolloverMs": 969.3,
+        "rolloverRebinds": {
+          "creator": 1,
+          "member": 1
+        },
+        "ephemeral": {
+          "creatorSent": 76,
+          "creatorReceived": 69,
+          "memberSent": 72,
+          "memberReceived": 72,
+          "creatorPulsesReceived": 2,
+          "memberPulsesReceived": 2,
+          "authorityMismatch": {
+            "creator": 0,
+            "member": 0
+          }
+        },
+        "durable": {
+          "authorSequenceBlocks": true,
+          "blocksConverged": 10,
+          "creatorIssueMs": [
+            11.8,
+            12.1,
+            7.7,
+            10.6
+          ],
+          "memberIssueMs": [
+            6.3,
+            10.3,
+            4.9,
+            7.6
+          ]
+        },
+        "errors": {
+          "creator": 0,
+          "member": 0
+        }
+      },
+      "hostMigrationBackupSummary": {
+        "scenario": "3d-arena-backup-1of2-failover",
+        "preFailoverEpoch": 1,
+        "postFailoverEpoch": 2,
+        "postFailoverNextEpoch": 3,
+        "failoverCount": 1,
+        "failoverRound": 1,
+        "blocksAfterFailover": 5,
+        "screenshot": "/home/user/int7/e2e/screenshots/member-failover-3d.png"
+      },
+      "transientMemberRendezvousConsoleErrorCount": 1
+    },
+    "readOnlySubStepTimingProbe": {
+      "cpuSteal": {
+        "samples": 35,
+        "meanStealPct": 0.27,
+        "maxStealPct": 0.87,
+        "meanIowaitPct": 0.01,
+        "maxIowaitPct": 0.13,
+        "void": false
+      },
+      "backupFailoverScenario": {
+        "ephemeralRemoteAgeMs": {
+          "atCreator": {
+            "samples": 15,
+            "medianMs": 3,
+            "p95Ms": 8,
+            "maxMs": 8
+          },
+          "atMember": {
+            "samples": 15,
+            "medianMs": 3,
+            "p95Ms": 5,
+            "maxMs": 5
+          }
+        },
+        "ephemeralRateLimited": {
+          "creator": 0,
+          "member": 0
+        },
+        "ephemeralHz": {
+          "creatorSendHz": 8,
+          "creatorRecvHz": 6,
+          "memberSendHz": 7,
+          "memberRecvHz": 8
+        },
+        "preFailoverIssueMs": {
+          "creator": [
+            9.4,
+            7.3
+          ],
+          "member": [
+            19.8
+          ]
+        },
+        "backupSetupMs": 442.8,
+        "failoverMs": 3434.9,
+        "failoverCount": 1,
+        "failoverRound": 1,
+        "postFailoverEpoch": 2,
+        "postFailoverBlockIssueMs": [
+          6.7,
+          2.5
+        ],
+        "postFailoverEpoch3Seal": {
+          "epoch": 3,
+          "rolloverMs": 1074.7
+        },
+        "blocksAfterFailover": 5,
+        "errors": {
+          "creator": [],
+          "member": []
+        }
+      },
+      "handoffScenario": {
+        "handoffTransferMs": 387,
+        "postCloseBlockIssueMs": 14.7,
+        "postCloseEpoch2Seal": {
+          "epoch": 2,
+          "rolloverMs": 98.3
+        },
+        "finalRole": "leader",
+        "failoverActive": false,
+        "blocks": 1,
+        "errors": {
+          "creator": [],
+          "member": []
+        }
+      }
+    }
+  }
+}

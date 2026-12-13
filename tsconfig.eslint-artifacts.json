@@ -1,0 +1,4 @@
+{
+	"extends": "./tsconfig.eslint.json",
+	"include": ["tests/fixtures/track-p2-*/**/artifact.mjs"]
+}

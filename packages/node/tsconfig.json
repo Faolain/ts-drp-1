@@ -3,9 +3,14 @@
 	"compilerOptions": {
 		"outDir": "dist"
 	},
-	"include": [
-		"src/**/*.ts",
-		"src/**/*.js",
-		"tests/**/*.ts"
+	"include": ["src/**/*.ts", "src/**/*.js", "src/**/*.json", "tests/**/*.ts"],
+	"exclude": [
+		"tests/async-drp.test.ts",
+		"tests/browser/fixtures/blueprint-fold.page.ts",
+		"tests/ephemeral-webrtc-e3-02-red.test.ts",
+		"tests/fetch-state-miss.test.ts",
+		"tests/handler-missing-object.test.ts",
+		"tests/sync-perf-contract.test.ts",
+		"tests/update-batch-cap.test.ts"
 	]
 }

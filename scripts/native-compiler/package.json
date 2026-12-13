@@ -1,0 +1,16 @@
+{
+	"name": "drp-native-compiler",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"bin": {
+		"drp-tsc": "./cli.mjs"
+	},
+	"exports": {
+		"types": "./types.d.ts",
+		"default": "./index.mjs"
+	},
+	"dependencies": {
+		"@typescript/native": "npm:typescript@7.0.2"
+	}
+}

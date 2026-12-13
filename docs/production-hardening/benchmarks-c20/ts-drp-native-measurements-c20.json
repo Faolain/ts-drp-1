@@ -1,0 +1,1752 @@
+{
+  "metadata": {
+    "track": "Track 12e — Wave 1 + Wave 2 (cand/int7-c20) Native Full-Stack Measurements",
+    "measuredAtUtc": "2026-12-08T18:46:00Z",
+    "commitSha": "da7f761ef374c5025cbe50e84eb940039f7b1eb4",
+    "branchRef": "codex/phase3a1b-p6-golden-path (cand/int7-c20 785629b7d)",
+    "baselineCommitSha": "bac4533f7c0d730dbf1ee5acdb22da936767bf73",
+    "gitTrackedDirty": false,
+    "host": {
+      "boxId": "bx_33jetwpv",
+      "os": "Ubuntu 24.04.4 LTS (Linux 6.8.0-117-generic x86_64)",
+      "cpu": "AMD EPYC (8 vCPU x86_64)",
+      "ram": "15.62 GiB",
+      "node": "v22.23.4",
+      "pnpm": "12.26.0 / 10.24.0",
+      "playwright": "1.65.2",
+      "chromium": "159.0.8154.6",
+      "firefox": "159.0"
+    },
+    "hostCpuSteal": {
+      "legA1_microSyncMirrorArchival": {
+        "samples": 35,
+        "meanStealPct": 0.4743,
+        "p95StealPct": 1.5,
+        "maxStealPct": 2.38,
+        "meanIowaitPct": 0.2606,
+        "maxIowaitPct": 3.14,
+        "void": false
+      },
+      "legA2_sb4AndEphemeralV3V4": {
+        "samples": 24,
+        "meanStealPct": 0.0054,
+        "p95StealPct": 0,
+        "maxStealPct": 0.13,
+        "meanIowaitPct": 0.9242,
+        "maxIowaitPct": 3.52,
+        "void": false
+      },
+      "perMoveCounts": {
+        "samples": 16,
+        "meanStealPct": 0.04,
+        "p95StealPct": 0.25,
+        "maxStealPct": 0.25,
+        "meanIowaitPct": 0.7419,
+        "maxIowaitPct": 2.02,
+        "void": false
+      },
+      "perMoveTiming": {
+        "samples": 16,
+        "meanStealPct": 0.0319,
+        "p95StealPct": 0.25,
+        "maxStealPct": 0.25,
+        "meanIowaitPct": 0.8875,
+        "maxIowaitPct": 3.59,
+        "void": false
+      },
+      "chatV6LanesFlat": {
+        "samples": 3,
+        "meanStealPct": 0,
+        "p95StealPct": 0,
+        "maxStealPct": 0,
+        "meanIowaitPct": 0.0833,
+        "maxIowaitPct": 0.25,
+        "void": false
+      },
+      "v3RoomEphemeralRollover": {
+        "samples": 11,
+        "meanStealPct": 0.0573,
+        "p95StealPct": 0.38,
+        "maxStealPct": 0.38,
+        "meanIowaitPct": 0.1036,
+        "maxIowaitPct": 0.38,
+        "void": false
+      },
+      "phase7a1MColdJoinV1AndV2": {
+        "samples": 171,
+        "meanStealPct": 0.0143,
+        "p95StealPct": 0.13,
+        "maxStealPct": 0.25,
+        "meanIowaitPct": 1.3693,
+        "maxIowaitPct": 3.69,
+        "void": false
+      },
+      "allLegsQuietBelow1Pct": true
+    }
+  },
+  "section1_microPrimitives": {
+    "nativeFastPathAvailable": true,
+    "syncVerifyPath": "native",
+    "asyncWebCryptoVerifyPath": "webcrypto",
+    "keychainEd25519Sign": {
+      "name": "keychain.signWithLocalAuthor",
+      "iterations": 3000,
+      "totalMs": 480.344,
+      "usPerOp": 160.115,
+      "opsPerSec": 6246
+    },
+    "protocolV3Ed25519VerifyStrictUncached": {
+      "name": "protocol-v3.verifyEd25519StrictTraced(uncached)",
+      "iterations": 3000,
+      "totalMs": 506.886,
+      "usPerOp": 168.962,
+      "opsPerSec": 5918
+    },
+    "protocolV3Ed25519VerifyCold": {
+      "name": "protocol-v3.verifyEd25519(cold-unique)",
+      "iterations": 2000,
+      "totalMs": 377.337,
+      "usPerOp": 188.669,
+      "opsPerSec": 5300
+    },
+    "protocolV3Ed25519VerifyMemoHit": {
+      "name": "protocol-v3.verifyEd25519(memo-hit)",
+      "iterations": 50000,
+      "totalMs": 211.639,
+      "usPerOp": 4.233,
+      "opsPerSec": 236252
+    },
+    "protocolV3Ed25519VerifyWebCrypto": {
+      "name": "protocol-v3.verifyEd25519StrictAsyncTraced(forceWebCrypto)",
+      "iterations": 3000,
+      "totalMs": 848.861,
+      "usPerOp": 282.954,
+      "opsPerSec": 3534
+    },
+    "canonicalSmallBytes": 61,
+    "canonicalEncodeSmall": {
+      "name": "canonical.encodeCanonical(smallOp)",
+      "iterations": 30000,
+      "totalMs": 123.333,
+      "usPerOp": 4.111,
+      "opsPerSec": 243243
+    },
+    "canonicalDecodeSmall": {
+      "name": "canonical.decodeCanonical(smallOp)",
+      "iterations": 30000,
+      "totalMs": 42.924,
+      "usPerOp": 1.431,
+      "opsPerSec": 698913
+    },
+    "canonicalVertexBytes": 483,
+    "canonicalEncodeVertex": {
+      "name": "canonical.encodeCanonical(vertex)",
+      "iterations": 20000,
+      "totalMs": 158.19,
+      "usPerOp": 7.909,
+      "opsPerSec": 126430
+    },
+    "canonicalDecodeVertex": {
+      "name": "canonical.decodeCanonical(vertex)",
+      "iterations": 20000,
+      "totalMs": 98.316,
+      "usPerOp": 4.916,
+      "opsPerSec": 203425
+    },
+    "canonicalScanFieldsEarlyExitVertex": {
+      "name": "canonical.scanCanonicalFields(vertex, earlyExit:true)",
+      "iterations": 30000,
+      "totalMs": 153.825,
+      "usPerOp": 5.127,
+      "opsPerSec": 195027
+    },
+    "canonicalScanFieldsEarlyExitSmall": {
+      "name": "canonical.scanCanonicalFields(smallOp, earlyExit:true)",
+      "iterations": 30000,
+      "totalMs": 71.183,
+      "usPerOp": 2.373,
+      "opsPerSec": 421446
+    },
+    "canonicalHashDomainVertex": {
+      "name": "canonical.hashDomain(vertex)",
+      "iterations": 20000,
+      "totalMs": 38.104,
+      "usPerOp": 1.905,
+      "opsPerSec": 524874
+    },
+    "canonicalHashDomain64KiB": {
+      "name": "canonical.hashDomain(64KiB)",
+      "iterations": 5000,
+      "totalMs": 324.585,
+      "usPerOp": 64.917,
+      "opsPerSec": 15404
+    },
+    "canonicalDomainHashStream64KiB": {
+      "name": "canonical.createDomainHashStream(64KiB)",
+      "iterations": 5000,
+      "totalMs": 288.003,
+      "usPerOp": 57.601,
+      "opsPerSec": 17361
+    },
+    "causalityDag400v64w": {
+      "vertexCount": 400,
+      "writerCount": 64,
+      "causalityIndexBuild": {
+        "name": "CausalityIndex.build(400v,64w)",
+        "iterations": 200,
+        "totalMs": 49.387,
+        "usPerOp": 246.936,
+        "opsPerSec": 4050
+      },
+      "topologicalOrder": {
+        "name": "topologicalOrder(400v,64w)",
+        "iterations": 500,
+        "totalMs": 1524.246,
+        "usPerOp": 3048.492,
+        "opsPerSec": 328
+      }
+    },
+    "gapRange512Runs32768Seqs": {
+      "disjointRuns": 512,
+      "totalGapSeqs": 32768,
+      "findCoveringGapRangeHitMid": {
+        "name": "findCoveringGapRange(512runs,hit)",
+        "iterations": 200000,
+        "totalMs": 5.374,
+        "usPerOp": 0.027,
+        "opsPerSec": 37217715
+      },
+      "findCoveringGapRangeMiss": {
+        "name": "findCoveringGapRange(512runs,miss)",
+        "iterations": 200000,
+        "totalMs": 5.937,
+        "usPerOp": 0.03,
+        "opsPerSec": 33686627
+      }
+    }
+  },
+  "section2_perMoveHotPathAndDurability": {
+    "perMoveCostNative": {
+      "passed": true,
+      "counts": {
+        "warmup": 8,
+        "measured": 16,
+        "deepAt": 48,
+        "early": {
+          "writerMove": {
+            "select": 201,
+            "pragma": 24,
+            "insert": 4,
+            "update": 10,
+            "delete": 0,
+            "readTransactions": 22,
+            "writeTransactions": 13,
+            "rolledBackWrites": 4,
+            "prepares": 0,
+            "encodes": 37,
+            "decodes": 23.63,
+            "encodedBytes": 33571.88,
+            "decodedBytes": 9198.63,
+            "rows": 168,
+            "hashedBytes": 1046.63,
+            "verifies": 1,
+            "verifiesDist": 0,
+            "verifyMemoHits": 3,
+            "ownFenceVerifies": 0,
+            "ownFenceVerifyMemoHits": 0
+          },
+          "creatorMove": {
+            "select": 0,
+            "pragma": 0,
+            "insert": 0,
+            "update": 0,
+            "delete": 0,
+            "readTransactions": 0,
+            "writeTransactions": 0,
+            "rolledBackWrites": 0,
+            "prepares": 0,
+            "encodes": 0,
+            "decodes": 0,
+            "encodedBytes": 0,
+            "decodedBytes": 0,
+            "rows": 0,
+            "hashedBytes": 0,
+            "verifies": 0,
+            "verifiesDist": 0,
+            "verifyMemoHits": 0,
+            "ownFenceVerifies": 0,
+            "ownFenceVerifyMemoHits": 0
+          },
+          "byStep": {
+            "writer.issue": {
+              "select": 103,
+              "pragma": 13,
+              "insert": 3,
+              "update": 9,
+              "delete": 0,
+              "readTransactions": 6,
+              "writeTransactions": 5,
+              "rolledBackWrites": 0,
+              "prepares": 0,
+              "encodes": 17,
+              "decodes": 10.63,
+              "encodedBytes": 5107.75,
+              "decodedBytes": 3530.56,
+              "rows": 117,
+              "hashedBytes": 581.75,
+              "verifies": 1,
+              "verifiesDist": 0,
+              "verifyMemoHits": 2,
+              "ownFenceVerifies": 0,
+              "ownFenceVerifyMemoHits": 0
+            },
+            "creator.admit": {
+              "select": 98,
+              "pragma": 11,
+              "insert": 1,
+              "update": 1,
+              "delete": 0,
+              "readTransactions": 16,
+              "writeTransactions": 8,
+              "rolledBackWrites": 4,
+              "prepares": 0,
+              "encodes": 20,
+              "decodes": 13,
+              "encodedBytes": 28464.13,
+              "decodedBytes": 5668.06,
+              "rows": 51,
+              "hashedBytes": 464.88,
+              "verifies": 0,
+              "verifiesDist": 0,
+              "verifyMemoHits": 1,
+              "ownFenceVerifies": 0,
+              "ownFenceVerifyMemoHits": 0
+            },
+            "creator.issue": {
+              "select": 0,
+              "pragma": 0,
+              "insert": 0,
+              "update": 0,
+              "delete": 0,
+              "readTransactions": 0,
+              "writeTransactions": 0,
+              "rolledBackWrites": 0,
+              "prepares": 0,
+              "encodes": 0,
+              "decodes": 0,
+              "encodedBytes": 0,
+              "decodedBytes": 0,
+              "rows": 0,
+              "hashedBytes": 0,
+              "verifies": 0,
+              "verifiesDist": 0,
+              "verifyMemoHits": 0,
+              "ownFenceVerifies": 0,
+              "ownFenceVerifyMemoHits": 0
+            },
+            "writer.receive": {
+              "select": 0,
+              "pragma": 0,
+              "insert": 0,
+              "update": 0,
+              "delete": 0,
+              "readTransactions": 0,
+              "writeTransactions": 0,
+              "rolledBackWrites": 0,
+              "prepares": 0,
+              "encodes": 0,
+              "decodes": 0,
+              "encodedBytes": 0,
+              "decodedBytes": 0,
+              "rows": 0,
+              "hashedBytes": 0,
+              "verifies": 0,
+              "verifiesDist": 0,
+              "verifyMemoHits": 0,
+              "ownFenceVerifies": 0,
+              "ownFenceVerifyMemoHits": 0
+            }
+          }
+        },
+        "deep": {
+          "writerMove": {
+            "select": 201,
+            "pragma": 24,
+            "insert": 4,
+            "update": 10,
+            "delete": 0,
+            "readTransactions": 22,
+            "writeTransactions": 13,
+            "rolledBackWrites": 4,
+            "prepares": 0,
+            "encodes": 37,
+            "decodes": 23.44,
+            "encodedBytes": 33710.5,
+            "decodedBytes": 9198.44,
+            "rows": 168,
+            "hashedBytes": 1049.25,
+            "verifies": 1,
+            "verifiesDist": 0,
+            "verifyMemoHits": 3,
+            "ownFenceVerifies": 0,
+            "ownFenceVerifyMemoHits": 0
+          },
+          "creatorMove": {
+            "select": 0,
+            "pragma": 0,
+            "insert": 0,
+            "update": 0,
+            "delete": 0,
+            "readTransactions": 0,
+            "writeTransactions": 0,
+            "rolledBackWrites": 0,
+            "prepares": 0,
+            "encodes": 0,
+            "decodes": 0,
+            "encodedBytes": 0,
+            "decodedBytes": 0,
+            "rows": 0,
+            "hashedBytes": 0,
+            "verifies": 0,
+            "verifiesDist": 0,
+            "verifyMemoHits": 0,
+            "ownFenceVerifies": 0,
+            "ownFenceVerifyMemoHits": 0
+          },
+          "byStep": {
+            "writer.issue": {
+              "select": 103,
+              "pragma": 13,
+              "insert": 3,
+              "update": 9,
+              "delete": 0,
+              "readTransactions": 6,
+              "writeTransactions": 5,
+              "rolledBackWrites": 0,
+              "prepares": 0,
+              "encodes": 17,
+              "decodes": 10.44,
+              "encodedBytes": 5118.25,
+              "decodedBytes": 3526.44,
+              "rows": 117,
+              "hashedBytes": 583.13,
+              "verifies": 1,
+              "verifiesDist": 0,
+              "verifyMemoHits": 2,
+              "ownFenceVerifies": 0,
+              "ownFenceVerifyMemoHits": 0
+            },
+            "creator.admit": {
+              "select": 98,
+              "pragma": 11,
+              "insert": 1,
+              "update": 1,
+              "delete": 0,
+              "readTransactions": 16,
+              "writeTransactions": 8,
+              "rolledBackWrites": 4,
+              "prepares": 0,
+              "encodes": 20,
+              "decodes": 13,
+              "encodedBytes": 28592.25,
+              "decodedBytes": 5672,
+              "rows": 51,
+              "hashedBytes": 466.13,
+              "verifies": 0,
+              "verifiesDist": 0,
+              "verifyMemoHits": 1,
+              "ownFenceVerifies": 0,
+              "ownFenceVerifyMemoHits": 0
+            },
+            "creator.issue": {
+              "select": 0,
+              "pragma": 0,
+              "insert": 0,
+              "update": 0,
+              "delete": 0,
+              "readTransactions": 0,
+              "writeTransactions": 0,
+              "rolledBackWrites": 0,
+              "prepares": 0,
+              "encodes": 0,
+              "decodes": 0,
+              "encodedBytes": 0,
+              "decodedBytes": 0,
+              "rows": 0,
+              "hashedBytes": 0,
+              "verifies": 0,
+              "verifiesDist": 0,
+              "verifyMemoHits": 0,
+              "ownFenceVerifies": 0,
+              "ownFenceVerifyMemoHits": 0
+            },
+            "writer.receive": {
+              "select": 0,
+              "pragma": 0,
+              "insert": 0,
+              "update": 0,
+              "delete": 0,
+              "readTransactions": 0,
+              "writeTransactions": 0,
+              "rolledBackWrites": 0,
+              "prepares": 0,
+              "encodes": 0,
+              "decodes": 0,
+              "encodedBytes": 0,
+              "decodedBytes": 0,
+              "rows": 0,
+              "hashedBytes": 0,
+              "verifies": 0,
+              "verifiesDist": 0,
+              "verifyMemoHits": 0,
+              "ownFenceVerifies": 0,
+              "ownFenceVerifyMemoHits": 0
+            }
+          }
+        },
+        "budget": {
+          "select": 520,
+          "transactions": 75,
+          "rolledBackWrites": 4,
+          "prepares": 16,
+          "encodes": 825,
+          "encodedBytes": 320000,
+          "decodedBytes": 30000,
+          "rows": 730,
+          "hashedBytes": 41000,
+          "verifies": 1,
+          "growth": 1.25
+        }
+      },
+      "timing": {
+        "warmup": 8,
+        "measured": 16,
+        "deepAt": 48,
+        "early": {
+          "cpuMsPerMove": 74.43631249999999,
+          "wallMsPerMove": 62.1472080625
+        },
+        "deep": {
+          "cpuMsPerMove": 63.153062499999976,
+          "wallMsPerMove": 59.8125241875
+        },
+        "curve": [
+          {
+            "from": 0,
+            "cpuMsPerMove": 87.51893749999999,
+            "wallMsPerMove": 82.35062306250006
+          },
+          {
+            "from": 16,
+            "cpuMsPerMove": 71.1825,
+            "wallMsPerMove": 67.81134456250004
+          },
+          {
+            "from": 32,
+            "cpuMsPerMove": 64.5476875,
+            "wallMsPerMove": 62.060672312499946
+          },
+          {
+            "from": 48,
+            "cpuMsPerMove": 63.153062499999976,
+            "wallMsPerMove": 59.8125241875
+          }
+        ]
+      },
+      "deepToEarlyRatios": {
+        "encodes": 1,
+        "decodes": 0.992,
+        "encodedBytes": 1.0041,
+        "decodedBytes": 1,
+        "rows": 1,
+        "writeTransactions": 1
+      }
+    },
+    "chatV6LanesFlat": {
+      "passed": true,
+      "testsPassed": 4,
+      "moveWork": {
+        "small": {
+          "fold": 54,
+          "foldSetAdds": 21,
+          "reserve": 27,
+          "window": 22
+        },
+        "large": {
+          "fold": 54,
+          "foldSetAdds": 21,
+          "reserve": 27,
+          "window": 252
+        }
+      },
+      "reclaimWork": {
+        "window": 255,
+        "fold": 114,
+        "foldSetAdds": 23,
+        "reserve": 57
+      }
+    },
+    "nodeSqliteDurabilityRoomDatabase": {
+      "strictLegacyWriter30": {
+        "role": "writer",
+        "mode": "strictLegacy(room-database, no-seq-blocks)",
+        "moves": 30,
+        "submitToSendMs": {
+          "n": 30,
+          "mean": 21.311,
+          "p50": 21.071,
+          "p95": 27.604,
+          "p99": 29.108,
+          "min": 17.128,
+          "max": 29.108
+        },
+        "issueMs": {
+          "n": 30,
+          "mean": 24.501,
+          "p50": 24.316,
+          "p95": 30.82,
+          "p99": 33.51,
+          "min": 20.064,
+          "max": 33.51
+        },
+        "preSendSqliteCommits": {
+          "n": 30,
+          "mean": 8,
+          "p50": 8,
+          "p95": 8,
+          "p99": 8,
+          "min": 8,
+          "max": 8,
+          "zeroCommitMoves": 0,
+          "totalMoves": 30
+        },
+        "totalMoveCommits": {
+          "n": 30,
+          "mean": 11,
+          "p50": 11,
+          "p95": 11,
+          "p99": 11,
+          "min": 11,
+          "max": 11,
+          "zeroCommitMoves": 0,
+          "totalMoves": 30
+        },
+        "totalMoveBeginImmediate": {
+          "n": 30,
+          "mean": 5,
+          "p50": 5,
+          "p95": 5,
+          "p99": 5,
+          "min": 5,
+          "max": 5,
+          "zeroCommitMoves": 0,
+          "totalMoves": 30
+        }
+      },
+      "strictLegacyCreator30": {
+        "role": "creator",
+        "mode": "strictLegacy(room-database, no-seq-blocks)",
+        "moves": 30,
+        "submitToSendMs": {
+          "n": 30,
+          "mean": 40.676,
+          "p50": 40.492,
+          "p95": 45.697,
+          "p99": 52.396,
+          "min": 33.78,
+          "max": 52.396
+        },
+        "issueMs": {
+          "n": 30,
+          "mean": 43.782,
+          "p50": 43.519,
+          "p95": 47.89,
+          "p99": 55.357,
+          "min": 36.431,
+          "max": 55.357
+        },
+        "preSendSqliteCommits": {
+          "n": 30,
+          "mean": 26,
+          "p50": 26,
+          "p95": 26,
+          "p99": 26,
+          "min": 26,
+          "max": 26,
+          "zeroCommitMoves": 0,
+          "totalMoves": 30
+        },
+        "totalMoveCommits": {
+          "n": 30,
+          "mean": 29,
+          "p50": 29,
+          "p95": 29,
+          "p99": 29,
+          "min": 29,
+          "max": 29,
+          "zeroCommitMoves": 0,
+          "totalMoves": 30
+        },
+        "totalMoveBeginImmediate": {
+          "n": 30,
+          "mean": 6,
+          "p50": 6,
+          "p95": 6,
+          "p99": 6,
+          "min": 6,
+          "max": 6,
+          "zeroCommitMoves": 0,
+          "totalMoves": 30
+        }
+      },
+      "strictSingleCommitWriter30": {
+        "role": "writer",
+        "mode": "strictSingleCommit(room-database, authorSequenceBlocks:1)",
+        "moves": 30,
+        "submitToSendMs": {
+          "n": 30,
+          "mean": 10.885,
+          "p50": 10.422,
+          "p95": 14.586,
+          "p99": 14.818,
+          "min": 8.627,
+          "max": 14.818
+        },
+        "issueMs": {
+          "n": 30,
+          "mean": 11.109,
+          "p50": 10.616,
+          "p95": 14.805,
+          "p99": 15.041,
+          "min": 8.823,
+          "max": 15.041
+        },
+        "preSendSqliteCommits": {
+          "n": 30,
+          "mean": 4,
+          "p50": 4,
+          "p95": 4,
+          "p99": 4,
+          "min": 4,
+          "max": 4,
+          "zeroCommitMoves": 0,
+          "totalMoves": 30
+        },
+        "totalMoveCommits": {
+          "n": 30,
+          "mean": 5,
+          "p50": 5,
+          "p95": 5,
+          "p99": 5,
+          "min": 5,
+          "max": 5,
+          "zeroCommitMoves": 0,
+          "totalMoves": 30
+        },
+        "totalMoveBeginImmediate": {
+          "n": 30,
+          "mean": 1,
+          "p50": 1,
+          "p95": 1,
+          "p99": 1,
+          "min": 1,
+          "max": 1,
+          "zeroCommitMoves": 0,
+          "totalMoves": 30
+        }
+      },
+      "strictSingleCommitCreator30": {
+        "role": "creator",
+        "mode": "strictSingleCommit(room-database, authorSequenceBlocks:1)",
+        "moves": 30,
+        "submitToSendMs": {
+          "n": 30,
+          "mean": 31.615,
+          "p50": 30.401,
+          "p95": 38.743,
+          "p99": 39.265,
+          "min": 26.672,
+          "max": 39.265
+        },
+        "issueMs": {
+          "n": 30,
+          "mean": 31.834,
+          "p50": 30.656,
+          "p95": 39.04,
+          "p99": 39.591,
+          "min": 26.883,
+          "max": 39.591
+        },
+        "preSendSqliteCommits": {
+          "n": 30,
+          "mean": 20,
+          "p50": 20,
+          "p95": 20,
+          "p99": 20,
+          "min": 20,
+          "max": 20,
+          "zeroCommitMoves": 0,
+          "totalMoves": 30
+        },
+        "totalMoveCommits": {
+          "n": 30,
+          "mean": 21,
+          "p50": 21,
+          "p95": 21,
+          "p99": 21,
+          "min": 21,
+          "max": 21,
+          "zeroCommitMoves": 0,
+          "totalMoves": 30
+        },
+        "totalMoveBeginImmediate": {
+          "n": 30,
+          "mean": 3,
+          "p50": 3,
+          "p95": 3,
+          "p99": 3,
+          "min": 3,
+          "max": 3,
+          "zeroCommitMoves": 0,
+          "totalMoves": 30
+        }
+      },
+      "writeBehindWriterBurst30": {
+        "role": "writer",
+        "mode": "writeBehind(room-database, authorSequenceBlocks:1, burst)",
+        "moves": 30,
+        "submitToSendMs": {
+          "n": 30,
+          "mean": 3.18,
+          "p50": 1.966,
+          "p95": 10.669,
+          "p99": 13.009,
+          "min": 1.718,
+          "max": 13.009
+        },
+        "issueMs": {
+          "n": 30,
+          "mean": 3.261,
+          "p50": 2.029,
+          "p95": 10.753,
+          "p99": 13.093,
+          "min": 1.763,
+          "max": 13.093
+        },
+        "preSendSqliteCommits": {
+          "n": 30,
+          "mean": 0.167,
+          "p50": 0,
+          "p95": 1,
+          "p99": 2,
+          "min": 0,
+          "max": 2,
+          "zeroCommitMoves": 26,
+          "totalMoves": 30
+        },
+        "totalMoveCommits": {
+          "n": 30,
+          "mean": 0.167,
+          "p50": 0,
+          "p95": 1,
+          "p99": 2,
+          "min": 0,
+          "max": 2,
+          "zeroCommitMoves": 26,
+          "totalMoves": 30
+        },
+        "totalMoveBeginImmediate": {
+          "n": 30,
+          "mean": 0.167,
+          "p50": 0,
+          "p95": 1,
+          "p99": 2,
+          "min": 0,
+          "max": 2,
+          "zeroCommitMoves": 26,
+          "totalMoves": 30
+        }
+      },
+      "writeBehindCreatorBurst30": {
+        "role": "creator",
+        "mode": "writeBehind(room-database, authorSequenceBlocks:1, burst)",
+        "moves": 30,
+        "submitToSendMs": {
+          "n": 30,
+          "mean": 3.456,
+          "p50": 2.046,
+          "p95": 10.023,
+          "p99": 12.282,
+          "min": 1.751,
+          "max": 12.282
+        },
+        "issueMs": {
+          "n": 30,
+          "mean": 3.508,
+          "p50": 2.114,
+          "p95": 10.115,
+          "p99": 12.344,
+          "min": 1.788,
+          "max": 12.344
+        },
+        "preSendSqliteCommits": {
+          "n": 30,
+          "mean": 0.333,
+          "p50": 0,
+          "p95": 2,
+          "p99": 3,
+          "min": 0,
+          "max": 3,
+          "zeroCommitMoves": 25,
+          "totalMoves": 30
+        },
+        "totalMoveCommits": {
+          "n": 30,
+          "mean": 0.333,
+          "p50": 0,
+          "p95": 2,
+          "p99": 3,
+          "min": 0,
+          "max": 3,
+          "zeroCommitMoves": 25,
+          "totalMoves": 30
+        },
+        "totalMoveBeginImmediate": {
+          "n": 30,
+          "mean": 0.167,
+          "p50": 0,
+          "p95": 1,
+          "p99": 2,
+          "min": 0,
+          "max": 2,
+          "zeroCommitMoves": 26,
+          "totalMoves": 30
+        }
+      },
+      "writeBehindWriterPaced60Hz48": {
+        "role": "writer",
+        "mode": "writeBehind(room-database, authorSequenceBlocks:1, paced@60Hz)",
+        "moves": 48,
+        "submitToSendMs": {
+          "n": 48,
+          "mean": 3.897,
+          "p50": 3.9,
+          "p95": 4.677,
+          "p99": 8.45,
+          "min": 1.936,
+          "max": 8.45
+        },
+        "issueMs": {
+          "n": 48,
+          "mean": 3.996,
+          "p50": 3.979,
+          "p95": 4.778,
+          "p99": 8.56,
+          "min": 1.999,
+          "max": 8.56
+        },
+        "preSendSqliteCommits": {
+          "n": 48,
+          "mean": 0.042,
+          "p50": 0,
+          "p95": 0,
+          "p99": 2,
+          "min": 0,
+          "max": 2,
+          "zeroCommitMoves": 47,
+          "totalMoves": 48
+        },
+        "totalMoveCommits": {
+          "n": 48,
+          "mean": 0.042,
+          "p50": 0,
+          "p95": 0,
+          "p99": 2,
+          "min": 0,
+          "max": 2,
+          "zeroCommitMoves": 47,
+          "totalMoves": 48
+        },
+        "totalMoveBeginImmediate": {
+          "n": 48,
+          "mean": 0.042,
+          "p50": 0,
+          "p95": 0,
+          "p99": 2,
+          "min": 0,
+          "max": 2,
+          "zeroCommitMoves": 47,
+          "totalMoves": 48
+        }
+      },
+      "writeBehindCreatorPaced60Hz48": {
+        "role": "creator",
+        "mode": "writeBehind(room-database, authorSequenceBlocks:1, paced@60Hz)",
+        "moves": 48,
+        "submitToSendMs": {
+          "n": 48,
+          "mean": 4.432,
+          "p50": 4.555,
+          "p95": 5.596,
+          "p99": 9.329,
+          "min": 2.326,
+          "max": 9.329
+        },
+        "issueMs": {
+          "n": 48,
+          "mean": 4.534,
+          "p50": 4.679,
+          "p95": 5.715,
+          "p99": 9.424,
+          "min": 2.385,
+          "max": 9.424
+        },
+        "preSendSqliteCommits": {
+          "n": 48,
+          "mean": 0.604,
+          "p50": 1,
+          "p95": 1,
+          "p99": 3,
+          "min": 0,
+          "max": 3,
+          "zeroCommitMoves": 21,
+          "totalMoves": 48
+        },
+        "totalMoveCommits": {
+          "n": 48,
+          "mean": 0.604,
+          "p50": 1,
+          "p95": 1,
+          "p99": 3,
+          "min": 0,
+          "max": 3,
+          "zeroCommitMoves": 21,
+          "totalMoves": 48
+        },
+        "totalMoveBeginImmediate": {
+          "n": 48,
+          "mean": 0.042,
+          "p50": 0,
+          "p95": 0,
+          "p99": 2,
+          "min": 0,
+          "max": 2,
+          "zeroCommitMoves": 47,
+          "totalMoves": 48
+        }
+      }
+    },
+    "nodeSqliteDurabilityLegacySixStoreReference": {
+      "strictWriter30": {
+        "role": "writer",
+        "mode": "strict(save-then-send)",
+        "moves": 30,
+        "submitToSendMs": {
+          "n": 30,
+          "mean": 23.383,
+          "p50": 22.096,
+          "p95": 32.614,
+          "p99": 38.734,
+          "min": 15.929,
+          "max": 38.734
+        },
+        "issueMs": {
+          "n": 30,
+          "mean": 27.061,
+          "p50": 25.887,
+          "p95": 36.765,
+          "p99": 44.005,
+          "min": 18.368,
+          "max": 44.005
+        },
+        "preSendSqliteCommits": {
+          "n": 30,
+          "mean": 6,
+          "p50": 6,
+          "p95": 6,
+          "p99": 6,
+          "min": 6,
+          "max": 6,
+          "zeroCommitMoves": 0,
+          "totalMoves": 30
+        },
+        "totalMoveCommits": {
+          "n": 30,
+          "mean": 9,
+          "p50": 9,
+          "p95": 9,
+          "p99": 9,
+          "min": 9,
+          "max": 9,
+          "zeroCommitMoves": 0,
+          "totalMoves": 30
+        },
+        "totalMoveBeginImmediate": {
+          "n": 30,
+          "mean": 4,
+          "p50": 4,
+          "p95": 4,
+          "p99": 4,
+          "min": 4,
+          "max": 4,
+          "zeroCommitMoves": 0,
+          "totalMoves": 30
+        }
+      },
+      "strictCreator30": {
+        "role": "creator",
+        "mode": "strict(save-then-send)",
+        "moves": 30,
+        "submitToSendMs": {
+          "n": 30,
+          "mean": 40.394,
+          "p50": 39.036,
+          "p95": 52.98,
+          "p99": 55.281,
+          "min": 31.295,
+          "max": 55.281
+        },
+        "issueMs": {
+          "n": 30,
+          "mean": 43.628,
+          "p50": 41.945,
+          "p95": 55.903,
+          "p99": 58.272,
+          "min": 33.725,
+          "max": 58.272
+        },
+        "preSendSqliteCommits": {
+          "n": 30,
+          "mean": 18,
+          "p50": 18,
+          "p95": 18,
+          "p99": 18,
+          "min": 18,
+          "max": 18,
+          "zeroCommitMoves": 0,
+          "totalMoves": 30
+        },
+        "totalMoveCommits": {
+          "n": 30,
+          "mean": 21,
+          "p50": 21,
+          "p95": 21,
+          "p99": 21,
+          "min": 21,
+          "max": 21,
+          "zeroCommitMoves": 0,
+          "totalMoves": 30
+        },
+        "totalMoveBeginImmediate": {
+          "n": 30,
+          "mean": 9,
+          "p50": 9,
+          "p95": 9,
+          "p99": 9,
+          "min": 9,
+          "max": 9,
+          "zeroCommitMoves": 0,
+          "totalMoves": 30
+        }
+      },
+      "writeBehindWriterBurst30": {
+        "role": "writer",
+        "mode": "writeBehind(authorSequenceBlocks:1, burst)",
+        "moves": 30,
+        "submitToSendMs": {
+          "n": 30,
+          "mean": 3.604,
+          "p50": 2.602,
+          "p95": 12.269,
+          "p99": 25.084,
+          "min": 1.658,
+          "max": 25.084
+        },
+        "issueMs": {
+          "n": 30,
+          "mean": 3.677,
+          "p50": 2.662,
+          "p95": 12.696,
+          "p99": 25.28,
+          "min": 1.695,
+          "max": 25.28
+        },
+        "preSendSqliteCommits": {
+          "n": 30,
+          "mean": 0.067,
+          "p50": 0,
+          "p95": 1,
+          "p99": 1,
+          "min": 0,
+          "max": 1,
+          "zeroCommitMoves": 28,
+          "totalMoves": 30
+        },
+        "totalMoveCommits": {
+          "n": 30,
+          "mean": 0.067,
+          "p50": 0,
+          "p95": 1,
+          "p99": 1,
+          "min": 0,
+          "max": 1,
+          "zeroCommitMoves": 28,
+          "totalMoves": 30
+        },
+        "totalMoveBeginImmediate": {
+          "n": 30,
+          "mean": 0.067,
+          "p50": 0,
+          "p95": 1,
+          "p99": 1,
+          "min": 0,
+          "max": 1,
+          "zeroCommitMoves": 28,
+          "totalMoves": 30
+        }
+      },
+      "writeBehindCreatorBurst30": {
+        "role": "creator",
+        "mode": "writeBehind(authorSequenceBlocks:1, burst)",
+        "moves": 30,
+        "submitToSendMs": {
+          "n": 30,
+          "mean": 3.923,
+          "p50": 3.033,
+          "p95": 8.137,
+          "p99": 22.101,
+          "min": 1.805,
+          "max": 22.101
+        },
+        "issueMs": {
+          "n": 30,
+          "mean": 3.99,
+          "p50": 3.095,
+          "p95": 8.28,
+          "p99": 22.283,
+          "min": 1.838,
+          "max": 22.283
+        },
+        "preSendSqliteCommits": {
+          "n": 30,
+          "mean": 0.067,
+          "p50": 0,
+          "p95": 1,
+          "p99": 1,
+          "min": 0,
+          "max": 1,
+          "zeroCommitMoves": 28,
+          "totalMoves": 30
+        },
+        "totalMoveCommits": {
+          "n": 30,
+          "mean": 0.067,
+          "p50": 0,
+          "p95": 1,
+          "p99": 1,
+          "min": 0,
+          "max": 1,
+          "zeroCommitMoves": 28,
+          "totalMoves": 30
+        },
+        "totalMoveBeginImmediate": {
+          "n": 30,
+          "mean": 0.067,
+          "p50": 0,
+          "p95": 1,
+          "p99": 1,
+          "min": 0,
+          "max": 1,
+          "zeroCommitMoves": 28,
+          "totalMoves": 30
+        }
+      },
+      "writeBehindWriterPaced60Hz48": {
+        "role": "writer",
+        "mode": "writeBehind(authorSequenceBlocks:1, paced@60Hz)",
+        "moves": 48,
+        "submitToSendMs": {
+          "n": 48,
+          "mean": 4.389,
+          "p50": 4.486,
+          "p95": 5.918,
+          "p99": 6.495,
+          "min": 2.45,
+          "max": 6.495
+        },
+        "issueMs": {
+          "n": 48,
+          "mean": 4.508,
+          "p50": 4.62,
+          "p95": 6.086,
+          "p99": 6.606,
+          "min": 2.52,
+          "max": 6.606
+        },
+        "preSendSqliteCommits": {
+          "n": 48,
+          "mean": 0.021,
+          "p50": 0,
+          "p95": 0,
+          "p99": 1,
+          "min": 0,
+          "max": 1,
+          "zeroCommitMoves": 47,
+          "totalMoves": 48
+        },
+        "totalMoveCommits": {
+          "n": 48,
+          "mean": 0.021,
+          "p50": 0,
+          "p95": 0,
+          "p99": 1,
+          "min": 0,
+          "max": 1,
+          "zeroCommitMoves": 47,
+          "totalMoves": 48
+        },
+        "totalMoveBeginImmediate": {
+          "n": 48,
+          "mean": 0.021,
+          "p50": 0,
+          "p95": 0,
+          "p99": 1,
+          "min": 0,
+          "max": 1,
+          "zeroCommitMoves": 47,
+          "totalMoves": 48
+        }
+      },
+      "writeBehindCreatorPaced60Hz48": {
+        "role": "creator",
+        "mode": "writeBehind(authorSequenceBlocks:1, paced@60Hz)",
+        "moves": 48,
+        "submitToSendMs": {
+          "n": 48,
+          "mean": 4.198,
+          "p50": 4.355,
+          "p95": 5.518,
+          "p99": 6.402,
+          "min": 2.643,
+          "max": 6.402
+        },
+        "issueMs": {
+          "n": 48,
+          "mean": 4.301,
+          "p50": 4.492,
+          "p95": 5.673,
+          "p99": 6.497,
+          "min": 2.717,
+          "max": 6.497
+        },
+        "preSendSqliteCommits": {
+          "n": 48,
+          "mean": 0.021,
+          "p50": 0,
+          "p95": 0,
+          "p99": 1,
+          "min": 0,
+          "max": 1,
+          "zeroCommitMoves": 47,
+          "totalMoves": 48
+        },
+        "totalMoveCommits": {
+          "n": 48,
+          "mean": 0.021,
+          "p50": 0,
+          "p95": 0,
+          "p99": 1,
+          "min": 0,
+          "max": 1,
+          "zeroCommitMoves": 47,
+          "totalMoves": 48
+        },
+        "totalMoveBeginImmediate": {
+          "n": 48,
+          "mean": 0.021,
+          "p50": 0,
+          "p95": 0,
+          "p99": 1,
+          "min": 0,
+          "max": 1,
+          "zeroCommitMoves": 47,
+          "totalMoves": 48
+        }
+      }
+    }
+  },
+  "section3_ephemeralMovementAndRollover": {
+    "v3RoomEphemeralRolloverVitest128Hz": {
+      "passed": true,
+      "ticks": 128,
+      "delivered": 130,
+      "coalesced": 30,
+      "mismatches": 0,
+      "rateLimited": 0,
+      "latencyMs": {
+        "p50": 0.107,
+        "p95": 0.183,
+        "p99": 0.344,
+        "max": 0.354
+      }
+    },
+    "ephemeral128HzRolloverV3VsV4": {
+      "v3": {
+        "wireVersion": 3,
+        "payloadBytes": 32,
+        "steadyStateWireFrameBytes": 125,
+        "adjacentRolloverWireFrameBytes": 189,
+        "ticks": 256,
+        "delivered": 256,
+        "rolloverRebinds": 2,
+        "sustainedDrops": 0,
+        "authorityMismatch": 0,
+        "rateLimited": 0,
+        "stale": 0,
+        "malformed": 0,
+        "senderDropped": 0,
+        "deliveryLatencyMs": {
+          "n": 256,
+          "mean": 0.164,
+          "p50": 0.138,
+          "p95": 0.231,
+          "p99": 0.784,
+          "min": 0.052,
+          "max": 3.349
+        }
+      },
+      "v4Compact": {
+        "wireVersion": 4,
+        "payloadBytes": 32,
+        "steadyStateWireFrameBytes": 73,
+        "adjacentRolloverWireFrameBytes": 106,
+        "ticks": 256,
+        "delivered": 256,
+        "rolloverRebinds": 2,
+        "sustainedDrops": 0,
+        "authorityMismatch": 0,
+        "rateLimited": 0,
+        "stale": 0,
+        "malformed": 0,
+        "senderDropped": 0,
+        "deliveryLatencyMs": {
+          "n": 256,
+          "mean": 0.14,
+          "p50": 0.128,
+          "p95": 0.198,
+          "p99": 0.633,
+          "min": 0.055,
+          "max": 1.003
+        }
+      }
+    }
+  },
+  "section4_syncMirrorAndArchival": {
+    "sync64WriterAndBloom": {
+      "writers": 64,
+      "totalVertices": 256,
+      "missingOps": 32,
+      "v1KnownDigestFrameBytes": 14926,
+      "svV2FrameBytesWithFingerprint": 132,
+      "svV2FrameBytesNoFingerprint": 124,
+      "svV2DiffMode": "delta",
+      "svV2OfferedCount": 32,
+      "svV2DuplicateOffers": 0,
+      "svV2CatchUpRttsFor32Ops": 1,
+      "svV2BuildAndEncode": {
+        "name": "svV2.build+encode(64w)",
+        "iterations": 5000,
+        "totalMs": 4884.918,
+        "usPerOp": 976.984,
+        "opsPerSec": 1024
+      },
+      "svV2Decode": {
+        "name": "svV2.decode(64w)",
+        "iterations": 20000,
+        "totalMs": 38.033,
+        "usPerOp": 1.902,
+        "opsPerSec": 525858
+      },
+      "svV2Diff": {
+        "name": "svV2.diff(64w,256v,32missing)",
+        "iterations": 5000,
+        "totalMs": 6101.869,
+        "usPerOp": 1220.374,
+        "opsPerSec": 819
+      },
+      "bloomSync64Heads": {
+        "exactHeadsCanonicalBytes": 4235,
+        "bloomWireBytes": 105,
+        "compressionRatio": 40.33,
+        "planMode": "bloom-filtered",
+        "planOfferedCount": 32,
+        "buildAndEncode": {
+          "name": "bloomSync.create+encode(64heads)",
+          "iterations": 5000,
+          "totalMs": 1939.486,
+          "usPerOp": 387.897,
+          "opsPerSec": 2578
+        },
+        "decodeAndPlan": {
+          "name": "bloomSync.decode+plan(64heads)",
+          "iterations": 5000,
+          "totalMs": 2726.46,
+          "usPerOp": 545.292,
+          "opsPerSec": 1834
+        }
+      },
+      "bloomSync256Heads": {
+        "exactHeadsCanonicalBytes": 16908,
+        "bloomWireBytes": 345,
+        "compressionRatio": 49.01,
+        "planMode": "bloom-filtered",
+        "planOfferedCount": 31,
+        "buildAndEncode": {
+          "name": "bloomSync.create+encode(256heads)",
+          "iterations": 2000,
+          "totalMs": 3328.402,
+          "usPerOp": 1664.201,
+          "opsPerSec": 601
+        },
+        "decodeAndPlan": {
+          "name": "bloomSync.decode+plan(256heads)",
+          "iterations": 2000,
+          "totalMs": 3639.307,
+          "usPerOp": 1819.653,
+          "opsPerSec": 550
+        }
+      }
+    },
+    "phase7bMirrorAvailabilityAndAudit": {
+      "probe10kSegments": {
+        "v1CanonicalListBytes": 31747,
+        "rleBitmapAllPresentBytes": 5,
+        "rleBitmapWith2GapsBytes": 11,
+        "compressionRatioAllPresent": 6349.4,
+        "rleEncode10k": {
+          "name": "rle.encode(10k)",
+          "iterations": 5000,
+          "totalMs": 334.585,
+          "usPerOp": 66.917,
+          "opsPerSec": 14944
+        },
+        "rleDecode10k": {
+          "name": "rle.decode(10k)",
+          "iterations": 20000,
+          "totalMs": 16.317,
+          "usPerOp": 0.816,
+          "opsPerSec": 1225731
+        }
+      },
+      "receipt7brSign": {
+        "n": 200,
+        "meanMs": 0.3957,
+        "p50Ms": 0.3711,
+        "p95Ms": 0.6574,
+        "p99Ms": 0.9777,
+        "minMs": 0.2442,
+        "maxMs": 1.1096
+      },
+      "receipt7brVerify": {
+        "n": 200,
+        "meanMs": 0.3929,
+        "p50Ms": 0.3727,
+        "p95Ms": 0.4963,
+        "p99Ms": 0.7087,
+        "minMs": 0.2515,
+        "maxMs": 1.7361
+      },
+      "auditAvailability1000SegsFastDigestOnly": {
+        "n": 10,
+        "meanMs": 67.8203,
+        "p50Ms": 64.3677,
+        "p95Ms": 93.233,
+        "p99Ms": 93.233,
+        "minMs": 48.8348,
+        "maxMs": 93.233
+      },
+      "auditAvailability1000SegsFullCanonicalVerify": {
+        "n": 10,
+        "meanMs": 136.6625,
+        "p50Ms": 135.4995,
+        "p95Ms": 163.0533,
+        "p99Ms": 163.0533,
+        "minMs": 111.858,
+        "maxMs": 163.0533
+      },
+      "auditSpeedupFastVsFull": 2.11,
+      "mirrorRepairPass4of16Missing": {
+        "n": 20,
+        "meanMs": 1.4383,
+        "p50Ms": 1.2294,
+        "p95Ms": 2.3586,
+        "p99Ms": 2.9732,
+        "minMs": 0.9721,
+        "maxMs": 2.9732
+      }
+    },
+    "phase7a1MColdJoinE2E": {
+      "passed": true,
+      "testsPassed": 4,
+      "schemaVersion1": {
+        "totalMessages": 1000000,
+        "epochs": 200,
+        "segments": 1000,
+        "totalArchiveBytes": 695801438,
+        "bootstrapArchiveBytes": 0,
+        "pagedLeaves": [
+          999,
+          500,
+          0
+        ],
+        "pagedTransferredBytes": 2081132,
+        "pagedTransferPct": 0.2991,
+        "buildMs": 70138,
+        "pagingLatencyMs": 165.36,
+        "rssMiB": 519.5,
+        "cachedPagesAfter3Loads": 2,
+        "maxCachePages": 2,
+        "tamperRefused": true
+      },
+      "schemaVersion2Columnar": {
+        "schemaVersion": 2,
+        "totalMessages": 1000000,
+        "epochs": 200,
+        "segments": 1000,
+        "totalArchiveBytes": 75204358,
+        "totalArchiveMiB": 71.72,
+        "bytesPerMsg": 75.2,
+        "totalContentChunkMiB": 9.93,
+        "totalSignatureChunkMiB": 61.04,
+        "bootstrapArchiveBytes": 0,
+        "scrollback3PageBytes": 34437,
+        "scrollback3PageKiB": 33.63,
+        "scrollbackBytesPerMsg": 11.48,
+        "scrollbackPagingLatencyMs": 94.45,
+        "fullAudit3PageBytes": 226437,
+        "fullAudit3PageKiB": 221.13,
+        "fullAuditPagingLatencyMs": 93.24,
+        "buildMs": 85415
+      },
+      "v2VsV1Ratios": {
+        "totalArchiveCompressionX": 9.25,
+        "scrollback3PageBytesReductionX": 60.43,
+        "fullAudit3PageBytesReductionX": 9.19,
+        "scrollbackLatencySpeedupX": 1.75,
+        "fullAuditLatencySpeedupX": 1.77
+      }
+    },
+    "phase7cAeadV1VsV2AndErasure": {
+      "recordsInSegment": 120,
+      "v1": {
+        "plaintextBytes": 83614,
+        "ciphertextBytes": 83630,
+        "encryptAes256Gcm": {
+          "n": 100,
+          "meanMs": 0.9066,
+          "p50Ms": 0.785,
+          "p95Ms": 1.4013,
+          "p99Ms": 2.1371,
+          "minMs": 0.5828,
+          "maxMs": 2.4363
+        },
+        "commitMerkle": {
+          "n": 100,
+          "meanMs": 0.0641,
+          "p50Ms": 0.0576,
+          "p95Ms": 0.1006,
+          "p99Ms": 0.1274,
+          "minMs": 0.0389,
+          "maxMs": 0.1452
+        },
+        "blindMerkleVerify": {
+          "n": 100,
+          "meanMs": 0.3864,
+          "p50Ms": 0.3432,
+          "p95Ms": 0.5537,
+          "p99Ms": 0.7104,
+          "minMs": 0.2391,
+          "maxMs": 1.5574
+        },
+        "decryptAndVerify": {
+          "n": 100,
+          "meanMs": 0.7773,
+          "p50Ms": 0.6592,
+          "p95Ms": 1.2148,
+          "p99Ms": 2.4564,
+          "minMs": 0.4587,
+          "maxMs": 2.7682
+        },
+        "eraseDekUs": {
+          "n": 100,
+          "meanUs": 12.437,
+          "p50Us": 9.8,
+          "p95Us": 19.04,
+          "p99Us": 26.51,
+          "maxUs": 187.132
+        }
+      },
+      "v2CompressBeforeAead": {
+        "columnarPreAeadBytes": 9183,
+        "totalCiphertextBytes": 9215,
+        "contentChunkCiphertextBytes": 1519,
+        "signatureChunkCiphertextBytes": 7696,
+        "ciphertextSavingsRatioVsV1": 9.08,
+        "contentOnlyCiphertextSavingsRatioVsV1": 55.06,
+        "encryptAes256Gcm": {
+          "n": 100,
+          "meanMs": 0.6736,
+          "p50Ms": 0.5827,
+          "p95Ms": 1.4586,
+          "p99Ms": 2.213,
+          "minMs": 0.3265,
+          "maxMs": 2.6766
+        },
+        "commitMerkle": {
+          "n": 100,
+          "meanMs": 0.0794,
+          "p50Ms": 0.0676,
+          "p95Ms": 0.1596,
+          "p99Ms": 0.2359,
+          "minMs": 0.0373,
+          "maxMs": 0.4685
+        },
+        "blindMerkleVerify": {
+          "n": 100,
+          "meanMs": 0.2053,
+          "p50Ms": 0.1745,
+          "p95Ms": 0.3727,
+          "p99Ms": 0.9193,
+          "minMs": 0.101,
+          "maxMs": 1.324
+        },
+        "decryptFullAndVerify": {
+          "n": 100,
+          "meanMs": 0.6803,
+          "p50Ms": 0.5461,
+          "p95Ms": 1.2993,
+          "p99Ms": 3.0595,
+          "minMs": 0.2912,
+          "maxMs": 4.9174
+        },
+        "decryptContentOnlyAndVerify": {
+          "n": 100,
+          "meanMs": 0.4882,
+          "p50Ms": 0.4264,
+          "p95Ms": 0.9362,
+          "p99Ms": 1.4113,
+          "minMs": 0.2376,
+          "maxMs": 2.2217
+        },
+        "eraseDekUs": {
+          "n": 100,
+          "meanUs": 12.437,
+          "p50Us": 9.8,
+          "p95Us": 19.04,
+          "p99Us": 26.51,
+          "maxUs": 187.132
+        }
+      }
+    }
+  }
+}

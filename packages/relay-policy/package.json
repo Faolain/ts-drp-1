@@ -21,12 +21,12 @@
 		}
 	},
 	"scripts": {
-		"build": "tsc -b tsconfig.build.json",
+		"build": "drp-tsc -b tsconfig.build.json",
 		"clean": "rm -rf dist/ node_modules/",
-		"prepack": "tsc -b",
+		"prepack": "drp-tsc -b",
 		"test": "pnpm --dir ../.. exec vitest run packages/relay-policy/tests",
-		"typecheck": "tsc --noEmit",
-		"watch": "tsc -b -w"
+		"typecheck": "drp-tsc --noEmit",
+		"watch": "drp-tsc -b -w"
 	},
 	"dependencies": {
 		"@libp2p/interface": "3.2.5",

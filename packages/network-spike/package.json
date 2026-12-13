@@ -67,7 +67,7 @@
 		}
 	},
 	"scripts": {
-		"build": "tsc -b tsconfig.build.json",
+		"build": "drp-tsc -b tsconfig.build.json",
 		"browser-dht:fixture": "tsx src/browser-dht-fixture-cli.ts",
 		"grid:relay": "tsx src/grid-relay-fixture-cli.ts",
 		"failure-campaign": "tsx src/failure-campaign-cli.ts",
@@ -84,8 +84,8 @@
 		"registry": "tsx src/registry-cli.ts",
 		"relay": "tsx src/relay-cli.ts",
 		"test": "pnpm --dir ../.. exec vitest run packages/network-spike/tests",
-		"typecheck": "tsc --noEmit",
-		"watch": "tsc -b -w"
+		"typecheck": "drp-tsc --noEmit",
+		"watch": "drp-tsc -b -w"
 	},
 	"dependencies": {
 		"@chainsafe/libp2p-noise": "17.0.0",

@@ -1,0 +1,3694 @@
+{
+  "metadata": {
+    "track": "Track 9a-Native",
+    "measuredAtUtc": "2026-12-07T12:32:44.409Z",
+    "commitSha": "bac4533f7c0d730dbf1ee5acdb22da936767bf73",
+    "branchRef": "codex/phase3a1b-p6-golden-path (cand/int7-c18)",
+    "gitTrackedDirty": "clean",
+    "host": {
+      "boxId": "bx_ra3rv9zc",
+      "boxName": "rc-a",
+      "os": "Ubuntu 24.04.4 LTS (Linux 6.8.0-117-generic x86_64)",
+      "cpuModel": "AMD EPYC",
+      "cpuVendor": "AuthenticAMD",
+      "vcpus": 8,
+      "ramGiB": 15.62,
+      "ramBytes": 16767762432,
+      "nodeVersion": "v22.23.4",
+      "pnpmVersion": "12.26.0"
+    },
+    "hostCpuSteal": {
+      "sampleCount": 1651,
+      "intervalCount": 1650,
+      "durationSeconds": 1658.3,
+      "overallStealPct": 0.3427,
+      "meanIntervalStealPct": 0.3373,
+      "p95IntervalStealPct": 1.2453,
+      "maxIntervalStealPct": 11.1372,
+      "below15PctThreshold": true
+    }
+  },
+  "section1_microCryptoBaseline": {
+    "nativeFastPathAvailable": true,
+    "syncVerifyPath": "native",
+    "asyncWebCryptoVerifyPath": "webcrypto",
+    "keychainEd25519Sign": {
+      "name": "keychain.signWithLocalAuthor",
+      "iterations": 3000,
+      "totalMs": 197.64,
+      "usPerOp": 65.88,
+      "opsPerSec": 15179
+    },
+    "protocolV3Ed25519VerifyStrictUncached": {
+      "name": "protocol-v3.verifyEd25519StrictTraced(uncached)",
+      "iterations": 3000,
+      "totalMs": 230.03,
+      "usPerOp": 76.677,
+      "opsPerSec": 13042
+    },
+    "protocolV3Ed25519VerifyCold": {
+      "name": "protocol-v3.verifyEd25519(cold-unique)",
+      "iterations": 2000,
+      "totalMs": 148.878,
+      "usPerOp": 74.439,
+      "opsPerSec": 13434
+    },
+    "protocolV3Ed25519VerifyMemoHit": {
+      "name": "protocol-v3.verifyEd25519(memo-hit)",
+      "iterations": 50000,
+      "totalMs": 94.033,
+      "usPerOp": 1.881,
+      "opsPerSec": 531729
+    },
+    "protocolV3Ed25519VerifyWebCrypto": {
+      "name": "protocol-v3.verifyEd25519StrictAsyncTraced(forceWebCrypto)",
+      "iterations": 3000,
+      "totalMs": 319.26,
+      "usPerOp": 106.42,
+      "opsPerSec": 9397
+    },
+    "canonicalVertexBytes": 492,
+    "canonicalEncodeVertex": {
+      "name": "canonical.encodeCanonical(vertex)",
+      "iterations": 20000,
+      "totalMs": 107.845,
+      "usPerOp": 5.392,
+      "opsPerSec": 185452
+    },
+    "canonicalDecodeVertex": {
+      "name": "canonical.decodeCanonical(vertex)",
+      "iterations": 20000,
+      "totalMs": 80.832,
+      "usPerOp": 4.042,
+      "opsPerSec": 247426
+    },
+    "canonicalHashDomainVertex": {
+      "name": "canonical.hashDomain(vertex)",
+      "iterations": 20000,
+      "totalMs": 23.141,
+      "usPerOp": 1.157,
+      "opsPerSec": 864253
+    },
+    "canonicalSmallBytes": 84,
+    "canonicalEncodeSmall": {
+      "name": "canonical.encodeCanonical(smallOp)",
+      "iterations": 30000,
+      "totalMs": 71.125,
+      "usPerOp": 2.371,
+      "opsPerSec": 421793
+    },
+    "canonicalDecodeSmall": {
+      "name": "canonical.decodeCanonical(smallOp)",
+      "iterations": 30000,
+      "totalMs": 62.768,
+      "usPerOp": 2.092,
+      "opsPerSec": 477951
+    }
+  },
+  "section2_perMoveHotPathAndDurability": {
+    "sb4WriteBehindNativeTest": {
+      "passed": true,
+      "testsPassed": 3,
+      "benchmarks": {
+        "sb4WriterWriteBehind": {
+          "mode": "writeBehind(authorSequenceBlocks:1)",
+          "role": "writer",
+          "submitToSendMs": {
+            "n": 30,
+            "mean": 2.758,
+            "p50": 1.833,
+            "p95": 13.363,
+            "p99": 13.709,
+            "min": 1.407,
+            "max": 13.709
+          },
+          "issueMs": {
+            "n": 30,
+            "mean": 2.828,
+            "p50": 1.869,
+            "p95": 13.484,
+            "p99": 13.778,
+            "min": 1.441,
+            "max": 13.778
+          },
+          "preSendSqliteCommits": {
+            "n": 30,
+            "mean": 0.067,
+            "p50": 0,
+            "p95": 1,
+            "p99": 1,
+            "min": 0,
+            "max": 1,
+            "zeroCommitMoves": 28,
+            "totalMoves": 30
+          }
+        },
+        "sb4WriterStrict": {
+          "mode": "strict(save-then-send)",
+          "role": "writer",
+          "submitToSendMs": {
+            "n": 30,
+            "mean": 9.142,
+            "p50": 8.165,
+            "p95": 17.784,
+            "p99": 19.967,
+            "min": 6.144,
+            "max": 19.967
+          },
+          "issueMs": {
+            "n": 30,
+            "mean": 10.745,
+            "p50": 9.304,
+            "p95": 20.643,
+            "p99": 22.114,
+            "min": 7.343,
+            "max": 22.114
+          },
+          "preSendSqliteCommits": {
+            "n": 30,
+            "mean": 6,
+            "p50": 6,
+            "p95": 6,
+            "p99": 6,
+            "min": 6,
+            "max": 6,
+            "zeroCommitMoves": 0,
+            "totalMoves": 30
+          }
+        },
+        "sb4CreatorWriteBehind": {
+          "mode": "writeBehind(authorSequenceBlocks:1)",
+          "role": "creator",
+          "submitToSendMs": {
+            "n": 30,
+            "mean": 2.478,
+            "p50": 1.65,
+            "p95": 10.529,
+            "p99": 11.418,
+            "min": 1.169,
+            "max": 11.418
+          },
+          "issueMs": {
+            "n": 30,
+            "mean": 2.513,
+            "p50": 1.68,
+            "p95": 10.618,
+            "p99": 11.468,
+            "min": 1.196,
+            "max": 11.468
+          },
+          "preSendSqliteCommits": {
+            "n": 30,
+            "mean": 0.067,
+            "p50": 0,
+            "p95": 1,
+            "p99": 1,
+            "min": 0,
+            "max": 1,
+            "zeroCommitMoves": 28,
+            "totalMoves": 30
+          }
+        },
+        "sb4CreatorStrict": {
+          "mode": "strict(save-then-send)",
+          "role": "creator",
+          "submitToSendMs": {
+            "n": 30,
+            "mean": 28.074,
+            "p50": 26.392,
+            "p95": 38.042,
+            "p99": 42.581,
+            "min": 18.976,
+            "max": 42.581
+          },
+          "issueMs": {
+            "n": 30,
+            "mean": 30.089,
+            "p50": 28.286,
+            "p95": 42.299,
+            "p99": 44.756,
+            "min": 20.358,
+            "max": 44.756
+          },
+          "preSendSqliteCommits": {
+            "n": 30,
+            "mean": 18,
+            "p50": 18,
+            "p95": 18,
+            "p99": 18,
+            "min": 18,
+            "max": 18,
+            "zeroCommitMoves": 0,
+            "totalMoves": 30
+          }
+        },
+        "chatV6FullWindow": {
+          "windowMessages": 256,
+          "foldLightMs": {
+            "n": 100,
+            "mean": 0.167,
+            "p50": 0.138,
+            "p95": 0.31,
+            "p99": 0.936,
+            "min": 0.077,
+            "max": 0.936
+          },
+          "foldHeavyReclaimMs": {
+            "n": 100,
+            "mean": 0.191,
+            "p50": 0.125,
+            "p95": 0.297,
+            "p99": 4.249,
+            "min": 0.068,
+            "max": 4.249
+          },
+          "reserveReclaimMs": {
+            "n": 100,
+            "mean": 0.045,
+            "p50": 0.014,
+            "p95": 0.173,
+            "p99": 1.309,
+            "min": 0.013,
+            "max": 1.309
+          }
+        }
+      }
+    },
+    "perMoveCostNative": {
+      "gridCounts": {
+        "warmup": 8,
+        "measured": 16,
+        "deepAt": 48,
+        "early": {
+          "writerMove": {
+            "select": 201,
+            "pragma": 24,
+            "insert": 4,
+            "update": 10,
+            "delete": 0,
+            "readTransactions": 22,
+            "writeTransactions": 13,
+            "rolledBackWrites": 4,
+            "prepares": 0,
+            "encodes": 97,
+            "decodes": 61,
+            "encodedBytes": 55024.94,
+            "decodedBytes": 20032,
+            "rows": 168,
+            "hashedBytes": 1046.63,
+            "verifies": 1,
+            "verifiesDist": 0,
+            "verifyMemoHits": 3,
+            "ownFenceVerifies": 0,
+            "ownFenceVerifyMemoHits": 0
+          },
+          "creatorMove": {
+            "select": 0,
+            "pragma": 0,
+            "insert": 0,
+            "update": 0,
+            "delete": 0,
+            "readTransactions": 0,
+            "writeTransactions": 0,
+            "rolledBackWrites": 0,
+            "prepares": 0,
+            "encodes": 0,
+            "decodes": 0,
+            "encodedBytes": 0,
+            "decodedBytes": 0,
+            "rows": 0,
+            "hashedBytes": 0,
+            "verifies": 0,
+            "verifiesDist": 0,
+            "verifyMemoHits": 0,
+            "ownFenceVerifies": 0,
+            "ownFenceVerifyMemoHits": 0
+          },
+          "byStep": {
+            "writer.issue": {
+              "select": 103,
+              "pragma": 13,
+              "insert": 3,
+              "update": 9,
+              "delete": 0,
+              "readTransactions": 6,
+              "writeTransactions": 5,
+              "rolledBackWrites": 0,
+              "prepares": 0,
+              "encodes": 33,
+              "decodes": 27,
+              "encodedBytes": 9212.56,
+              "decodedBytes": 7555.44,
+              "rows": 117,
+              "hashedBytes": 581.75,
+              "verifies": 1,
+              "verifiesDist": 0,
+              "verifyMemoHits": 2,
+              "ownFenceVerifies": 0,
+              "ownFenceVerifyMemoHits": 0
+            },
+            "creator.admit": {
+              "select": 98,
+              "pragma": 11,
+              "insert": 1,
+              "update": 1,
+              "delete": 0,
+              "readTransactions": 16,
+              "writeTransactions": 8,
+              "rolledBackWrites": 4,
+              "prepares": 0,
+              "encodes": 64,
+              "decodes": 34,
+              "encodedBytes": 45812.38,
+              "decodedBytes": 12476.56,
+              "rows": 51,
+              "hashedBytes": 464.88,
+              "verifies": 0,
+              "verifiesDist": 0,
+              "verifyMemoHits": 1,
+              "ownFenceVerifies": 0,
+              "ownFenceVerifyMemoHits": 0
+            },
+            "creator.issue": {
+              "select": 0,
+              "pragma": 0,
+              "insert": 0,
+              "update": 0,
+              "delete": 0,
+              "readTransactions": 0,
+              "writeTransactions": 0,
+              "rolledBackWrites": 0,
+              "prepares": 0,
+              "encodes": 0,
+              "decodes": 0,
+              "encodedBytes": 0,
+              "decodedBytes": 0,
+              "rows": 0,
+              "hashedBytes": 0,
+              "verifies": 0,
+              "verifiesDist": 0,
+              "verifyMemoHits": 0,
+              "ownFenceVerifies": 0,
+              "ownFenceVerifyMemoHits": 0
+            },
+            "writer.receive": {
+              "select": 0,
+              "pragma": 0,
+              "insert": 0,
+              "update": 0,
+              "delete": 0,
+              "readTransactions": 0,
+              "writeTransactions": 0,
+              "rolledBackWrites": 0,
+              "prepares": 0,
+              "encodes": 0,
+              "decodes": 0,
+              "encodedBytes": 0,
+              "decodedBytes": 0,
+              "rows": 0,
+              "hashedBytes": 0,
+              "verifies": 0,
+              "verifiesDist": 0,
+              "verifyMemoHits": 0,
+              "ownFenceVerifies": 0,
+              "ownFenceVerifyMemoHits": 0
+            }
+          }
+        },
+        "deep": {
+          "writerMove": {
+            "select": 201,
+            "pragma": 24,
+            "insert": 4,
+            "update": 10,
+            "delete": 0,
+            "readTransactions": 22,
+            "writeTransactions": 13,
+            "rolledBackWrites": 4,
+            "prepares": 0,
+            "encodes": 97,
+            "decodes": 61,
+            "encodedBytes": 55180.13,
+            "decodedBytes": 20068.75,
+            "rows": 168,
+            "hashedBytes": 1049.25,
+            "verifies": 1,
+            "verifiesDist": 0,
+            "verifyMemoHits": 3,
+            "ownFenceVerifies": 0,
+            "ownFenceVerifyMemoHits": 0
+          },
+          "creatorMove": {
+            "select": 0,
+            "pragma": 0,
+            "insert": 0,
+            "update": 0,
+            "delete": 0,
+            "readTransactions": 0,
+            "writeTransactions": 0,
+            "rolledBackWrites": 0,
+            "prepares": 0,
+            "encodes": 0,
+            "decodes": 0,
+            "encodedBytes": 0,
+            "decodedBytes": 0,
+            "rows": 0,
+            "hashedBytes": 0,
+            "verifies": 0,
+            "verifiesDist": 0,
+            "verifyMemoHits": 0,
+            "ownFenceVerifies": 0,
+            "ownFenceVerifyMemoHits": 0
+          },
+          "byStep": {
+            "writer.issue": {
+              "select": 103,
+              "pragma": 13,
+              "insert": 3,
+              "update": 9,
+              "delete": 0,
+              "readTransactions": 6,
+              "writeTransactions": 5,
+              "rolledBackWrites": 0,
+              "prepares": 0,
+              "encodes": 33,
+              "decodes": 27,
+              "encodedBytes": 9231.88,
+              "decodedBytes": 7574.88,
+              "rows": 117,
+              "hashedBytes": 583.13,
+              "verifies": 1,
+              "verifiesDist": 0,
+              "verifyMemoHits": 2,
+              "ownFenceVerifies": 0,
+              "ownFenceVerifyMemoHits": 0
+            },
+            "creator.admit": {
+              "select": 98,
+              "pragma": 11,
+              "insert": 1,
+              "update": 1,
+              "delete": 0,
+              "readTransactions": 16,
+              "writeTransactions": 8,
+              "rolledBackWrites": 4,
+              "prepares": 0,
+              "encodes": 64,
+              "decodes": 34,
+              "encodedBytes": 45948.25,
+              "decodedBytes": 12493.88,
+              "rows": 51,
+              "hashedBytes": 466.13,
+              "verifies": 0,
+              "verifiesDist": 0,
+              "verifyMemoHits": 1,
+              "ownFenceVerifies": 0,
+              "ownFenceVerifyMemoHits": 0
+            },
+            "creator.issue": {
+              "select": 0,
+              "pragma": 0,
+              "insert": 0,
+              "update": 0,
+              "delete": 0,
+              "readTransactions": 0,
+              "writeTransactions": 0,
+              "rolledBackWrites": 0,
+              "prepares": 0,
+              "encodes": 0,
+              "decodes": 0,
+              "encodedBytes": 0,
+              "decodedBytes": 0,
+              "rows": 0,
+              "hashedBytes": 0,
+              "verifies": 0,
+              "verifiesDist": 0,
+              "verifyMemoHits": 0,
+              "ownFenceVerifies": 0,
+              "ownFenceVerifyMemoHits": 0
+            },
+            "writer.receive": {
+              "select": 0,
+              "pragma": 0,
+              "insert": 0,
+              "update": 0,
+              "delete": 0,
+              "readTransactions": 0,
+              "writeTransactions": 0,
+              "rolledBackWrites": 0,
+              "prepares": 0,
+              "encodes": 0,
+              "decodes": 0,
+              "encodedBytes": 0,
+              "decodedBytes": 0,
+              "rows": 0,
+              "hashedBytes": 0,
+              "verifies": 0,
+              "verifiesDist": 0,
+              "verifyMemoHits": 0,
+              "ownFenceVerifies": 0,
+              "ownFenceVerifyMemoHits": 0
+            }
+          }
+        },
+        "budget": {
+          "select": 520,
+          "transactions": 75,
+          "rolledBackWrites": 4,
+          "prepares": 16,
+          "encodes": 825,
+          "encodedBytes": 320000,
+          "decodedBytes": 30000,
+          "rows": 730,
+          "hashedBytes": 41000,
+          "verifies": 1,
+          "growth": 1.25
+        }
+      },
+      "gridTiming": {
+        "warmup": 8,
+        "measured": 16,
+        "deepAt": 48,
+        "early": {
+          "cpuMsPerMove": 34.96481250000002,
+          "wallMsPerMove": 30.181100687499963
+        },
+        "deep": {
+          "cpuMsPerMove": 36.549499999999995,
+          "wallMsPerMove": 32.90742525000002
+        },
+        "curve": [
+          {
+            "from": 0,
+            "cpuMsPerMove": 49.12531250000001,
+            "wallMsPerMove": 46.97738824999999
+          },
+          {
+            "from": 16,
+            "cpuMsPerMove": 30.327687499999996,
+            "wallMsPerMove": 25.316871625000033
+          },
+          {
+            "from": 32,
+            "cpuMsPerMove": 32.92406249999999,
+            "wallMsPerMove": 41.842149749999976
+          },
+          {
+            "from": 48,
+            "cpuMsPerMove": 36.549499999999995,
+            "wallMsPerMove": 32.90742525000002
+          }
+        ]
+      },
+      "chatTiming": {
+        "warmup": 8,
+        "measured": 16,
+        "deepAt": 48,
+        "early": {
+          "cpuMsPerMove": 45.11993749999999,
+          "wallMsPerMove": 44.21453487499997
+        },
+        "deep": {
+          "cpuMsPerMove": 54.965250000000026,
+          "wallMsPerMove": 59.338309437500016
+        },
+        "curve": [
+          {
+            "from": 0,
+            "cpuMsPerMove": 56.669812500000006,
+            "wallMsPerMove": 49.34591843750002
+          },
+          {
+            "from": 16,
+            "cpuMsPerMove": 47.01893750000002,
+            "wallMsPerMove": 56.26632862500003
+          },
+          {
+            "from": 32,
+            "cpuMsPerMove": 56.08824999999996,
+            "wallMsPerMove": 56.53418793749995
+          },
+          {
+            "from": 48,
+            "cpuMsPerMove": 54.965250000000026,
+            "wallMsPerMove": 59.338309437500016
+          }
+        ]
+      },
+      "deepToEarlyRatios": {
+        "select": 1,
+        "rows": 1,
+        "encodes": 1,
+        "decodes": 1,
+        "encodedBytes": 1.0028,
+        "decodedBytes": 1.0018,
+        "hashedBytes": 1.0025
+      }
+    },
+    "chatV6LanesFlat": {
+      "passed": true,
+      "testsPassed": 4,
+      "moveWork": {
+        "small": {
+          "fold": 47,
+          "foldSetAdds": 33,
+          "reserve": 19,
+          "window": 22
+        },
+        "large": {
+          "fold": 47,
+          "foldSetAdds": 33,
+          "reserve": 19,
+          "window": 252
+        }
+      },
+      "reclaimWork": {
+        "window": 255,
+        "fold": 105,
+        "foldSetAdds": 61,
+        "reserve": 49
+      }
+    },
+    "creatorLullSpeculativePrepareCommit": {
+      "passed": true,
+      "testsPassed": 3,
+      "cleanLull": {
+        "matureEpochs": [
+          4,
+          5,
+          6
+        ],
+        "matureCommitCount": 11,
+        "matureSelectionCount": 12,
+        "selectionsOutsideHold": 11,
+        "holdFractions": [
+          {
+            "lullMs": 1092,
+            "heldMs": 839,
+            "fraction": 0.768
+          },
+          {
+            "lullMs": 1159,
+            "heldMs": 831,
+            "fraction": 0.717
+          },
+          {
+            "lullMs": 1172,
+            "heldMs": 775,
+            "fraction": 0.662
+          }
+        ]
+      },
+      "fallbackOnInterveningWrite": {
+        "matureAborts": [
+          {
+            "epoch": 5,
+            "reason": "census-drift"
+          },
+          {
+            "epoch": 6,
+            "reason": "census-drift"
+          }
+        ],
+        "matureCommitCount": 9,
+        "localMs": [
+          {
+            "epoch": 4,
+            "localMs": 536,
+            "lullMs": 1504
+          },
+          {
+            "epoch": 5,
+            "localMs": 92,
+            "lullMs": 1372
+          },
+          {
+            "epoch": 6,
+            "localMs": 142,
+            "lullMs": 1371
+          }
+        ]
+      }
+    },
+    "writerOffpathPostRetirementTurnover": {
+      "passed": true,
+      "testsPassed": 1,
+      "summary": {
+        "firstPostRetirementMoveMs": [
+          {
+            "epoch": 4,
+            "issueMs": 14.95
+          },
+          {
+            "epoch": 5,
+            "issueMs": 13.69
+          },
+          {
+            "epoch": 6,
+            "issueMs": 16.83
+          }
+        ],
+        "steadyMoveMedianMs": 9.58,
+        "recipientLullSettles": [
+          {
+            "epoch": 4,
+            "ms": 0,
+            "kind": "maintained"
+          },
+          {
+            "epoch": 5,
+            "ms": 204.6,
+            "kind": "maintained"
+          },
+          {
+            "epoch": 6,
+            "ms": 907.3,
+            "kind": "maintained"
+          }
+        ],
+        "speculativeCommits": 18,
+        "speculativeAborts": 0,
+        "speculativeDeclines": [
+          {
+            "epoch": 5,
+            "reason": "acquire-closed:internal-invariant:"
+          }
+        ],
+        "recipientSettles": 4
+      }
+    }
+  },
+  "section3_ephemeralAndLargeArenaMesh": {
+    "v3RoomEphemeralRollover128Hz": {
+      "passed": true,
+      "testsPassed": 4,
+      "benchmark128Hz": {
+        "ticks": 128,
+        "deliveredFrames": 130,
+        "burstCoalescedDrops": 30,
+        "sustainedDrops": 0,
+        "authorityMismatches": 0,
+        "rateLimited": 0,
+        "rolloverRebinds": 2,
+        "latencyMs": {
+          "p50": 0.163,
+          "p95": 0.248,
+          "p99": 0.28,
+          "max": 0.312
+        }
+      }
+    },
+    "unreliableWebRtcMaxLinks": {
+      "passed": true,
+      "testsPassed": 3,
+      "defaultMaxLinks": 8,
+      "largeArenaVerifiedMaxLinks": 16,
+      "ceilingMaxLinks": 64,
+      "simultaneousPeersDelivered": 16,
+      "starvationCount": 0,
+      "seventeenthPeerFailClosed": true
+    }
+  },
+  "section4_sqliteSlice14bAnd64WriterR10Sharded": {
+    "roomDatabase": {
+      "mode": "sharded",
+      "storageLayout": "room-database",
+      "writers": 64,
+      "targetEpochs": 10,
+      "completedTransitions": 10,
+      "totalMovesAdmitted": 704,
+      "totalOfflineCohortReturns": 80,
+      "totalDisplacedRecovered": 20,
+      "creatorRestarts": 2,
+      "creatorLullsMaintained": 8,
+      "digestMismatches": 0,
+      "semanticDigest": "7e679afdecef93052f3deb0eaf98f2534cdea989f5a035d3a4cb284d3744d22c",
+      "totalWallSeconds": 156.6,
+      "wallSecondsPerEpoch": 15.66,
+      "steadyEpochWallMedianMs": null,
+      "allEpochWallsMs": [],
+      "creatorMemory": {
+        "peakOwnedMiB": 102.67,
+        "peakHeapMiB": 63.03,
+        "peakRssMiB": 409.08,
+        "ownedSlopeBytesPerEpoch": 445950,
+        "heapSlopeBytesPerEpoch": 241841,
+        "limitOwnedMiB": 488.28
+      },
+      "aggregateShardedMemory": {
+        "processCount": 8,
+        "writerShards": 7,
+        "aggregateOwnedPeakMiB": 974.3,
+        "aggregateHeapPeakMiB": 579.95,
+        "aggregateRssPeakMiB": 3486.33,
+        "aggregateOwnedSlopeBytesPerEpoch": 3405139,
+        "effectiveCoresUtilized": 3.69,
+        "totalCpuSeconds": 578.13,
+        "orphanCount": 0,
+        "cleanExitCount": 8,
+        "wireStats": {
+          "snapBytes": 23529298,
+          "snapFrames": 4471,
+          "snapStreamsOpened": 1951,
+          "wirePubBytes": 884099,
+          "wirePubFrames": 1479
+        }
+      },
+      "proofHeadroom": {
+        "peakOrdinaryProofBytes": 1073641,
+        "peakOrdinaryProofMiB": 1.024,
+        "ordinaryProofLimitMiB": 1.25,
+        "ordinaryProofHeadroomBytes": 237079,
+        "peakMaintenanceProofBytes": 1245696,
+        "peakMaintenanceProofMiB": 1.188,
+        "maintenanceProofLimitMiB": 4,
+        "maintenanceProofHeadroomBytes": 2948608
+      },
+      "stageLatenciesMs": {
+        "creatorSeal": {
+          "p50": 247.3,
+          "p95": 350,
+          "max": 350
+        },
+        "creatorAdopt": {
+          "p50": 688.3,
+          "p95": 936.8,
+          "max": 936.8
+        },
+        "creatorLull": {
+          "p50": 450.9,
+          "p95": 632.8,
+          "max": 632.8
+        },
+        "writerInstallWave63": {
+          "p50": 6647,
+          "p95": 13180.7,
+          "max": 13180.7
+        },
+        "writerInstallPerWriter": {
+          "p50": 752.4,
+          "p95": 1398.7,
+          "max": 2839.9
+        },
+        "writerLullPerWriter": {
+          "p50": 258.1,
+          "p95": 902.4,
+          "max": 1123.9
+        },
+        "writerReopenPerWriter": {
+          "p50": 580.5,
+          "p95": 1110.3,
+          "max": 1483.1
+        },
+        "issueWave64": {
+          "p50": 4997.8,
+          "p95": 6354.5,
+          "max": 6354.5
+        },
+        "eventLoopP99": {
+          "median": 103.9,
+          "max": 152.3
+        }
+      }
+    },
+    "legacy": {
+      "mode": "sharded",
+      "storageLayout": "legacy",
+      "writers": 64,
+      "targetEpochs": 10,
+      "completedTransitions": 10,
+      "totalMovesAdmitted": 704,
+      "totalOfflineCohortReturns": 80,
+      "totalDisplacedRecovered": 20,
+      "creatorRestarts": 2,
+      "creatorLullsMaintained": 8,
+      "digestMismatches": 0,
+      "semanticDigest": "e98310d5b707c11211f7a108aeee8b289a1174e985d4461f8cb3477c3c4e3fe1",
+      "totalWallSeconds": 201.41,
+      "wallSecondsPerEpoch": 20.14,
+      "steadyEpochWallMedianMs": null,
+      "allEpochWallsMs": [],
+      "creatorMemory": {
+        "peakOwnedMiB": 109.52,
+        "peakHeapMiB": 67.48,
+        "peakRssMiB": 642.87,
+        "ownedSlopeBytesPerEpoch": 1912074,
+        "heapSlopeBytesPerEpoch": 649541,
+        "limitOwnedMiB": 488.28
+      },
+      "aggregateShardedMemory": {
+        "processCount": 8,
+        "writerShards": 7,
+        "aggregateOwnedPeakMiB": 984.93,
+        "aggregateHeapPeakMiB": 586.18,
+        "aggregateRssPeakMiB": 4549.15,
+        "aggregateOwnedSlopeBytesPerEpoch": 5274351,
+        "effectiveCoresUtilized": 4.25,
+        "totalCpuSeconds": 856.37,
+        "orphanCount": 0,
+        "cleanExitCount": 8,
+        "wireStats": {
+          "snapBytes": 23506760,
+          "snapFrames": 4433,
+          "snapStreamsOpened": 1913,
+          "wirePubBytes": 884099,
+          "wirePubFrames": 1479
+        }
+      },
+      "proofHeadroom": {
+        "peakOrdinaryProofBytes": 1131640,
+        "peakOrdinaryProofMiB": 1.079,
+        "ordinaryProofLimitMiB": 1.25,
+        "ordinaryProofHeadroomBytes": 179080,
+        "peakMaintenanceProofBytes": 1306247,
+        "peakMaintenanceProofMiB": 1.246,
+        "maintenanceProofLimitMiB": 4,
+        "maintenanceProofHeadroomBytes": 2888057
+      },
+      "stageLatenciesMs": {
+        "creatorSeal": {
+          "p50": 255.2,
+          "p95": 335.8,
+          "max": 335.8
+        },
+        "creatorAdopt": {
+          "p50": 646.5,
+          "p95": 721.3,
+          "max": 721.3
+        },
+        "creatorLull": {
+          "p50": 1847.8,
+          "p95": 2093.8,
+          "max": 2093.8
+        },
+        "writerInstallWave63": {
+          "p50": 12498.6,
+          "p95": 14509.2,
+          "max": 14509.2
+        },
+        "writerInstallPerWriter": {
+          "p50": 533.8,
+          "p95": 1173.6,
+          "max": 2306.7
+        },
+        "writerLullPerWriter": {
+          "p50": 1471.5,
+          "p95": 1960.5,
+          "max": 2196.5
+        },
+        "writerReopenPerWriter": {
+          "p50": 743.5,
+          "p95": 939.6,
+          "max": 1065.8
+        },
+        "issueWave64": {
+          "p50": 5629.3,
+          "p95": 8250.1,
+          "max": 8250.1
+        },
+        "eventLoopP99": {
+          "median": 99,
+          "max": 123.9
+        }
+      }
+    },
+    "deltaRoomDatabaseVsLegacy": {
+      "totalWallPct": -22.2,
+      "creatorLullP50Pct": -75.6,
+      "writerLullP50Pct": -82.5,
+      "installWave63P50Pct": -46.8,
+      "creatorPeakRssPct": -36.4,
+      "aggregateRssPeakPct": -23.4
+    }
+  },
+  "section5_phase7abcArchivalColdJoinRepairErasure": {
+    "phase7a1MColdJoinGate": {
+      "vitest": {
+        "success": true,
+        "numPassedTests": 3,
+        "numFailedTests": 0,
+        "tests": [
+          {
+            "title": "produces live multi-epoch v3-room archives, serves cold-joining peers over room-network + mirror failover, and overlays hot edits/tombstones",
+            "fullName": "Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-Join E2E Gate produces live multi-epoch v3-room archives, serves cold-joining peers over room-network + mirror failover, and overlays hot edits/tombstones",
+            "status": "passed",
+            "durationMs": 2278.45
+          },
+          {
+            "title": "passes the 1,000,000-message cold-join E2E gate with 0 bootstrap archive bytes, <1% paged transfer, hot overlay, and tamper refusal",
+            "fullName": "Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-Join E2E Gate passes the 1,000,000-message cold-join E2E gate with 0 bootstrap archive bytes, <1% paged transfer, hot overlay, and tamper refusal",
+            "status": "passed",
+            "durationMs": 52394.77
+          },
+          {
+            "title": "preserves identical verified demand-paging, hot overlay, and tamper refusal against Browser IDB ArchiveStorage",
+            "fullName": "Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-Join E2E Gate preserves identical verified demand-paging, hot overlay, and tamper refusal against Browser IDB ArchiveStorage",
+            "status": "passed",
+            "durationMs": 46.74
+          }
+        ]
+      },
+      "gateTelemetry": {
+        "totalMessages": 1000000,
+        "epochs": 200,
+        "segments": 1000,
+        "totalArchiveBytes": 695801438,
+        "bootstrapArchiveBytes": 0,
+        "pagedLeaves": [
+          999,
+          500,
+          0
+        ],
+        "pagedTransferredBytes": 2081132,
+        "pagedTransferPct": 0.2991,
+        "buildMs": 52119,
+        "pagingLatencyMs": 169.16,
+        "rssMiB": 498.6,
+        "cachedPagesAfter3Loads": 2,
+        "maxCachePages": 2,
+        "tamperRefused": true,
+        "totalArchiveMiB": 663.57,
+        "pagedTransferredMiB": 1.985
+      }
+    },
+    "phase7bAvailabilityRepair": {
+      "vitest": {
+        "success": true,
+        "numPassedTests": 5,
+        "numFailedTests": 0,
+        "tests": [
+          {
+            "title": "validates ArchiveAvailabilityPolicy bounds and rejects malformed configs",
+            "fullName": "Phase 7b availability policy, 7b-r signed receipts & mirror repair loop validates ArchiveAvailabilityPolicy bounds and rejects malformed configs",
+            "status": "passed",
+            "durationMs": 1.01
+          },
+          {
+            "title": "signs and verifies 7b-r receipts identically across all three settlement profiles",
+            "fullName": "Phase 7b availability policy, 7b-r signed receipts & mirror repair loop signs and verifies 7b-r receipts identically across all three settlement profiles",
+            "status": "passed",
+            "durationMs": 7.87
+          },
+          {
+            "title": "rejects forged, unauthorized, expired, future, TTL-exceeded, wrong-root, wrong-room, and wrong-range receipts",
+            "fullName": "Phase 7b availability policy, 7b-r signed receipts & mirror repair loop rejects forged, unauthorized, expired, future, TTL-exceeded, wrong-root, wrong-room, and wrong-range receipts",
+            "status": "passed",
+            "durationMs": 3.25
+          },
+          {
+            "title": "enforces k-of-n quorum, detects missing & corrupt local segments, rejects corrupt mirror payloads, and repairs from healthy mirror",
+            "fullName": "Phase 7b availability policy, 7b-r signed receipts & mirror repair loop enforces k-of-n quorum, detects missing & corrupt local segments, rejects corrupt mirror payloads, and repairs from healthy mirror",
+            "status": "passed",
+            "durationMs": 26.93
+          },
+          {
+            "title": "enforces bounded repair concurrency, maxRepairBytesPerPass, and maxPinBudgetBytes",
+            "fullName": "Phase 7b availability policy, 7b-r signed receipts & mirror repair loop enforces bounded repair concurrency, maxRepairBytesPerPass, and maxPinBudgetBytes",
+            "status": "passed",
+            "durationMs": 58.62
+          }
+        ]
+      }
+    },
+    "phase7cSegmentErasure": {
+      "vitest": {
+        "success": true,
+        "numPassedTests": 4,
+        "numFailedTests": 0,
+        "tests": [
+          {
+            "title": "encrypts and decrypts segments via WebCrypto AES-256-GCM with HKDF & CSPRNG DEKs and DEK wrapping",
+            "fullName": "Phase 7c per-segment AEAD encryption, blind Merkle verification & cryptographic key erasure encrypts and decrypts segments via WebCrypto AES-256-GCM with HKDF & CSPRNG DEKs and DEK wrapping",
+            "status": "passed",
+            "durationMs": 11.85
+          },
+          {
+            "title": "rejects AAD tampering, ciphertext bit-flips, and wrong Merkle roots fail-closed",
+            "fullName": "Phase 7c per-segment AEAD encryption, blind Merkle verification & cryptographic key erasure rejects AAD tampering, ciphertext bit-flips, and wrong Merkle roots fail-closed",
+            "status": "passed",
+            "durationMs": 2.11
+          },
+          {
+            "title": "preserves blind Merkle archiveRoot integrity after single-segment, epoch, and before-epoch key erasure while keeping sibling segments readable",
+            "fullName": "Phase 7c per-segment AEAD encryption, blind Merkle verification & cryptographic key erasure preserves blind Merkle archiveRoot integrity after single-segment, epoch, and before-epoch key erasure while keeping sibling segments readable",
+            "status": "passed",
+            "durationMs": 12.56
+          },
+          {
+            "title": "composes Phase 7b blind mirror repair with Phase 7c encrypted segments without mirrors holding plaintext keys",
+            "fullName": "Phase 7c per-segment AEAD encryption, blind Merkle verification & cryptographic key erasure composes Phase 7b blind mirror repair with Phase 7c encrypted segments without mirrors holding plaintext keys",
+            "status": "passed",
+            "durationMs": 4.89
+          }
+        ]
+      }
+    },
+    "microTimings7bc": {
+      "receipt7brSign": {
+        "n": 200,
+        "meanMs": 0.1731,
+        "p50Ms": 0.1547,
+        "p95Ms": 0.2852,
+        "p99Ms": 0.6692,
+        "maxMs": 0.684
+      },
+      "receipt7brVerify": {
+        "n": 200,
+        "meanMs": 0.2095,
+        "p50Ms": 0.1999,
+        "p95Ms": 0.2851,
+        "p99Ms": 0.4741,
+        "maxMs": 0.8189
+      },
+      "mirrorRepairPass4of16Missing": {
+        "n": 20,
+        "meanMs": 1.2543,
+        "p50Ms": 1.2086,
+        "p95Ms": 2.2546,
+        "p99Ms": 2.2546,
+        "maxMs": 2.2546
+      },
+      "segment7cSizeBytes": 65536,
+      "segment7cEncryptAes256Gcm": {
+        "n": 100,
+        "meanMs": 0.8091,
+        "p50Ms": 0.7445,
+        "p95Ms": 1.3707,
+        "p99Ms": 2.6237,
+        "maxMs": 2.6237
+      },
+      "segment7cCommitMerkle": {
+        "n": 100,
+        "meanMs": 0.0314,
+        "p50Ms": 0.0264,
+        "p95Ms": 0.0607,
+        "p99Ms": 0.1765,
+        "maxMs": 0.1765
+      },
+      "segment7cBlindMerkleVerify": {
+        "n": 100,
+        "meanMs": 0.1528,
+        "p50Ms": 0.1273,
+        "p95Ms": 0.2862,
+        "p99Ms": 0.3837,
+        "maxMs": 0.3837
+      },
+      "segment7cDecryptAndVerify": {
+        "n": 100,
+        "meanMs": 0.2934,
+        "p50Ms": 0.2313,
+        "p95Ms": 0.6594,
+        "p99Ms": 0.8456,
+        "maxMs": 0.8456
+      },
+      "segment7cEraseKey": {
+        "n": 100,
+        "meanMs": 0.0052,
+        "p50Ms": 0.0033,
+        "p95Ms": 0.013,
+        "p99Ms": 0.0935,
+        "maxMs": 0.0935
+      }
+    }
+  },
+  "section6_phase5MultiSignerBftAndMidRoomPromotion": {
+    "multisignerBftLiveNative": {
+      "success": true,
+      "numPassedTests": 3,
+      "numFailedTests": 0,
+      "tests": [
+        {
+          "title": "Test 1 (delegated-trusted-v1, 3-of-4 signers): normal multi-epoch rollover (Epoch 0 -> 1 -> 2) with real Ed25519 QCs & full peer state convergence",
+          "fullName": "Phase 5 Multi-Signer / BFT live room wiring (delegated-trusted-v1 & attested-bft-v1) Test 1 (delegated-trusted-v1, 3-of-4 signers): normal multi-epoch rollover (Epoch 0 -> 1 -> 2) with real Ed25519 QCs & full peer state convergence",
+          "status": "passed",
+          "durationMs": 669.75
+        },
+        {
+          "title": "Test 2 (attested-bft-v1, 3-of-4 signers, f=1 Leader Crash Failover): kills Leader 0 mid-epoch -> pacemaker rotates to Leader 1 -> seals Epoch 1 & Epoch 2 -> Leader 0 reconnects & catches up to Epoch 2",
+          "fullName": "Phase 5 Multi-Signer / BFT live room wiring (delegated-trusted-v1 & attested-bft-v1) Test 2 (attested-bft-v1, 3-of-4 signers, f=1 Leader Crash Failover): kills Leader 0 mid-epoch -> pacemaker rotates to Leader 1 -> seals Epoch 1 & Epoch 2 -> Leader 0 reconnects & catches up to Epoch 2",
+          "status": "passed",
+          "durationMs": 2800.37
+        },
+        {
+          "title": "Test 3 (Byzantine Equivocation & Forged Quorum Refusal): rejects conflicting proposals, double-votes, sub-quorum QCs, duplicate signers, tampered signatures, and PrepareQC-as-CommitQC fail-closed while honest signers still seal safely",
+          "fullName": "Phase 5 Multi-Signer / BFT live room wiring (delegated-trusted-v1 & attested-bft-v1) Test 3 (Byzantine Equivocation & Forged Quorum Refusal): rejects conflicting proposals, double-votes, sub-quorum QCs, duplicate signers, tampered signatures, and PrepareQC-as-CommitQC fail-closed while honest signers still seal safely",
+          "status": "passed",
+          "durationMs": 3256.94
+        }
+      ]
+    },
+    "midroomSignerPromotionNative": {
+      "success": true,
+      "numPassedTests": 6,
+      "numFailedTests": 0,
+      "tests": [
+        {
+          "title": "Test 1 (Mid-room late-joiner promotion + demotion + Creator drop survival + cold catch-up): 3-of-4 [S0,S1,S2,S3] promotes late-joiner P_new and demotes S3 at Epoch 0->1 -> S0 crashes in Epoch 1 -> P_new votes in failover CommitQC sealing Epoch 1->2 -> cold peer catches up 0->1->2",
+          "fullName": "Phase 5 Mid-Room Signer Set Promotion, Rotation & Single-Creator->BFT Upgrade (live E2E native) Test 1 (Mid-room late-joiner promotion + demotion + Creator drop survival + cold catch-up): 3-of-4 [S0,S1,S2,S3] promotes late-joiner P_new and demotes S3 at Epoch 0->1 -> S0 crashes in Epoch 1 -> P_new votes in failover CommitQC sealing Epoch 1->2 -> cold peer catches up 0->1->2",
+          "status": "passed",
+          "durationMs": 2191.48
+        },
+        {
+          "title": "Test 2 (Single-creator 1-of-1 -> 3-of-4 BFT mid-session upgrade): starts attested-bft-v1 [Creator] q=1 -> upgrades at Epoch 0->1 to [Creator,P1,P2,P3] q=3 -> Creator crashes in Epoch 1 -> [P1,P2,P3] run pacemaker failover & seal Epoch 2 -> Creator reopens & catches up cleanly",
+          "fullName": "Phase 5 Mid-Room Signer Set Promotion, Rotation & Single-Creator->BFT Upgrade (live E2E native) Test 2 (Single-creator 1-of-1 -> 3-of-4 BFT mid-session upgrade): starts attested-bft-v1 [Creator] q=1 -> upgrades at Epoch 0->1 to [Creator,P1,P2,P3] q=3 -> Creator crashes in Epoch 1 -> [P1,P2,P3] run pacemaker failover & seal Epoch 2 -> Creator reopens & catches up cleanly",
+          "status": "passed",
+          "durationMs": 1862.97
+        },
+        {
+          "title": "Test 3 (delegated-trusted-v1 2-of-3 lobby promotion): 1-of-1 [Creator] -> 2-of-3 [Creator,P1,P2] at Epoch 0->1 -> Creator crashes in Epoch 1 -> [P1,P2] run pacemaker failover & seal Epoch 2 -> Creator reopens & catches up",
+          "fullName": "Phase 5 Mid-Room Signer Set Promotion, Rotation & Single-Creator->BFT Upgrade (live E2E native) Test 3 (delegated-trusted-v1 2-of-3 lobby promotion): 1-of-1 [Creator] -> 2-of-3 [Creator,P1,P2] at Epoch 0->1 -> Creator crashes in Epoch 1 -> [P1,P2] run pacemaker failover & seal Epoch 2 -> Creator reopens & catches up",
+          "status": "passed",
+          "durationMs": 1858.1
+        },
+        {
+          "title": "Test 4 (Direct Creator Handoff 1-of-1 [Creator] -> 1-of-1 [NewHost] under delegated-trusted-v1): transfers sole authority -> old Creator's Epoch 1 vote is rejected as removed signer -> NewHost seals Epoch 1->2 cleanly after Creator disconnects",
+          "fullName": "Phase 5 Mid-Room Signer Set Promotion, Rotation & Single-Creator->BFT Upgrade (live E2E native) Test 4 (Direct Creator Handoff 1-of-1 [Creator] -> 1-of-1 [NewHost] under delegated-trusted-v1): transfers sole authority -> old Creator's Epoch 1 vote is rejected as removed signer -> NewHost seals Epoch 1->2 cleanly after Creator disconnects",
+          "status": "passed",
+          "durationMs": 544.58
+        },
+        {
+          "title": "Test 5 (Automatic Backup Host 1-of-2 under delegated-trusted-v1): 1-of-1 [Creator] adds BackupHost at Epoch 0->1 ([Creator,BackupHost], q=1) -> Creator crashes without warning in Epoch 1 -> BackupHost automatically fails over at round 1 and seals Epoch 1->2",
+          "fullName": "Phase 5 Mid-Room Signer Set Promotion, Rotation & Single-Creator->BFT Upgrade (live E2E native) Test 5 (Automatic Backup Host 1-of-2 under delegated-trusted-v1): 1-of-1 [Creator] adds BackupHost at Epoch 0->1 ([Creator,BackupHost], q=1) -> Creator crashes without warning in Epoch 1 -> BackupHost automatically fails over at round 1 and seals Epoch 1->2",
+          "status": "passed",
+          "durationMs": 1556.66
+        },
+        {
+          "title": "Test 6 (Demotion & Adversarial Fail-Closed Checks): rejects removed former signer votes/QCs, rejects invalid nextSignerSet/thresholds before signing/adopting, and refuses direct Epoch 1->2 CommitQC skipping Epoch 0->1 rotation",
+          "fullName": "Phase 5 Mid-Room Signer Set Promotion, Rotation & Single-Creator->BFT Upgrade (live E2E native) Test 6 (Demotion & Adversarial Fail-Closed Checks): rejects removed former signer votes/QCs, rejects invalid nextSignerSet/thresholds before signing/adopting, and refuses direct Epoch 1->2 CommitQC skipping Epoch 0->1 rotation",
+          "status": "passed",
+          "durationMs": 396.65
+        }
+      ]
+    }
+  },
+  "section7_native3AppEnduranceConservation30Epochs": {
+    "mode": "app",
+    "epochs": 30,
+    "reopenAt": 15,
+    "apps": {
+      "grid": {
+        "kind": "configuration",
+        "app": "grid",
+        "sourceHead": "bac4533f7c0d730dbf1ee5acdb22da936767bf73",
+        "dirtyTracked": false,
+        "sourceDiffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "epochs": 30,
+        "moves": 2,
+        "streamLimit": 4,
+        "reopenAt": 15,
+        "genesisProfile": {
+          "profileId": "creator-trusted-settlement-v1",
+          "latchedAclVersion": 3
+        },
+        "profileOverride": null,
+        "rollover": "app",
+        "epochsCount": "adopted epochs (the creator room's authenticated epoch), not driver rounds",
+        "successorOffers": "pages' own successor delivery over the scripted wire; harness offer passing refused",
+        "memberRolloverIssueBoundMs": 5000,
+        "host": "SQLite",
+        "transport": "scripted signed-byte first-copy loss/delay and explicit durable replay",
+        "successorMembership": "v2 native journal point read",
+        "cpu": "AMD EPYC",
+        "cores": 8,
+        "load": [
+          0.34,
+          2.3,
+          2.04
+        ],
+        "directory": "/tmp/track-9a-c18/cons-out/cons-app-c18-30ep-grid/grid-sqlite-shvUHX",
+        "completed": 30,
+        "chapters": {
+          "target": 30,
+          "adoptedEpochs": 30,
+          "rounds": 29,
+          "rolloversByTrigger": {
+            "budget": 30
+          },
+          "rolloversTotal": 30
+        },
+        "rolloverIssueWorstMs": {
+          "creator": {
+            "p50": 582.685791015625,
+            "p95": 744.25341796875,
+            "max": 793.765380859375,
+            "windows": 30
+          },
+          "member": {
+            "p50": 284.83447265625,
+            "p95": 640.333740234375,
+            "max": 771.482666015625,
+            "windows": 30
+          },
+          "memberBoundMs": 5000,
+          "windowTailMs": 1000
+        },
+        "successorDelivery": {
+          "framesCarried": 47,
+          "member": {
+            "epoch": 30,
+            "installed": 15,
+            "refused": 0,
+            "announced": 0,
+            "answered": 0,
+            "requested": 4,
+            "largestOfferBytes": 5346,
+            "refusals": []
+          },
+          "creator": {
+            "epoch": 30,
+            "installed": 0,
+            "refused": 0,
+            "announced": 15,
+            "answered": 1,
+            "requested": 0,
+            "largestOfferBytes": 5346,
+            "refusals": []
+          }
+        },
+        "accepted": 383,
+        "elapsedMs": 102155.16930899999,
+        "issueMs": {
+          "p50": 48.44627000000037,
+          "p95": 583.5950919999959,
+          "p99": 771.4744819999996,
+          "max": 945.7877120000012
+        },
+        "receiveMs": {
+          "p50": 28.69724099999985,
+          "p95": 704.4750179999974,
+          "max": 927.2880960000039
+        },
+        "receiveSplit": {
+          "liveWait": {
+            "accepted": 331,
+            "closed": 9,
+            "expired": 0
+          },
+          "acceptedLiveMs": {
+            "count": 331,
+            "p50": 28.56586999999854,
+            "p95": 682.1866399999999,
+            "p99": 811.3693839999978,
+            "max": 927.2880960000039
+          },
+          "carriedBySettlementMs": {
+            "count": 9,
+            "lateExact": 0,
+            "replaced": 9,
+            "p50": 1530.137939453125,
+            "p95": 1839.625,
+            "max": 1839.625
+          },
+          "carriedWaterfall": {
+            "deliveredToClosed": {
+              "count": 9,
+              "p50": 579.958251953125,
+              "p95": 757.167236328125,
+              "max": 757.167236328125
+            },
+            "closedToInstalled": {
+              "count": 9,
+              "p50": 85.790283203125,
+              "p95": 111.340087890625,
+              "max": 111.340087890625
+            },
+            "installedToReplacementPublished": {
+              "count": 9,
+              "p50": 166.80029296875,
+              "p95": 218.537841796875,
+              "max": 218.537841796875
+            },
+            "replacementPublishedToDelivered": {
+              "count": 9,
+              "p50": 47.2197265625,
+              "p95": 95.001953125,
+              "max": 95.001953125
+            },
+            "replacementDeliveredToAdmitted": {
+              "count": 9,
+              "p50": 651.12353515625,
+              "p95": 780.782470703125,
+              "max": 780.782470703125
+            },
+            "totalMs": {
+              "count": 9,
+              "p50": 1530.137939453125,
+              "p95": 1839.625,
+              "max": 1839.625
+            },
+            "driverWaitMs": {
+              "count": 9,
+              "p50": 47.2197265625,
+              "p95": 95.001953125,
+              "max": 95.001953125
+            },
+            "driverLullMs": {
+              "count": 9,
+              "p50": 0,
+              "p95": 0,
+              "max": 0
+            },
+            "creatorRolloverMs": {
+              "count": 9,
+              "p50": 579.958251953125,
+              "p95": 757.167236328125,
+              "max": 757.167236328125
+            },
+            "productMs": {
+              "count": 9,
+              "p50": 1462.986083984375,
+              "p95": 1792.4052734375,
+              "max": 1792.4052734375
+            },
+            "productExcludingDriverLullMs": {
+              "count": 9,
+              "p50": 1462.986083984375,
+              "p95": 1792.4052734375,
+              "max": 1792.4052734375
+            },
+            "deliveries": {
+              "count": 9,
+              "p50": 1,
+              "p95": 1,
+              "max": 1
+            },
+            "redeliveryWaitMs": {
+              "count": 9,
+              "p50": 0,
+              "p95": 0,
+              "max": 0
+            },
+            "lastDeliveredToAdmitted": {
+              "count": 9,
+              "p50": 651.12353515625,
+              "p95": 780.782470703125,
+              "max": 780.782470703125
+            }
+          },
+          "carriedUnresolved": 0,
+          "carriedRows": [
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 418.375732421875,
+              "closedToInstalled": 41.024169921875,
+              "installedToReplacementPublished": 166.80029296875,
+              "replacementPublishedToDelivered": 23.098876953125,
+              "replacementDeliveredToAdmitted": 152.284912109375,
+              "totalMs": 801.583984375,
+              "driverWaitMs": 23.098876953125,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 418.375732421875,
+              "productMs": 778.485107421875,
+              "productExcludingDriverLullMs": 778.485107421875,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 152.284912109375,
+              "at": {
+                "delivered": 1796646517198.082,
+                "closed": 1796646517616.4578,
+                "installed": 1796646517657.482,
+                "replacementDelivered": 1796646517847.381,
+                "admitted": 1796646517999.666
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 500.821044921875,
+              "closedToInstalled": 88.40771484375,
+              "installedToReplacementPublished": 213.06689453125,
+              "replacementPublishedToDelivered": 95.001953125,
+              "replacementDeliveredToAdmitted": 780.782470703125,
+              "totalMs": 1678.080078125,
+              "driverWaitMs": 95.001953125,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 500.821044921875,
+              "productMs": 1583.078125,
+              "productExcludingDriverLullMs": 1583.078125,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 780.782470703125,
+              "at": {
+                "delivered": 1796646524086.1704,
+                "closed": 1796646524586.9915,
+                "installed": 1796646524675.3992,
+                "replacementDelivered": 1796646524983.468,
+                "admitted": 1796646525764.2505
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 681.4423828125,
+              "closedToInstalled": 61.193115234375,
+              "installedToReplacementPublished": 218.537841796875,
+              "replacementPublishedToDelivered": 77.172119140625,
+              "replacementDeliveredToAdmitted": 674.86669921875,
+              "totalMs": 1713.212158203125,
+              "driverWaitMs": 77.172119140625,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 681.4423828125,
+              "productMs": 1636.0400390625,
+              "productExcludingDriverLullMs": 1636.0400390625,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 674.86669921875,
+              "at": {
+                "delivered": 1796646527721.2346,
+                "closed": 1796646528402.677,
+                "installed": 1796646528463.87,
+                "replacementDelivered": 1796646528759.58,
+                "admitted": 1796646529434.4468
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 614.224365234375,
+              "closedToInstalled": 102.0546875,
+              "installedToReplacementPublished": 143.660888671875,
+              "replacementPublishedToDelivered": 28.9111328125,
+              "replacementDeliveredToAdmitted": 543.313720703125,
+              "totalMs": 1432.164794921875,
+              "driverWaitMs": 28.9111328125,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 614.224365234375,
+              "productMs": 1403.253662109375,
+              "productExcludingDriverLullMs": 1403.253662109375,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 543.313720703125,
+              "at": {
+                "delivered": 1796646543376.9055,
+                "closed": 1796646543991.13,
+                "installed": 1796646544093.1846,
+                "replacementDelivered": 1796646544265.7566,
+                "admitted": 1796646544809.0703
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 516.673095703125,
+              "closedToInstalled": 98.292236328125,
+              "installedToReplacementPublished": 144.578369140625,
+              "replacementPublishedToDelivered": 32.914794921875,
+              "replacementDeliveredToAdmitted": 612.015380859375,
+              "totalMs": 1404.473876953125,
+              "driverWaitMs": 32.914794921875,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 516.673095703125,
+              "productMs": 1371.55908203125,
+              "productExcludingDriverLullMs": 1371.55908203125,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 612.015380859375,
+              "at": {
+                "delivered": 1796646550612.6804,
+                "closed": 1796646551129.3535,
+                "installed": 1796646551227.6458,
+                "replacementDelivered": 1796646551405.139,
+                "admitted": 1796646552017.1543
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 757.167236328125,
+              "closedToInstalled": 85.790283203125,
+              "installedToReplacementPublished": 209.28662109375,
+              "replacementPublishedToDelivered": 47.2197265625,
+              "replacementDeliveredToAdmitted": 740.1611328125,
+              "totalMs": 1839.625,
+              "driverWaitMs": 47.2197265625,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 757.167236328125,
+              "productMs": 1792.4052734375,
+              "productExcludingDriverLullMs": 1792.4052734375,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 740.1611328125,
+              "at": {
+                "delivered": 1796646554415.0864,
+                "closed": 1796646555172.2537,
+                "installed": 1796646555258.044,
+                "replacementDelivered": 1796646555514.5503,
+                "admitted": 1796646556254.7114
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 524.586669921875,
+              "closedToInstalled": 76.30224609375,
+              "installedToReplacementPublished": 136.54833984375,
+              "replacementPublishedToDelivered": 51.149658203125,
+              "replacementDeliveredToAdmitted": 724.031005859375,
+              "totalMs": 1512.617919921875,
+              "driverWaitMs": 51.149658203125,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 524.586669921875,
+              "productMs": 1461.46826171875,
+              "productExcludingDriverLullMs": 1461.46826171875,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 724.031005859375,
+              "at": {
+                "delivered": 1796646576991.4197,
+                "closed": 1796646577516.0063,
+                "installed": 1796646577592.3086,
+                "replacementDelivered": 1796646577780.0066,
+                "admitted": 1796646578504.0376
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 690.50732421875,
+              "closedToInstalled": 111.340087890625,
+              "installedToReplacementPublished": 135.801025390625,
+              "replacementPublishedToDelivered": 46.031494140625,
+              "replacementDeliveredToAdmitted": 549.18017578125,
+              "totalMs": 1532.860107421875,
+              "driverWaitMs": 46.031494140625,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 690.50732421875,
+              "productMs": 1486.82861328125,
+              "productExcludingDriverLullMs": 1486.82861328125,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 549.18017578125,
+              "at": {
+                "delivered": 1796646595152.782,
+                "closed": 1796646595843.2893,
+                "installed": 1796646595954.6294,
+                "replacementDelivered": 1796646596136.462,
+                "admitted": 1796646596685.642
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 579.958251953125,
+              "closedToInstalled": 61.6201171875,
+              "installedToReplacementPublished": 170.2841796875,
+              "replacementPublishedToDelivered": 67.15185546875,
+              "replacementDeliveredToAdmitted": 651.12353515625,
+              "totalMs": 1530.137939453125,
+              "driverWaitMs": 67.15185546875,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 579.958251953125,
+              "productMs": 1462.986083984375,
+              "productExcludingDriverLullMs": 1462.986083984375,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 651.12353515625,
+              "at": {
+                "delivered": 1796646612223.0203,
+                "closed": 1796646612802.9785,
+                "installed": 1796646612864.5986,
+                "replacementDelivered": 1796646613102.0347,
+                "admitted": 1796646613753.1582
+              }
+            }
+          ],
+          "driverLullWindows": [
+            {
+              "start": 1796646518011.1355,
+              "end": 1796646518011.6472
+            },
+            {
+              "start": 1796646520333.933,
+              "end": 1796646520334.433
+            },
+            {
+              "start": 1796646522399.5056,
+              "end": 1796646523644.6082
+            },
+            {
+              "start": 1796646526489.0073,
+              "end": 1796646527282.932
+            },
+            {
+              "start": 1796646529510.8533,
+              "end": 1796646530874.953
+            },
+            {
+              "start": 1796646533287.7773,
+              "end": 1796646535142.7568
+            },
+            {
+              "start": 1796646537251.3445,
+              "end": 1796646538737.9575
+            },
+            {
+              "start": 1796646541170.25,
+              "end": 1796646542847.7551
+            },
+            {
+              "start": 1796646544877.0288,
+              "end": 1796646546406.9194
+            },
+            {
+              "start": 1796646548682.135,
+              "end": 1796646550257.0457
+            },
+            {
+              "start": 1796646552144.7356,
+              "end": 1796646553787.8552
+            },
+            {
+              "start": 1796646556899.778,
+              "end": 1796646557800.108
+            },
+            {
+              "start": 1796646559851.1482,
+              "end": 1796646561108.4646
+            },
+            {
+              "start": 1796646563072.5232,
+              "end": 1796646564397.346
+            },
+            {
+              "start": 1796646567695.495,
+              "end": 1796646569307.8184
+            },
+            {
+              "start": 1796646571747.3887,
+              "end": 1796646573391.12
+            },
+            {
+              "start": 1796646575252.8882,
+              "end": 1796646576500.0889
+            },
+            {
+              "start": 1796646579170.9724,
+              "end": 1796646580253.745
+            },
+            {
+              "start": 1796646582120.485,
+              "end": 1796646583758.518
+            },
+            {
+              "start": 1796646586176.519,
+              "end": 1796646587625.3357
+            },
+            {
+              "start": 1796646589623.3728,
+              "end": 1796646591154.4985
+            },
+            {
+              "start": 1796646593161.0344,
+              "end": 1796646594688.0466
+            },
+            {
+              "start": 1796646596752.621,
+              "end": 1796646598039.3323
+            },
+            {
+              "start": 1796646601205.6301,
+              "end": 1796646602101.5776
+            },
+            {
+              "start": 1796646603730.592,
+              "end": 1796646605222.7698
+            },
+            {
+              "start": 1796646607466.7874,
+              "end": 1796646608648.3682
+            },
+            {
+              "start": 1796646610353.685,
+              "end": 1796646611756.6484
+            },
+            {
+              "start": 1796646614487.3823,
+              "end": 1796646615308.2246
+            },
+            {
+              "start": 1796646616846.3474,
+              "end": 1796646618159.6436
+            }
+          ],
+          "creatorRolloverWindows": [
+            {
+              "start": 1796646516367.3145,
+              "end": 1796646516832.7334
+            },
+            {
+              "start": 1796646517194.0947,
+              "end": 1796646517616.4578
+            },
+            {
+              "start": 1796646518369.8398,
+              "end": 1796646518849.9521
+            },
+            {
+              "start": 1796646520751.1245,
+              "end": 1796646521395.2773
+            },
+            {
+              "start": 1796646524042.8323,
+              "end": 1796646524586.9915
+            },
+            {
+              "start": 1796646527628.714,
+              "end": 1796646528402.677
+            },
+            {
+              "start": 1796646531210.0293,
+              "end": 1796646531930.4956
+            },
+            {
+              "start": 1796646535486.2014,
+              "end": 1796646536187.281
+            },
+            {
+              "start": 1796646539226.1099,
+              "end": 1796646539856.3481
+            },
+            {
+              "start": 1796646543310.7927,
+              "end": 1796646543991.13
+            },
+            {
+              "start": 1796646546788.1145,
+              "end": 1796646547543.2502
+            },
+            {
+              "start": 1796646550551.8503,
+              "end": 1796646551129.3535
+            },
+            {
+              "start": 1796646554330.4248,
+              "end": 1796646555172.2537
+            },
+            {
+              "start": 1796646558196.0447,
+              "end": 1796646558760.923
+            },
+            {
+              "start": 1796646561456.7957,
+              "end": 1796646561974.5176
+            },
+            {
+              "start": 1796646565957.1316,
+              "end": 1796646566581.228
+            },
+            {
+              "start": 1796646569922.125,
+              "end": 1796646570556.5532
+            },
+            {
+              "start": 1796646573649.825,
+              "end": 1796646574214.6477
+            },
+            {
+              "start": 1796646576932.3215,
+              "end": 1796646577516.0063
+            },
+            {
+              "start": 1796646580603.2466,
+              "end": 1796646581179.5151
+            },
+            {
+              "start": 1796646584154.7527,
+              "end": 1796646584727.5103
+            },
+            {
+              "start": 1796646587945.268,
+              "end": 1796646588577.352
+            },
+            {
+              "start": 1796646591495.077,
+              "end": 1796646592028.001
+            },
+            {
+              "start": 1796646595092.405,
+              "end": 1796646595843.2893
+            },
+            {
+              "start": 1796646598382.1555,
+              "end": 1796646599090.4797
+            },
+            {
+              "start": 1796646602361.1155,
+              "end": 1796646602866.9126
+            },
+            {
+              "start": 1796646605589.3398,
+              "end": 1796646606175.3694
+            },
+            {
+              "start": 1796646608930.6567,
+              "end": 1796646609526.8335
+            },
+            {
+              "start": 1796646612115.587,
+              "end": 1796646612802.9785
+            },
+            {
+              "start": 1796646615550.15,
+              "end": 1796646616030.7114
+            }
+          ]
+        },
+        "droppedRowAdmissionMs": {
+          "count": 29,
+          "p50": 466.98046875,
+          "p95": 733.18603515625,
+          "max": 986.451416015625,
+          "over5s": 0
+        },
+        "appSettleWaitExpired": 0,
+        "transitionMs": {
+          "p50": 239.52330899999652,
+          "p95": 580.8613719999994,
+          "max": 772.901401000001
+        }
+      },
+      "canvas": {
+        "kind": "configuration",
+        "app": "canvas",
+        "sourceHead": "bac4533f7c0d730dbf1ee5acdb22da936767bf73",
+        "dirtyTracked": false,
+        "sourceDiffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "epochs": 30,
+        "moves": 2,
+        "streamLimit": 4,
+        "reopenAt": 15,
+        "genesisProfile": {
+          "profileId": "creator-trusted-settlement-v1",
+          "latchedAclVersion": 3
+        },
+        "profileOverride": null,
+        "rollover": "app",
+        "epochsCount": "adopted epochs (the creator room's authenticated epoch), not driver rounds",
+        "successorOffers": "pages' own successor delivery over the scripted wire; harness offer passing refused",
+        "memberRolloverIssueBoundMs": 5000,
+        "host": "SQLite",
+        "transport": "scripted signed-byte first-copy loss/delay and explicit durable replay",
+        "successorMembership": "v2 native journal point read",
+        "cpu": "AMD EPYC",
+        "cores": 8,
+        "load": [
+          0.34,
+          2.3,
+          2.04
+        ],
+        "directory": "/tmp/track-9a-c18/cons-out/cons-app-c18-30ep-canvas/canvas-sqlite-1MQ4xN",
+        "completed": 30,
+        "chapters": {
+          "target": 30,
+          "adoptedEpochs": 30,
+          "rounds": 29,
+          "rolloversByTrigger": {
+            "budget": 30
+          },
+          "rolloversTotal": 30
+        },
+        "rolloverIssueWorstMs": {
+          "creator": {
+            "p50": 260.865478515625,
+            "p95": 731.77099609375,
+            "max": 854.630859375,
+            "windows": 30
+          },
+          "member": {
+            "p50": 259.463134765625,
+            "p95": 318.284423828125,
+            "max": 318.852294921875,
+            "windows": 30
+          },
+          "memberBoundMs": 5000,
+          "windowTailMs": 1000
+        },
+        "successorDelivery": {
+          "framesCarried": 47,
+          "member": {
+            "epoch": 30,
+            "installed": 15,
+            "refused": 0,
+            "announced": 0,
+            "answered": 0,
+            "requested": 4,
+            "largestOfferBytes": 5346,
+            "refusals": []
+          },
+          "creator": {
+            "epoch": 30,
+            "installed": 0,
+            "refused": 0,
+            "announced": 15,
+            "answered": 1,
+            "requested": 0,
+            "largestOfferBytes": 5346,
+            "refusals": []
+          }
+        },
+        "accepted": 383,
+        "elapsedMs": 101773.828027,
+        "issueMs": {
+          "p50": 44.75652099999934,
+          "p95": 464.1485369999991,
+          "p99": 731.7632790000062,
+          "max": 854.6242209999982
+        },
+        "receiveMs": {
+          "p50": 28.245779999997467,
+          "p95": 684.0900370000018,
+          "max": 1061.320642999999
+        },
+        "receiveSplit": {
+          "liveWait": {
+            "accepted": 329,
+            "closed": 16,
+            "expired": 0
+          },
+          "acceptedLiveMs": {
+            "count": 329,
+            "p50": 27.921871000013198,
+            "p95": 652.9188270000013,
+            "p99": 784.5903170000092,
+            "max": 966.1635910000005
+          },
+          "carriedBySettlementMs": {
+            "count": 16,
+            "lateExact": 0,
+            "replaced": 16,
+            "p50": 1564.00390625,
+            "p95": 1873.686767578125,
+            "max": 1873.686767578125
+          },
+          "carriedWaterfall": {
+            "deliveredToClosed": {
+              "count": 16,
+              "p50": 561.869384765625,
+              "p95": 793.780029296875,
+              "max": 793.780029296875
+            },
+            "closedToInstalled": {
+              "count": 16,
+              "p50": 86.81005859375,
+              "p95": 507.16748046875,
+              "max": 507.16748046875
+            },
+            "installedToReplacementPublished": {
+              "count": 16,
+              "p50": 156.65380859375,
+              "p95": 234.244384765625,
+              "max": 234.244384765625
+            },
+            "replacementPublishedToDelivered": {
+              "count": 16,
+              "p50": 51.246826171875,
+              "p95": 115.581298828125,
+              "max": 115.581298828125
+            },
+            "replacementDeliveredToAdmitted": {
+              "count": 16,
+              "p50": 631.5927734375,
+              "p95": 883.627197265625,
+              "max": 883.627197265625
+            },
+            "totalMs": {
+              "count": 16,
+              "p50": 1564.00390625,
+              "p95": 1873.686767578125,
+              "max": 1873.686767578125
+            },
+            "driverWaitMs": {
+              "count": 16,
+              "p50": 51.246826171875,
+              "p95": 115.581298828125,
+              "max": 115.581298828125
+            },
+            "driverLullMs": {
+              "count": 16,
+              "p50": 0,
+              "p95": 0,
+              "max": 0
+            },
+            "creatorRolloverMs": {
+              "count": 16,
+              "p50": 561.869384765625,
+              "p95": 793.780029296875,
+              "max": 793.780029296875
+            },
+            "productMs": {
+              "count": 16,
+              "p50": 1511.026611328125,
+              "p95": 1811.707763671875,
+              "max": 1811.707763671875
+            },
+            "productExcludingDriverLullMs": {
+              "count": 16,
+              "p50": 1511.026611328125,
+              "p95": 1811.707763671875,
+              "max": 1811.707763671875
+            },
+            "deliveries": {
+              "count": 16,
+              "p50": 1,
+              "p95": 1,
+              "max": 1
+            },
+            "redeliveryWaitMs": {
+              "count": 16,
+              "p50": 0,
+              "p95": 0,
+              "max": 0
+            },
+            "lastDeliveredToAdmitted": {
+              "count": 16,
+              "p50": 631.5927734375,
+              "p95": 883.627197265625,
+              "max": 883.627197265625
+            }
+          },
+          "carriedUnresolved": 0,
+          "carriedRows": [
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 410.734130859375,
+              "closedToInstalled": 65.278076171875,
+              "installedToReplacementPublished": 87.4921875,
+              "replacementPublishedToDelivered": 115.581298828125,
+              "replacementDeliveredToAdmitted": 179.4091796875,
+              "totalMs": 858.494873046875,
+              "driverWaitMs": 115.581298828125,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 410.734130859375,
+              "productMs": 742.91357421875,
+              "productExcludingDriverLullMs": 742.91357421875,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 179.4091796875,
+              "at": {
+                "delivered": 1796646517104.4253,
+                "closed": 1796646517515.1594,
+                "installed": 1796646517580.4375,
+                "replacementDelivered": 1796646517783.511,
+                "admitted": 1796646517962.9202
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 435.2529296875,
+              "closedToInstalled": 77.220947265625,
+              "installedToReplacementPublished": 64.76025390625,
+              "replacementPublishedToDelivered": 45.990966796875,
+              "replacementDeliveredToAdmitted": 71.97509765625,
+              "totalMs": 695.2001953125,
+              "driverWaitMs": 45.990966796875,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 435.2529296875,
+              "productMs": 649.209228515625,
+              "productExcludingDriverLullMs": 649.209228515625,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 71.97509765625,
+              "at": {
+                "delivered": 1796646518285.6775,
+                "closed": 1796646518720.9304,
+                "installed": 1796646518798.1514,
+                "replacementDelivered": 1796646518908.9026,
+                "admitted": 1796646518980.8777
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 633.266845703125,
+              "closedToInstalled": 110.168212890625,
+              "installedToReplacementPublished": 182.885498046875,
+              "replacementPublishedToDelivered": 42.485107421875,
+              "replacementDeliveredToAdmitted": 719.074951171875,
+              "totalMs": 1687.880615234375,
+              "driverWaitMs": 42.485107421875,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 633.266845703125,
+              "productMs": 1645.3955078125,
+              "productExcludingDriverLullMs": 1645.3955078125,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 719.074951171875,
+              "at": {
+                "delivered": 1796646527235.8745,
+                "closed": 1796646527869.1414,
+                "installed": 1796646527979.3096,
+                "replacementDelivered": 1796646528204.6802,
+                "admitted": 1796646528923.7551
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 584.30126953125,
+              "closedToInstalled": 78.806396484375,
+              "installedToReplacementPublished": 197.751708984375,
+              "replacementPublishedToDelivered": 64.2490234375,
+              "replacementDeliveredToAdmitted": 883.627197265625,
+              "totalMs": 1808.735595703125,
+              "driverWaitMs": 64.2490234375,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 584.30126953125,
+              "productMs": 1744.486572265625,
+              "productExcludingDriverLullMs": 1744.486572265625,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 883.627197265625,
+              "at": {
+                "delivered": 1796646530863.1223,
+                "closed": 1796646531447.4236,
+                "installed": 1796646531526.23,
+                "replacementDelivered": 1796646531788.2307,
+                "admitted": 1796646532671.858
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 673.37109375,
+              "closedToInstalled": 55.062744140625,
+              "installedToReplacementPublished": 173.15625,
+              "replacementPublishedToDelivered": 33.138671875,
+              "replacementDeliveredToAdmitted": 631.5927734375,
+              "totalMs": 1566.321533203125,
+              "driverWaitMs": 33.138671875,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 673.37109375,
+              "productMs": 1533.182861328125,
+              "productExcludingDriverLullMs": 1533.182861328125,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 631.5927734375,
+              "at": {
+                "delivered": 1796646535251.9102,
+                "closed": 1796646535925.2812,
+                "installed": 1796646535980.344,
+                "replacementDelivered": 1796646536186.639,
+                "admitted": 1796646536818.2317
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 588.57861328125,
+              "closedToInstalled": 142.97265625,
+              "installedToReplacementPublished": 182.295654296875,
+              "replacementPublishedToDelivered": 89.188720703125,
+              "replacementDeliveredToAdmitted": 816.64013671875,
+              "totalMs": 1819.67578125,
+              "driverWaitMs": 89.188720703125,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 588.57861328125,
+              "productMs": 1730.487060546875,
+              "productExcludingDriverLullMs": 1730.487060546875,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 816.64013671875,
+              "at": {
+                "delivered": 1796646538948.78,
+                "closed": 1796646539537.3586,
+                "installed": 1796646539680.3313,
+                "replacementDelivered": 1796646539951.8157,
+                "admitted": 1796646540768.4558
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 793.780029296875,
+              "closedToInstalled": 102.779541015625,
+              "installedToReplacementPublished": 153.92919921875,
+              "replacementPublishedToDelivered": 61.97900390625,
+              "replacementDeliveredToAdmitted": 761.218994140625,
+              "totalMs": 1873.686767578125,
+              "driverWaitMs": 61.97900390625,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 793.780029296875,
+              "productMs": 1811.707763671875,
+              "productExcludingDriverLullMs": 1811.707763671875,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 761.218994140625,
+              "at": {
+                "delivered": 1796646546880.9368,
+                "closed": 1796646547674.7168,
+                "installed": 1796646547777.4963,
+                "replacementDelivered": 1796646547993.4045,
+                "admitted": 1796646548754.6235
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 530.09912109375,
+              "closedToInstalled": 86.81005859375,
+              "installedToReplacementPublished": 131.73974609375,
+              "replacementPublishedToDelivered": 36.830810546875,
+              "replacementDeliveredToAdmitted": 500.354248046875,
+              "totalMs": 1285.833984375,
+              "driverWaitMs": 36.830810546875,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 530.09912109375,
+              "productMs": 1249.003173828125,
+              "productExcludingDriverLullMs": 1249.003173828125,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 500.354248046875,
+              "at": {
+                "delivered": 1796646550635.6177,
+                "closed": 1796646551165.7168,
+                "installed": 1796646551252.5269,
+                "replacementDelivered": 1796646551421.0974,
+                "admitted": 1796646551921.4517
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 759.555908203125,
+              "closedToInstalled": 104.64990234375,
+              "installedToReplacementPublished": 234.244384765625,
+              "replacementPublishedToDelivered": 58.045654296875,
+              "replacementDeliveredToAdmitted": 692.60205078125,
+              "totalMs": 1849.097900390625,
+              "driverWaitMs": 58.045654296875,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 759.555908203125,
+              "productMs": 1791.05224609375,
+              "productExcludingDriverLullMs": 1791.05224609375,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 692.60205078125,
+              "at": {
+                "delivered": 1796646553939.9292,
+                "closed": 1796646554699.485,
+                "installed": 1796646554804.135,
+                "replacementDelivered": 1796646555096.425,
+                "admitted": 1796646555789.027
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 697.619384765625,
+              "closedToInstalled": 70.236328125,
+              "installedToReplacementPublished": 156.65380859375,
+              "replacementPublishedToDelivered": 35.786865234375,
+              "replacementDeliveredToAdmitted": 603.70751953125,
+              "totalMs": 1564.00390625,
+              "driverWaitMs": 35.786865234375,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 697.619384765625,
+              "productMs": 1528.217041015625,
+              "productExcludingDriverLullMs": 1528.217041015625,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 603.70751953125,
+              "at": {
+                "delivered": 1796646557488.8584,
+                "closed": 1796646558186.4778,
+                "installed": 1796646558256.714,
+                "replacementDelivered": 1796646558449.1548,
+                "admitted": 1796646559052.8623
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 542.669677734375,
+              "closedToInstalled": 507.16748046875,
+              "installedToReplacementPublished": 146.733154296875,
+              "replacementPublishedToDelivered": 66.4619140625,
+              "replacementDeliveredToAdmitted": 314.456298828125,
+              "totalMs": 1577.488525390625,
+              "driverWaitMs": 66.4619140625,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 542.669677734375,
+              "productMs": 1511.026611328125,
+              "productExcludingDriverLullMs": 1511.026611328125,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 314.456298828125,
+              "at": {
+                "delivered": 1796646565315.953,
+                "closed": 1796646565858.6226,
+                "installed": 1796646566365.79,
+                "replacementDelivered": 1796646566578.985,
+                "admitted": 1796646566893.4414
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 480.42138671875,
+              "closedToInstalled": 84.08154296875,
+              "installedToReplacementPublished": 176.262451171875,
+              "replacementPublishedToDelivered": 51.272705078125,
+              "replacementDeliveredToAdmitted": 486.1904296875,
+              "totalMs": 1278.228515625,
+              "driverWaitMs": 51.272705078125,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 480.42138671875,
+              "productMs": 1226.955810546875,
+              "productExcludingDriverLullMs": 1226.955810546875,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 486.1904296875,
+              "at": {
+                "delivered": 1796646573205.0527,
+                "closed": 1796646573685.474,
+                "installed": 1796646573769.5557,
+                "replacementDelivered": 1796646573997.0908,
+                "admitted": 1796646574483.2812
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 464.60205078125,
+              "closedToInstalled": 81.03857421875,
+              "installedToReplacementPublished": 209.084716796875,
+              "replacementPublishedToDelivered": 51.246826171875,
+              "replacementDeliveredToAdmitted": 715.165771484375,
+              "totalMs": 1521.137939453125,
+              "driverWaitMs": 51.246826171875,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 464.60205078125,
+              "productMs": 1469.89111328125,
+              "productExcludingDriverLullMs": 1469.89111328125,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 715.165771484375,
+              "at": {
+                "delivered": 1796646591041.0325,
+                "closed": 1796646591505.6345,
+                "installed": 1796646591586.673,
+                "replacementDelivered": 1796646591847.0046,
+                "admitted": 1796646592562.1704
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 540.765380859375,
+              "closedToInstalled": 120.93359375,
+              "installedToReplacementPublished": 137.73486328125,
+              "replacementPublishedToDelivered": 33.61962890625,
+              "replacementDeliveredToAdmitted": 557.4560546875,
+              "totalMs": 1390.509521484375,
+              "driverWaitMs": 33.61962890625,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 540.765380859375,
+              "productMs": 1356.889892578125,
+              "productExcludingDriverLullMs": 1356.889892578125,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 557.4560546875,
+              "at": {
+                "delivered": 1796646594547.0715,
+                "closed": 1796646595087.837,
+                "installed": 1796646595208.7705,
+                "replacementDelivered": 1796646595380.125,
+                "admitted": 1796646595937.581
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 561.869384765625,
+              "closedToInstalled": 73.576416015625,
+              "installedToReplacementPublished": 132.034912109375,
+              "replacementPublishedToDelivered": 23.301025390625,
+              "replacementDeliveredToAdmitted": 662.0419921875,
+              "totalMs": 1452.82373046875,
+              "driverWaitMs": 23.301025390625,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 561.869384765625,
+              "productMs": 1429.522705078125,
+              "productExcludingDriverLullMs": 1429.522705078125,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 662.0419921875,
+              "at": {
+                "delivered": 1796646601771.7925,
+                "closed": 1796646602333.6619,
+                "installed": 1796646602407.2383,
+                "replacementDelivered": 1796646602562.5742,
+                "admitted": 1796646603224.6162
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 517.64501953125,
+              "closedToInstalled": 104.91552734375,
+              "installedToReplacementPublished": 143.232666015625,
+              "replacementPublishedToDelivered": 32.76611328125,
+              "replacementDeliveredToAdmitted": 478.685546875,
+              "totalMs": 1277.244873046875,
+              "driverWaitMs": 32.76611328125,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 517.64501953125,
+              "productMs": 1244.478759765625,
+              "productExcludingDriverLullMs": 1244.478759765625,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 478.685546875,
+              "at": {
+                "delivered": 1796646608738.5422,
+                "closed": 1796646609256.1873,
+                "installed": 1796646609361.1028,
+                "replacementDelivered": 1796646609537.1016,
+                "admitted": 1796646610015.787
+              }
+            }
+          ],
+          "driverLullWindows": [
+            {
+              "start": 1796646518007.7173,
+              "end": 1796646518008.2756
+            },
+            {
+              "start": 1796646519483.081,
+              "end": 1796646519484.953
+            },
+            {
+              "start": 1796646522155.404,
+              "end": 1796646523270.1738
+            },
+            {
+              "start": 1796646525575.671,
+              "end": 1796646526865.1948
+            },
+            {
+              "start": 1796646528991.8318,
+              "end": 1796646530403.3364
+            },
+            {
+              "start": 1796646533626.4639,
+              "end": 1796646534896.6848
+            },
+            {
+              "start": 1796646536883.853,
+              "end": 1796646538391.2092
+            },
+            {
+              "start": 1796646541474.8,
+              "end": 1796646542651.1316
+            },
+            {
+              "start": 1796646544822.1475,
+              "end": 1796646546383.6765
+            },
+            {
+              "start": 1796646549425.765,
+              "end": 1796646550279.2832
+            },
+            {
+              "start": 1796646552012.684,
+              "end": 1796646553431.5247
+            },
+            {
+              "start": 1796646556482.3308,
+              "end": 1796646557194.799
+            },
+            {
+              "start": 1796646559170.3972,
+              "end": 1796646560375.3948
+            },
+            {
+              "start": 1796646562372.9243,
+              "end": 1796646563796.907
+            },
+            {
+              "start": 1796646566982.2954,
+              "end": 1796646568754.9897
+            },
+            {
+              "start": 1796646571287.9617,
+              "end": 1796646572857.7336
+            },
+            {
+              "start": 1796646574553.455,
+              "end": 1796646575920.1055
+            },
+            {
+              "start": 1796646578282.4338,
+              "end": 1796646579422.362
+            },
+            {
+              "start": 1796646581447.6885,
+              "end": 1796646583019.9114
+            },
+            {
+              "start": 1796646585459.1072,
+              "end": 1796646586876.712
+            },
+            {
+              "start": 1796646588834.0945,
+              "end": 1796646590504.096
+            },
+            {
+              "start": 1796646593188.172,
+              "end": 1796646594238.5295
+            },
+            {
+              "start": 1796646595998.7026,
+              "end": 1796646597367.905
+            },
+            {
+              "start": 1796646599458.4175,
+              "end": 1796646601196.98
+            },
+            {
+              "start": 1796646603280.5186,
+              "end": 1796646604712.718
+            },
+            {
+              "start": 1796646606806.1865,
+              "end": 1796646608367.7195
+            },
+            {
+              "start": 1796646610099.1062,
+              "end": 1796646611443.9963
+            },
+            {
+              "start": 1796646613398.7378,
+              "end": 1796646614704.6484
+            },
+            {
+              "start": 1796646616237.7515,
+              "end": 1796646617620.5369
+            }
+          ],
+          "creatorRolloverWindows": [
+            {
+              "start": 1796646516220.4685,
+              "end": 1796646516705.789
+            },
+            {
+              "start": 1796646517100.2646,
+              "end": 1796646517515.1594
+            },
+            {
+              "start": 1796646518234.2788,
+              "end": 1796646518720.9304
+            },
+            {
+              "start": 1796646520503.3337,
+              "end": 1796646521199.9058
+            },
+            {
+              "start": 1796646523765.5742,
+              "end": 1796646524342.599
+            },
+            {
+              "start": 1796646527174.3552,
+              "end": 1796646527869.1414
+            },
+            {
+              "start": 1796646530777.1384,
+              "end": 1796646531447.4236
+            },
+            {
+              "start": 1796646535171.4614,
+              "end": 1796646535925.2812
+            },
+            {
+              "start": 1796646538846.3108,
+              "end": 1796646539537.3586
+            },
+            {
+              "start": 1796646543144.0889,
+              "end": 1796646543823.4019
+            },
+            {
+              "start": 1796646546807.8296,
+              "end": 1796646547674.7168
+            },
+            {
+              "start": 1796646550570.699,
+              "end": 1796646551165.7168
+            },
+            {
+              "start": 1796646553882.4856,
+              "end": 1796646554699.485
+            },
+            {
+              "start": 1796646557438.9153,
+              "end": 1796646558186.4778
+            },
+            {
+              "start": 1796646560759.405,
+              "end": 1796646561280.8662
+            },
+            {
+              "start": 1796646565241.9675,
+              "end": 1796646565858.6226
+            },
+            {
+              "start": 1796646569163.1042,
+              "end": 1796646569995.191
+            },
+            {
+              "start": 1796646573130.4849,
+              "end": 1796646573685.474
+            },
+            {
+              "start": 1796646576254.4482,
+              "end": 1796646576740.2932
+            },
+            {
+              "start": 1796646579806.673,
+              "end": 1796646580504.2795
+            },
+            {
+              "start": 1796646583538.122,
+              "end": 1796646584122.8184
+            },
+            {
+              "start": 1796646587223.692,
+              "end": 1796646587849.4753
+            },
+            {
+              "start": 1796646590995.5256,
+              "end": 1796646591505.6345
+            },
+            {
+              "start": 1796646594483.7798,
+              "end": 1796646595087.837
+            },
+            {
+              "start": 1796646597754.2344,
+              "end": 1796646598298.4617
+            },
+            {
+              "start": 1796646601652.82,
+              "end": 1796646602333.6619
+            },
+            {
+              "start": 1796646605116.977,
+              "end": 1796646605660.3457
+            },
+            {
+              "start": 1796646608681.2932,
+              "end": 1796646609256.1873
+            },
+            {
+              "start": 1796646611816.1353,
+              "end": 1796646612342.8818
+            },
+            {
+              "start": 1796646614946.856,
+              "end": 1796646615419.8987
+            }
+          ]
+        },
+        "droppedRowAdmissionMs": {
+          "count": 29,
+          "p50": 388.731689453125,
+          "p95": 706.2880859375,
+          "max": 771.427001953125,
+          "over5s": 0
+        },
+        "appSettleWaitExpired": 0,
+        "transitionMs": {
+          "p50": 201.21625399999994,
+          "p95": 391.7860929999988,
+          "max": 585.1656669999975
+        }
+      },
+      "chat": {
+        "kind": "configuration",
+        "app": "chat",
+        "sourceHead": "bac4533f7c0d730dbf1ee5acdb22da936767bf73",
+        "dirtyTracked": false,
+        "sourceDiffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "epochs": 30,
+        "moves": 2,
+        "streamLimit": 4,
+        "reopenAt": 15,
+        "genesisProfile": {
+          "profileId": "creator-trusted-settlement-v1",
+          "latchedAclVersion": 3
+        },
+        "profileOverride": null,
+        "rollover": "app",
+        "epochsCount": "adopted epochs (the creator room's authenticated epoch), not driver rounds",
+        "successorOffers": "pages' own successor delivery over the scripted wire; harness offer passing refused",
+        "memberRolloverIssueBoundMs": 5000,
+        "host": "SQLite",
+        "transport": "scripted signed-byte first-copy loss/delay and explicit durable replay",
+        "successorMembership": "v2 native journal point read",
+        "cpu": "AMD EPYC",
+        "cores": 8,
+        "load": [
+          0.34,
+          2.3,
+          2.04
+        ],
+        "directory": "/tmp/track-9a-c18/cons-out/cons-app-c18-30ep-chat/chat-sqlite-nyI14d",
+        "completed": 30,
+        "chapters": {
+          "target": 30,
+          "adoptedEpochs": 30,
+          "rounds": 29,
+          "rolloversByTrigger": {
+            "budget": 30
+          },
+          "rolloversTotal": 30
+        },
+        "rolloverIssueWorstMs": {
+          "creator": {
+            "p50": 139.555908203125,
+            "p95": 825.98388671875,
+            "max": 893.271728515625,
+            "windows": 30
+          },
+          "member": {
+            "p50": 262.28955078125,
+            "p95": 407.623779296875,
+            "max": 421.765869140625,
+            "windows": 30
+          },
+          "memberBoundMs": 5000,
+          "windowTailMs": 1000
+        },
+        "successorDelivery": {
+          "framesCarried": 46,
+          "member": {
+            "epoch": 30,
+            "installed": 15,
+            "refused": 0,
+            "announced": 0,
+            "answered": 0,
+            "requested": 4,
+            "largestOfferBytes": 5348,
+            "refusals": []
+          },
+          "creator": {
+            "epoch": 30,
+            "installed": 0,
+            "refused": 0,
+            "announced": 15,
+            "answered": 0,
+            "requested": 0,
+            "largestOfferBytes": 5348,
+            "refusals": []
+          }
+        },
+        "accepted": 403,
+        "elapsedMs": 107856.260066,
+        "issueMs": {
+          "p50": 45.829570000001695,
+          "p95": 407.61477600000035,
+          "p99": 737.070756999994,
+          "max": 893.2630200000021
+        },
+        "receiveMs": {
+          "p50": 29.715150000003632,
+          "p95": 752.9589129999949,
+          "max": 1160.0401119999951
+        },
+        "receiveSplit": {
+          "liveWait": {
+            "accepted": 347,
+            "closed": 18,
+            "expired": 0
+          },
+          "acceptedLiveMs": {
+            "count": 347,
+            "p50": 29.494010000002163,
+            "p95": 673.1018389999954,
+            "p99": 908.2085490000027,
+            "max": 1100.7326880000037
+          },
+          "carriedBySettlementMs": {
+            "count": 18,
+            "lateExact": 0,
+            "replaced": 18,
+            "p50": 1711.469970703125,
+            "p95": 2113.15478515625,
+            "max": 2113.15478515625
+          },
+          "carriedWaterfall": {
+            "deliveredToClosed": {
+              "count": 18,
+              "p50": 632.91455078125,
+              "p95": 821.877685546875,
+              "max": 821.877685546875
+            },
+            "closedToInstalled": {
+              "count": 18,
+              "p50": 114.359619140625,
+              "p95": 403.48046875,
+              "max": 403.48046875
+            },
+            "installedToReplacementPublished": {
+              "count": 18,
+              "p50": 149.94677734375,
+              "p95": 272.897216796875,
+              "max": 272.897216796875
+            },
+            "replacementPublishedToDelivered": {
+              "count": 18,
+              "p50": 56.029541015625,
+              "p95": 124.595458984375,
+              "max": 124.595458984375
+            },
+            "replacementDeliveredToAdmitted": {
+              "count": 18,
+              "p50": 662.86083984375,
+              "p95": 1031.702392578125,
+              "max": 1031.702392578125
+            },
+            "totalMs": {
+              "count": 18,
+              "p50": 1711.469970703125,
+              "p95": 2113.15478515625,
+              "max": 2113.15478515625
+            },
+            "driverWaitMs": {
+              "count": 18,
+              "p50": 56.029541015625,
+              "p95": 124.595458984375,
+              "max": 124.595458984375
+            },
+            "driverLullMs": {
+              "count": 18,
+              "p50": 0,
+              "p95": 0,
+              "max": 0
+            },
+            "creatorRolloverMs": {
+              "count": 18,
+              "p50": 632.91455078125,
+              "p95": 821.877685546875,
+              "max": 821.877685546875
+            },
+            "productMs": {
+              "count": 18,
+              "p50": 1622.68798828125,
+              "p95": 1995.55615234375,
+              "max": 1995.55615234375
+            },
+            "productExcludingDriverLullMs": {
+              "count": 18,
+              "p50": 1622.68798828125,
+              "p95": 1995.55615234375,
+              "max": 1995.55615234375
+            },
+            "deliveries": {
+              "count": 18,
+              "p50": 1,
+              "p95": 1,
+              "max": 1
+            },
+            "redeliveryWaitMs": {
+              "count": 18,
+              "p50": 0,
+              "p95": 0,
+              "max": 0
+            },
+            "lastDeliveredToAdmitted": {
+              "count": 18,
+              "p50": 662.86083984375,
+              "p95": 1031.702392578125,
+              "max": 1031.702392578125
+            }
+          },
+          "carriedUnresolved": 0,
+          "carriedRows": [
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 604.328369140625,
+              "closedToInstalled": 44.3125,
+              "installedToReplacementPublished": 120.43701171875,
+              "replacementPublishedToDelivered": 10.699951171875,
+              "replacementDeliveredToAdmitted": 98.836669921875,
+              "totalMs": 878.614501953125,
+              "driverWaitMs": 10.699951171875,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 583.811767578125,
+              "productMs": 867.91455078125,
+              "productExcludingDriverLullMs": 867.91455078125,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 98.836669921875,
+              "at": {
+                "delivered": 1796646517251.611,
+                "closed": 1796646517855.9395,
+                "installed": 1796646517900.252,
+                "replacementDelivered": 1796646518031.389,
+                "admitted": 1796646518130.2256
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 767.90185546875,
+              "closedToInstalled": 213.19580078125,
+              "installedToReplacementPublished": 112.658203125,
+              "replacementPublishedToDelivered": 81.447509765625,
+              "replacementDeliveredToAdmitted": 768.4306640625,
+              "totalMs": 1943.634033203125,
+              "driverWaitMs": 81.447509765625,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 767.90185546875,
+              "productMs": 1862.1865234375,
+              "productExcludingDriverLullMs": 1862.1865234375,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 768.4306640625,
+              "at": {
+                "delivered": 1796646528759.7646,
+                "closed": 1796646529527.6665,
+                "installed": 1796646529740.8623,
+                "replacementDelivered": 1796646529934.968,
+                "admitted": 1796646530703.3987
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 632.91455078125,
+              "closedToInstalled": 44.085205078125,
+              "installedToReplacementPublished": 189.652099609375,
+              "replacementPublishedToDelivered": 81.809326171875,
+              "replacementDeliveredToAdmitted": 848.399169921875,
+              "totalMs": 1796.8603515625,
+              "driverWaitMs": 81.809326171875,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 632.91455078125,
+              "productMs": 1715.051025390625,
+              "productExcludingDriverLullMs": 1715.051025390625,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 848.399169921875,
+              "at": {
+                "delivered": 1796646537882.466,
+                "closed": 1796646538515.3806,
+                "installed": 1796646538559.4658,
+                "replacementDelivered": 1796646538830.9272,
+                "admitted": 1796646539679.3264
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 821.877685546875,
+              "closedToInstalled": 83.7333984375,
+              "installedToReplacementPublished": 272.897216796875,
+              "replacementPublishedToDelivered": 124.595458984375,
+              "replacementDeliveredToAdmitted": 810.051025390625,
+              "totalMs": 2113.15478515625,
+              "driverWaitMs": 124.595458984375,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 821.877685546875,
+              "productMs": 1988.559326171875,
+              "productExcludingDriverLullMs": 1988.559326171875,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 810.051025390625,
+              "at": {
+                "delivered": 1796646541965.2153,
+                "closed": 1796646542787.093,
+                "installed": 1796646542870.8264,
+                "replacementDelivered": 1796646543268.319,
+                "admitted": 1796646544078.37
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 681.573974609375,
+              "closedToInstalled": 129.013916015625,
+              "installedToReplacementPublished": 108.2626953125,
+              "replacementPublishedToDelivered": 65.616455078125,
+              "replacementDeliveredToAdmitted": 799.994140625,
+              "totalMs": 1784.461181640625,
+              "driverWaitMs": 65.616455078125,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 681.573974609375,
+              "productMs": 1718.8447265625,
+              "productExcludingDriverLullMs": 1718.8447265625,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 799.994140625,
+              "at": {
+                "delivered": 1796646557830.461,
+                "closed": 1796646558512.035,
+                "installed": 1796646558641.0488,
+                "replacementDelivered": 1796646558814.928,
+                "admitted": 1796646559614.922
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 635.478515625,
+              "closedToInstalled": 107.554443359375,
+              "installedToReplacementPublished": 134.186279296875,
+              "replacementPublishedToDelivered": 40.300537109375,
+              "replacementDeliveredToAdmitted": 639.418701171875,
+              "totalMs": 1556.9384765625,
+              "driverWaitMs": 40.300537109375,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 635.478515625,
+              "productMs": 1516.637939453125,
+              "productExcludingDriverLullMs": 1516.637939453125,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 639.418701171875,
+              "at": {
+                "delivered": 1796646561574.819,
+                "closed": 1796646562210.2976,
+                "installed": 1796646562317.852,
+                "replacementDelivered": 1796646562492.3389,
+                "admitted": 1796646563131.7576
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 626.084228515625,
+              "closedToInstalled": 145.98388671875,
+              "installedToReplacementPublished": 144.85595703125,
+              "replacementPublishedToDelivered": 67.808349609375,
+              "replacementDeliveredToAdmitted": 822.954345703125,
+              "totalMs": 1807.686767578125,
+              "driverWaitMs": 67.808349609375,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 626.084228515625,
+              "productMs": 1739.87841796875,
+              "productExcludingDriverLullMs": 1739.87841796875,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 822.954345703125,
+              "at": {
+                "delivered": 1796646565232.2324,
+                "closed": 1796646565858.3167,
+                "installed": 1796646566004.3005,
+                "replacementDelivered": 1796646566216.9648,
+                "admitted": 1796646567039.9192
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 799.963623046875,
+              "closedToInstalled": 403.48046875,
+              "installedToReplacementPublished": 123.629150390625,
+              "replacementPublishedToDelivered": 88.781982421875,
+              "replacementDeliveredToAdmitted": 295.61474609375,
+              "totalMs": 1711.469970703125,
+              "driverWaitMs": 88.781982421875,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 799.963623046875,
+              "productMs": 1622.68798828125,
+              "productExcludingDriverLullMs": 1622.68798828125,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 295.61474609375,
+              "at": {
+                "delivered": 1796646570368.129,
+                "closed": 1796646571168.0925,
+                "installed": 1796646571571.573,
+                "replacementDelivered": 1796646571783.9841,
+                "admitted": 1796646572079.5989
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 603.677490234375,
+              "closedToInstalled": 131.468017578125,
+              "installedToReplacementPublished": 218.407470703125,
+              "replacementPublishedToDelivered": 34.31298828125,
+              "replacementDeliveredToAdmitted": 662.86083984375,
+              "totalMs": 1650.726806640625,
+              "driverWaitMs": 34.31298828125,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 603.677490234375,
+              "productMs": 1616.413818359375,
+              "productExcludingDriverLullMs": 1616.413818359375,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 662.86083984375,
+              "at": {
+                "delivered": 1796646577670.7852,
+                "closed": 1796646578274.4626,
+                "installed": 1796646578405.9307,
+                "replacementDelivered": 1796646578658.6511,
+                "admitted": 1796646579321.512
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 594.969970703125,
+              "closedToInstalled": 121.991455078125,
+              "installedToReplacementPublished": 246.892333984375,
+              "replacementPublishedToDelivered": 56.029541015625,
+              "replacementDeliveredToAdmitted": 1031.702392578125,
+              "totalMs": 2051.585693359375,
+              "driverWaitMs": 56.029541015625,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 594.969970703125,
+              "productMs": 1995.55615234375,
+              "productExcludingDriverLullMs": 1995.55615234375,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 1031.702392578125,
+              "at": {
+                "delivered": 1796646581250.7815,
+                "closed": 1796646581845.7515,
+                "installed": 1796646581967.743,
+                "replacementDelivered": 1796646582270.6648,
+                "admitted": 1796646583302.3672
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 585.91259765625,
+              "closedToInstalled": 59.782958984375,
+              "installedToReplacementPublished": 176.618408203125,
+              "replacementPublishedToDelivered": 48.5908203125,
+              "replacementDeliveredToAdmitted": 624.818359375,
+              "totalMs": 1495.72314453125,
+              "driverWaitMs": 48.5908203125,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 585.91259765625,
+              "productMs": 1447.13232421875,
+              "productExcludingDriverLullMs": 1447.13232421875,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 624.818359375,
+              "at": {
+                "delivered": 1796646585702.3108,
+                "closed": 1796646586288.2234,
+                "installed": 1796646586348.0063,
+                "replacementDelivered": 1796646586573.2156,
+                "admitted": 1796646587198.034
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 778.45361328125,
+              "closedToInstalled": 64.517333984375,
+              "installedToReplacementPublished": 267.93115234375,
+              "replacementPublishedToDelivered": 119.4287109375,
+              "replacementDeliveredToAdmitted": 723.56201171875,
+              "totalMs": 1953.892822265625,
+              "driverWaitMs": 119.4287109375,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 778.45361328125,
+              "productMs": 1834.464111328125,
+              "productExcludingDriverLullMs": 1834.464111328125,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 723.56201171875,
+              "at": {
+                "delivered": 1796646589370.742,
+                "closed": 1796646590149.1956,
+                "installed": 1796646590213.713,
+                "replacementDelivered": 1796646590601.0728,
+                "admitted": 1796646591324.6348
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 732.24658203125,
+              "closedToInstalled": 127.01416015625,
+              "installedToReplacementPublished": 168.197509765625,
+              "replacementPublishedToDelivered": 34.180908203125,
+              "replacementDeliveredToAdmitted": 410.37646484375,
+              "totalMs": 1472.015625,
+              "driverWaitMs": 34.180908203125,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 732.24658203125,
+              "productMs": 1437.834716796875,
+              "productExcludingDriverLullMs": 1437.834716796875,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 410.37646484375,
+              "at": {
+                "delivered": 1796646593366.855,
+                "closed": 1796646594099.1016,
+                "installed": 1796646594226.1157,
+                "replacementDelivered": 1796646594428.4941,
+                "admitted": 1796646594838.8706
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 810.336669921875,
+              "closedToInstalled": 137.527099609375,
+              "installedToReplacementPublished": 187.222412109375,
+              "replacementPublishedToDelivered": 43.45068359375,
+              "replacementDeliveredToAdmitted": 606.9716796875,
+              "totalMs": 1785.508544921875,
+              "driverWaitMs": 43.45068359375,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 810.336669921875,
+              "productMs": 1742.057861328125,
+              "productExcludingDriverLullMs": 1742.057861328125,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 606.9716796875,
+              "at": {
+                "delivered": 1796646601005.274,
+                "closed": 1796646601815.6106,
+                "installed": 1796646601953.1377,
+                "replacementDelivered": 1796646602183.8108,
+                "admitted": 1796646602790.7825
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 629.115234375,
+              "closedToInstalled": 114.359619140625,
+              "installedToReplacementPublished": 134.85986328125,
+              "replacementPublishedToDelivered": 31.6796875,
+              "replacementDeliveredToAdmitted": 548.810791015625,
+              "totalMs": 1458.8251953125,
+              "driverWaitMs": 31.6796875,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 629.115234375,
+              "productMs": 1427.1455078125,
+              "productExcludingDriverLullMs": 1427.1455078125,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 548.810791015625,
+              "at": {
+                "delivered": 1796646608267.1167,
+                "closed": 1796646608896.232,
+                "installed": 1796646609010.5916,
+                "replacementDelivered": 1796646609177.131,
+                "admitted": 1796646609725.942
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 492.5654296875,
+              "closedToInstalled": 108.532470703125,
+              "installedToReplacementPublished": 149.94677734375,
+              "replacementPublishedToDelivered": 86.94970703125,
+              "replacementDeliveredToAdmitted": 686.83251953125,
+              "totalMs": 1524.826904296875,
+              "driverWaitMs": 86.94970703125,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 492.5654296875,
+              "productMs": 1437.877197265625,
+              "productExcludingDriverLullMs": 1437.877197265625,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 686.83251953125,
+              "at": {
+                "delivered": 1796646611616.1274,
+                "closed": 1796646612108.6929,
+                "installed": 1796646612217.2253,
+                "replacementDelivered": 1796646612454.1218,
+                "admitted": 1796646613140.9543
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 520.584228515625,
+              "closedToInstalled": 105.615478515625,
+              "installedToReplacementPublished": 129.0517578125,
+              "replacementPublishedToDelivered": 38.1181640625,
+              "replacementDeliveredToAdmitted": 413.65625,
+              "totalMs": 1207.02587890625,
+              "driverWaitMs": 38.1181640625,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 520.584228515625,
+              "productMs": 1168.90771484375,
+              "productExcludingDriverLullMs": 1168.90771484375,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 413.65625,
+              "at": {
+                "delivered": 1796646614988.9,
+                "closed": 1796646615509.4841,
+                "installed": 1796646615615.0996,
+                "replacementDelivered": 1796646615782.2695,
+                "admitted": 1796646616195.9258
+              }
+            },
+            {
+              "kind": "replaced",
+              "deliveredToClosed": 557.24267578125,
+              "closedToInstalled": 111.84619140625,
+              "installedToReplacementPublished": 109.548095703125,
+              "replacementPublishedToDelivered": 19.1201171875,
+              "replacementDeliveredToAdmitted": 371.776123046875,
+              "totalMs": 1169.533203125,
+              "driverWaitMs": 19.1201171875,
+              "driverLullMs": 0,
+              "creatorRolloverMs": 557.24267578125,
+              "productMs": 1150.4130859375,
+              "productExcludingDriverLullMs": 1150.4130859375,
+              "deliveries": 1,
+              "redeliveryWaitMs": 0,
+              "lastDeliveredToAdmitted": 371.776123046875,
+              "at": {
+                "delivered": 1796646621304.7148,
+                "closed": 1796646621861.9575,
+                "installed": 1796646621973.8037,
+                "replacementDelivered": 1796646622102.472,
+                "admitted": 1796646622474.248
+              }
+            }
+          ],
+          "driverLullWindows": [
+            {
+              "start": 1796646518143.8765,
+              "end": 1796646518144.4402
+            },
+            {
+              "start": 1796646520521.2534,
+              "end": 1796646520523.2698
+            },
+            {
+              "start": 1796646522876.7354,
+              "end": 1796646524192.7544
+            },
+            {
+              "start": 1796646526460.508,
+              "end": 1796646528161.37
+            },
+            {
+              "start": 1796646531365.2073,
+              "end": 1796646532496.8684
+            },
+            {
+              "start": 1796646536044.953,
+              "end": 1796646537317.0442
+            },
+            {
+              "start": 1796646540461.56,
+              "end": 1796646541394.976
+            },
+            {
+              "start": 1796646545031.628,
+              "end": 1796646545962.006
+            },
+            {
+              "start": 1796646548393.2483,
+              "end": 1796646549944.5505
+            },
+            {
+              "start": 1796646552100.3145,
+              "end": 1796646553808.359
+            },
+            {
+              "start": 1796646555899.8145,
+              "end": 1796646557371.178
+            },
+            {
+              "start": 1796646560444.4658,
+              "end": 1796646561247.9485
+            },
+            {
+              "start": 1796646563322.6035,
+              "end": 1796646564720.1353
+            },
+            {
+              "start": 1796646567789.2834,
+              "end": 1796646568580.1956
+            },
+            {
+              "start": 1796646572172.6943,
+              "end": 1796646573714.9866
+            },
+            {
+              "start": 1796646576017.4705,
+              "end": 1796646577296.2727
+            },
+            {
+              "start": 1796646579425.7708,
+              "end": 1796646580784.5383
+            },
+            {
+              "start": 1796646584059.817,
+              "end": 1796646585000.497
+            },
+            {
+              "start": 1796646587259.9656,
+              "end": 1796646588804.2544
+            },
+            {
+              "start": 1796646591966.2207,
+              "end": 1796646592985.1309
+            },
+            {
+              "start": 1796646594922.6243,
+              "end": 1796646596572.8286
+            },
+            {
+              "start": 1796646598839.217,
+              "end": 1796646600539.5417
+            },
+            {
+              "start": 1796646602854.6187,
+              "end": 1796646604203.7415
+            },
+            {
+              "start": 1796646606484.8953,
+              "end": 1796646607861.9585
+            },
+            {
+              "start": 1796646609780.9897,
+              "end": 1796646611105.3608
+            },
+            {
+              "start": 1796646613806.928,
+              "end": 1796646614664.8962
+            },
+            {
+              "start": 1796646616259.1323,
+              "end": 1796646617815.58
+            },
+            {
+              "start": 1796646619800.393,
+              "end": 1796646621019.8606
+            },
+            {
+              "start": 1796646622531.316,
+              "end": 1796646623811.569
+            }
+          ],
+          "creatorRolloverWindows": [
+            {
+              "start": 1796646516404.7686,
+              "end": 1796646516864.6594
+            },
+            {
+              "start": 1796646517272.1277,
+              "end": 1796646517855.9395
+            },
+            {
+              "start": 1796646518519.1006,
+              "end": 1796646519014.5898
+            },
+            {
+              "start": 1796646521035.8193,
+              "end": 1796646521622.7656
+            },
+            {
+              "start": 1796646524572.007,
+              "end": 1796646525226.5398
+            },
+            {
+              "start": 1796646528628.7102,
+              "end": 1796646529527.6665
+            },
+            {
+              "start": 1796646533147.2463,
+              "end": 1796646534008.1067
+            },
+            {
+              "start": 1796646537807.6924,
+              "end": 1796646538515.3806
+            },
+            {
+              "start": 1796646541833.8823,
+              "end": 1796646542787.093
+            },
+            {
+              "start": 1796646546348.799,
+              "end": 1796646547053.2266
+            },
+            {
+              "start": 1796646550359.1274,
+              "end": 1796646550979.5605
+            },
+            {
+              "start": 1796646554222.0972,
+              "end": 1796646555026.8005
+            },
+            {
+              "start": 1796646557743.7498,
+              "end": 1796646558512.035
+            },
+            {
+              "start": 1796646561511.629,
+              "end": 1796646562210.2976
+            },
+            {
+              "start": 1796646565130.431,
+              "end": 1796646565858.3167
+            },
+            {
+              "start": 1796646570301.8706,
+              "end": 1796646571168.0925
+            },
+            {
+              "start": 1796646574129.0872,
+              "end": 1796646574825.4104
+            },
+            {
+              "start": 1796646577608.47,
+              "end": 1796646578274.4626
+            },
+            {
+              "start": 1796646581177.8325,
+              "end": 1796646581845.7515
+            },
+            {
+              "start": 1796646585607.333,
+              "end": 1796646586288.2234
+            },
+            {
+              "start": 1796646589282.2273,
+              "end": 1796646590149.1956
+            },
+            {
+              "start": 1796646593301.227,
+              "end": 1796646594099.1016
+            },
+            {
+              "start": 1796646596955.5308,
+              "end": 1796646597667.3916
+            },
+            {
+              "start": 1796646600908.5337,
+              "end": 1796646601815.6106
+            },
+            {
+              "start": 1796646604767.246,
+              "end": 1796646605425.774
+            },
+            {
+              "start": 1796646608185.048,
+              "end": 1796646608896.232
+            },
+            {
+              "start": 1796646611512.6045,
+              "end": 1796646612108.6929
+            },
+            {
+              "start": 1796646614935.5073,
+              "end": 1796646615509.4841
+            },
+            {
+              "start": 1796646618170.8523,
+              "end": 1796646618688.6428
+            },
+            {
+              "start": 1796646621254.4602,
+              "end": 1796646621861.9575
+            }
+          ]
+        },
+        "droppedRowAdmissionMs": {
+          "count": 29,
+          "p50": 263.019287109375,
+          "p95": 816.403076171875,
+          "max": 1044.509765625,
+          "over5s": 0
+        },
+        "appSettleWaitExpired": 0,
+        "transitionMs": {
+          "p50": 224.82888900001126,
+          "p95": 458.5504690000089,
+          "max": 498.26289499999984
+        }
+      }
+    }
+  }
+}

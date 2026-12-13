@@ -1,0 +1,59 @@
+{
+	"schemaVersion": "ts-drp-governed-freeze-v1",
+	"gate": "protocol-v3-ed25519-profile",
+	"decisionLog": "docs/realtime-latency/README.md",
+	"version": 3,
+	"protected": {
+		".github/workflows/protocol-v3-ed25519-profile.yml": "0c1d04ded0a42c6d069412ef4d9e0f27a96b3593d395b907c2f4103928f5ccdd",
+		"docs/protocol/ed25519-acceptance-profile-v3.json": "105147ad9895dcb946fd834a9abdf918222bddd93fc23165f5bf80b14b47692a",
+		"docs/protocol/ed25519-acceptance-profile-v3.md": "7fdfa418cf53124584ac3bf7a15ede803f0e06cc41e274b6fbed46b06c5da854",
+		"packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v1.json": "4d303714c6e5ef31fdabcbd37f4840d2ac8c4738a4b4b49fb3c735f90b9fb519",
+		"packages/protocol-v3/scripts/check-ed25519-profile-freeze.mjs": "20de4734afebb1ee5eb46f1a0f8d74a552e8991f5568edbf0661ec7e0051f142",
+		"packages/protocol-v3/scripts/governed-freeze-job.mjs": "cf95a90a5509f1bbf65c6a3afcb826e8461dc75d62703701623936f531605b6b",
+		"packages/protocol-v3/scripts/governed-freeze.mjs": "2b4f632527479457dc45baf846deab9cfe69d2d59ad8d6f09304fe57bfdd4e5a",
+		"packages/protocol-v3/supplements/ed25519-acceptance-profile-v1/vectors.json": "ae2d9f4a7610785925d98c337466e899199224e83e716e9f87a36222eb774521",
+		"tests/fixtures/phase-0g2s/ed25519-acceptance-profile-contract.json": "19294861e86b5f34d4bfed3360d08e005e30b2f34d96c19afbec30021a0c8249",
+		"tests/protocol-v3-ed25519-acceptance-profile-0g2s.test.ts": "26c24d2fc3ac38ee55ca0f092d855a434382230825341cd6380fb1cd332dc938"
+	},
+	"history": [
+		{
+			"version": 1,
+			"row": 190,
+			"paths": [
+				"docs/protocol/ed25519-acceptance-profile-v3.json",
+				"docs/protocol/ed25519-acceptance-profile-v3.md",
+				"packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v1.json",
+				"packages/protocol-v3/scripts/check-ed25519-profile-freeze.mjs",
+				"packages/protocol-v3/supplements/ed25519-acceptance-profile-v1/vectors.json",
+				"tests/fixtures/phase-0g2s/ed25519-acceptance-profile-contract.json"
+			],
+			"reason": "Re-baseline: the frozen tuple (checkpoint commit and the digest over freeze-policy-v3.json's protected paths) moves from 907fae437 to the row 189 tree, and every sha that pins the v1 policy, checker, profile document and vectors is re-pinned to the tree's bytes (stale since the registry drift of 0d6e38c21, 7a8b475c4, 261a23e04, ea4eb1582)."
+		},
+		{
+			"version": 2,
+			"row": 190,
+			"paths": [
+				".github/workflows/protocol-v3-ed25519-profile.yml",
+				"docs/protocol/ed25519-acceptance-profile-v3.json",
+				"docs/protocol/ed25519-acceptance-profile-v3.md",
+				"packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v1.json",
+				"packages/protocol-v3/scripts/check-ed25519-profile-freeze.mjs",
+				"packages/protocol-v3/scripts/governed-freeze-job.mjs",
+				"packages/protocol-v3/scripts/governed-freeze.mjs",
+				"packages/protocol-v3/supplements/ed25519-acceptance-profile-v1/vectors.json",
+				"tests/fixtures/phase-0g2s/ed25519-acceptance-profile-contract.json",
+				"tests/protocol-v3-ed25519-acceptance-profile-0g2s.test.ts"
+			],
+			"reason": "Governed freeze gate adopted: the Ed25519 v1 head checker runs against HEAD after this policy, every protected file is pinned here, and every policy change cites a decision row (replaces the merge-base-pinned checker copy)."
+		},
+		{
+			"version": 3,
+			"row": 190,
+			"paths": [
+				"packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v1.json",
+				"packages/protocol-v3/scripts/check-ed25519-profile-freeze.mjs"
+			],
+			"reason": "Formatting only: prettier line breaks in the row 190 Ed25519 checker edits, with the digest cascade they cause (checker pins in the profile policies, the 0j-b contract and the artifact profile checker and policy). No rule changes."
+		}
+	]
+}

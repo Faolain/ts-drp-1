@@ -1,0 +1,44 @@
+{
+	"schemaVersion": "ts-drp-governed-freeze-v1",
+	"gate": "protocol-v3-author-authorization",
+	"decisionLog": "docs/realtime-latency/README.md",
+	"version": 2,
+	"protected": {
+		".github/workflows/protocol-v3-author-authorization.yml": "1a7e9547627170badde94ddc30c79f65baafcff7869556b89f944daa0b73cc93",
+		"packages/protocol-v3/scripts/governed-freeze-job.mjs": "cf95a90a5509f1bbf65c6a3afcb826e8461dc75d62703701623936f531605b6b",
+		"packages/protocol-v3/scripts/governed-freeze.mjs": "2b4f632527479457dc45baf846deab9cfe69d2d59ad8d6f09304fe57bfdd4e5a",
+		"packages/protocol-v3/supplements/author-authorization-v1/check-freeze.mjs": "a8d207f78ebcad58d7ace2c4dcd8ab6e23f82aaba5e88490c6e99cf0a09a8c14",
+		"packages/protocol-v3/supplements/author-authorization-v1/freeze-policy.json": "edf82a96102f8c3ac8d6048b89ec9c6d01a8a7b02e999c57b4997514bf7eb9b2",
+		"packages/protocol-v3/supplements/author-authorization-v1/profile.json": "70fe330d9ae61e3e90d8d6500f61503ac502ee66efbf049e793dd3625b548362",
+		"packages/protocol-v3/supplements/author-authorization-v1/schema.json": "1abb2e8dced225024fcfaff446685ffe99d578d34b22f12c012c5a7198ac72a5",
+		"packages/protocol-v3/supplements/author-authorization-v1/spec.md": "a1d11a41c7d55eaaafa19e27abad533817fb52b48f5eee9168bf3e3dee790c2d",
+		"packages/protocol-v3/supplements/author-authorization-v1/vectors.json": "f97da5ee18998e808da1133223f442302e71c40f0dee95948e1b30f9ba24972b"
+	},
+	"history": [
+		{
+			"version": 1,
+			"row": 196,
+			"paths": [
+				".github/workflows/protocol-v3-author-authorization.yml",
+				"packages/protocol-v3/scripts/governed-freeze-job.mjs",
+				"packages/protocol-v3/scripts/governed-freeze.mjs",
+				"packages/protocol-v3/supplements/author-authorization-v1/check-freeze.mjs",
+				"packages/protocol-v3/supplements/author-authorization-v1/freeze-policy.json",
+				"packages/protocol-v3/supplements/author-authorization-v1/profile.json",
+				"packages/protocol-v3/supplements/author-authorization-v1/schema.json",
+				"packages/protocol-v3/supplements/author-authorization-v1/spec.md",
+				"packages/protocol-v3/supplements/author-authorization-v1/vectors.json"
+			],
+			"reason": "Adoption of the governed freeze gate (row 187) for the author authorization freeze: protects the supplement's seven artifacts (its checker, policy, profile, schema, spec, vectors and workflow), the evaluator and the runner. Its four RED and preservation tests are re-baselined in the same row (not protected here, as before)."
+		},
+		{
+			"version": 2,
+			"row": 196,
+			"paths": [
+				"packages/protocol-v3/supplements/author-authorization-v1/check-freeze.mjs",
+				"packages/protocol-v3/supplements/author-authorization-v1/freeze-policy.json"
+			],
+			"reason": "Lint only: the supplement checker gains the explicit-function-return-type disable header the other freeze .mjs checkers carry (eight errors present since before row 196); the supplement policy re-pins the checker. No rule changes."
+		}
+	]
+}
