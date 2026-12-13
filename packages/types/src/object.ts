@@ -1,6 +1,5 @@
 import { type IACL } from "./acl.js";
 import { type IDRP } from "./drp.js";
-import { type FinalityConfig, type IFinalityStore } from "./finality.js";
 import { type Hash } from "./hashgraph.js";
 import { type LoggerOptions } from "./logger.js";
 import { type IMetrics } from "./metrics.js";
@@ -39,7 +38,6 @@ export type HistoryRehydrationResult =
 // snake_casing to match the JSON config
 interface DRPObjectConfigBase {
 	log_config?: LoggerOptions;
-	finality_config?: FinalityConfig;
 }
 
 export type DRPObjectConfig = DRPObjectConfigBase &
@@ -126,11 +124,6 @@ export interface IDRPObject<T extends IDRP> extends DRPObjectBase {
 		vertices: readonly Vertex[],
 		options?: { readonly signal?: AbortSignal }
 	): Promise<HistoryRehydrationResult>;
-
-	/**
-	 * The finality store of the DRP object.
-	 */
-	finalityStore: IFinalityStore;
 
 	/**
 	 * Get the drp state and the acl state for a given vertex hash.

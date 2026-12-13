@@ -82,7 +82,7 @@ describe("D.93.35 p5 Keychain lifecycle and copy-boundary RED", () => {
 		expect(keyHooks.generatedSeeds.map(bytesToHex)).toEqual([alphaLocalSeedHex]);
 	});
 
-	test("[RED] first-start local-author failure publishes none of the three candidate capabilities", async () => {
+	test("[RED] first-start local-author failure publishes none of the candidate capabilities", async () => {
 		keyHooks.failLocalGeneration = true;
 		const keychain = asP5Keychain(new Keychain({ private_key_seed: alphaSeed }));
 
@@ -90,9 +90,8 @@ describe("D.93.35 p5 Keychain lifecycle and copy-boundary RED", () => {
 		expect(keyHooks.generatedSeeds).toHaveLength(1);
 		expect(() => keychain.localAuthorId).toThrowError(new Error("local author identity is unavailable"));
 		expect(() => keychain.secp256k1PublicKey).toThrow();
-		expect(() => keychain.blsPublicKey).toThrow();
+		expect(() => keychain.secp256k1PrivateKey).toThrow();
 		await expect(keychain.signWithSecp256k1("p5-after-failure")).rejects.toThrow();
-		expect(() => keychain.signWithBls("p5-after-failure")).toThrow();
 	});
 
 	test("[RED] failed changed-seed restart atomically preserves the complete previous published set", async () => {
@@ -101,8 +100,7 @@ describe("D.93.35 p5 Keychain lifecycle and copy-boundary RED", () => {
 		await keychain.start();
 		const previous = {
 			authorId: keychain.localAuthorId,
-			blsPublicKey: keychain.blsPublicKey,
-			blsSignature: bytesToHex(keychain.signWithBls("p5-restart")),
+			localSignature: bytesToHex(await keychain.signWithLocalAuthor(digest.slice())),
 			secp256k1PrivateKey: bytesToHex(keychain.secp256k1PrivateKey),
 			secp256k1PublicKey: keychain.secp256k1PublicKey,
 		};
@@ -112,8 +110,7 @@ describe("D.93.35 p5 Keychain lifecycle and copy-boundary RED", () => {
 		await expect(keychain.start()).rejects.toThrowError("p5 injected local-author derivation failure");
 
 		expect(keychain.localAuthorId).toBe(previous.authorId);
-		expect(keychain.blsPublicKey).toBe(previous.blsPublicKey);
-		expect(bytesToHex(keychain.signWithBls("p5-restart"))).toBe(previous.blsSignature);
+		expect(bytesToHex(await keychain.signWithLocalAuthor(digest.slice()))).toBe(previous.localSignature);
 		expect(bytesToHex(keychain.secp256k1PrivateKey)).toBe(previous.secp256k1PrivateKey);
 		expect(keychain.secp256k1PublicKey).toBe(previous.secp256k1PublicKey);
 	});
@@ -124,8 +121,6 @@ describe("D.93.35 p5 Keychain lifecycle and copy-boundary RED", () => {
 		await keychain.start();
 		const previous = {
 			authorId: keychain.localAuthorId,
-			blsPublicKey: keychain.blsPublicKey,
-			blsSignature: bytesToHex(keychain.signWithBls("p5-successful-restart")),
 			localSignature: bytesToHex(await keychain.signWithLocalAuthor(digest.slice())),
 			secp256k1PrivateKey: bytesToHex(keychain.secp256k1PrivateKey),
 			secp256k1PublicKey: keychain.secp256k1PublicKey,
@@ -140,8 +135,6 @@ describe("D.93.35 p5 Keychain lifecycle and copy-boundary RED", () => {
 
 		expect(keyHooks.generatedSeeds).toHaveLength(2);
 		expect(keychain.localAuthorId).toBe(previous.authorId);
-		expect(keychain.blsPublicKey).toBe(previous.blsPublicKey);
-		expect(bytesToHex(keychain.signWithBls("p5-successful-restart"))).toBe(previous.blsSignature);
 		expect(bytesToHex(await keychain.signWithLocalAuthor(digest.slice()))).toBe(previous.localSignature);
 		expect(bytesToHex(keychain.secp256k1PrivateKey)).toBe(previous.secp256k1PrivateKey);
 		expect(keychain.secp256k1PublicKey).toBe(previous.secp256k1PublicKey);
@@ -151,8 +144,6 @@ describe("D.93.35 p5 Keychain lifecycle and copy-boundary RED", () => {
 		await restarting;
 
 		expect(keychain.localAuthorId).not.toBe(previous.authorId);
-		expect(keychain.blsPublicKey).not.toBe(previous.blsPublicKey);
-		expect(bytesToHex(keychain.signWithBls("p5-successful-restart"))).not.toBe(previous.blsSignature);
 		expect(bytesToHex(await keychain.signWithLocalAuthor(digest.slice()))).not.toBe(previous.localSignature);
 		expect(bytesToHex(keychain.secp256k1PrivateKey)).not.toBe(previous.secp256k1PrivateKey);
 		expect(keychain.secp256k1PublicKey).not.toBe(previous.secp256k1PublicKey);

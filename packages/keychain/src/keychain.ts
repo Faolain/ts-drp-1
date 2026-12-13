@@ -1,6 +1,3 @@
-import { bls } from "@chainsafe/bls/herumi";
-import type { SecretKey as BlsSecretKey } from "@chainsafe/bls/types";
-import { deriveKeyFromEntropy } from "@chainsafe/bls-keygen";
 import { generateKeyPair, generateKeyPairFromSeed, privateKeyFromRaw } from "@libp2p/crypto/keys";
 import type { Ed25519PrivateKey, Secp256k1PrivateKey } from "@libp2p/interface";
 import { sha256, sha512 } from "@noble/hashes/sha2";
@@ -155,14 +152,13 @@ function bytesToLowerHex(bytes: Uint8Array): string {
 
 /**
  * Keychain is a class that provides a keychain for the DRPNode.
- * It provides methods to sign data with BLS and Secp256k1.
+ * It provides methods to sign data with Ed25519 (local author) and Secp256k1.
  */
 export class Keychain {
 	private _config?: KeychainConfig;
 	// if you are to change the private key type, you need to change the peerId's of the bootstrap nodes
 	// and any peerId's that are generated from the private key see e.g: https://github.com/drp-tech/ts-drp/pull/492
 	private _secp256k1PrivateKey?: Secp256k1PrivateKey;
-	private _blsPrivateKey?: BlsSecretKey;
 	private _localAuthorPrivateKey?: Ed25519PrivateKey;
 	private _localAuthorWebCryptoKey?: CryptoKey;
 	private _localAuthorId?: string;
@@ -192,7 +188,6 @@ export class Keychain {
 			const rawSecp256k1PrivateKey = etc.hashToPrivateKey(seed);
 			const key = privateKeyFromRaw(rawSecp256k1PrivateKey);
 			if (key.type !== "secp256k1") throw new Error("Expected secp256k1 key");
-			const blsKey = bls.SecretKey.fromBytes(deriveKeyFromEntropy(seed));
 			const localAuthorPreimage = new intrinsicUint8Array(LOCAL_AUTHOR_DOMAIN.byteLength + 1 + seed.byteLength);
 			localAuthorPreimage.set(LOCAL_AUTHOR_DOMAIN, 0);
 			localAuthorPreimage[LOCAL_AUTHOR_DOMAIN.byteLength] = 0;
@@ -213,20 +208,17 @@ export class Keychain {
 			const previousWork = [...this._localAuthorPending];
 
 			this._secp256k1PrivateKey = key;
-			this._blsPrivateKey = blsKey;
 			this._localAuthorPrivateKey = localAuthorKey;
 			this._localAuthorWebCryptoKey = localAuthorWebCryptoKey;
 			this._localAuthorId = bytesToLowerHex(localAuthorPublicKey);
 			await Promise.all([retired, Promise.allSettled(previousWork)]);
 		} else {
 			const key = await generateKeyPair("secp256k1");
-			const blsKey = bls.SecretKey.fromKeygen();
 			if (generation !== this._lifecycleGeneration) throw new Error("keychain lifecycle changed during start");
 			const retired = this.#retireLocalAuthorSigner();
 			const previousWork = [...this._localAuthorPending];
 
 			this._secp256k1PrivateKey = key;
-			this._blsPrivateKey = blsKey;
 			this._localAuthorPrivateKey = undefined;
 			this._localAuthorWebCryptoKey = undefined;
 			this._localAuthorId = undefined;
@@ -292,7 +284,6 @@ export class Keychain {
 		this._localAuthorWebCryptoKey = undefined;
 		this._localAuthorId = undefined;
 		this._secp256k1PrivateKey = undefined;
-		this._blsPrivateKey = undefined;
 		await Promise.all([retired, Promise.allSettled(previousWork)]);
 	}
 
@@ -330,19 +321,6 @@ export class Keychain {
 	}
 
 	/**
-	 * Sign data with BLS
-	 * @param data - The data to sign
-	 * @returns The signature
-	 */
-	signWithBls(data: string): Uint8Array {
-		if (!this._blsPrivateKey) {
-			throw new Error("Private key not found");
-		}
-
-		return this._blsPrivateKey.sign(uint8ArrayFromString(data)).toBytes();
-	}
-
-	/**
 	 * Sign data with Secp256k1
 	 * @param data - The data to sign
 	 * @returns The signature
@@ -376,17 +354,6 @@ export class Keychain {
 			throw new Error("Secp256k1 private key not found");
 		}
 		return uint8ArrayToString(this._secp256k1PrivateKey.publicKey.raw, "base64");
-	}
-
-	/**
-	 * Get the BLS public key
-	 * @returns The public key
-	 */
-	get blsPublicKey(): string {
-		if (!this._blsPrivateKey) {
-			throw new Error("BLS private key not found");
-		}
-		return uint8ArrayToString(this._blsPrivateKey?.toPublicKey().toBytes(), "base64");
 	}
 
 	/**
