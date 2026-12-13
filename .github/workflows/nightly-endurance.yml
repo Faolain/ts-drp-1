@@ -1,0 +1,99 @@
+name: Nightly Endurance & Long-Room Suites
+
+on:
+  schedule:
+    - cron: "37 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browser-endurance:
+    name: Nightly Browser (${{ matrix.suite }})
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: track-v-grid-long-room
+            command: pnpm exec playwright test --config playwright.track-v-grid-long-room.config.ts --fail-on-flaky-tests
+          - suite: track-w2-chat-membership
+            command: pnpm exec playwright test --config playwright.track-w2-chat-membership.config.ts --fail-on-flaky-tests
+          - suite: track-x-shipped-app-long-room
+            command: pnpm exec playwright test --config playwright.track-x-shipped-app-long-room.config.ts --fail-on-flaky-tests
+          - suite: e4-03-zone-aoi-recovery
+            command: pnpm exec playwright test --config playwright.e4-03-zone-aoi-recovery.config.ts --fail-on-flaky-tests
+          - suite: e4-04-zone-bandwidth
+            command: pnpm exec playwright test --config playwright.e4-04-zone-bandwidth.config.ts --fail-on-flaky-tests
+          - suite: threejs-arena
+            command: pnpm exec playwright test --config examples/threejs-arena/playwright.config.ts threejs-arena.spec.ts --fail-on-flaky-tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.24.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
+      - shell: bash
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps chromium
+      - shell: bash
+        run: ${{ matrix.command }}
+
+  r10-sharded-64ep:
+    name: Nightly R10 Sharded 64-Writer (64 Epochs)
+    timeout-minutes: 90
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.24.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
+      - shell: bash
+        run: pnpm install --frozen-lockfile
+      - shell: bash
+        env:
+          R10_EPOCHS: "64"
+        run: pnpm exec vitest run --no-coverage tests/phase-6c-r-64writer-sharded-native.test.ts
+
+  active-app-endurance:
+    name: Nightly Active App Endurance (30 Epochs)
+    timeout-minutes: 90
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.24.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
+      - shell: bash
+        run: pnpm install --frozen-lockfile
+      - shell: bash
+        env:
+          ACTIVE_ENDURANCE: "1"
+          ACTIVE_ENDURANCE_EPOCHS: "30"
+          ACTIVE_ENDURANCE_APPS: "canvas,grid,chat"
+          ACTIVE_ENDURANCE_OUT: ${{ runner.temp }}/active-app-endurance
+        run: pnpm exec vitest run --no-coverage tests/active-app-endurance-native.test.ts
+      - name: Upload active endurance logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: active-app-endurance-logs
+          path: ${{ runner.temp }}/active-app-endurance
+          if-no-files-found: ignore

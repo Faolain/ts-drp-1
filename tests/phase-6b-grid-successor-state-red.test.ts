@@ -250,7 +250,7 @@ it("ignores a noncreator's conflicting roster through genuine snapshot and adopt
 
 it("uses one world order for independent same-block branches live and after genuine close", async () => {
 	let roster: { author: string; peerId: string; order: number }[] = [];
-	const fixture = await openRoom(3, false, false, false, ({ identities, creatorPeerId }) => {
+	const fixture = await openRoom(5, false, false, false, ({ identities, creatorPeerId }) => {
 		roster = identities.map(({ author }, order) => ({
 			author,
 			peerId: `${creatorPeerId.slice(0, -1)}${order}`,
@@ -260,9 +260,9 @@ it("uses one world order for independent same-block branches live and after genu
 	});
 	const creator = required(fixture.peers[0]);
 	const writers = fixture.peers.slice(1);
-	// Fixed input sequence: 16 IDs each receive two genuine concurrent updates.
-	// Neither noncreator ever receives the other noncreator's admitted branch.
-	for (let round = 0; round < 16; round += 1) {
+	// Fixed input sequence: 8 IDs each receive four genuine concurrent updates.
+	// Neither noncreator ever receives any other noncreator's admitted branch.
+	for (let round = 0; round < 8; round += 1) {
 		for (const [index, writer] of writers.entries()) {
 			await writer.room.issue({
 				action: "placeBlock",

@@ -11,7 +11,11 @@ import type {
 	CreatorAuthorIssuanceFrontier,
 	CreatorAuthorSettlementFrontier,
 } from "./creator-author-issuance-frontiers.js";
-import { deflateRawMinizWasm, inflateRawBoundedMinizWasm } from "./internal/miniz-rfc1951-wasm.js";
+import {
+	deflateRawMinizWasm,
+	inflateRawBoundedMinizWasm,
+	MAX_MINIZ_WASM_BYTES,
+} from "./internal/miniz-rfc1951-wasm.js";
 import type { LatchedAclSnapshot } from "./latched-acl.js";
 
 /** Fixed 16-byte magic header identifying a Columnar Snapshot Payload v2 (`drp-snap-col-v2\0`). */
@@ -84,58 +88,10 @@ const TypedArrayByteOffsetGetter = Object.getOwnPropertyDescriptor(TypedArrayPro
 
 // ============================================================================
 // Audited Rust `miniz_oxide` WASM RFC 1951 Deflate-Raw & Bounded Inflate-Raw
-// + Native `node:zlib` Inflate Fast Path (strict `maxDecompressedBytes` zip-bomb
-// ceiling BEFORE allocation and exact trailing-byte rejection on all runtimes).
+// (Zero ambient globals / 100% runtime-independent across Node, browsers, and
+// workers; strict `maxDecompressedBytes` zip-bomb ceiling BEFORE allocation and
+// exact trailing-byte rejection on all runtimes.)
 // ============================================================================
-
-interface NativeZlibModule {
-	deflateRawSync(input: Uint8Array, options?: { level?: number }): Uint8Array;
-	inflateRawSync(
-		input: Uint8Array,
-		options?: { maxOutputLength?: number; info?: boolean }
-	): Uint8Array | { buffer: Uint8Array; engine?: { bytesWritten?: number } };
-}
-
-type HostProcess = {
-	getBuiltinModule?(id: string): unknown;
-};
-
-let resolvedNativeZlib: NativeZlibModule | null | undefined;
-
-function resolveNativeZlib(): NativeZlibModule | null {
-	if (resolvedNativeZlib !== undefined) return resolvedNativeZlib;
-	try {
-		const host = (globalThis as typeof globalThis & { process?: HostProcess }).process;
-		if (typeof host?.getBuiltinModule === "function") {
-			const mod = host.getBuiltinModule("node:zlib") as NativeZlibModule | undefined;
-			if (mod !== undefined && typeof mod.deflateRawSync === "function" && typeof mod.inflateRawSync === "function") {
-				const probe = TEXT_ENCODER.encode("ts-drp-snapshot-v2-probe:".repeat(16));
-				const deflated = mod.deflateRawSync(probe, { level: 6 });
-				const inflated = mod.inflateRawSync(deflated, { maxOutputLength: probe.byteLength }) as Uint8Array;
-				let capEnforced = false;
-				try {
-					mod.inflateRawSync(deflated, { maxOutputLength: probe.byteLength - 1 });
-				} catch {
-					capEnforced = true;
-				}
-				if (capEnforced && compareBytes(inflated, probe) === 0) {
-					resolvedNativeZlib = mod;
-					return resolvedNativeZlib;
-				}
-			}
-		}
-	} catch {
-		// Fall back to audited Rust `miniz_oxide` WASM bounded inflate.
-	}
-	resolvedNativeZlib = null;
-	return null;
-}
-
-function copyIsolated(bytes: Uint8Array): Uint8Array {
-	const out = new Uint8Array(bytes.byteLength);
-	out.set(bytes);
-	return out;
-}
 
 function deflateRawStoredPure(input: Uint8Array): Uint8Array {
 	const blockMax = 65535;
@@ -159,8 +115,70 @@ function deflateRawStoredPure(input: Uint8Array): Uint8Array {
 }
 
 /**
+ * Pure RFC 1951 stored-block (`BTYPE = 00`) bounded inflater for payloads exceeding the 16 MiB
+ * WASM buffer ceiling (where `deflateSnapshotRawDeterministic` emits stored blocks). Returns
+ * `null` when a non-stored block is encountered on a stream that fits within WASM limits so
+ * callers can delegate to `inflateRawBoundedMinizWasm`.
+ * @param input - Compressed RFC 1951 deflate-raw bytes.
+ * @param maxDecompressedBytes - Maximum permitted decompressed byte length.
+ * @returns Decompressed payload bytes, or `null` when a non-stored block fits within WASM limits.
+ */
+function inflateRawStoredOnlyBoundedPure(input: Uint8Array, maxDecompressedBytes: number): Uint8Array | null {
+	let pos = 0;
+	let totalOut = 0;
+	let sawFinal = false;
+	const blocks: { readonly start: number; readonly len: number }[] = [];
+	while (pos < input.byteLength) {
+		const hdr = input[pos++];
+		const bfinal = (hdr & 0x01) !== 0;
+		const btype = (hdr >>> 1) & 0x03;
+		if (btype !== 0) {
+			if (input.byteLength <= MAX_MINIZ_WASM_BYTES) return null;
+			throw new RangeError(`snapshot deflate-raw compressed input exceeds ${MAX_MINIZ_WASM_BYTES} bytes`);
+		}
+		if (pos + 4 > input.byteLength) {
+			throw new TypeError("truncated RFC 1951 stored block header");
+		}
+		const len = input[pos] | (input[pos + 1] << 8);
+		const nlen = input[pos + 2] | (input[pos + 3] << 8);
+		pos += 4;
+		if (nlen !== (~len & 0xffff)) {
+			throw new TypeError("invalid RFC 1951 stored block length complement");
+		}
+		if (pos + len > input.byteLength) {
+			throw new TypeError("truncated RFC 1951 stored block body");
+		}
+		if (totalOut + len > maxDecompressedBytes) {
+			throw new RangeError(
+				`snapshot deflate-raw decompressed size exceeds maxDecompressedBytes (${maxDecompressedBytes})`
+			);
+		}
+		blocks.push({ len, start: pos });
+		pos += len;
+		totalOut += len;
+		if (bfinal) {
+			sawFinal = true;
+			break;
+		}
+	}
+	if (!sawFinal) {
+		throw new TypeError("truncated deflate-raw bitstream");
+	}
+	if (pos !== input.byteLength) {
+		throw new TypeError("trailing data after RFC 1951 deflate-raw stream");
+	}
+	const out = new Uint8Array(totalOut);
+	let outPos = 0;
+	for (const block of blocks) {
+		out.set(input.subarray(block.start, block.start + block.len), outPos);
+		outPos += block.len;
+	}
+	return out;
+}
+
+/**
  * Deterministic cross-runtime RFC 1951 raw-deflate compressor backed by audited Rust `miniz_oxide` WASM
- * (with deterministic RFC 1951 stored-block fallback if WebAssembly is unavailable).
+ * (with deterministic RFC 1951 stored-block fallback if WebAssembly is unavailable or payload > 16 MiB).
  * Guarantees bit-identical `schemaVersion: 2` snapshot payload bytes & digests across Node and browsers.
  * @param input - Uncompressed snapshot body bytes.
  * @returns Deterministic RFC 1951 deflate-raw bytes.
@@ -170,7 +188,8 @@ export function deflateSnapshotRawDeterministic(input: Uint8Array): Uint8Array {
 }
 
 /**
- * Bounded RFC 1951 raw-deflate decompressor backed by audited Rust `miniz_oxide` WASM,
+ * Bounded RFC 1951 raw-deflate decompressor backed by audited Rust `miniz_oxide` WASM
+ * (with pure bounded RFC 1951 stored-block decoding above the 16 MiB WASM ceiling),
  * enforcing `maxDecompressedBytes` BEFORE any over-limit allocation or write (zip-bomb defense
  * & cross-runtime parity oracle).
  * @param input - Compressed RFC 1951 deflate-raw bytes.
@@ -178,56 +197,29 @@ export function deflateSnapshotRawDeterministic(input: Uint8Array): Uint8Array {
  * @returns Isolated decompressed payload bytes.
  */
 export function inflateSnapshotRawBoundedPure(input: Uint8Array, maxDecompressedBytes: number): Uint8Array {
-	return inflateRawBoundedMinizWasm(input, maxDecompressedBytes);
+	if (!Number.isSafeInteger(maxDecompressedBytes) || maxDecompressedBytes < 0) {
+		throw new RangeError("maxDecompressedBytes must be a non-negative safe integer");
+	}
+	if (input.byteLength === 0) {
+		throw new TypeError("truncated deflate-raw bitstream");
+	}
+	if (input.byteLength <= MAX_MINIZ_WASM_BYTES && maxDecompressedBytes <= MAX_MINIZ_WASM_BYTES) {
+		return inflateRawBoundedMinizWasm(input, maxDecompressedBytes);
+	}
+	const stored = inflateRawStoredOnlyBoundedPure(input, maxDecompressedBytes);
+	if (stored !== null) return stored;
+	return inflateRawBoundedMinizWasm(input, MAX_MINIZ_WASM_BYTES);
 }
 
 /**
  * Bounded RFC 1951 inflate-raw with strict `maxDecompressedBytes` zip-bomb ceiling and trailing-byte
- * rejection. Uses native `node:zlib` (`maxOutputLength` + `info.bytesWritten`) on Node hosts and
- * falls back to audited Rust `miniz_oxide` WASM on browser/worker runtimes.
+ * rejection. Uses audited Rust `miniz_oxide` WASM (zero ambient globals) uniformly across Node,
+ * browser, and worker runtimes.
  * @param input - Compressed RFC 1951 deflate-raw bytes.
  * @param maxDecompressedBytes - Maximum permitted decompressed byte length.
  * @returns Isolated decompressed payload bytes.
  */
 export function inflateSnapshotRawBounded(input: Uint8Array, maxDecompressedBytes: number): Uint8Array {
-	if (!Number.isSafeInteger(maxDecompressedBytes) || maxDecompressedBytes < 0) {
-		throw new RangeError("maxDecompressedBytes must be a non-negative safe integer");
-	}
-	const zlib = resolveNativeZlib();
-	if (zlib !== null) {
-		let res: Uint8Array | { buffer: Uint8Array; engine?: { bytesWritten?: number } };
-		try {
-			// Node's zlib requires maxOutputLength >= 1; clamp to 1 and strictly check against maxDecompressedBytes below.
-			res = zlib.inflateRawSync(input, { maxOutputLength: Math.max(1, maxDecompressedBytes), info: true });
-		} catch (error) {
-			if (
-				error instanceof RangeError ||
-				(typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ERR_BUFFER_TOO_LARGE")
-			) {
-				throw new RangeError(
-					`snapshot deflate-raw decompressed size exceeds maxDecompressedBytes (${maxDecompressedBytes})`
-				);
-			}
-			throw error;
-		}
-		if (res instanceof Uint8Array) {
-			if (res.byteLength > maxDecompressedBytes) {
-				throw new RangeError(
-					`snapshot deflate-raw decompressed size exceeds maxDecompressedBytes (${maxDecompressedBytes})`
-				);
-			}
-			return copyIsolated(res);
-		}
-		if (res.buffer.byteLength > maxDecompressedBytes) {
-			throw new RangeError(
-				`snapshot deflate-raw decompressed size exceeds maxDecompressedBytes (${maxDecompressedBytes})`
-			);
-		}
-		if (typeof res.engine?.bytesWritten === "number" && res.engine.bytesWritten !== input.byteLength) {
-			throw new TypeError("trailing data after RFC 1951 deflate-raw stream");
-		}
-		return copyIsolated(res.buffer);
-	}
 	return inflateSnapshotRawBoundedPure(input, maxDecompressedBytes);
 }
 

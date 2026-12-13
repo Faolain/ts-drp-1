@@ -1,0 +1,89 @@
+name: E2E Apps & Fabric
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  canvas-chat:
+    name: E2E Canvas & Chat (Chromium)
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.24.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
+      - shell: bash
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps chromium
+      - shell: bash
+        run: pnpm e2e-test:canvas-chat
+
+  richtext-editor:
+    name: E2E Rich-Text Editor (Chromium)
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.24.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
+      - shell: bash
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps chromium
+      - shell: bash
+        run: pnpm exec playwright test --config examples/richtext-editor/playwright.config.ts --fail-on-flaky-tests
+
+  e4-e5-fabric:
+    name: E2E Fabric (${{ matrix.suite }})
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: e4-02-targeted-aoi
+            config: playwright.e4-02-targeted-aoi.config.ts
+          - suite: e5-00-zone-trade-intent
+            config: playwright.e5-00-zone-trade-intent.config.ts
+          - suite: e5-01-zone-prejournal-admission
+            config: playwright.e5-01-zone-prejournal-admission.config.ts
+          - suite: e5-02-zone-referee-outcome
+            config: playwright.e5-02-zone-referee-outcome.config.ts
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.24.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
+      - shell: bash
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps chromium
+      - shell: bash
+        env:
+          PW_CONFIG: ${{ matrix.config }}
+        run: pnpm exec playwright test --config "$PW_CONFIG" --fail-on-flaky-tests

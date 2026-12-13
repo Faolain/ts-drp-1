@@ -1,6 +1,6 @@
 import { MINIZ_RFC1951_WASM_BASE64, MINIZ_RFC1951_WASM_BYTE_LENGTH } from "./miniz-rfc1951-wasm-bytes.js";
 
-const MAX_MINIZ_WASM_BYTES = 16 * 1024 * 1024;
+export const MAX_MINIZ_WASM_BYTES = 16 * 1024 * 1024;
 const INFLATE_ERR_MAX_OUTPUT_EXCEEDED = -2;
 const INFLATE_ERR_TRAILING_DATA = -3;
 const INFLATE_ERR_INVALID_STREAM = -4;
@@ -18,12 +18,6 @@ interface MinizRfc1951WasmExports {
 let cachedMinizWasm: MinizRfc1951WasmExports | null | undefined;
 
 function decodeBase64Pure(b64: string): Uint8Array<ArrayBuffer> {
-	if (typeof globalThis.atob === "function") {
-		const bin = globalThis.atob(b64);
-		const out = new Uint8Array(bin.length);
-		for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-		return out;
-	}
 	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 	const lut = new Int8Array(128).fill(-1);
 	for (let i = 0; i < alphabet.length; i++) lut[alphabet.charCodeAt(i)] = i;

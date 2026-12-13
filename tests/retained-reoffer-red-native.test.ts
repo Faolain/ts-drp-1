@@ -29,7 +29,14 @@ import {
 	eventually,
 	sleep,
 } from "./fixtures/track-aa/creator-delivery-room.js";
-import { ingressWarnings, openAll, type OpenedPeer, place } from "./fixtures/track-aa/scenario.js";
+import {
+	admitted,
+	ingressWarnings,
+	openAll,
+	type OpenedPeer,
+	place,
+	placedRows,
+} from "./fixtures/track-aa/scenario.js";
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { observeV3RetainedCoverLookups } from "../packages/node/src/v3-live.js";
 
@@ -253,8 +260,26 @@ const ANSWER_SITE =
 async function answerStatements(history: number) {
 	const fixture = await creatorDeliveryRoom({ profile: "settlement" });
 	const [creator, writer] = (await openAll(fixture)).map(required);
-	await place(required(writer), "journal", history);
-	await place(required(creator), "creator", 2, 6);
+	const writerIds = await place(required(writer), "journal", history);
+	const creatorIds = await place(required(creator), "creator", 2, 6);
+	await fixture.network.idle();
+	expect(
+		await admitted(
+			required(creator),
+			placedRows(fixture, required(writer), writerIds).map(({ digest }) => digest)
+		),
+		"creator admitted baseline Writer journal"
+	).toMatchObject({ complete: true });
+	expect(
+		await admitted(
+			required(writer),
+			placedRows(fixture, required(creator), creatorIds).map(({ digest }) => digest)
+		),
+		"Writer admitted baseline creator journal"
+	).toMatchObject({ complete: true });
+	// Let any MISSING_HISTORY_REQUEST_INTERVAL_MS (1s) trailing request from baseline admission finish
+	// before dropping `missed-0` and measuring the single retained answer.
+	await sleep(1_200);
 	await fixture.network.idle();
 	let held = true;
 	fixture.network.lose(
@@ -266,6 +291,9 @@ async function answerStatements(history: number) {
 	const missed = required(
 		fixture.sentBy(required(creator).peerId).find(({ message }) => operationId(message) === "missed-0")
 	).digest;
+	expect(await eventually(() => required(creator).accepted.has(missed), 20_000), "creator admitted missed row").toBe(
+		true
+	);
 	expect(required(writer).accepted.has(missed)).toBe(false);
 	held = false;
 	let statements = 0;
@@ -327,8 +355,26 @@ describe("track 51 (g) sender: an answer reads only the rows the requester lacks
 async function secondAnswerLookups(history: number) {
 	const fixture = await creatorDeliveryRoom({ profile: "settlement" });
 	const [creator, writer] = (await openAll(fixture)).map(required);
-	await place(required(writer), "journal", history);
-	await place(required(creator), "creator", 2, 6);
+	const writerIds = await place(required(writer), "journal", history);
+	const creatorIds = await place(required(creator), "creator", 2, 6);
+	await fixture.network.idle();
+	expect(
+		await admitted(
+			required(creator),
+			placedRows(fixture, required(writer), writerIds).map(({ digest }) => digest)
+		),
+		"creator admitted baseline Writer journal"
+	).toMatchObject({ complete: true });
+	expect(
+		await admitted(
+			required(writer),
+			placedRows(fixture, required(creator), creatorIds).map(({ digest }) => digest)
+		),
+		"Writer admitted baseline creator journal"
+	).toMatchObject({ complete: true });
+	// Let any MISSING_HISTORY_REQUEST_INTERVAL_MS (1s) trailing request from baseline admission finish
+	// before dropping `missed-0` and measuring the single retained answer.
+	await sleep(1_200);
 	await fixture.network.idle();
 	const lost = (from: OpenedPeer, to: OpenedPeer, id: string) => {
 		let held = true;
@@ -350,6 +396,8 @@ async function secondAnswerLookups(history: number) {
 		await fixture.network.idle();
 		const missed = digestOf(required(creator), `${id}-missed-0`);
 		const unseen = digestOf(required(writer), `${id}-unseen-0`);
+		expect(await eventually(() => required(creator).accepted.has(missed), 20_000), `creator own ${id} row`).toBe(true);
+		expect(await eventually(() => required(writer).accepted.has(unseen), 20_000), `Writer own ${id} row`).toBe(true);
 		expect(required(writer).accepted.has(missed)).toBe(false);
 		expect(required(creator).accepted.has(unseen)).toBe(false);
 		releaseMissed();
