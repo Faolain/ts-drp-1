@@ -113,6 +113,46 @@ export function detectOpfsSahpoolSupport(): boolean {
 	return true;
 }
 
+function readErrorName(error: unknown): unknown {
+	return error instanceof DOMException
+		? error.name
+		: error !== null && typeof error === "object"
+			? Reflect.get(error, "name")
+			: undefined;
+}
+
+function isOpfsRootUnavailableError(error: unknown): boolean {
+	const name = readErrorName(error);
+	// Safari Private Browsing / WebKit non-persistent contexts expose `navigator.storage.getDirectory`
+	// and `FileSystemFileHandle.prototype.createSyncAccessHandle`, yet `getDirectory()` rejects with
+	// `UnknownError` (and sandboxed/private origins in WebKit/Gecko can reject with `SecurityError`
+	// or `NotAllowedError`).
+	return name === "SecurityError" || name === "NotAllowedError" || name === "UnknownError";
+}
+
+/**
+ * Checks asynchronously whether the origin's OPFS root directory is actually accessible.
+ * Distinguishes persistent WebKit/Safari contexts (where `opfs-sahpool` works) from ephemeral /
+ * Private Browsing contexts where `navigator.storage.getDirectory()` exists as a function but rejects.
+ * @returns Whether `navigator.storage.getDirectory()` resolves in the current browsing context.
+ */
+export async function isOpfsStorageAvailable(): Promise<boolean> {
+	if (injectedTestEngine !== undefined) return injectedTestEngine.supported !== false;
+	const storage = readBrowserStorageManager();
+	if (storage === undefined || typeof storage.getDirectory !== "function") return false;
+	try {
+		await storage.getDirectory();
+		return true;
+	} catch (error) {
+		if (isOpfsRootUnavailableError(error)) {
+			return false;
+		}
+		throw new OpfsSqliteError("OPFS_ACCESS_FAILED", "failed to probe OPFS root directory", {
+			cause: error,
+		});
+	}
+}
+
 /**
  * Checks whether an OPFS SQLite room directory already exists for `databaseName` WITHOUT creating
  * any files or acquiring any SyncAccessHandle locks (split-brain guard).
@@ -123,19 +163,24 @@ export async function opfsRoomDirectoryExists(databaseName: string): Promise<boo
 	}
 	const storage = readBrowserStorageManager();
 	if (storage === undefined || typeof storage.getDirectory !== "function") return false;
+	let root: FileSystemDirectoryHandle;
 	try {
-		const root = await storage.getDirectory();
+		root = await storage.getDirectory();
+	} catch (error) {
+		if (isOpfsRootUnavailableError(error)) {
+			return false;
+		}
+		throw new OpfsSqliteError("OPFS_ACCESS_FAILED", `failed to inspect OPFS room directory for ${databaseName}`, {
+			cause: error,
+		});
+	}
+	try {
 		const parent = await root.getDirectoryHandle(OPFS_ROOM_ROOT_DIR, { create: false });
 		const { slug } = opfsRoomIdentity(databaseName);
 		await parent.getDirectoryHandle(slug, { create: false });
 		return true;
 	} catch (error) {
-		const name =
-			error instanceof DOMException
-				? error.name
-				: error !== null && typeof error === "object"
-					? Reflect.get(error, "name")
-					: undefined;
+		const name = readErrorName(error);
 		if (name === "NotFoundError" || name === "TypeMismatchError") {
 			return false;
 		}

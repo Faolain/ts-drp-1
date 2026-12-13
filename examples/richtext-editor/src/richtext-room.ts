@@ -36,7 +36,7 @@ import {
 	type V3RoomSuccessorDelivery,
 } from "@ts-drp/example-v3-room";
 import type { DRPNode } from "@ts-drp/node";
-import { detectOpfsSahpoolSupport } from "@ts-drp/storage-browser/maintenance";
+import { detectOpfsSahpoolSupport, isOpfsStorageAvailable } from "@ts-drp/storage-browser/maintenance";
 import { type BrowserRoomHeadAuthority, createBrowserRoomHeadAuthority } from "@ts-drp/storage-browser/room-head";
 
 import { RICHTEXT_GENESIS_PROFILE } from "./profile";
@@ -309,9 +309,19 @@ export function createRichTextRoom(
 	const localAuthor = node.keychain.localAuthorId;
 	const localPeerId = node.networkNode.peerId;
 	const enrollment = encodeEnrollment({ author: localAuthor, peerId: localPeerId });
-	const storageBackend: "opfs-sqlite-strict" | "idb-strict" = detectOpfsSahpoolSupport()
+	let storageBackend: "opfs-sqlite-strict" | "idb-strict" = detectOpfsSahpoolSupport()
 		? "opfs-sqlite-strict"
 		: "idb-strict";
+	if (storageBackend === "opfs-sqlite-strict") {
+		void isOpfsStorageAvailable()
+			.then((available) => {
+				if (!available && storageBackend !== "idb-strict") {
+					storageBackend = "idb-strict";
+					emit();
+				}
+			})
+			.catch(() => undefined);
+	}
 
 	let room: V3RoomSession<RichTextRoomProjection> | undefined;
 	let ownedHead: BrowserRoomHeadAuthority | undefined;
@@ -614,6 +624,9 @@ export function createRichTextRoom(
 				objectId: selectedDocId,
 				author: localAuthor,
 			});
+
+			storageBackend =
+				detectOpfsSahpoolSupport() && (await isOpfsStorageAvailable()) ? "opfs-sqlite-strict" : "idb-strict";
 
 			opened = await createV3RoomSession<RichTextRoomProjection>({
 				application,

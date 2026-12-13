@@ -20,6 +20,7 @@ import {
 	createOpfsBrowserRoomLiveJournalStore,
 	createOpfsBrowserRoomSnapshotQuarantineStore,
 	detectOpfsSahpoolSupport,
+	isOpfsStorageAvailable,
 	normalizeOpfsRoomDatabaseName,
 	openBrowserRoomRetirement,
 	openBrowserRoomSealEvidenceStore,
@@ -569,7 +570,7 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 			return { kind: "idb-room" as const };
 		}
 
-		const opfsSupported = detectOpfsSahpoolSupport();
+		const opfsSupported = detectOpfsSahpoolSupport() && (await isOpfsStorageAvailable());
 		// Split-brain guard: existing OPFS SQLite room never silently falls back to an empty IDB DB.
 		if (anyOpfs) {
 			if (!opfsSupported) {
