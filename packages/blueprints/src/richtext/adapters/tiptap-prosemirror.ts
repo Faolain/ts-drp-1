@@ -653,7 +653,7 @@ function createSpanMatcher(spans: readonly CompactedMarkSpan[]): (query: Compact
 	let cursor = 0;
 	let lastStart = -1;
 	return (query) => {
-		if (!sorted || query.start < lastStart) return spans.some((span) => sameMarkSpan(query, span));
+		if (!sorted || !(query.start >= lastStart)) return spans.some((span) => sameMarkSpan(query, span));
 		lastStart = query.start;
 		while (cursor < spans.length && spans[cursor].start < query.start) cursor += 1;
 		for (let i = cursor; i < spans.length && spans[i].start === query.start; i += 1) {

@@ -128,6 +128,65 @@ test("backwards UTF-16 selection uses the left leaf and survives an unmarked app
 	);
 });
 
+test("blurred tail selection survives remote suffix append and clamps cleanly on suffix delete", async ({ page }) => {
+	const result = await page.evaluate(async () => {
+		const { render, editor, surface } = window.fixture;
+		const marks = [{ start: 0, end: 2, markType: "bold" }] as const;
+		render("abcdefg", marks);
+		const initialHtml = editor.innerHTML;
+		const tail = editor.lastChild;
+		editor.focus();
+		surface.setSelection(3, 6);
+
+		const button = document.createElement("button");
+		button.type = "button";
+		button.textContent = "Bold";
+		document.body.appendChild(button);
+		button.focus();
+
+		const waitForSelectionChange = (): Promise<void> =>
+			new Promise((resolve) => {
+				setTimeout(resolve, 25);
+			});
+
+		render("abcdefg!", marks);
+		await waitForSelectionChange();
+		document.dispatchEvent(new Event("selectionchange"));
+		const afterAppend = {
+			activeTag: document.activeElement?.tagName,
+			text: editor.textContent,
+			reusedTail: editor.lastChild === tail,
+			selection: surface.getSelection(),
+		};
+
+		render("abcde", marks);
+		await waitForSelectionChange();
+		document.dispatchEvent(new Event("selectionchange"));
+		const afterDelete = {
+			text: editor.textContent,
+			reusedTail: editor.lastChild === tail,
+			selection: surface.getSelection(),
+		};
+
+		button.remove();
+		return { initialHtml, afterAppend, afterDelete };
+	});
+	expect(result).toEqual({
+		initialHtml: "<strong>ab</strong>cdefg",
+		afterAppend: {
+			activeTag: "BUTTON",
+			text: "abcdefg!",
+			reusedTail: true,
+			selection: { anchor: 3, head: 6, start: 3, end: 6 },
+		},
+		afterDelete: {
+			text: "abcde",
+			reusedTail: true,
+			selection: { anchor: 3, head: 5, start: 3, end: 5 },
+		},
+	});
+});
+
 test("mixed edits, marked tails, changed attributes and native mutations force a rebuild", async ({ page }) => {
 	const result = await page.evaluate(async () => {
 		const { render, editor } = window.fixture;

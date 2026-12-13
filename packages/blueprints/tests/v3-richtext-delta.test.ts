@@ -88,6 +88,29 @@ describe("rich-text ProseMirror deltas", () => {
 			{ stepType: "addMark", from: 2, to: 4, mark: { type: "bold" } },
 		]);
 	});
+
+	test("NaN start in uncaptured base marks does not poison span matching or emit spurious mark steps", () => {
+		const bold = { start: 0, end: 2, markType: "bold" } as const;
+		const italic = { start: 3, end: 5, markType: "italic" } as const;
+		const code = { start: 5, end: 6, markType: "code" } as const;
+		const nanStart = { start: Number.NaN, end: 4, markType: "underline" } as const;
+		const uncaptured = (text: string, marks: readonly CompactedMarkSpan[]): RichTextState => {
+			const state = createRichTextState(text);
+			return { ...state, base: { ...state.base, marks } };
+		};
+		const poisoned = uncaptured("abcdef", [italic, nanStart, bold]);
+		const clean = snapshot("abcdef", [bold, italic]);
+		expect(richTextDeltaToProseMirrorSteps(poisoned, clean)).toStrictEqual([]);
+		expect(richTextDeltaToProseMirrorSteps(clean, poisoned)).toStrictEqual([]);
+
+		const poisonedWithCode = uncaptured("abcdef", [italic, nanStart, bold, code]);
+		expect(richTextDeltaToProseMirrorSteps(poisonedWithCode, clean)).toStrictEqual([
+			{ stepType: "removeMark", from: 5, to: 6, mark: { type: "code" } },
+		]);
+		expect(richTextDeltaToProseMirrorSteps(clean, poisonedWithCode)).toStrictEqual([
+			{ stepType: "addMark", from: 5, to: 6, mark: { type: "code" } },
+		]);
+	});
 });
 
 test("editing a captured frozen run and mark history preserves its parent and canonical operation order", () => {

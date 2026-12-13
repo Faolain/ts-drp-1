@@ -571,7 +571,13 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 			(visibleText.startsWith(lastRenderedText) || lastRenderedText.startsWith(visibleText)) &&
 			marks.every((mark) => mark.end <= tail.start)
 		) {
-			tail.node.data = visibleText.slice(tail.start);
+			// Mutate only the changed suffix so live DOM ranges before the edit (including
+			// blurred selections) are not collapsed to offset 0 by WHATWG replace-data rules.
+			if (visibleText.length > lastRenderedText.length) {
+				tail.node.appendData(visibleText.slice(lastRenderedText.length));
+			} else if (visibleText.length < lastRenderedText.length) {
+				tail.node.deleteData(visibleText.length - tail.start, lastRenderedText.length - visibleText.length);
+			}
 			tail.end = visibleText.length;
 			observer.takeRecords(); // Discard our own characterData mutation.
 			return;
@@ -625,10 +631,11 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 			return;
 		}
 		deferredRender = null;
-		const marksJson = JSON.stringify(marks);
+		const marksJson = lastState !== null && marks === lastRenderedMarks ? lastRenderedMarksJson : JSON.stringify(marks);
 		currentIndex();
 		if (!domDirty && visibleText === lastRenderedText && marksJson === lastRenderedMarksJson && lastState !== null) {
 			lastState = state;
+			lastRenderedMarks = marks;
 			pendingLocalSelection = null;
 			paintRemoteCursors();
 			return;
