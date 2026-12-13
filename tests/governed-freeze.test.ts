@@ -6,7 +6,8 @@ import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { setImmediate } from "node:timers/promises";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import {
 	decisionRowsOf,
@@ -21,6 +22,12 @@ const ARTIFACT_CHECKER = "packages/protocol-v3/scripts/check-blueprint-artifact-
 const NUMERIC_CHECKER = "packages/protocol-v3/conformance/blueprint-numeric-determinism-successor-v2/check-freeze.mjs";
 const DECISION_LOG = "docs/realtime-latency/README.md";
 const GOVERNING_ROW = 186;
+const TEMP_CLEANUP_RM_OPTIONS = Object.freeze({
+	force: true,
+	maxRetries: 8,
+	recursive: true,
+	retryDelay: 50,
+});
 
 interface GovernedPolicy {
 	schemaVersion: string;
@@ -36,12 +43,28 @@ function sha256(bytes: Buffer | string): string {
 }
 
 function git(root: string, ...args: string[]): string {
-	return execFileSync("git", ["-c", "user.name=gate", "-c", "user.email=gate@example.invalid", ...args], {
-		cwd: root,
-		encoding: "utf8",
-		maxBuffer: 64 * 1024 * 1024,
-		stdio: ["ignore", "pipe", "pipe"],
-	}).trim();
+	return execFileSync(
+		"git",
+		[
+			"-c",
+			"commit.gpgsign=false",
+			"-c",
+			"gc.auto=0",
+			"-c",
+			"gc.autoDetach=false",
+			"-c",
+			"user.name=gate",
+			"-c",
+			"user.email=gate@example.invalid",
+			...args,
+		],
+		{
+			cwd: root,
+			encoding: "utf8",
+			maxBuffer: 64 * 1024 * 1024,
+			stdio: ["ignore", "pipe", "pipe"],
+		}
+	).trim();
 }
 
 function readJson<T>(root: string, path: string): T {
@@ -190,6 +213,8 @@ describe("governed freeze gate on a controlled repository", () => {
 	beforeAll(() => {
 		root = mkdtempSync(join(tmpdir(), "ts-drp-governed-freeze-"));
 		git(root, "init", "-q", "-b", "main");
+		git(root, "config", "gc.auto", "0");
+		git(root, "config", "gc.autoDetach", "false");
 		mkdirSync(join(root, "docs"));
 		mkdirSync(join(root, "src"));
 		writeFileSync(
@@ -207,7 +232,7 @@ describe("governed freeze gate on a controlled repository", () => {
 	});
 
 	afterAll(() => {
-		if (root !== "") rmSync(root, { force: true, recursive: true });
+		if (root !== "") rmSync(root, TEMP_CLEANUP_RM_OPTIONS);
 	});
 
 	function resetToBase(): void {
@@ -278,6 +303,10 @@ describe("governed freeze gate on a controlled repository", () => {
 
 // The production gates, on a sparse shared clone of this repository at HEAD.
 describe("production freeze jobs run from the head (decision row 187)", () => {
+	// Synchronous subprocesses can occupy the worker for over a minute across cases.
+	// Let Vitest receive pending task acknowledgements between them.
+	afterEach(() => setImmediate());
+
 	let clone = "";
 	let base = "";
 	let closure: string[] = [];
@@ -356,7 +385,13 @@ describe("production freeze jobs run from the head (decision row 187)", () => {
 		];
 		const parent = mkdtempSync(join(tmpdir(), "ts-drp-governed-freeze-production-"));
 		clone = join(parent, "repo");
-		execFileSync("git", ["clone", "-q", "--shared", "--no-checkout", ROOT, clone], { stdio: "ignore" });
+		execFileSync(
+			"git",
+			["-c", "gc.auto=0", "-c", "gc.autoDetach=false", "clone", "-q", "--shared", "--no-checkout", ROOT, clone],
+			{ stdio: "ignore" }
+		);
+		git(clone, "config", "gc.auto", "0");
+		git(clone, "config", "gc.autoDetach", "false");
 		git(clone, "config", "core.sparseCheckout", "true");
 		const gitDirectory = resolve(clone, git(clone, "rev-parse", "--git-dir"));
 		mkdirSync(join(gitDirectory, "info"), { recursive: true });
@@ -366,7 +401,7 @@ describe("production freeze jobs run from the head (decision row 187)", () => {
 	}, 120_000);
 
 	afterAll(() => {
-		if (clone !== "") rmSync(dirname(clone), { force: true, recursive: true });
+		if (clone !== "") rmSync(dirname(clone), TEMP_CLEANUP_RM_OPTIONS);
 	});
 
 	function resetToBase(): void {
@@ -384,11 +419,14 @@ describe("production freeze jobs run from the head (decision row 187)", () => {
 	it("a copy of the numeric successor checker run from outside the repository loads and passes", () => {
 		resetToBase();
 		const copy = join(mkdtempSync(join(tmpdir(), "ts-drp-numeric-checker-copy-")), "check.mjs");
-		copyFileSync(join(clone, NUMERIC_CHECKER), copy);
-		const result = runChecker(copy);
-		expect(result.output).not.toMatch(/ENOENT|at file:/u);
-		expect(result.status, result.output).toBe(0);
-		rmSync(dirname(copy), { force: true, recursive: true });
+		try {
+			copyFileSync(join(clone, NUMERIC_CHECKER), copy);
+			const result = runChecker(copy);
+			expect(result.output).not.toMatch(/ENOENT|at file:/u);
+			expect(result.status, result.output).toBe(0);
+		} finally {
+			rmSync(dirname(copy), TEMP_CLEANUP_RM_OPTIONS);
+		}
 	});
 
 	it("FAILS an unpinned change to a file only the governed policy pins (numeric successor spec)", () => {
