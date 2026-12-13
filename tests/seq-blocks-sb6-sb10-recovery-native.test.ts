@@ -469,7 +469,9 @@ describe.skipIf(INNER)(
 			const deliverRawWire = async (
 				target: Awaited<ReturnType<typeof fixture.open>>,
 				wireBytes: Uint8Array,
-				senderIndex: number
+				senderIndex: number,
+				until?: () => boolean,
+				timeoutMs = 5_000
 			) => {
 				const msg = Message.create({
 					data: wireBytes,
@@ -478,9 +480,18 @@ describe.skipIf(INNER)(
 					type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
 				});
 				target.deliver(msg);
-				await new Promise((r) => setTimeout(r, 150));
+				if (until === undefined) {
+					await new Promise((r) => setTimeout(r, 150));
+					return;
+				}
+				const deadline = Date.now() + timeoutMs;
+				while (!until() && Date.now() < deadline) {
+					await new Promise((r) => setTimeout(r, 20));
+				}
 			};
-			await deliverRawWire(writer, seq1Wire, 0);
+			await deliverRawWire(writer, seq1Wire, 0, () =>
+				writer.room.projection().blocks.some((b) => b.id === "creator-sigkill-blk-0")
+			);
 			expect(writer.room.projection().blocks.map((b) => b.id)).toContain("creator-sigkill-blk-0");
 
 			// Writer issues a move depending on Creator's pre-crash move!
@@ -489,7 +500,9 @@ describe.skipIf(INNER)(
 			// 4. Peer delivers Creator's pre-crash move back to reopened Creator!
 			//    SB7: Creator R1 recognizes baseSeq is inside abandoned range [baseSeq, baseSeq + 64), verifies sig/preimage/lineage,
 			//    re-adopts EXACT BYTES via `adoptIssued` (never re-signing, never superseding!), and admits it!
-			await deliverRawWire(creator, seq1Wire, 1);
+			await deliverRawWire(creator, seq1Wire, 1, () =>
+				creator.room.projection().blocks.some((b) => b.id === "creator-sigkill-blk-0")
+			);
 			expect(creator.room.projection().blocks.map((b) => b.id)).toContain("creator-sigkill-blk-0");
 			expect(creator.room.projection().blocks.map((b) => b.id)).toContain("creator-post-crash-blk-0");
 
@@ -607,7 +620,12 @@ describe.skipIf(INNER)(
 			const outsideDigest = hashDomain("ts-drp/vertex/v3", outsidePreimage);
 			const outsideSig = ed25519.sign(outsideDigest, creatorSeed);
 			const outsideWire = V3Envelope.encode({ canonicalPreimage: outsidePreimage, signature: outsideSig }).finish();
-			await deliverRawWire(creator, outsideWire, 1);
+			await deliverRawWire(
+				creator,
+				outsideWire,
+				1,
+				() => creator.room.creatorSupersession?.()?.state === "awaiting-resume"
+			);
 			expect(creator.room.projection().blocks.map((b) => b.id)).not.toContain("evil-other-incarnation-blk-200");
 			await expect(creator.room.issue(placeBlock("blocked-after-supersession", 0))).rejects.toThrow(
 				/creator-superseded/iu
@@ -655,7 +673,9 @@ describe.skipIf(INNER)(
 			const deliverRawWire = async (
 				target: Awaited<ReturnType<typeof fixture.open>>,
 				wireBytes: Uint8Array,
-				senderIndex: number
+				senderIndex: number,
+				until?: () => boolean,
+				timeoutMs = 5_000
 			) => {
 				const msg = Message.create({
 					data: wireBytes,
@@ -664,9 +684,18 @@ describe.skipIf(INNER)(
 					type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
 				});
 				target.deliver(msg);
-				await new Promise((r) => setTimeout(r, 150));
+				if (until === undefined) {
+					await new Promise((r) => setTimeout(r, 150));
+					return;
+				}
+				const deadline = Date.now() + timeoutMs;
+				while (!until() && Date.now() < deadline) {
+					await new Promise((r) => setTimeout(r, 20));
+				}
 			};
-			await deliverRawWire(creator, move0Wire, 1);
+			await deliverRawWire(creator, move0Wire, 1, () =>
+				creator.room.projection().blocks.some((b) => b.id === "writer-sigkill-blk-0")
+			);
 			expect(creator.room.projection().blocks.map((b) => b.id)).toContain("writer-sigkill-blk-0");
 
 			// 3. Reopen crashed Writer (fixture confirms currency with Creator automatically -> SB6 emits gap!).
@@ -698,7 +727,9 @@ describe.skipIf(INNER)(
 			expect(postCrashMove?.authorSequence).toBe(baseSeq + 65);
 
 			// 4. Creator delivers Writer's own pre-crash move 0 back to restarted Writer -> Writer re-adopts EXACT bytes!
-			await deliverRawWire(writer, move0Wire, 0);
+			await deliverRawWire(writer, move0Wire, 0, () =>
+				writer.room.projection().blocks.some((b) => b.id === "writer-sigkill-blk-0")
+			);
 			expect(writer.room.projection().blocks.map((b) => b.id)).toContain("writer-sigkill-blk-0");
 			await fixture.stop(writer);
 

@@ -5,6 +5,7 @@ import {
 	namespaceCid,
 	type NodeRouting,
 	PUBLIC_NETWORK_ACKNOWLEDGEMENT,
+	type RoutingPeer,
 } from "@ts-drp/routing-node";
 import { describe, expect, it, vi } from "vitest";
 
@@ -37,7 +38,10 @@ describe("NodeRouting", () => {
 
 			const cid = await namespaceCid("drp/phase-02/local-provider");
 			await publisher.provide(cid, signal);
-			const providers = await collect(server.findProviders(cid, signal));
+			// ADD_PROVIDER is a one-way Kademlia RPC (no response frame), so publisher.provide()
+			// resolves once the outbound write completes — before the server finishes committing
+			// the provider record and peerStore entry. Poll bounded by the test signal until visible.
+			const providers = await waitForProvider(server, cid, publisher.peerId, signal);
 			expect(providers.some(({ peerId }) => peerId === publisher.peerId)).toBe(true);
 			await publisher.cancelReprovide(cid, signal);
 
@@ -91,10 +95,101 @@ describe("NodeRouting", () => {
 			safeDial.mockRestore();
 		}
 	});
+
+	it("retries provider discovery across delayed one-way ADD_PROVIDER server ingest and honors abort", async () => {
+		vi.useFakeTimers();
+		try {
+			const expectedPeerId = "12D3KooWJ5w8fHqYvP6SgT4DcNeRuXMxLPrTbW1YsAqkH8u9mZ2R";
+			let attempts = 0;
+			const delayedServer: Pick<NodeRouting, "findProviders"> = {
+				findProviders(): AsyncIterable<RoutingPeer> {
+					attempts += 1;
+					if (attempts === 1) return toAsyncIterable([]);
+					return toAsyncIterable([
+						{
+							addressDecisions: [],
+							addresses: [],
+							inputAddressCount: 0,
+							peerId: expectedPeerId,
+							truncatedAddressCount: 0,
+						},
+					]);
+				},
+			};
+			const cid = await namespaceCid("drp/phase-02/delayed-provider");
+			const pending = waitForProvider(delayedServer, cid, expectedPeerId, new AbortController().signal);
+			await vi.advanceTimersByTimeAsync(100);
+			const providers = await pending;
+			expect(attempts).toBe(2);
+			expect(providers.some(({ peerId }) => peerId === expectedPeerId)).toBe(true);
+
+			const emptyServer: Pick<NodeRouting, "findProviders"> = {
+				findProviders(): AsyncIterable<RoutingPeer> {
+					// Simulates a server that never receives the provider record.
+					return toAsyncIterable([]);
+				},
+			};
+			const abortController = new AbortController();
+			const abortedWait = waitForProvider(emptyServer, cid, expectedPeerId, abortController.signal);
+			const rejection = expect(abortedWait).rejects.toThrow("provider wait aborted");
+			abortController.abort(new Error("provider wait aborted"));
+			await rejection;
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });
 
 function withPeerId(address: string, peerId: string): string {
 	return address.includes("/p2p/") ? address : `${address}/p2p/${peerId}`;
+}
+
+async function waitForProvider(
+	routing: Pick<NodeRouting, "findProviders">,
+	cid: Parameters<NodeRouting["findProviders"]>[0],
+	expectedPeerId: string,
+	signal: AbortSignal
+): Promise<RoutingPeer[]> {
+	while (true) {
+		signal.throwIfAborted();
+		const providers = await collect(routing.findProviders(cid, signal));
+		if (providers.some(({ peerId }) => peerId === expectedPeerId)) return providers;
+		await abortableDelay(100, signal);
+	}
+}
+
+function abortableDelay(durationMs: number, signal: AbortSignal): Promise<void> {
+	return new Promise((resolve, reject) => {
+		if (signal.aborted) {
+			reject(signal.reason);
+			return;
+		}
+		const onAbort = (): void => {
+			clearTimeout(timeout);
+			reject(signal.reason);
+		};
+		const timeout = setTimeout(() => {
+			signal.removeEventListener("abort", onAbort);
+			resolve();
+		}, durationMs);
+		signal.addEventListener("abort", onAbort, { once: true });
+	});
+}
+
+function toAsyncIterable<Value>(values: readonly Value[]): AsyncIterable<Value> {
+	return {
+		[Symbol.asyncIterator](): AsyncIterator<Value> {
+			let index = 0;
+			return {
+				next(): Promise<IteratorResult<Value>> {
+					if (index >= values.length) return Promise.resolve({ done: true, value: undefined });
+					const value = values[index];
+					index += 1;
+					return Promise.resolve({ done: false, value });
+				},
+			};
+		},
+	};
 }
 
 async function collect<Value>(source: AsyncIterable<Value>): Promise<Value[]> {

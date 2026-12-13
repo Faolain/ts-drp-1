@@ -3101,6 +3101,7 @@ function validateProjectionOrder(
 	return { ranks, controls };
 }
 const PROJECTION_REFUSED_ISSUE = "v3 room issued operation was not accepted by projection";
+const V3_LOCAL_ISSUE_MALFORMED_INDEX_SYMBOL = Symbol.for("ts-drp.node.v3LocalIssueMalformedIndex.v1");
 
 function roomHeadFailure(code: string): never {
 	throw new TypeError(code);
@@ -8698,12 +8699,26 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			await issueOwned(owned.slice(1));
 			return;
 		}
-		// A batch can fail malformed-input because of a later operation, not owned[0]; bisect so
-		// every valid prefix/suffix operation still issues in FIFO order and only malformed ops reject.
+		// A batch can fail malformed-input because of a later operation, not owned[0]. When v3-live
+		// reports the exact failing operation index, issue any valid prefix in FIFO order, reject only
+		// that malformed operation directly (no redundant plane.issueLocal call), and continue with the
+		// untouched suffix. When no per-operation index is provided (legacy head-only mock/whole-batch
+		// contract), reject the head operation directly and continue with the untouched suffix.
 		if (!issued.ok && issued.kind === "malformed-input" && owned.length > 1) {
-			const mid = Math.floor(owned.length / 2);
-			await issueOwned(owned.slice(0, mid));
-			await issueOwned(owned.slice(mid));
+			const failedIndex: unknown = Reflect.get(issued, V3_LOCAL_ISSUE_MALFORMED_INDEX_SYMBOL);
+			if (
+				typeof failedIndex === "number" &&
+				Number.isSafeInteger(failedIndex) &&
+				failedIndex >= 0 &&
+				failedIndex < owned.length
+			) {
+				if (failedIndex > 0) await issueOwned(owned.slice(0, failedIndex));
+				owned[failedIndex]?.reject(new TypeError(`v3 room issue failed: ${issued.kind}: ${issued.detail}`));
+				if (failedIndex + 1 < owned.length) await issueOwned(owned.slice(failedIndex + 1));
+				return;
+			}
+			owned[0]?.reject(new TypeError(`v3 room issue failed: ${issued.kind}: ${issued.detail}`));
+			await issueOwned(owned.slice(1));
 			return;
 		}
 		if (!issued.ok) {

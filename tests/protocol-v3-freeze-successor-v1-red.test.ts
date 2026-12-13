@@ -1,7 +1,16 @@
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	type PathLike,
+	readFileSync,
+	type RmOptions,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
 
@@ -16,6 +25,7 @@ import {
 	expectedCandidateFailure,
 	governedInventory,
 	intermediaryChainEvidence,
+	removeTemporaryTree,
 	repositoryCandidatePlan,
 	repositoryCandidateReadiness,
 	repositoryMutationPlan,
@@ -66,6 +76,26 @@ function git(...args: readonly string[]): string {
 }
 
 describe("D.93.35.15 freeze-successor controls", () => {
+	it("cleans up temporary repository trees with bounded ENOTEMPTY retries", () => {
+		const calls: Array<{ options: RmOptions | undefined; path: PathLike }> = [];
+		removeTemporaryTree("/tmp/example-temp-repo", (path: PathLike, options?: RmOptions) => {
+			calls.push({ options, path });
+		});
+		expect(calls).toEqual([
+			{
+				options: { force: true, maxRetries: 8, recursive: true, retryDelay: 50 },
+				path: "/tmp/example-temp-repo",
+			},
+		]);
+
+		const parent = mkdtempSync(join(tmpdir(), "ts-drp-freeze-cleanup-regression-"));
+		const nested = join(parent, "repository");
+		mkdirSync(nested, { recursive: true });
+		writeFileSync(join(nested, "marker.txt"), "cleanup\n");
+		removeTemporaryTree(parent);
+		expect(existsSync(parent)).toBe(false);
+	});
+
 	it("loads the exact closed v4 contract shape without relying on the unchecked JSON cast", () => {
 		expect(Object.keys(successorContract).sort()).toEqual(
 			[
