@@ -972,18 +972,19 @@ Notes:
   closure, instead of the static `AHE_BOUNDED_READ_LIMITS.maxClosureReferences`) was planned but never landed. Its
   only trace was an orphan RED with no owner in any commit, deleted on fix/preexisting-failures. The static bound is
   safe but over-reserves.
-- **Local issue below the authenticated frontier:** the local author never signs at or below its authenticated
+- **Local issue below the authenticated frontier (closed):** the local author never signs at or below its authenticated
   `admittedAuthorSequence` (8b857b4a, one check in v3-live `issueOneVertex`; typed
-  `V3_LOCAL_LINEAGE_BEHIND_FRONTIER`). Known gap (pinned with it.fails): a restored device that has installed nothing
-  holds no authenticated frontier and can still sign an epoch-0 vertex that peers refuse.
-- **Healing a restored device (open, future feature):** a device whose store is behind its authenticated frontier
-  stays failed closed. It could fast-forward to `next = admitted + 1` (pruned watermark `admitted`, justified by
-  the authenticated frontier capability), because vertex dependencies need no own-predecessor link and the
-  close slot law accepts a first new sequence or author fence at boundary + 1. That also needs the retirement
-  boundary derivation to read the pruned watermark, and the restored device must not inherit the other device's
-  unsettled settlement sources. The hazard is the other device still being live with the same key (a Web Lock is
-  per device), so healing waits for an explicit "this device replaces the other" action plus an author fence at
-  `admitted + 1`.
+  `V3_LOCAL_LINEAGE_BEHIND_FRONTIER`). The epoch-0 fresh-restore gap is now also closed fail-closed by the epoch-0
+  peer-authenticated frontier guard, and dual-tab browser writers on the same origin are guarded by a per-author/room
+  exclusive Web Lock (`V3RoomWriterLockHeldError`).
+- **Healing a restored device (landed opt-in via `session.healRestoredDevice()`):** default behavior remains strictly
+  fail-closed while a restored device's local issuance store lags behind its authenticated frontier. Once the
+  operator/user explicitly confirms the previous device is retired/offline, calling
+  `session.healRestoredDevice({ confirmPreviousDeviceRetired: true })` durably fast-forwards the local issuance floor
+  to `admitted + 1` (pruned watermark `admitted`, refusing behind-epoch restores without a successor and never
+  inheriting the retired device's unsettled settlement sources) and issues an author fence at `admitted + 1` on the
+  active epoch before unlocking local writes (`tests/restored-device-writer-healing-native.test.ts`). Two live devices
+  simultaneously holding the same key across different machines remain an operator hazard (a Web Lock is per device/origin).
 - **Creator restore currency (row 75; extended by row 83 move-equivocation recovery), residual risks:** a member that
   connects only after the hold (1.5 s from open) finds the restored creator already provisional: it refuses it from then
   on, but a move signed before that view may take an author sequence the original signed (an equivocation members can
