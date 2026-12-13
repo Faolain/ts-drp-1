@@ -244,6 +244,13 @@ import { type InterruptedCloseRetry, startInterruptedCloseRetry } from "./intern
 import { createLullPassScheduler } from "./internal/lull-passes.js";
 import { activeMoveTrace, localMoveKey } from "./internal/move-trace.js";
 import {
+	bindPeerDurableIngressGuard,
+	createNetworkPeerDurableIngressGuard,
+	getPeerDurableIngressGuard,
+	type PeerDurableIngressGuardDiagnostics,
+	type PeerDurableIngressGuardOptions,
+} from "./internal/peer-ingress-guard.js";
+import {
 	attachPresentationIntents,
 	createPresentationOverlay,
 	type LocalPresentationHooks,
@@ -276,6 +283,10 @@ import {
 	type V3RoomStorageHost,
 } from "./v3-room-host.js";
 
+export type {
+	PeerDurableIngressGuardDiagnostics,
+	PeerDurableIngressGuardOptions,
+} from "./internal/peer-ingress-guard.js";
 export type {
 	V3RoomPendingOperation,
 	V3RoomPresentationEvent,
@@ -841,6 +852,10 @@ export interface V3RoomTransport {
 			  }>
 			| undefined
 	): void;
+	/** Optional: configure per-peer durable vertex DoS guard options on this room transport. */
+	configurePeerIngressGuard?(options: PeerDurableIngressGuardOptions): void;
+	/** Optional: read detached per-peer durable ingress DoS guard diagnostics. */
+	readPeerIngressGuardDiagnostics?(): PeerDurableIngressGuardDiagnostics | undefined;
 	requestSettlementSourceAuthorization?(
 		request: Readonly<{ exactCanonicalSelectionBytes: Uint8Array; digest: Uint8Array }>,
 		options?: Readonly<{ signal?: AbortSignal }>
@@ -1074,6 +1089,11 @@ export interface CreateV3RoomSessionInput<Projection extends V3RoomProjectionAut
 	 * admission. Memory-only and display-only; projection() stays authoritative.
 	 */
 	readonly presentation?: V3RoomPresentationOptions<Projection>;
+	/**
+	 * Optional per-peer durable vertex DoS guard options (token-bucket rate limiting and
+	 * invalid-vertex strike threshold for automatic peer disconnect).
+	 */
+	readonly peerIngressGuard?: PeerDurableIngressGuardOptions;
 }
 
 export interface V3RoomIssueReceipt {
@@ -6638,6 +6658,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	let unbindMissingDependencyRequest: (() => void) | undefined;
 	let unbindIngressPresentation: (() => void) | undefined;
 	let unbindCreatorSupersession: (() => void) | undefined;
+	let unbindPeerIngressGuard: (() => void) | undefined;
 	// Track X (decision row 51): a gossip republication of retained history waits for
 	// a subscriber inside the plane's FIFO. On a settlement creator it runs after the startup
 	// barrier, so the barrier's local drain and readiness never queue behind it. A reply to a
@@ -6673,6 +6694,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		unbindIngressPresentation = undefined;
 		unbindCreatorSupersession?.();
 		unbindCreatorSupersession = undefined;
+		unbindPeerIngressGuard?.();
+		unbindPeerIngressGuard = undefined;
 		try {
 			transport?.setArchiveSegmentHandler?.(undefined);
 		} catch {
@@ -7735,6 +7758,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		recoverStartupPlane = (): Promise<void> => activateStartupPlane(true);
 		await activateStartupPlane(false);
 		if (activeHandle === undefined) throw new TypeError("v3 room live plane is unavailable");
+		if (input.peerIngressGuard !== undefined && typeof openedTransport.configurePeerIngressGuard === "function") {
+			openedTransport.configurePeerIngressGuard(input.peerIngressGuard);
+		}
 		openedTransport.setIngressHandler(
 			activeHandle.topic,
 			(message) => {
@@ -7752,6 +7778,14 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				}
 			}
 		);
+		// Ensure every room session (including custom transports) has a per-peer durable ingress DoS guard bound.
+		if (getPeerDurableIngressGuard(openedTransport.networkNode, activeHandle.topic) === undefined) {
+			unbindPeerIngressGuard = bindPeerDurableIngressGuard(
+				openedTransport.networkNode,
+				activeHandle.topic,
+				createNetworkPeerDurableIngressGuard(openedTransport.networkNode, input.peerIngressGuard)
+			);
+		}
 		// Track G (row 9): every route that queues a gossiped envelope presents it, including the node's own
 		// gossip dispatch (`routeV3Ingress`), which never reaches this transport's live handler.
 		if (input.presentation !== undefined)

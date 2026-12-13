@@ -334,6 +334,12 @@ import {
 	type MoveTraceMark,
 	moveTraceOpen,
 } from "./internal/move-trace.js";
+import {
+	allowPeerDurableVertexMessage,
+	classifyInvalidDurableVertex,
+	getPeerDurableIngressGuard,
+	type PeerIngressStrikeReason,
+} from "./internal/peer-ingress-guard.js";
 import { noteRoomOrderWork } from "./internal/room-order-work.js";
 import { createRoomRetentionLedger, type RoomRetentionLedger } from "./internal/room-retention-ledger.js";
 import { v3RoomRetentionOpener, type V3RoomRetirementSession } from "./internal/room-retirement.js";
@@ -3558,7 +3564,13 @@ interface V3PlaneRegistration {
 	 * refused, with the refusal. A pure function of the plane's immutable payload and authorization and
 	 * those exact bytes, so a later copy of the same bytes is refused again without the signature check.
 	 * Bounded (FINAL_INGRESS_VERDICT_LIMIT, oldest first out); released with the plane. */
-	finalIngressVerdicts?: Map<string, ExtractAdmittedReceivedVertexFailureReason>;
+	finalIngressVerdicts?: Map<
+		string,
+		Readonly<{
+			readonly reason: ExtractAdmittedReceivedVertexFailureReason;
+			readonly strikeReason?: PeerIngressStrikeReason;
+		}>
+	>;
 	/** Track 51 (f): earlier frontiers of this plane's index, for the retained summary (see
 	 * recordRetainedCheckpoint). Bound to the index they were read from. */
 	retainedCheckpoints?: RetainedCheckpoints;
@@ -11138,18 +11150,34 @@ function finalIngressVerdictKey(preimageDigest: string, signature: Uint8Array): 
 function rememberFinalIngressVerdict(
 	registration: V3PlaneRegistration,
 	key: string | undefined,
-	reason: ExtractAdmittedReceivedVertexFailureReason
+	reason: ExtractAdmittedReceivedVertexFailureReason,
+	strikeReason?: PeerIngressStrikeReason
 ): void {
 	if (key === undefined) return;
 	const verdicts = (registration.finalIngressVerdicts ??= new IntrinsicMap<
 		string,
-		ExtractAdmittedReceivedVertexFailureReason
+		Readonly<{
+			readonly reason: ExtractAdmittedReceivedVertexFailureReason;
+			readonly strikeReason?: PeerIngressStrikeReason;
+		}>
 	>());
 	if (verdicts.size >= FINAL_INGRESS_VERDICT_LIMIT) {
 		const oldest = verdicts.keys().next();
 		if (oldest.done !== true) verdicts.delete(oldest.value);
 	}
-	verdicts.set(key, reason);
+	verdicts.set(key, strikeReason === undefined ? ObjectFreeze({ reason }) : ObjectFreeze({ reason, strikeReason }));
+}
+
+function notePeerIngressStrike(
+	registration: V3PlaneRegistration,
+	sender: string,
+	reason: PeerIngressStrikeReason
+): void {
+	try {
+		getPeerDurableIngressGuard(registration.networkNode, registration.topic)?.recordStrike(sender, reason);
+	} catch {
+		// Per-peer DoS accounting must never throw into ingress.
+	}
 }
 
 async function authenticateV3Ingress(
@@ -11198,12 +11226,14 @@ async function authenticateV3Ingress(
 			const decoded = V3Envelope.decode(exactWireBytes);
 			const canonicalEnvelope = V3Envelope.encode(decoded).finish();
 			if (!sameBytes(exactWireBytes, canonicalEnvelope)) {
+				notePeerIngressStrike(registration, captured.sender, "malformed-envelope");
 				ingressFailureLog("envelope-rejected");
 				return;
 			}
 			const detachedPreimage = copyDetachedBytes(decoded.canonicalPreimage);
 			const detachedSignature = copyDetachedBytes(decoded.signature);
 			if (detachedPreimage === undefined || detachedSignature === undefined) {
+				notePeerIngressStrike(registration, captured.sender, "malformed-envelope");
 				ingressFailureLog("envelope-rejected");
 				return;
 			}
@@ -11211,6 +11241,7 @@ async function authenticateV3Ingress(
 			signature = detachedSignature;
 			if (traced !== undefined) traced.preimage = detachedPreimage;
 		} catch {
+			notePeerIngressStrike(registration, captured.sender, "malformed-envelope");
 			ingressFailureLog("envelope-rejected");
 			return;
 		}
@@ -11228,7 +11259,10 @@ async function authenticateV3Ingress(
 		const verdictKey = preimageDigest === undefined ? undefined : finalIngressVerdictKey(preimageDigest, signature);
 		const knownVerdict = verdictKey === undefined ? undefined : registration.finalIngressVerdicts?.get(verdictKey);
 		if (knownVerdict !== undefined) {
-			ingressFailureLog(knownVerdict);
+			if (knownVerdict.strikeReason !== undefined) {
+				notePeerIngressStrike(registration, captured.sender, knownVerdict.strikeReason);
+			}
+			ingressFailureLog(knownVerdict.reason);
 			return;
 		}
 		if (ed25519NeedsAsyncWebCryptoPrewarm() && signature.byteLength === 64) {
@@ -11266,15 +11300,45 @@ async function authenticateV3Ingress(
 			if (retained.value !== undefined)
 				retained.value = ObjectFreeze({ ...retained.value, authorization: registration.authorization });
 		} catch {
+			const strikeReason = classifyInvalidDurableVertex({
+				preimageBytes: receivedCanonicalPreimageBytes,
+				signature,
+				expectedObjectId: registration.payload.provenance.objectId,
+				expectedEpoch: registration.payload.provenance.epoch,
+				expectedAnchorDigest: registration.payload.provenance.anchorDigest,
+				extractReason: "malformed-input",
+				isAuthorizedAuthor: (author) => resolveV3AuthorizedAuthor(registration.authorization, author) !== undefined,
+			});
+			if (strikeReason !== undefined) notePeerIngressStrike(registration, captured.sender, strikeReason);
 			ingressFailureLog("malformed-input");
 			return;
 		}
 		if (extracted === undefined) {
+			const strikeReason = classifyInvalidDurableVertex({
+				preimageBytes: receivedCanonicalPreimageBytes,
+				signature,
+				expectedObjectId: registration.payload.provenance.objectId,
+				expectedEpoch: registration.payload.provenance.epoch,
+				expectedAnchorDigest: registration.payload.provenance.anchorDigest,
+				extractReason: "malformed-input",
+				isAuthorizedAuthor: (author) => resolveV3AuthorizedAuthor(registration.authorization, author) !== undefined,
+			});
+			if (strikeReason !== undefined) notePeerIngressStrike(registration, captured.sender, strikeReason);
 			ingressFailureLog("malformed-input");
 			return;
 		}
 		if (!extracted.ok) {
-			rememberFinalIngressVerdict(registration, verdictKey, extracted.reason);
+			const strikeReason = classifyInvalidDurableVertex({
+				preimageBytes: receivedCanonicalPreimageBytes,
+				signature,
+				expectedObjectId: registration.payload.provenance.objectId,
+				expectedEpoch: registration.payload.provenance.epoch,
+				expectedAnchorDigest: registration.payload.provenance.anchorDigest,
+				extractReason: extracted.reason,
+				isAuthorizedAuthor: (author) => resolveV3AuthorizedAuthor(registration.authorization, author) !== undefined,
+			});
+			rememberFinalIngressVerdict(registration, verdictKey, extracted.reason, strikeReason);
+			if (strikeReason !== undefined) notePeerIngressStrike(registration, captured.sender, strikeReason);
 			ingressFailureLog(extracted.reason);
 			return;
 		}
@@ -11283,8 +11347,14 @@ async function authenticateV3Ingress(
 			traced.authenticated = moveTraceOpen();
 			traced.digest = authenticated?.digest;
 		}
-		if (authenticated === undefined) return ingressFailureLog("malformed-input");
-		if (!hasBoundedDependencies(registration.payload, authenticated)) return ingressFailureLog("admission-rejected");
+		if (authenticated === undefined) {
+			notePeerIngressStrike(registration, captured.sender, "malformed-preimage");
+			return ingressFailureLog("malformed-input");
+		}
+		if (!hasBoundedDependencies(registration.payload, authenticated)) {
+			notePeerIngressStrike(registration, captured.sender, "schema-violation");
+			return ingressFailureLog("admission-rejected");
+		}
 		const evidence = ObjectFreeze({
 			authenticated,
 			exactCanonicalPreimageBytes: new Uint8ArrayConstructor(receivedCanonicalPreimageBytes),
@@ -36878,6 +36948,11 @@ export function routeV3Ingress(networkNode: DRPNetworkNode, message: Message): b
 		if (registration.mode === "snapshot-closed") return true;
 		const byteLength = typedArrayByteLength(message.data);
 		if (byteLength === undefined || byteLength === 0 || typeof message.sender !== "string") return true;
+		const peerGuard = getPeerDurableIngressGuard(networkNode, gossipTopic);
+		if (peerGuard !== undefined && !allowPeerDurableVertexMessage(peerGuard, message.sender, message).allowed) {
+			ingressFailureLog("admission-rejected", "peer-rate-limited");
+			return true;
+		}
 		// The native carrier owns an exclusive payload and its private provenance
 		// copy. Metadata is bounded by native peer identity and this signed topic.
 		const bytes =
@@ -36957,6 +37032,15 @@ export function routeV3RetainedIngress(
 		message.objectId !== registration.topic ||
 		registration.networkNode.gossipTopicFor(message) !== undefined
 	) {
+		return false;
+	}
+	const peerGuard = getPeerDurableIngressGuard(registration.networkNode, registration.topic);
+	if (
+		peerGuard !== undefined &&
+		typeof message.sender === "string" &&
+		!allowPeerDurableVertexMessage(peerGuard, message.sender, message).allowed
+	) {
+		ingressFailureLog("admission-rejected", "peer-rate-limited");
 		return false;
 	}
 	// Track AA: so the input pool can name this copy's sender if it refuses it.
