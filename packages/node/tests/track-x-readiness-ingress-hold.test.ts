@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
 
+import { AuthorSvMemo } from "../src/internal/author-sequence-vector.js";
 import { yieldToHost } from "../src/internal/cooperative-work.js";
 
 // Track X, decision row 51: the readiness ingress hold. These run the actual bodies of
@@ -130,6 +131,7 @@ function plane(maxPendingBytes = 1_048_576): {
 			"releaseRetainedReplayPrefix",
 		],
 		{
+			AuthorSvMemo,
 			ReflectApply: Reflect.apply,
 			SetPrototypeAdd: Set.prototype.add,
 			SetPrototypeDelete: Set.prototype.delete,

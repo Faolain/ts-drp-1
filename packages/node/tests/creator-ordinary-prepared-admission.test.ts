@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { expectPresent } from "./helpers/expect-present.js";
 import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
+import { AuthorSvMemo } from "../src/internal/author-sequence-vector.js";
 
 // Controlled extraction of ORIGINAL private numerical owners. No signature,
 // source proof, native exclusion or portable admission capability is minted.
@@ -317,6 +318,7 @@ describe("existing ordinary prepared-capacity DATA owner", () => {
 				.map((name) => declaration(name).getText(tree))
 				.join("\n") + "\nreturn deactivateRegistration;",
 			{
+				AuthorSvMemo,
 				ordinaryRuntimeCapacityGeometry: geometry,
 				v3EgressAdmissionOwners: new WeakMap(),
 				carriesForwardingTo: new WeakMap(),
