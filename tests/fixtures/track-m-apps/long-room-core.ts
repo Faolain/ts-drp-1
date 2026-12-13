@@ -133,6 +133,16 @@ export interface RoleEnvironment {
 	 * on the network node, index.ts), not through the room transport's live handler.
 	 */
 	readonly ingressRoute?: "node";
+	/** Synchronous observation of each newly accepted vertex (same record as `acceptedVertices()`). */
+	onAcceptedVertex?(
+		vertex: Readonly<{
+			digest: string;
+			author: string;
+			epoch: number;
+			authorSequence: number;
+			operation: string;
+		}>
+	): void;
 }
 
 export interface LongRoomHost {
@@ -804,13 +814,15 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 			policy?.observe(vertex);
 			const digest = hex(vertex.digest);
 			if (!accepted.has(digest)) {
-				acceptedVertices.push({
+				const entry = {
 					digest,
 					author: vertex.author,
 					epoch: vertex.epoch,
 					authorSequence: vertex.authorSequence ?? -1,
 					operation: JSON.stringify(vertex.operation ?? null),
-				});
+				};
+				acceptedVertices.push(entry);
+				env.onAcceptedVertex?.(entry);
 				acceptedCount++;
 				lastAcceptedAt = performance.timeOrigin + performance.now();
 				if (vertex.author !== identity.author) {

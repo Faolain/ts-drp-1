@@ -36,7 +36,7 @@ import {
 	type V3RoomSuccessorDelivery,
 } from "@ts-drp/example-v3-room";
 import type { DRPNode } from "@ts-drp/node";
-import { detectOpfsSahpoolSupport, isOpfsStorageAvailable } from "@ts-drp/storage-browser/maintenance";
+import { detectOpfsSahpoolSupport } from "@ts-drp/storage-browser/maintenance";
 import { type BrowserRoomHeadAuthority, createBrowserRoomHeadAuthority } from "@ts-drp/storage-browser/room-head";
 
 import { RICHTEXT_GENESIS_PROFILE } from "./profile";
@@ -295,6 +295,27 @@ async function defaultBrowserHeadAuthority(
 		databaseName,
 		initialization: exists ? { kind: "reopen" } : { kind: "create" },
 	});
+}
+
+async function isOpfsStorageAvailable(): Promise<boolean> {
+	if (!detectOpfsSahpoolSupport()) return false;
+	const storage = globalThis.navigator?.storage;
+	if (typeof storage?.getDirectory !== "function") return true;
+	try {
+		await storage.getDirectory();
+		return true;
+	} catch (error) {
+		const name =
+			error instanceof DOMException
+				? error.name
+				: error !== null && typeof error === "object"
+					? Reflect.get(error, "name")
+					: undefined;
+		if (name === "SecurityError" || name === "NotAllowedError" || name === "UnknownError") {
+			return false;
+		}
+		throw error;
+	}
 }
 
 function emptyArchiveSnapshot(): RichTextArchiveSnapshot {

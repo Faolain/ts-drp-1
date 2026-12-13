@@ -53,7 +53,6 @@ export {
 	createOpfsBrowserRoomSnapshotQuarantineStore,
 	detectOpfsSahpoolSupport,
 	type InjectedOpfsSqliteTestEngine,
-	isOpfsStorageAvailable,
 	normalizeOpfsRoomDatabaseName,
 	OPFS_ROOM_DATABASE_VERSION,
 	OPFS_ROOM_OWNERS,

@@ -32,11 +32,11 @@ async function startSmokeHarnessServer(): Promise<HarnessServer> {
 			createBrowserRoomDurableIssuanceStore,
 			createOpfsBrowserRoomDurableIssuanceStore,
 			detectOpfsSahpoolSupport,
-			isOpfsStorageAvailable,
 			opfsRoomDirectoryExists,
 			prepareBrowserRoomDatabase,
 			prepareOpfsBrowserRoomDatabase,
 		} from ${JSON.stringify(path.join(storageBrowserDir, "src/maintenance.ts"))};
+		import { isOpfsStorageAvailable } from ${JSON.stringify(path.join(storageBrowserDir, "src/opfs-sqlite/index.ts"))};
 
 		const heldStores = new Map();
 

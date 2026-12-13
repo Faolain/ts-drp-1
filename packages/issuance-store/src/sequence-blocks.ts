@@ -13,6 +13,8 @@ import type {
 	DurableSignedEnvelope,
 } from "./types.js";
 
+export * from "./restored-lineage.js";
+
 /** Reviewed sequence-block bounds (Owner #35, G21). */
 export const SEQUENCE_BLOCK_DEFAULT_SIZE = 64 as const;
 export const SEQUENCE_BLOCK_MAX_SIZE = 64 as const;

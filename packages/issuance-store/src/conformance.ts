@@ -31,11 +31,9 @@ import {
 	assertSettlementExpiryPublicationExclusive,
 	bindDurableIssuancePruningMaintenance,
 	captureDurableIssuancePruningInput,
-	captureDurableIssuanceRestoredLineageFastForwardInput,
 	createDurableIssuancePruningReceipt,
 	createDurableIssuancePruningState,
 	createDurableIssuanceRecordPrunedError,
-	createDurableIssuanceRestoredLineageFastForwardReceipt,
 	decodeDurableIssuancePreimage,
 	durableIssuanceAddressIsPruned,
 	durableIssuanceLineageConsumed,
@@ -43,10 +41,14 @@ import {
 	type DurableIssuancePruningMaintenance,
 	type DurableIssuancePruningReceipt,
 	type DurableIssuancePruningState,
-	type DurableIssuanceRestoredLineageFastForwardReceipt,
 	findCoveringGapRange,
 	settlementPlanPermitsAuthenticatedPruning,
 } from "./maintenance.js";
+import {
+	captureDurableIssuanceRestoredLineageFastForwardInput,
+	createDurableIssuanceRestoredLineageFastForwardReceipt,
+	type DurableIssuanceRestoredLineageFastForwardReceipt,
+} from "./restored-lineage.js";
 import { DEFAULT_DURABLE_ISSUANCE_PAGE_LIMIT, MAXIMUM_DURABLE_ISSUANCE_PAGE_LIMIT } from "./types.js";
 import type {
 	DurableBuildAndSign,
@@ -614,17 +616,13 @@ export function createEphemeralDurableIssuanceStore(
 		transactWriteSettlementPlan: (input) => implementation.transactWriteSettlementPlan(input),
 	};
 	implementationByStore.set(store, implementation);
-	if (
-		!bindDurableIssuancePruningMaintenance(
-			store,
-			Object.freeze({
-				fastForwardRestoredLineage: (input: unknown) => implementation.fastForwardRestoredLineage(input),
-				inspectPruningState: (scope: DurableIssueScope) => implementation.inspectPruningState(scope),
-				pruneAuthenticatedSettledPrefix: (input: unknown) => implementation.pruneAuthenticatedSettledPrefix(input),
-				prunePublishedPrefix: (input: unknown) => implementation.prunePublishedPrefix(input),
-			})
-		)
-	) {
+	const maintenance = Object.freeze({
+		fastForwardRestoredLineage: (input: unknown) => implementation.fastForwardRestoredLineage(input),
+		inspectPruningState: (scope: DurableIssueScope) => implementation.inspectPruningState(scope),
+		pruneAuthenticatedSettledPrefix: (input: unknown) => implementation.pruneAuthenticatedSettledPrefix(input),
+		prunePublishedPrefix: (input: unknown) => implementation.prunePublishedPrefix(input),
+	});
+	if (!bindDurableIssuancePruningMaintenance(store, maintenance)) {
 		throw new TypeError("ephemeral issuance maintenance was already bound");
 	}
 	return store;

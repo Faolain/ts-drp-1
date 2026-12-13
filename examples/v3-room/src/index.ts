@@ -20,7 +20,6 @@ import {
 	createOpfsBrowserRoomLiveJournalStore,
 	createOpfsBrowserRoomSnapshotQuarantineStore,
 	detectOpfsSahpoolSupport,
-	isOpfsStorageAvailable,
 	normalizeOpfsRoomDatabaseName,
 	openBrowserRoomRetirement,
 	openBrowserRoomSealEvidenceStore,
@@ -416,6 +415,33 @@ function resolveRequestedStorageBackend(explicit?: BrowserRoomStorageBackend): B
 		// Ignore environments without location.
 	}
 	return "auto";
+}
+
+async function isOpfsStorageAvailable(): Promise<boolean> {
+	if (!detectOpfsSahpoolSupport()) return false;
+	const storage = globalThis.navigator?.storage;
+	if (typeof storage?.getDirectory !== "function") {
+		// In Node unit tests using setOpfsSqliteTestEngineForTests, detectOpfsSahpoolSupport()
+		// reflects the injected test engine while navigator.storage.getDirectory is absent.
+		return true;
+	}
+	try {
+		await storage.getDirectory();
+		return true;
+	} catch (error) {
+		const name =
+			error instanceof DOMException
+				? error.name
+				: error !== null && typeof error === "object"
+					? Reflect.get(error, "name")
+					: undefined;
+		if (name === "SecurityError" || name === "NotAllowedError" || name === "UnknownError") {
+			return false;
+		}
+		throw new OpfsSqliteError("OPFS_ACCESS_FAILED", "failed to probe OPFS root directory", {
+			cause: error,
+		});
+	}
 }
 
 async function withRoomBackendSelectionLock<T>(databaseNames: readonly string[], fn: () => Promise<T>): Promise<T> {

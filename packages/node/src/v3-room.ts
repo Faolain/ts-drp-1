@@ -61,6 +61,7 @@ import {
 	durableIssuancePruningMaintenanceForStore,
 	durableIssuanceSequenceBlocksForStore,
 	nativeIssuanceSignAdmissionForStore,
+	resolveDurableIssuanceRestoredLineageFastForward,
 } from "@ts-drp/issuance-store/maintenance";
 import { acquireFinalitySigningExclusion, type FinalitySigningExclusion } from "@ts-drp/keychain/finality";
 import { MessageQueueManager } from "@ts-drp/message-queue";
@@ -13337,13 +13338,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				);
 			}
 			const maintenance = durableIssuancePruningMaintenanceForStore(issuanceStore);
-			if (maintenance?.fastForwardRestoredLineage === undefined) {
+			const fastForward = resolveDurableIssuanceRestoredLineageFastForward(maintenance);
+			if (maintenance === undefined || fastForward === undefined) {
 				throw new V3RoomRestoredDeviceHealingError(
 					"store-unsupported",
 					"active issuance store does not support restored-device lineage fast-forward"
 				);
 			}
-			const fastForward = maintenance.fastForwardRestoredLineage.bind(maintenance);
 			const issueHealingFence = async (
 				admittedAuthorSequence: number,
 				previousNext: number
