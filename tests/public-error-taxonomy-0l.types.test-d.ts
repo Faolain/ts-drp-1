@@ -12,16 +12,6 @@ import type {
 	UnsupportedProfileError,
 } from "../packages/protocol-v2/src/index.js";
 import type * as TypesRoot from "../packages/types/src/index.js";
-import type * as ValidationErrorsRoot from "../packages/validation/src/errors.js";
-import type {
-	DRPValidationError,
-	InvalidDependenciesError,
-	InvalidHashError,
-	InvalidTimestampError,
-	ValidationResult,
-} from "../packages/validation/src/index.js";
-import type * as ValidationMessageRoot from "../packages/validation/src/schemas/message.js";
-import type * as ValidationVertexRoot from "../packages/validation/src/vertex.js";
 
 type Equal<Left, Right> =
 	(<Value>() => Value extends Left ? 1 : 2) extends <Value>() => Value extends Right ? 1 : 2 ? true : false;
@@ -80,18 +70,11 @@ const preparationFailureEqualsEmittedCodes: Equal<
 const epochFullCodeIsClosed: Extends<EpochFullOutcome["code"], DRPErrorCode> = true;
 
 const governedInstancesHaveClosedCodes: Extends<
-	| CanonicalDecodingError
-	| CanonicalEncodingError
-	| DRPValidationError
-	| InvalidDependenciesError
-	| InvalidHashError
-	| InvalidTimestampError
-	| UnsupportedProfileError,
+	CanonicalDecodingError | CanonicalEncodingError | UnsupportedProfileError,
 	Error & { readonly code: DRPErrorCode }
 > = true;
 
 const admissionKeysStayExact: ExactKeys<AdmissionResult, "code" | "latchByHash" | "status"> = true;
-const validationKeysStayExact: ExactKeys<ValidationResult, "error" | "success"> = true;
 const applyKeysStayExact: ExactKeys<TypesRoot.ApplyResult, "applied" | "invalid" | "missing" | "quarantined"> = true;
 const mergeTupleStaysExact: Equal<TypesRoot.MergeResult, [merged: boolean, missing: string[], invalid: string[]]> =
 	true;
@@ -109,13 +92,8 @@ expectTypeOf(preparationFailureEqualsEmittedCodes).toEqualTypeOf<true>();
 expectTypeOf(epochFullCodeIsClosed).toEqualTypeOf<true>();
 expectTypeOf(governedInstancesHaveClosedCodes).toEqualTypeOf<true>();
 expectTypeOf(admissionKeysStayExact).toEqualTypeOf<true>();
-expectTypeOf(validationKeysStayExact).toEqualTypeOf<true>();
 expectTypeOf(applyKeysStayExact).toEqualTypeOf<true>();
 expectTypeOf(mergeTupleStaysExact).toEqualTypeOf<true>();
 expectTypeOf(epochFullKeysStayExact).toEqualTypeOf<true>();
 expectTypeOf(blueprintsHaveNoErrorExport).toEqualTypeOf<true>();
 expectTypeOf(typesHaveNoErrorExport).toEqualTypeOf<true>();
-
-expectTypeOf<ValidationErrorsRoot.InvalidHashError>().toExtend<Error>();
-expectTypeOf<ValidationVertexRoot.ValidationResult>().toEqualTypeOf<ValidationResult>();
-expectTypeOf<typeof ValidationMessageRoot.MessageSchema>().toBeObject();

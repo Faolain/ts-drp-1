@@ -535,8 +535,6 @@
 		"packages/utils/tests/object-set.test.ts": 0,
 		"packages/utils/tests/promise-defer.test.ts": 0,
 		"packages/utils/tests/timeout.test.ts": 0,
-		"packages/validation/tests/public-error-taxonomy-0l-red.test.ts": 0,
-		"packages/validation/tests/vertex-clock-skew.test.ts": 0,
 		"packages/worker-host/tests/browser-contract.test.ts": 0,
 		"packages/worker-host/tests/emitted-worker-graph.test.ts": 0.9,
 		"packages/worker-host/tests/pr-tier-wiring.test.ts": 0,
