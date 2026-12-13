@@ -237,9 +237,9 @@ describe("Columnar content reconstruction", () => {
 		expect(inflateRawBoundedPure(stream, 1)).toEqual(Uint8Array.of(65));
 		expect(() => inflateRawBoundedPure(Uint8Array.of(...stream, 0), 1)).toThrow(/trailing data/);
 		// Reserved fixed literal/length 286, then length 3 with reserved distances 30 and 31.
-		expect(() => inflateRawBoundedPure(Uint8Array.of(0x1b, 3, 0), 1)).toThrow(/invalid RFC 1951 length symbol/);
+		expect(() => inflateRawBoundedPure(Uint8Array.of(0x1b, 3, 0), 1)).toThrow(/invalid RFC 1951/);
 		for (const second of [0x3e, 0x7e]) {
-			expect(() => inflateRawBoundedPure(Uint8Array.of(3, second, 0), 1)).toThrow(/invalid RFC 1951 distance symbol/);
+			expect(() => inflateRawBoundedPure(Uint8Array.of(3, second, 0), 1)).toThrow(/invalid RFC 1951/);
 		}
 	});
 

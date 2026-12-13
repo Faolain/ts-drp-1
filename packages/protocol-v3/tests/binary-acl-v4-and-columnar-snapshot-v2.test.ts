@@ -30,6 +30,7 @@ import {
 	transcodeV1SnapshotPayloadToColumnarV2,
 } from "../src/columnar-snapshot-v2.js";
 import { compactFrontiersDigest, decodeCompactFrontiers, encodeCompactFrontiers } from "../src/compact-frontiers.js";
+import { MINIZ_RFC1951_WASM_BASE64, MINIZ_RFC1951_WASM_BYTE_LENGTH } from "../src/internal/miniz-rfc1951-wasm-bytes.js";
 import {
 	authorizeLatchedAclOperation,
 	authorizeLatchedApplicationWrite,
@@ -553,9 +554,25 @@ describe("Columnar Snapshot Payload v2 unit & zip-bomb suite", () => {
 			reason: "decompressed-limit-exceeded",
 		});
 
-		// Inflate bounded pure vs native direct zip-bomb check
+		// Inflate bounded pure (Rust miniz_oxide WASM) vs native (node:zlib) direct zip-bomb, trailing-byte,
+		// multi-member, truncated-stream, and 0-import WASM checks
 		expect(() => inflateSnapshotRawBoundedPure(bombDeflated, 1024)).toThrow(RangeError);
-		expect(() => inflateSnapshotRawBounded(bombDeflated, 1024)).toThrow();
+		expect(() => inflateSnapshotRawBounded(bombDeflated, 1024)).toThrow(RangeError);
+
+		const sampleDeflated = deflateSnapshotRawDeterministic(new TextEncoder().encode("snapshot-rfc1951-check"));
+		const trailing = Uint8Array.of(...sampleDeflated, 0xab);
+		const multiMember = Uint8Array.of(...sampleDeflated, ...sampleDeflated);
+		const truncated = sampleDeflated.subarray(0, sampleDeflated.byteLength - 1);
+		expect(() => inflateSnapshotRawBoundedPure(trailing, 1024)).toThrow(/trailing data/);
+		expect(() => inflateSnapshotRawBounded(trailing, 1024)).toThrow(/trailing data/);
+		expect(() => inflateSnapshotRawBoundedPure(multiMember, 1024)).toThrow(/trailing data/);
+		expect(() => inflateSnapshotRawBounded(multiMember, 1024)).toThrow(/trailing data/);
+		expect(() => inflateSnapshotRawBoundedPure(truncated, 1024)).toThrow();
+		expect(() => inflateSnapshotRawBounded(truncated, 1024)).toThrow();
+
+		const minizBytes = Buffer.from(MINIZ_RFC1951_WASM_BASE64, "base64");
+		expect(minizBytes.byteLength).toBe(MINIZ_RFC1951_WASM_BYTE_LENGTH);
+		expect(WebAssembly.Module.imports(new WebAssembly.Module(minizBytes))).toEqual([]);
 
 		// Schema version mismatch rejected fail-closed.
 		expect(decodeColumnarSnapshotV2(encoded.compressedBytes, { expectedSchemaVersion: 1 })).toEqual({

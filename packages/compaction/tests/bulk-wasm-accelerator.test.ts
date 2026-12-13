@@ -37,6 +37,7 @@ import {
 	verifyEd25519BatchStrictSync,
 	verifyEd25519StrictPureTs,
 } from "../src/index.js";
+import { BULK_WASM_BASE64, BULK_WASM_BYTE_LENGTH } from "../src/wasm-accelerator/bulk-wasm-bytes.js";
 import { isEd25519BatchWasmAvailable } from "../src/wasm-accelerator/index.js";
 
 const L_BIGINT = (BigInt(1) << BigInt(252)) + BigInt("27742317777372353535851937790883648493");
@@ -154,9 +155,13 @@ function makeVertexRecords(input: {
 }
 
 describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Batch Ed25519)", () => {
-	it("instantiates both embedded zero-dependency WASM modules cleanly", () => {
+	it("instantiates both embedded zero-dependency WASM modules cleanly with zero WASM imports", () => {
 		expect(isWasmAcceleratorAvailable()).toBe(true);
 		expect(isEd25519BatchWasmAvailable()).toBe(true);
+		const bulkBytes = Buffer.from(BULK_WASM_BASE64, "base64");
+		expect(bulkBytes.byteLength).toBe(BULK_WASM_BYTE_LENGTH);
+		const bulkMod = new WebAssembly.Module(bulkBytes);
+		expect(WebAssembly.Module.imports(bulkMod)).toEqual([]);
 	});
 
 	it("proves 100% bit-for-bit deflateRawWasm === deflateRawPure parity across 2,000+ diverse & edge-case inputs and zlib round-trip", () => {

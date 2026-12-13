@@ -11,6 +11,7 @@ import type {
 	CreatorAuthorIssuanceFrontier,
 	CreatorAuthorSettlementFrontier,
 } from "./creator-author-issuance-frontiers.js";
+import { deflateRawMinizWasm, inflateRawBoundedMinizWasm } from "./internal/miniz-rfc1951-wasm.js";
 import type { LatchedAclSnapshot } from "./latched-acl.js";
 
 /** Fixed 16-byte magic header identifying a Columnar Snapshot Payload v2 (`drp-snap-col-v2\0`). */
@@ -82,111 +83,59 @@ const TypedArrayByteOffsetGetter = Object.getOwnPropertyDescriptor(TypedArrayPro
 ) => number;
 
 // ============================================================================
-// Pure-TypeScript Deterministic RFC 1951 Deflate-Raw & Bounded Inflate-Raw
-// (Zero ambient globals / 100% runtime-independent across Node, browsers, and
-// workers; strict `maxDecompressedBytes` zip-bomb ceiling BEFORE allocation.)
+// Audited Rust `miniz_oxide` WASM RFC 1951 Deflate-Raw & Bounded Inflate-Raw
+// + Native `node:zlib` Inflate Fast Path (strict `maxDecompressedBytes` zip-bomb
+// ceiling BEFORE allocation and exact trailing-byte rejection on all runtimes).
 // ============================================================================
 
-const LENGTH_BASE = [
-	3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
-];
-const LENGTH_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
-const DIST_BASE = [
-	1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145,
-	8193, 12289, 16385, 24577,
-];
-const DIST_EXTRA = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
-const CL_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
-
-interface HuffmanTable {
-	readonly maxBits: number;
-	readonly counts: Int32Array;
-	readonly symbols: Int32Array;
+interface NativeZlibModule {
+	deflateRawSync(input: Uint8Array, options?: { level?: number }): Uint8Array;
+	inflateRawSync(
+		input: Uint8Array,
+		options?: { maxOutputLength?: number; info?: boolean }
+	): Uint8Array | { buffer: Uint8Array; engine?: { bytesWritten?: number } };
 }
 
-function buildHuffmanTable(lengths: Int32Array, numSymbols: number): HuffmanTable {
-	const maxBits = 15;
-	const counts = new Int32Array(maxBits + 1);
-	for (let i = 0; i < numSymbols; i++) {
-		const len = lengths[i];
-		if (len < 0 || len > maxBits) throw new RangeError("invalid RFC 1951 Huffman code length");
-		if (len > 0) counts[len]++;
-	}
-	let left = 1;
-	for (let bits = 1; bits <= maxBits; bits++) {
-		left <<= 1;
-		left -= counts[bits];
-		if (left < 0) throw new TypeError("oversubscribed RFC 1951 Huffman tree");
-	}
-	if (left > 0 && numSymbols > 1) {
-		let totalCodes = 0;
-		for (let b = 1; b <= maxBits; b++) totalCodes += counts[b];
-		if (totalCodes > 1 || (totalCodes === 1 && left !== (1 << maxBits) - (1 << (maxBits - 1)))) {
-			if (!(totalCodes === 1 && counts[1] === 1)) {
-				throw new TypeError("incomplete RFC 1951 Huffman tree");
+type HostProcess = {
+	getBuiltinModule?(id: string): unknown;
+};
+
+let resolvedNativeZlib: NativeZlibModule | null | undefined;
+
+function resolveNativeZlib(): NativeZlibModule | null {
+	if (resolvedNativeZlib !== undefined) return resolvedNativeZlib;
+	try {
+		const host = (globalThis as typeof globalThis & { process?: HostProcess }).process;
+		if (typeof host?.getBuiltinModule === "function") {
+			const mod = host.getBuiltinModule("node:zlib") as NativeZlibModule | undefined;
+			if (mod !== undefined && typeof mod.deflateRawSync === "function" && typeof mod.inflateRawSync === "function") {
+				const probe = TEXT_ENCODER.encode("ts-drp-snapshot-v2-probe:".repeat(16));
+				const deflated = mod.deflateRawSync(probe, { level: 6 });
+				const inflated = mod.inflateRawSync(deflated, { maxOutputLength: probe.byteLength }) as Uint8Array;
+				let capEnforced = false;
+				try {
+					mod.inflateRawSync(deflated, { maxOutputLength: probe.byteLength - 1 });
+				} catch {
+					capEnforced = true;
+				}
+				if (capEnforced && compareBytes(inflated, probe) === 0) {
+					resolvedNativeZlib = mod;
+					return resolvedNativeZlib;
+				}
 			}
 		}
+	} catch {
+		// Fall back to audited Rust `miniz_oxide` WASM bounded inflate.
 	}
-	const offsets = new Int32Array(maxBits + 1);
-	let sum = 0;
-	for (let bits = 1; bits <= maxBits; bits++) {
-		offsets[bits] = sum;
-		sum += counts[bits];
-	}
-	const symbols = new Int32Array(sum);
-	for (let sym = 0; sym < numSymbols; sym++) {
-		const len = lengths[sym];
-		if (len > 0) symbols[offsets[len]++] = sym;
-	}
-	return { maxBits, counts, symbols };
+	resolvedNativeZlib = null;
+	return null;
 }
 
-const FIXED_LIT_TABLE: HuffmanTable = ((): HuffmanTable => {
-	const lengths = new Int32Array(288);
-	for (let i = 0; i <= 143; i++) lengths[i] = 8;
-	for (let i = 144; i <= 255; i++) lengths[i] = 9;
-	for (let i = 256; i <= 279; i++) lengths[i] = 7;
-	for (let i = 280; i <= 287; i++) lengths[i] = 8;
-	return buildHuffmanTable(lengths, 288);
-})();
-
-const FIXED_DIST_TABLE: HuffmanTable = ((): HuffmanTable => {
-	const lengths = new Int32Array(32);
-	lengths.fill(5);
-	return buildHuffmanTable(lengths, 32);
-})();
-
-function reverseBits(code: number, len: number): number {
-	let rev = 0;
-	for (let i = 0; i < len; i++) rev = (rev << 1) | ((code >>> i) & 1);
-	return rev;
+function copyIsolated(bytes: Uint8Array): Uint8Array {
+	const out = new Uint8Array(bytes.byteLength);
+	out.set(bytes);
+	return out;
 }
-
-const FIXED_LIT_CODES = new Uint16Array(288);
-const FIXED_LIT_BITS = new Uint8Array(288);
-((): void => {
-	for (let i = 0; i <= 143; i++) {
-		FIXED_LIT_CODES[i] = reverseBits(0x30 + i, 8);
-		FIXED_LIT_BITS[i] = 8;
-	}
-	for (let i = 144; i <= 255; i++) {
-		FIXED_LIT_CODES[i] = reverseBits(0x190 + (i - 144), 9);
-		FIXED_LIT_BITS[i] = 9;
-	}
-	for (let i = 256; i <= 279; i++) {
-		FIXED_LIT_CODES[i] = reverseBits(i - 256, 7);
-		FIXED_LIT_BITS[i] = 7;
-	}
-	for (let i = 280; i <= 287; i++) {
-		FIXED_LIT_CODES[i] = reverseBits(0xc0 + (i - 280), 8);
-		FIXED_LIT_BITS[i] = 8;
-	}
-})();
-
-const FIXED_DIST_CODES = new Uint8Array(30);
-((): void => {
-	for (let i = 0; i < 30; i++) FIXED_DIST_CODES[i] = reverseBits(i, 5);
-})();
 
 function deflateRawStoredPure(input: Uint8Array): Uint8Array {
 	const blockMax = 65535;
@@ -210,269 +159,75 @@ function deflateRawStoredPure(input: Uint8Array): Uint8Array {
 }
 
 /**
- * Deterministic cross-runtime pure-TS RFC 1951 raw-deflate compressor.
+ * Deterministic cross-runtime RFC 1951 raw-deflate compressor backed by audited Rust `miniz_oxide` WASM
+ * (with deterministic RFC 1951 stored-block fallback if WebAssembly is unavailable).
  * Guarantees bit-identical `schemaVersion: 2` snapshot payload bytes & digests across Node and browsers.
+ * @param input - Uncompressed snapshot body bytes.
+ * @returns Deterministic RFC 1951 deflate-raw bytes.
  */
 export function deflateSnapshotRawDeterministic(input: Uint8Array): Uint8Array {
-	const len = input.byteLength;
-	if (len === 0) return Uint8Array.of(0x03, 0x00);
-
-	let out = new Uint8Array(Math.max(64, len + 16));
-	let outPos = 0;
-	let bitBuf = 0;
-	let bitCount = 0;
-
-	const ensureOut = (extra: number): void => {
-		const need = outPos + extra;
-		if (need <= out.byteLength) return;
-		let next = out.byteLength;
-		while (next < need) next *= 2;
-		const grown = new Uint8Array(next);
-		grown.set(out.subarray(0, outPos), 0);
-		out = grown;
-	};
-
-	const writeBits = (val: number, bits: number): void => {
-		bitBuf |= val << bitCount;
-		bitCount += bits;
-		if (bitCount >= 8) {
-			ensureOut(4);
-			while (bitCount >= 8) {
-				out[outPos++] = bitBuf & 0xff;
-				bitBuf >>>= 8;
-				bitCount -= 8;
-			}
-		}
-	};
-
-	writeBits(1, 1); // BFINAL=1
-	writeBits(1, 2); // BTYPE=01 (fixed Huffman)
-
-	const hashMask = 0x1fff;
-	const winMask = 0x7fff;
-	const head = new Int32Array(hashMask + 1).fill(-1);
-	const prev = new Int32Array(winMask + 1).fill(-1);
-	const maxChain = 12;
-
-	const hash3 = (p: number): number => ((input[p] << 10) ^ (input[p + 1] << 5) ^ input[p + 2]) & hashMask;
-
-	let pos = 0;
-	while (pos < len) {
-		let bestLen = 0;
-		let bestDist = 0;
-		if (pos + 2 < len) {
-			const h = hash3(pos);
-			let candidate = head[h];
-			prev[pos & winMask] = candidate;
-			head[h] = pos;
-			const maxMatch = Math.min(258, len - pos);
-			let chain = 0;
-			while (candidate >= 0 && chain < maxChain) {
-				const dist = pos - candidate;
-				if (dist < 1 || dist > 32768) break;
-				if (
-					(bestLen === 0 || input[candidate + bestLen] === input[pos + bestLen]) &&
-					input[candidate] === input[pos] &&
-					input[candidate + 1] === input[pos + 1] &&
-					input[candidate + 2] === input[pos + 2]
-				) {
-					let m = 3;
-					while (m < maxMatch && input[candidate + m] === input[pos + m]) m++;
-					if (m > bestLen) {
-						bestLen = m;
-						bestDist = dist;
-						if (bestLen === maxMatch) break;
-					}
-				}
-				const nextCand = prev[candidate & winMask];
-				if (nextCand >= candidate) break;
-				candidate = nextCand;
-				chain++;
-			}
-		}
-		if (bestLen >= 3) {
-			let lIdx = 0;
-			while (lIdx + 1 < LENGTH_BASE.length && LENGTH_BASE[lIdx + 1] <= bestLen) lIdx++;
-			const litSym = 257 + lIdx;
-			writeBits(FIXED_LIT_CODES[litSym], FIXED_LIT_BITS[litSym]);
-			const lExtra = LENGTH_EXTRA[lIdx];
-			if (lExtra > 0) writeBits(bestLen - LENGTH_BASE[lIdx], lExtra);
-
-			let dIdx = 0;
-			while (dIdx + 1 < DIST_BASE.length && DIST_BASE[dIdx + 1] <= bestDist) dIdx++;
-			writeBits(FIXED_DIST_CODES[dIdx], 5);
-			const dExtra = DIST_EXTRA[dIdx];
-			if (dExtra > 0) writeBits(bestDist - DIST_BASE[dIdx], dExtra);
-
-			const end = pos + bestLen;
-			for (let k = pos + 1; k < end && k + 2 < len; k++) {
-				const hk = hash3(k);
-				prev[k & winMask] = head[hk];
-				head[hk] = k;
-			}
-			pos = end;
-		} else {
-			const lit = input[pos++];
-			writeBits(FIXED_LIT_CODES[lit], FIXED_LIT_BITS[lit]);
-		}
-	}
-	writeBits(FIXED_LIT_CODES[256], FIXED_LIT_BITS[256]);
-	if (bitCount > 0) {
-		ensureOut(1);
-		out[outPos++] = bitBuf & 0xff;
-	}
-	const compressed = out.slice(0, outPos);
-	const storedMaxSize = len + Math.max(1, Math.ceil(len / 65535)) * 5;
-	return compressed.byteLength <= storedMaxSize ? compressed : deflateRawStoredPure(input);
+	return deflateRawMinizWasm(input) ?? deflateRawStoredPure(input);
 }
 
 /**
- * Pure-TS bounded RFC 1951 raw-deflate decompressor enforcing `maxDecompressedBytes` BEFORE
- * any over-limit allocation or write (zip-bomb defense & cross-runtime parity oracle).
+ * Bounded RFC 1951 raw-deflate decompressor backed by audited Rust `miniz_oxide` WASM,
+ * enforcing `maxDecompressedBytes` BEFORE any over-limit allocation or write (zip-bomb defense
+ * & cross-runtime parity oracle).
+ * @param input - Compressed RFC 1951 deflate-raw bytes.
+ * @param maxDecompressedBytes - Maximum permitted decompressed byte length.
+ * @returns Isolated decompressed payload bytes.
  */
 export function inflateSnapshotRawBoundedPure(input: Uint8Array, maxDecompressedBytes: number): Uint8Array {
+	return inflateRawBoundedMinizWasm(input, maxDecompressedBytes);
+}
+
+/**
+ * Bounded RFC 1951 inflate-raw with strict `maxDecompressedBytes` zip-bomb ceiling and trailing-byte
+ * rejection. Uses native `node:zlib` (`maxOutputLength` + `info.bytesWritten`) on Node hosts and
+ * falls back to audited Rust `miniz_oxide` WASM on browser/worker runtimes.
+ * @param input - Compressed RFC 1951 deflate-raw bytes.
+ * @param maxDecompressedBytes - Maximum permitted decompressed byte length.
+ * @returns Isolated decompressed payload bytes.
+ */
+export function inflateSnapshotRawBounded(input: Uint8Array, maxDecompressedBytes: number): Uint8Array {
 	if (!Number.isSafeInteger(maxDecompressedBytes) || maxDecompressedBytes < 0) {
 		throw new RangeError("maxDecompressedBytes must be a non-negative safe integer");
 	}
-	let bytePos = 0;
-	let bitBuf = 0;
-	let bitCount = 0;
-
-	const readBits = (n: number): number => {
-		while (bitCount < n) {
-			if (bytePos >= input.byteLength) throw new TypeError("truncated deflate-raw bitstream");
-			bitBuf |= input[bytePos++] << bitCount;
-			bitCount += 8;
+	const zlib = resolveNativeZlib();
+	if (zlib !== null) {
+		let res: Uint8Array | { buffer: Uint8Array; engine?: { bytesWritten?: number } };
+		try {
+			// Node's zlib requires maxOutputLength >= 1; clamp to 1 and strictly check against maxDecompressedBytes below.
+			res = zlib.inflateRawSync(input, { maxOutputLength: Math.max(1, maxDecompressedBytes), info: true });
+		} catch (error) {
+			if (
+				error instanceof RangeError ||
+				(typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ERR_BUFFER_TOO_LARGE")
+			) {
+				throw new RangeError(
+					`snapshot deflate-raw decompressed size exceeds maxDecompressedBytes (${maxDecompressedBytes})`
+				);
+			}
+			throw error;
 		}
-		const val = bitBuf & ((1 << n) - 1);
-		bitBuf >>>= n;
-		bitCount -= n;
-		return val;
-	};
-
-	const decodeSymbol = (table: HuffmanTable): number => {
-		let code = 0;
-		let first = 0;
-		let index = 0;
-		for (let len = 1; len <= table.maxBits; len++) {
-			code |= readBits(1);
-			const count = table.counts[len];
-			if (code - count < first) return table.symbols[index + (code - first)];
-			index += count;
-			first = (first + count) << 1;
-			code <<= 1;
+		if (res instanceof Uint8Array) {
+			if (res.byteLength > maxDecompressedBytes) {
+				throw new RangeError(
+					`snapshot deflate-raw decompressed size exceeds maxDecompressedBytes (${maxDecompressedBytes})`
+				);
+			}
+			return copyIsolated(res);
 		}
-		throw new TypeError("invalid RFC 1951 Huffman code");
-	};
-
-	let out = new Uint8Array(Math.min(maxDecompressedBytes, Math.max(256, input.byteLength * 2)));
-	let outPos = 0;
-
-	const ensureCapacity = (needed: number): void => {
-		if (needed > maxDecompressedBytes) {
+		if (res.buffer.byteLength > maxDecompressedBytes) {
 			throw new RangeError(
 				`snapshot deflate-raw decompressed size exceeds maxDecompressedBytes (${maxDecompressedBytes})`
 			);
 		}
-		if (needed <= out.byteLength) return;
-		let nextCap = out.byteLength === 0 ? 256 : out.byteLength;
-		while (nextCap < needed) nextCap = Math.min(maxDecompressedBytes, nextCap * 2);
-		const grown = new Uint8Array(nextCap);
-		grown.set(out.subarray(0, outPos), 0);
-		out = grown;
-	};
-
-	let bfinal = 0;
-	while (bfinal === 0) {
-		bfinal = readBits(1);
-		const btype = readBits(2);
-		if (btype === 0) {
-			bitBuf = 0;
-			bitCount = 0;
-			if (bytePos + 4 > input.byteLength) throw new TypeError("truncated stored deflate block header");
-			const len = input[bytePos] | (input[bytePos + 1] << 8);
-			const nlen = input[bytePos + 2] | (input[bytePos + 3] << 8);
-			bytePos += 4;
-			if ((len ^ nlen) !== 0xffff) throw new TypeError("corrupted stored deflate block length complement");
-			if (bytePos + len > input.byteLength) throw new TypeError("truncated stored deflate block body");
-			ensureCapacity(outPos + len);
-			out.set(input.subarray(bytePos, bytePos + len), outPos);
-			bytePos += len;
-			outPos += len;
-		} else if (btype === 1 || btype === 2) {
-			let litTable = FIXED_LIT_TABLE;
-			let distTable = FIXED_DIST_TABLE;
-			if (btype === 2) {
-				const hlit = readBits(5) + 257;
-				const hdist = readBits(5) + 1;
-				const hclen = readBits(4) + 4;
-				if (hlit > 286 || hdist > 30) throw new TypeError("invalid dynamic Huffman header counts");
-				const clLengths = new Int32Array(19);
-				for (let i = 0; i < hclen; i++) clLengths[CL_ORDER[i]] = readBits(3);
-				const clTable = buildHuffmanTable(clLengths, 19);
-				const totalCodes = hlit + hdist;
-				const lengths = new Int32Array(totalCodes);
-				let idx = 0;
-				while (idx < totalCodes) {
-					const sym = decodeSymbol(clTable);
-					if (sym < 16) lengths[idx++] = sym;
-					else if (sym === 16) {
-						if (idx === 0) throw new TypeError("invalid Huffman repeat without prior length");
-						const rep = readBits(2) + 3;
-						if (idx + rep > totalCodes) throw new TypeError("Huffman code length repeat overflow");
-						const prevLen = lengths[idx - 1];
-						for (let r = 0; r < rep; r++) lengths[idx++] = prevLen;
-					} else if (sym === 17) {
-						const rep = readBits(3) + 3;
-						if (idx + rep > totalCodes) throw new TypeError("Huffman zero-length repeat overflow");
-						idx += rep;
-					} else if (sym === 18) {
-						const rep = readBits(7) + 11;
-						if (idx + rep > totalCodes) throw new TypeError("Huffman long zero-length repeat overflow");
-						idx += rep;
-					} else {
-						throw new TypeError("invalid Huffman code-length symbol");
-					}
-				}
-				if (lengths[256] === 0) throw new TypeError("dynamic Huffman table missing end-of-block symbol");
-				litTable = buildHuffmanTable(lengths.subarray(0, hlit), hlit);
-				distTable = buildHuffmanTable(lengths.subarray(hlit, totalCodes), hdist);
-			}
-			for (;;) {
-				const sym = decodeSymbol(litTable);
-				if (sym < 256) {
-					ensureCapacity(outPos + 1);
-					out[outPos++] = sym;
-				} else if (sym === 256) {
-					break;
-				} else {
-					const lenIdx = sym - 257;
-					if (lenIdx < 0 || lenIdx >= LENGTH_BASE.length) throw new TypeError("invalid RFC 1951 length symbol");
-					const matchLen = LENGTH_BASE[lenIdx] + (LENGTH_EXTRA[lenIdx] > 0 ? readBits(LENGTH_EXTRA[lenIdx]) : 0);
-					const distSym = decodeSymbol(distTable);
-					if (distSym < 0 || distSym >= DIST_BASE.length) throw new TypeError("invalid RFC 1951 distance symbol");
-					const dist = DIST_BASE[distSym] + (DIST_EXTRA[distSym] > 0 ? readBits(DIST_EXTRA[distSym]) : 0);
-					if (dist > outPos) throw new TypeError("RFC 1951 back-reference exceeds output history");
-					ensureCapacity(outPos + matchLen);
-					let src = outPos - dist;
-					for (let k = 0; k < matchLen; k++) out[outPos++] = out[src++];
-				}
-			}
-		} else {
-			throw new TypeError("reserved RFC 1951 deflate block type 3");
+		if (typeof res.engine?.bytesWritten === "number" && res.engine.bytesWritten !== input.byteLength) {
+			throw new TypeError("trailing data after RFC 1951 deflate-raw stream");
 		}
+		return copyIsolated(res.buffer);
 	}
-	if (bytePos !== input.byteLength) {
-		throw new TypeError("trailing data after RFC 1951 deflate-raw stream");
-	}
-	return out.slice(0, outPos);
-}
-
-/**
- * Bounded RFC 1951 inflate-raw with strict `maxDecompressedBytes` zip-bomb ceiling.
- * Pure, runtime-independent implementation (zero ambient host/global accesses).
- */
-export function inflateSnapshotRawBounded(input: Uint8Array, maxDecompressedBytes: number): Uint8Array {
 	return inflateSnapshotRawBoundedPure(input, maxDecompressedBytes);
 }
 

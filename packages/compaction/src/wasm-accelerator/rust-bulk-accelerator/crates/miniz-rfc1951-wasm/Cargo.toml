@@ -1,0 +1,13 @@
+[package]
+name = "ts-drp-miniz-rfc1951-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+dlmalloc.workspace = true
+ts-drp-rfc1951 = { path = "../rfc1951" }
