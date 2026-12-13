@@ -482,11 +482,25 @@ export async function retainedResolutionCost(count: number) {
 	const directory = mkdtempSync(join(tmpdir(), "app-rollover-retained-cost-"));
 	directories.push(directory);
 	try {
-		// Measure the install and both recovery lulls before the app issues any given-back moves
-		// again. On a slow host the policy's settlement poll and re-offer timer can both fire
-		// inside this window. The native room still exposes every hand-back to the assertion.
+		// Keep real V3RoomRolloverPolicy settlementStatus active during the install, and gate only
+		// given-back re-offers until teardown so a slow host's re-offer timer cannot consume
+		// hand-back records or add reissue work inside the skip-install and lull measurement window.
+		let closing = false;
+		let releaseReoffers: (() => void) | undefined;
+		const reoffersReleased = new Promise<void>((resolve) => {
+			releaseReoffers = resolve;
+		});
 		const { creator, writer } = await openPair(directory, {
-			rolloverRoom: ({ settlementStatus: _status, ...room }) => room,
+			rolloverRoom: (room) => ({
+				...room,
+				issue: async (operation, options) => {
+					if (options?.handBack !== undefined) {
+						await reoffersReleased;
+						if (closing) return;
+					}
+					return room.issue(operation, options);
+				},
+			}),
 		});
 		const wire = successorWire(() => [creator, writer] as const);
 		const rows = rowWire(creator, writer);
@@ -582,9 +596,11 @@ export async function retainedResolutionCost(count: number) {
 			process.stdout.write(`RETAINED_COST ${JSON.stringify(result)}\n`);
 			return result;
 		} finally {
+			closing = true;
 			await wire.stop();
 			// The native counters are process-wide. Stop both policies and their background work
 			// before the next sample starts in this same test.
+			releaseReoffers?.();
 			await writer.close();
 			await creator.close();
 		}

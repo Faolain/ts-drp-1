@@ -24,7 +24,9 @@ const reducerBindings = {
 				const manifest = join(dirname(context.physicalFilename), "blueprint.json");
 				const { operations } = JSON.parse(readFileSync(manifest, "utf8"));
 				const functions = new Set(
-					node.body.filter((statement) => statement.type === "FunctionDeclaration").map((fn) => fn.id.name)
+					node.body
+						.filter((statement) => statement.type === "FunctionDeclaration")
+						.flatMap((fn) => (fn.id ? [fn.id.name] : []))
 				);
 				for (const { reducerBinding: name } of operations) {
 					if (!functions.has(name)) context.report({ node, messageId: "missing", data: { name } });
