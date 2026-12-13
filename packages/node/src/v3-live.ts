@@ -7863,11 +7863,23 @@ function localAdmittedFrontier(registration: V3PlaneRegistration, scope: Durable
  */
 export const V3_LOCAL_POLICY_REFUSAL_DETAIL = "v3 local operation was rejected before issuance";
 
+const LOCAL_ISSUE_MALFORMED_INDEX_SYMBOL = Symbol.for("ts-drp.node.v3LocalIssueMalformedIndex.v1");
+
 function localIssueFailure(
 	kind: Exclude<Extract<V3LocalIssueResult, { readonly ok: false }>["kind"], "split-required">,
-	detail: string
+	detail: string,
+	failedIndex?: number
 ): Exclude<Extract<V3LocalIssueResult, { readonly ok: false }>, { readonly kind: "split-required" }> {
-	return ObjectFreeze({ detail, kind, ok: false as const });
+	const result = { detail, kind, ok: false as const };
+	if (kind === "malformed-input" && failedIndex !== undefined) {
+		ObjectDefineProperty(result, LOCAL_ISSUE_MALFORMED_INDEX_SYMBOL, {
+			configurable: false,
+			enumerable: false,
+			value: failedIndex,
+			writable: false,
+		});
+	}
+	return ObjectFreeze(result);
 }
 
 function localIssueSplit(
@@ -22629,7 +22641,8 @@ function capturedLocalIssueInput(
 		readonly operation: Readonly<Record<string, unknown>>;
 	}>[] = [];
 	let priorLogicalTime = -1;
-	for (const value of values) {
+	for (let index = 0; index < values.length; index += 1) {
+		const value = values[index];
 		const entry = snapshotClosedRecord(value, LOCAL_ISSUE_ENTRY_KEYS);
 		if (
 			entry === undefined ||
@@ -22639,21 +22652,21 @@ function capturedLocalIssueInput(
 			!isObject(entry.operation) ||
 			sourceOperations.has(entry.operation)
 		) {
-			return localIssueFailure("malformed-input", "v3 local issue operations are invalid");
+			return localIssueFailure("malformed-input", "v3 local issue operations are invalid", index);
 		}
 		sourceOperations.add(entry.operation);
 		const operation = detachedCanonicalOperation(entry.operation, custody);
 		if (operation === undefined) {
-			return localIssueFailure("malformed-input", "v3 local issue operation is invalid");
+			return localIssueFailure("malformed-input", "v3 local issue operation is invalid", index);
 		}
 		const action = Reflect.get(operation, "action");
 		if (typeof action !== "string") {
-			return localIssueFailure("malformed-input", "v3 local issue operation is invalid");
+			return localIssueFailure("malformed-input", "v3 local issue operation is invalid", index);
 		}
 		const settlementProfile = settlementProfileFor(payload.trust.trust.profileId);
 		const authorFence = action === AUTHOR_FENCE_ACTION;
 		if (authorFence && (settlementProfile !== "v1" || values.length !== 1 || planEffect !== undefined)) {
-			return localIssueFailure("malformed-input", "v3 local issue operation is unknown");
+			return localIssueFailure("malformed-input", "v3 local issue operation is unknown", index);
 		}
 		if (
 			action === APPLICATION_BATCH_ACTION ||
@@ -22663,7 +22676,7 @@ function capturedLocalIssueInput(
 			return localIssueFailure("authorization-rejected", "v3 local issue operation is reserved to the node");
 		}
 		if (!authorFence && typeof Reflect.get(payload.runtime.reducers, action) !== "function") {
-			return localIssueFailure("malformed-input", "v3 local issue operation is unknown");
+			return localIssueFailure("malformed-input", "v3 local issue operation is unknown", index);
 		}
 		priorLogicalTime = entry.logicalTime as number;
 		operations.push(ObjectFreeze({ logicalTime: priorLogicalTime, operation }));
@@ -25704,9 +25717,15 @@ async function issueLocal(
 		(input.planEffect === undefined || input.planEffect.kind === "hand-back") &&
 		!registration.operationAdmissionHalted
 	) {
-		for (const { operation } of input.operations) {
-			const authorized = authorizeV3NewLocalOperation({ plane: registration.handle, operation });
-			if (!authorized.ok) return authorized;
+		for (let index = 0; index < input.operations.length; index += 1) {
+			const entry = input.operations[index];
+			if (entry === undefined) continue;
+			const authorized = authorizeV3NewLocalOperation({ plane: registration.handle, operation: entry.operation });
+			if (!authorized.ok) {
+				return authorized.kind === "malformed-input"
+					? localIssueFailure("malformed-input", authorized.detail, index)
+					: authorized;
+			}
 		}
 	}
 	if (
@@ -25822,7 +25841,7 @@ async function issueLocal(
 		if (prefixLength < input.operations.length) {
 			return prefixLength > 0
 				? localIssueSplit(prefixLength)
-				: localIssueFailure("malformed-input", "v3 local issue operation exceeds the application batch budget");
+				: localIssueFailure("malformed-input", "v3 local issue operation exceeds the application batch budget", 0);
 		}
 		applicationOperation = applicationBatchOperation(input.operations);
 		if (!applicationBatchFits(applicationOperation)) {

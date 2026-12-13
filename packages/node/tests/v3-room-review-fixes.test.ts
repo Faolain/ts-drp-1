@@ -370,7 +370,9 @@ describe("PR #15 Slice 15A — v3-room.ts review fixes", () => {
 		});
 	});
 
-	describe("Bug 3: issueOwned bisects malformed-input batches without falsely rejecting valid operations", () => {
+	describe("Bug 3: issueOwned isolates malformed-input operations by exact v3-live index without falsely rejecting valid operations", () => {
+		const malformedIndexSymbol = Symbol.for("ts-drp.node.v3LocalIssueMalformedIndex.v1");
+
 		interface TestResolution {
 			readonly row: string;
 			readonly epoch: number;
@@ -386,7 +388,8 @@ describe("PR #15 Slice 15A — v3-room.ts review fixes", () => {
 
 		async function runIssueOwnedBatch(
 			ops: readonly Readonly<{ id: string; malformed?: boolean }>[],
-			planeEpoch = 0
+			planeEpoch = 0,
+			reportFailedIndex = true
 		): Promise<TestBatchRun> {
 			const snippets = [extractUniqueVarStatement("rejectOwned"), extractUniqueVarStatement("issueOwned")].join("\n");
 			const js = transpileTs(`
@@ -408,8 +411,22 @@ describe("PR #15 Slice 15A — v3-room.ts review fixes", () => {
 					const ids = operations.map((entry) => entry.operation.id);
 					planeCalls.push(ids);
 					await Promise.resolve();
-					if (operations.some((entry) => entry.operation.malformed === true)) {
-						return { ok: false, kind: "malformed-input", detail: "batch contains malformed operation" };
+					const badIndex = operations.findIndex((entry) => entry.operation.malformed === true);
+					if (badIndex !== -1) {
+						const failure = {
+							ok: false as const,
+							kind: "malformed-input" as const,
+							detail: "batch contains malformed operation",
+						};
+						if (reportFailedIndex) {
+							Object.defineProperty(failure, malformedIndexSymbol, {
+								configurable: false,
+								enumerable: false,
+								value: badIndex,
+								writable: false,
+							});
+						}
+						return Object.freeze(failure);
 					}
 					digestCounter += 1;
 					issuedOrder.push(...ids);
@@ -436,6 +453,7 @@ describe("PR #15 Slice 15A — v3-room.ts review fixes", () => {
 				"V3RoomHandBackRefused",
 				"acceptedOperationRows",
 				"PROJECTION_REFUSED_ISSUE",
+				"V3_LOCAL_ISSUE_MALFORMED_INDEX_SYMBOL",
 				"refreshHandBackListing",
 				"handBackSupersession",
 				"consumeV3WriteBehindPublished",
@@ -463,6 +481,7 @@ describe("PR #15 Slice 15A — v3-room.ts review fixes", () => {
 				class V3RoomHandBackRefused extends Error {},
 				new Map(),
 				"projection-refused",
+				malformedIndexSymbol,
 				() => Promise.resolve(),
 				undefined,
 				() => true,
@@ -495,7 +514,7 @@ describe("PR #15 Slice 15A — v3-room.ts review fixes", () => {
 			return { outcomes, issuedOrder, planeCalls };
 		}
 
-		it("resolves [validOp1, validOp2, validOp3] in FIFO order and rejects ONLY malformedOp in [validOp1, validOp2, malformedOp, validOp3]", async () => {
+		it("resolves [validOp1, validOp2, validOp3] in FIFO order and rejects ONLY malformedOp in [validOp1, validOp2, malformedOp, validOp3] without re-submitting malformedOp", async () => {
 			const run = await runIssueOwnedBatch(
 				[{ id: "validOp1" }, { id: "validOp2" }, { id: "malformedOp", malformed: true }, { id: "validOp3" }],
 				2
@@ -512,25 +531,28 @@ describe("PR #15 Slice 15A — v3-room.ts review fixes", () => {
 				},
 				{ id: "validOp3", status: "resolved", resolution: { row: "row-2-2", epoch: 2 } },
 			]);
-			// Confirm O(log N) bisection: valid prefix [validOp1, validOp2] succeeded in a single batched call.
+			// Confirm exact-index isolation: valid prefix issues in one batch, malformedOp rejects directly, suffix issues directly.
 			expect(run.planeCalls).toEqual([
 				["validOp1", "validOp2", "malformedOp", "validOp3"],
 				["validOp1", "validOp2"],
-				["malformedOp", "validOp3"],
-				["malformedOp"],
 				["validOp3"],
 			]);
 		});
 
-		it("handles malformedOp at index 0 and multiple malformed ops without losing any valid op", async () => {
-			const headMalformed = await runIssueOwnedBatch([
-				{ id: "bad0", malformed: true },
-				{ id: "ok1" },
-				{ id: "ok2" },
-				{ id: "ok3" },
-			]);
-			expect(headMalformed.issuedOrder).toEqual(["ok1", "ok2", "ok3"]);
-			expect(headMalformed.outcomes.map((o) => o.status)).toEqual(["rejected", "resolved", "resolved", "resolved"]);
+		it("rejects head malformed op without re-submitting it (both with exact failedIndex and legacy unindexed contract) and preserves untouched suffix", async () => {
+			for (const reportFailedIndex of [true, false]) {
+				const headMalformed = await runIssueOwnedBatch(
+					[{ id: "oversized", malformed: true }, { id: "survives-a" }, { id: "survives-b" }],
+					0,
+					reportFailedIndex
+				);
+				expect(headMalformed.issuedOrder).toEqual(["survives-a", "survives-b"]);
+				expect(headMalformed.outcomes.map((o) => o.status)).toEqual(["rejected", "resolved", "resolved"]);
+				expect(headMalformed.planeCalls).toEqual([
+					["oversized", "survives-a", "survives-b"],
+					["survives-a", "survives-b"],
+				]);
+			}
 
 			const alternating = await runIssueOwnedBatch([
 				{ id: "ok1" },
@@ -548,6 +570,48 @@ describe("PR #15 Slice 15A — v3-room.ts review fixes", () => {
 			]);
 			expect(allBad.issuedOrder).toEqual([]);
 			expect(allBad.outcomes.map((o) => o.status)).toEqual(["rejected", "rejected", "rejected"]);
+		});
+
+		it("v3-live localIssueFailure attaches non-enumerable failedIndex without altering V3LocalIssueResult observable shape", () => {
+			const livePath = new URL("../src/v3-live.ts", import.meta.url);
+			const liveSource = readFileSync(livePath, "utf8");
+			const liveAst = ts.createSourceFile(livePath.pathname, liveSource, ts.ScriptTarget.Latest, true);
+			let symbolDecl = "";
+			let fnDecl = "";
+			liveAst.forEachChild((node) => {
+				if (ts.isVariableStatement(node)) {
+					for (const decl of node.declarationList.declarations) {
+						if (ts.isIdentifier(decl.name) && decl.name.text === "LOCAL_ISSUE_MALFORMED_INDEX_SYMBOL") {
+							symbolDecl = node.getText(liveAst);
+						}
+					}
+				} else if (ts.isFunctionDeclaration(node) && node.name?.text === "localIssueFailure") {
+					fnDecl = node.getText(liveAst);
+				}
+			});
+			expect(symbolDecl).not.toBe("");
+			expect(fnDecl).not.toBe("");
+			const js = transpileTs(`
+				${symbolDecl}
+				${fnDecl}
+				return localIssueFailure;
+			`);
+			const localIssueFailure = (
+				new Function("ObjectDefineProperty", "ObjectFreeze", `"use strict";\n${js}`) as (
+					defineProp: typeof Object.defineProperty,
+					freeze: typeof Object.freeze
+				) => (kind: string, detail: string, failedIndex?: number) => Record<PropertyKey, unknown>
+			)(Object.defineProperty, Object.freeze);
+
+			const indexed = localIssueFailure("malformed-input", "v3 local issue operation is unknown", 2);
+			expect(indexed).toEqual({ ok: false, kind: "malformed-input", detail: "v3 local issue operation is unknown" });
+			expect(Object.keys(indexed)).toEqual(["detail", "kind", "ok"]);
+			expect(Object.isFrozen(indexed)).toBe(true);
+			expect(Reflect.get(indexed, malformedIndexSymbol)).toBe(2);
+
+			const unindexed = localIssueFailure("malformed-input", "v3 local issue input is invalid");
+			expect(unindexed).toEqual({ ok: false, kind: "malformed-input", detail: "v3 local issue input is invalid" });
+			expect(Reflect.get(unindexed, malformedIndexSymbol)).toBeUndefined();
 		});
 	});
 
