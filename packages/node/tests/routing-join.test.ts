@@ -80,7 +80,14 @@ it("feeds DHT providers through the address-policy dial path without treating me
 			expect(joiner.node.networkNode.getBootstrapNodes()).toEqual([bootstrapper]);
 			expect(new Set(joiner.node.networkNode.getAllPeers())).toEqual(new Set([server.peerId]));
 			events.length = 0;
-			const providers = await collect(joinerRouting.findProviders(cid, AbortSignal.timeout(5_000)));
+			// ADD_PROVIDER is a one-way Kademlia RPC (no response frame), so publisherRouting.provide()
+			// can resolve before the local DHT server finishes ingesting the provider record.
+			const providers = await waitForProvider(
+				joinerRouting,
+				cid,
+				publisher.node.networkNode.peerId,
+				AbortSignal.timeout(5_000)
+			);
 			const publisherCandidate = providers.find(({ peerId }) => peerId === publisher.node.networkNode.peerId);
 			expect(publisherCandidate).toBeDefined();
 			if (publisherCandidate === undefined) throw new Error("DHT did not return the publisher candidate");
@@ -176,6 +183,38 @@ async function loadNodeRouting(): Promise<RoutingNodeModule> {
 
 function withPeerId(address: string, peerId: string): string {
 	return address.includes("/p2p/") ? address : `${address}/p2p/${peerId}`;
+}
+
+async function waitForProvider(
+	routing: Pick<NodeRouting, "findProviders">,
+	cid: unknown,
+	expectedPeerId: string,
+	signal: AbortSignal
+): Promise<RoutingPeer[]> {
+	while (true) {
+		signal.throwIfAborted();
+		const providers = await collect(routing.findProviders(cid, signal));
+		if (providers.some(({ peerId }) => peerId === expectedPeerId)) return providers;
+		await abortableDelay(100, signal);
+	}
+}
+
+function abortableDelay(durationMs: number, signal: AbortSignal): Promise<void> {
+	return new Promise((resolve, reject) => {
+		if (signal.aborted) {
+			reject(signal.reason);
+			return;
+		}
+		const onAbort = (): void => {
+			clearTimeout(timeout);
+			reject(signal.reason);
+		};
+		const timeout = setTimeout(() => {
+			signal.removeEventListener("abort", onAbort);
+			resolve();
+		}, durationMs);
+		signal.addEventListener("abort", onAbort, { once: true });
+	});
 }
 
 async function collect(source: AsyncIterable<RoutingPeer>): Promise<RoutingPeer[]> {
