@@ -588,7 +588,7 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 			expect(pmRes.allValid).toBe(false);
 			expect(pmRes.failedIndices).toEqual([0, 404, 999]);
 
-			// 5. Forced pure fallback parity (both async & genuine pure-TS BigInt sync!) + bounded options validation
+			// 5. Forced pure fallback parity (both async & audited @noble/curves sync!) + bounded options validation
 			const forcedRes = await verifyArchiveSignatureBatchStrict(validItems.slice(0, 32), { forcePureFallback: true });
 			expect(forcedRes.allValid).toBe(true);
 			expect(forcedRes.backend).toBe("per-signature-fallback");
@@ -597,7 +597,7 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 			expect(forcedSyncRes.allValid).toBe(true);
 			expect(forcedSyncRes.backend).toBe("per-signature-fallback");
 
-			// Direct pure-TS BigInt zip215:false parity check (browser sync fallback without WASM or Node crypto)
+			// Direct pure-TS @noble/curves zip215:false parity check (browser sync fallback without WASM or Node crypto)
 			for (let i = 0; i < 16; i++) {
 				const it = validItems[i];
 				expect(verifyEd25519StrictPureTs(it.signature, it.message, it.publicKey)).toBe(true);

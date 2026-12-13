@@ -1,4 +1,4 @@
-import { sha512 as nobleSha512 } from "@noble/hashes/sha2";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { verifyEd25519Async } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 
 import { BULK_WASM_BASE64, BULK_WASM_BYTE_LENGTH, BULK_WASM_SHA256 } from "./bulk-wasm-bytes.js";
@@ -564,144 +564,27 @@ export function ed25519StrictPrecheckBytes(signature: Uint8Array, publicKey: Uin
 
 // ============================================================================
 // Pure-TypeScript Synchronous Strict `zip215: false` Ed25519 Verifier Fallback
-// Implements the exact `ts-drp-ed25519-acceptance-v2` (`noble zip215: false`)
-// cofactored equation `[8](R + [k]A - [S]B) == O` using BigInt GF(2^255 - 19),
-// guaranteeing genuine synchronous fallback even on browser hosts without WASM.
+// Delegates directly to Cure53-audited `@noble/curves/ed25519.js` (`zip215: false`)
+// fronted by the `ts-drp-ed25519-acceptance-v2` canonical byte pre-check.
 // ============================================================================
-
-const ED_P = (BigInt(1) << BigInt(255)) - BigInt(19);
-const ED_L = (BigInt(1) << BigInt(252)) + BigInt("27742317777372353535851937790883648493");
-const ED_D = BigInt("37095705934669439343138083508754565189542113879843219016388785533085940283555");
-const ED_D2 = (ED_D * BigInt(2)) % ED_P;
-const ED_SQRTM1 = BigInt("19681161376707505956807079304988542015446066515923890162744021073123829784752");
-const ED_POW22523_EXP = (ED_P - BigInt(5)) >> BigInt(3);
-const ED_ZERO = BigInt(0);
-const ED_ONE = BigInt(1);
-
-type EdExtPoint = readonly [bigint, bigint, bigint, bigint];
-
-function edModP(x: bigint): bigint {
-	const r = x % ED_P;
-	return r >= ED_ZERO ? r : r + ED_P;
-}
-
-function edModPowP(base: bigint, exp: bigint): bigint {
-	let result = ED_ONE;
-	let b = edModP(base);
-	let e = exp;
-	while (e > ED_ZERO) {
-		if ((e & ED_ONE) === ED_ONE) result = (result * b) % ED_P;
-		b = (b * b) % ED_P;
-		e >>= ED_ONE;
-	}
-	return result;
-}
-
-function edBytesToBigIntLe(bytes: Uint8Array, start: number, len: number): bigint {
-	let out = ED_ZERO;
-	for (let i = len - 1; i >= 0; i--) {
-		out = (out << BigInt(8)) | BigInt(bytes[start + i]);
-	}
-	return out;
-}
-
-function edDecodePointStrict(bytes: Uint8Array, start: number): EdExtPoint | null {
-	const sign = (bytes[start + 31] >>> 7) & 1;
-	const y = edBytesToBigIntLe(bytes, start, 32) & ((ED_ONE << BigInt(255)) - ED_ONE);
-	if (y >= ED_P) return null;
-	const y2 = (y * y) % ED_P;
-	const u = edModP(y2 - ED_ONE);
-	const v = edModP(ED_D * y2 + ED_ONE);
-	const v3 = (((v * v) % ED_P) * v) % ED_P;
-	const v7 = (((v3 * v3) % ED_P) * v) % ED_P;
-	let x = (((u * v3) % ED_P) * edModPowP((u * v7) % ED_P, ED_POW22523_EXP)) % ED_P;
-	const vx2 = (v * ((x * x) % ED_P)) % ED_P;
-	if (vx2 !== u) {
-		if (vx2 !== edModP(-u)) return null;
-		x = (x * ED_SQRTM1) % ED_P;
-	}
-	if (x === ED_ZERO && sign === 1) return null;
-	if (Number(x & ED_ONE) !== sign) x = edModP(-x);
-	return [x, y, ED_ONE, (x * y) % ED_P];
-}
-
-const ED_IDENTITY: EdExtPoint = [ED_ZERO, ED_ONE, ED_ONE, ED_ZERO];
-const ED_BASEPOINT: EdExtPoint = ((): EdExtPoint => {
-	const decoded = edDecodePointStrict(
-		hexToBytes("5866666666666666666666666666666666666666666666666666666666666666"),
-		0
-	);
-	if (decoded === null) {
-		throw new Error("failed to decode Ed25519 basepoint");
-	}
-	return decoded;
-})();
-
-function edAdd(p1: EdExtPoint, p2: EdExtPoint): EdExtPoint {
-	const [X1, Y1, Z1, T1] = p1;
-	const [X2, Y2, Z2, T2] = p2;
-	const A = (edModP(Y1 - X1) * edModP(Y2 - X2)) % ED_P;
-	const B = (edModP(Y1 + X1) * edModP(Y2 + X2)) % ED_P;
-	const C = (((T1 * ED_D2) % ED_P) * T2) % ED_P;
-	const D = (BigInt(2) * Z1 * Z2) % ED_P;
-	const E = edModP(B - A);
-	const F = edModP(D - C);
-	const G = edModP(D + C);
-	const H = edModP(B + A);
-	return [(E * F) % ED_P, (G * H) % ED_P, (F * G) % ED_P, (E * H) % ED_P];
-}
-
-function edDouble(p: EdExtPoint): EdExtPoint {
-	const [X1, Y1, Z1] = p;
-	const A = (X1 * X1) % ED_P;
-	const B = (Y1 * Y1) % ED_P;
-	const C = (BigInt(2) * ((Z1 * Z1) % ED_P)) % ED_P;
-	const D = edModP(-A);
-	const xy = edModP(X1 + Y1);
-	const E = edModP(((xy * xy) % ED_P) - A - B);
-	const G = edModP(D + B);
-	const F = edModP(G - C);
-	const H = edModP(D - B);
-	return [(E * F) % ED_P, (G * H) % ED_P, (F * G) % ED_P, (E * H) % ED_P];
-}
-
-function edScalarMul(point: EdExtPoint, scalar: bigint): EdExtPoint {
-	let acc = ED_IDENTITY;
-	let addend = point;
-	let k = scalar;
-	while (k > ED_ZERO) {
-		if ((k & ED_ONE) === ED_ONE) acc = edAdd(acc, addend);
-		addend = edDouble(addend);
-		k >>= ED_ONE;
-	}
-	return acc;
-}
 
 /**
  * Pure-TypeScript synchronous strict `zip215: false` Ed25519 verifier matching
  * `ts-drp-ed25519-acceptance-v2` (`@noble/curves` 2.2.0 `zip215: false`).
+ * @param signature - Candidate 64-byte Ed25519 signature (`R || S`).
+ * @param message - Signed message bytes.
+ * @param publicKey - Candidate 32-byte Ed25519 public key (`A`).
+ * @returns Whether the signature verifies strictly under `zip215: false`.
  */
 export function verifyEd25519StrictPureTs(signature: Uint8Array, message: Uint8Array, publicKey: Uint8Array): boolean {
 	if (!(message instanceof Uint8Array) || ed25519Zip215FalseByteRefused(signature, publicKey)) {
 		return false;
 	}
-	const R = edDecodePointStrict(signature, 0);
-	const A = edDecodePointStrict(publicKey, 0);
-	if (R === null || A === null) return false;
-	const S = edBytesToBigIntLe(signature, 32, 32);
-	if (S >= ED_L) return false;
-
-	const h = nobleSha512.create();
-	h.update(signature.subarray(0, 32));
-	h.update(publicKey);
-	h.update(message);
-	const k = edBytesToBigIntLe(h.digest(), 0, 64) % ED_L;
-
-	const negS = S === ED_ZERO ? ED_ZERO : ED_L - S;
-	const diff = edAdd(edAdd(R, edScalarMul(A, k)), edScalarMul(ED_BASEPOINT, negS));
-	// Cofactored verification equation `[8](R + [k]A - [S]B) == O`
-	const q = edDouble(edDouble(edDouble(diff)));
-	return q[0] === ED_ZERO && q[1] === q[2];
+	try {
+		return ed25519.verify(signature, message, publicKey, { zip215: false });
+	} catch {
+		return false;
+	}
 }
 
 export interface Ed25519BatchVerifyItem {

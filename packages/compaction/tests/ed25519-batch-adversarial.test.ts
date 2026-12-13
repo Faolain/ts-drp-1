@@ -916,6 +916,10 @@ describe("Ed25519 batch verifier adversarial & differential audit suite", () => 
 			if (syncRes.allValid !== expected) {
 				diffs.push(`${v.group}#${v.id ?? i}: expected=${expected} got=${syncRes.allValid}`);
 			}
+			const pureTsAns = verifyEd25519StrictPureTs(v.sig, v.msg, v.pub);
+			if (pureTsAns !== expected) {
+				diffs.push(`${v.group}#${v.id ?? i} (pureTs): expected=${expected} got=${pureTsAns}`);
+			}
 			// Every valid vector under noble zip215:false (including cofactored small-order R / mixed-order A)
 			// must pass directly on the audited Rust ed25519-zebra WASM fast path!
 			if (expected) {
