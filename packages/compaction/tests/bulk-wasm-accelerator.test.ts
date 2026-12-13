@@ -37,6 +37,7 @@ import {
 	verifyEd25519BatchStrictSync,
 	verifyEd25519StrictPureTs,
 } from "../src/index.js";
+import { isEd25519BatchWasmAvailable } from "../src/wasm-accelerator/index.js";
 
 const L_BIGINT = (BigInt(1) << BigInt(252)) + BigInt("27742317777372353535851937790883648493");
 const P_BIGINT = (BigInt(1) << BigInt(255)) - BigInt(19);
@@ -153,8 +154,9 @@ function makeVertexRecords(input: {
 }
 
 describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Batch Ed25519)", () => {
-	it("instantiates the embedded zero-dependency WASM module cleanly", () => {
+	it("instantiates both embedded zero-dependency WASM modules cleanly", () => {
 		expect(isWasmAcceleratorAvailable()).toBe(true);
+		expect(isEd25519BatchWasmAvailable()).toBe(true);
 	});
 
 	it("proves 100% bit-for-bit deflateRawWasm === deflateRawPure parity across 2,000+ diverse & edge-case inputs and zlib round-trip", () => {
@@ -546,7 +548,11 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 			}
 
 			for (const tc of adversarialCases) {
-				expect(ed25519StrictPrecheckBytes(tc.item.signature, tc.item.publicKey), tc.name).toBe(false);
+				// ts-drp-ed25519-acceptance-v2 byte pre-check refuses non-canonical R/A, S>=L, and small-order A;
+				// forged small-order R with honest A is rejected by the cofactored curve equation inside ed25519-zebra.
+				if (!tc.name.startsWith("small-order R #")) {
+					expect(ed25519StrictPrecheckBytes(tc.item.signature, tc.item.publicKey), tc.name).toBe(false);
+				}
 				// Inject into a batch of 32 valid signatures and assert EXACT rejection via fallback!
 				const batch = validItems.slice(0, 32);
 				batch[19] = tc.item;
@@ -582,7 +588,7 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 			expect(pmRes.allValid).toBe(false);
 			expect(pmRes.failedIndices).toEqual([0, 404, 999]);
 
-			// 5. Forced pure fallback parity (both async & genuine pure-TS BigInt sync!) + bounded options validation
+			// 5. Forced pure fallback parity (both async & audited @noble/curves sync!) + bounded options validation
 			const forcedRes = await verifyArchiveSignatureBatchStrict(validItems.slice(0, 32), { forcePureFallback: true });
 			expect(forcedRes.allValid).toBe(true);
 			expect(forcedRes.backend).toBe("per-signature-fallback");
@@ -591,7 +597,7 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 			expect(forcedSyncRes.allValid).toBe(true);
 			expect(forcedSyncRes.backend).toBe("per-signature-fallback");
 
-			// Direct pure-TS BigInt zip215:false parity check (browser sync fallback without WASM or Node crypto)
+			// Direct pure-TS @noble/curves zip215:false parity check (browser sync fallback without WASM or Node crypto)
 			for (let i = 0; i < 16; i++) {
 				const it = validItems[i];
 				expect(verifyEd25519StrictPureTs(it.signature, it.message, it.publicKey)).toBe(true);

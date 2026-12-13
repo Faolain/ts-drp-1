@@ -39,6 +39,16 @@ import {
 	encodeAuthorSequenceVector,
 	encodeAuthorSvDeltaBatch,
 } from "./internal/author-sequence-vector.js";
+import {
+	allowPeerDurableVertexMessage,
+	bindPeerDurableIngressGuard,
+	createNetworkPeerDurableIngressGuard,
+	type PeerDurableIngressGuard,
+	type PeerDurableIngressGuardDiagnostics,
+	type PeerDurableIngressGuardOptions,
+} from "./internal/peer-ingress-guard.js";
+
+export type { PeerDurableIngressGuardDiagnostics, PeerDurableIngressGuardOptions };
 
 const HISTORY_CONTROL_PREFIX = "/ts-drp/room-history/1/";
 const HISTORY_TOPIC_DOMAIN = new TextEncoder().encode("ts-drp-room-history-request-v1\u0000");
@@ -385,6 +395,9 @@ interface RoomRegistration {
 	archiveHandler: ArchiveSegmentWireHandler | undefined;
 	readonly archiveControllers: Set<AbortController>;
 	readonly archiveJobs: Set<Promise<void>>;
+	peerIngressGuardOptions: PeerDurableIngressGuardOptions | undefined;
+	peerIngressGuard: PeerDurableIngressGuard | undefined;
+	unbindPeerIngressGuard: (() => void) | undefined;
 	unsubscribePeerConnections(): void;
 }
 
@@ -444,6 +457,10 @@ export interface NodeRoomNetworkPort {
 	): Promise<Uint8Array>;
 	setSettlementSourceAuthorizer(authorizer: NodeRoomSettlementSourceAuthorizer): void;
 	setControlPlaneObservationProvider(provider: NodeRoomControlPlaneObservationProvider): void;
+	/** Configure per-peer durable vertex DoS guard options for this room. */
+	configurePeerIngressGuard?(options: PeerDurableIngressGuardOptions): void;
+	/** Read detached per-peer durable ingress DoS guard diagnostics for this room. */
+	readPeerIngressGuardDiagnostics?(): PeerDurableIngressGuardDiagnostics | undefined;
 }
 
 /** Owns retained-history request routing without owning durable room semantics. */
@@ -465,15 +482,22 @@ export class NodeRoomNetworkAdapter {
 	 */
 	readonly #summaryPeers = new Set<string>();
 	readonly #summaryPeersScoped: boolean;
+	readonly #peerIngressGuardOptions: PeerDurableIngressGuardOptions | undefined;
 
 	/**
 	 * Create one room-network owner for one node.
 	 * @param networkNode Authenticated network boundary.
 	 * @param ephemeral Shared ephemeral-channel adapter.
+	 * @param options Optional per-peer durable ingress DoS guard defaults for rooms opened on this adapter.
 	 */
-	constructor(networkNode: DRPNetworkNode, ephemeral: NodeEphemeralAdapter) {
+	constructor(
+		networkNode: DRPNetworkNode,
+		ephemeral: NodeEphemeralAdapter,
+		options?: Readonly<{ peerIngressGuard?: PeerDurableIngressGuardOptions }>
+	) {
 		this.#networkNode = networkNode;
 		this.#ephemeral = ephemeral;
+		this.#peerIngressGuardOptions = options?.peerIngressGuard;
 		let scoped = false;
 		try {
 			scoped =
@@ -594,6 +618,15 @@ export class NodeRoomNetworkAdapter {
 	}
 
 	/**
+	 * Read detached per-peer durable ingress DoS guard diagnostics for one active room.
+	 * @param objectId Room identity.
+	 * @returns Frozen diagnostics snapshot, or undefined when the room has no active guard.
+	 */
+	readPeerIngressGuardDiagnostics(objectId: string): PeerDurableIngressGuardDiagnostics | undefined {
+		return this.#byObjectId.get(objectId)?.peerIngressGuard?.diagnostics();
+	}
+
+	/**
 	 * Read detached current room observations; transport presence is not authority.
 	 * @returns Valid observations from live registered room owners only.
 	 */
@@ -674,6 +707,9 @@ export class NodeRoomNetworkAdapter {
 		for (const controller of registration.selectionControllers) controller.abort(new Error("room network is closed"));
 		for (const controller of registration.archiveControllers) controller.abort(new Error("room network is closed"));
 		registration.unsubscribePeerConnections();
+		registration.unbindPeerIngressGuard?.();
+		registration.unbindPeerIngressGuard = undefined;
+		registration.peerIngressGuard = undefined;
 		this.#clearRepair(registration);
 		for (const timer of registration.timers) clearTimeout(timer);
 		registration.timers.clear();
@@ -805,6 +841,9 @@ export class NodeRoomNetworkAdapter {
 			archiveHandler: undefined,
 			archiveControllers: new Set(),
 			archiveJobs: new Set(),
+			peerIngressGuardOptions: this.#peerIngressGuardOptions,
+			peerIngressGuard: undefined,
+			unbindPeerIngressGuard: undefined,
 			unsubscribePeerConnections: () => undefined,
 		};
 		this.#byObjectId.set(objectId, registration);
@@ -875,6 +914,10 @@ export class NodeRoomNetworkAdapter {
 				registration.ingress = retainedHandler;
 				registration.ingressId = ingressId;
 				this.#byIngressId.set(ingressId, registration);
+				registration.unbindPeerIngressGuard?.();
+				const guard = createNetworkPeerDurableIngressGuard(this.#networkNode, registration.peerIngressGuardOptions);
+				registration.peerIngressGuard = guard;
+				registration.unbindPeerIngressGuard = bindPeerDurableIngressGuard(this.#networkNode, ingressId, guard);
 			},
 			setRetainedPublisher: (
 				publisher: (targetPeerId?: string, summary?: NodeRoomRetainedSummary) => Promise<void>
@@ -914,6 +957,22 @@ export class NodeRoomNetworkAdapter {
 					throw new TypeError("room control-plane provider already has a different owner");
 				registration.controlPlaneObservationProvider = provider;
 			},
+			configurePeerIngressGuard: (options: PeerDurableIngressGuardOptions): void => {
+				if (registration.closed) return;
+				registration.peerIngressGuardOptions = options;
+				if (registration.ingressId !== undefined) {
+					registration.unbindPeerIngressGuard?.();
+					const guard = createNetworkPeerDurableIngressGuard(this.#networkNode, options);
+					registration.peerIngressGuard = guard;
+					registration.unbindPeerIngressGuard = bindPeerDurableIngressGuard(
+						this.#networkNode,
+						registration.ingressId,
+						guard
+					);
+				}
+			},
+			readPeerIngressGuardDiagnostics: (): PeerDurableIngressGuardDiagnostics | undefined =>
+				registration.peerIngressGuard?.diagnostics(),
 		});
 	}
 
@@ -938,14 +997,19 @@ export class NodeRoomNetworkAdapter {
 			) {
 				return true;
 			}
-			registration.ingress(
-				Message.create({
-					data: evidence.message.data.slice(),
-					objectId: evidence.message.objectId,
-					sender: evidence.message.sender,
-					type: evidence.message.type,
-				})
-			);
+			const forwarded = Message.create({
+				data: evidence.message.data.slice(),
+				objectId: evidence.message.objectId,
+				sender: evidence.message.sender,
+				type: evidence.message.type,
+			});
+			if (
+				registration.peerIngressGuard !== undefined &&
+				!allowPeerDurableVertexMessage(registration.peerIngressGuard, evidence.message.sender, forwarded).allowed
+			) {
+				return true;
+			}
+			registration.ingress(forwarded);
 			return true;
 		}
 		if (message.type !== MessageType.MESSAGE_TYPE_CUSTOM) return false;
@@ -2778,14 +2842,19 @@ export class NodeRoomNetworkAdapter {
 		if (registration.svSync?.admitEnvelope === undefined) {
 			for (const envelope of batch.envelopes) {
 				if (registration.closed) return;
-				registration.ingress(
-					Message.create({
-						data: envelope.slice(),
-						objectId: registration.ingressId,
-						sender: auth.sender,
-						type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
-					})
-				);
+				const forwarded = Message.create({
+					data: envelope.slice(),
+					objectId: registration.ingressId,
+					sender: auth.sender,
+					type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
+				});
+				if (
+					registration.peerIngressGuard !== undefined &&
+					!allowPeerDurableVertexMessage(registration.peerIngressGuard, auth.sender, forwarded).allowed
+				) {
+					continue;
+				}
+				registration.ingress(forwarded);
 			}
 			return;
 		}
@@ -2793,6 +2862,18 @@ export class NodeRoomNetworkAdapter {
 		for (const envelope of batch.envelopes) {
 			if (registration.closed) return;
 			const bytes = envelope.byteLength;
+			const forwarded = Message.create({
+				data: envelope.slice(),
+				objectId: registration.ingressId,
+				sender: auth.sender,
+				type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
+			});
+			if (
+				registration.peerIngressGuard !== undefined &&
+				!allowPeerDurableVertexMessage(registration.peerIngressGuard, auth.sender, forwarded).allowed
+			) {
+				continue;
+			}
 			if (
 				registration.svDeltaQueue.length >= MAX_SV_DELTA_QUEUED_ENVELOPES ||
 				registration.svDeltaQueuedBytes + bytes > MAX_SV_DELTA_QUEUED_BYTES
@@ -2803,12 +2884,7 @@ export class NodeRoomNetworkAdapter {
 			registration.svDeltaQueuedBytes += bytes;
 			registration.svDeltaQueue.push({
 				bytes,
-				message: Message.create({
-					data: envelope.slice(),
-					objectId: registration.ingressId,
-					sender: auth.sender,
-					type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
-				}),
+				message: forwarded,
 			});
 		}
 		if (overflowed) {

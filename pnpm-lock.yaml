@@ -698,6 +698,9 @@ importers:
 
   packages/compaction:
     dependencies:
+      '@noble/curves':
+        specifier: 2.2.0
+        version: 2.2.0
       '@noble/hashes':
         specifier: ^1.7.1
         version: 1.7.1
@@ -826,12 +829,6 @@ importers:
       '@bufbuild/protobuf':
         specifier: ^2.0.0
         version: 2.2.5
-      '@chainsafe/bls':
-        specifier: ^8.1.0
-        version: 8.1.0
-      '@chainsafe/bls-keygen':
-        specifier: ^0.4.0
-        version: 0.4.0
       '@libp2p/crypto':
         specifier: ^5.1.21
         version: 5.1.21
@@ -1093,9 +1090,6 @@ importers:
       '@bufbuild/protobuf':
         specifier: ^2.0.0
         version: 2.2.5
-      '@chainsafe/bls':
-        specifier: ^8.1.0
-        version: 8.1.0
       '@grpc/grpc-js':
         specifier: ^1.12.2
         version: 1.13.2
@@ -2357,21 +2351,6 @@ packages:
 
   '@chainsafe/as-sha256@1.2.4':
     resolution: {integrity: sha512-3GXDysZOKD6cTYbm48lEdXdUbS7cafjXQZfgHOspTByhoGR/JM3KBXyF3vE6bf63ImjNPyoEZwnQcpYPQ6k3bQ==}
-
-  '@chainsafe/bls-hd-key@0.3.0':
-    resolution: {integrity: sha512-LsYYnfBEEmqGFPDm8hQN3Kc+v9wPFnhn+CToD403KEynUiUSHKLAf5B6UCY5eooShDOcaGCUgAUhIw1CmpEf3Q==}
-
-  '@chainsafe/bls-keygen@0.4.0':
-    resolution: {integrity: sha512-wqtuj4G/sWpIugJW1mb/nSTwcTuZKqB3DS3ANUIOn7pva8EB6LfxgIL34o4qk3lti/8Mdxqtqc2n4xRszrNdzA==}
-
-  '@chainsafe/bls@8.1.0':
-    resolution: {integrity: sha512-C4a1gUpFHYzJG7aaik4w+7QTeJ4pGCDTZ28YUwAWOFaWgAJSK+769ib6CNBu5Txb3PpvcC5GuhICQaDopIgEHg==}
-    engines: {node: '>=18'}
-    peerDependencies:
-      '@chainsafe/blst': ^1.0.0
-    peerDependenciesMeta:
-      '@chainsafe/blst':
-        optional: true
 
   '@chainsafe/is-ip@2.1.0':
     resolution: {integrity: sha512-KIjt+6IfysQ4GCv66xihEitBjvhU/bixbbbFxdJ1sqCp4uJ0wuZiYBPhksZoy4lfaF0k9cwNzY5upEW/VWdw3w==}
@@ -3750,12 +3729,6 @@ packages:
   '@rtsao/scc@1.1.0':
     resolution: {integrity: sha512-zt6OdqaDoOnJ1ZYsCYGt9YmWzDXl4vQdKTyJev62gFhRGKdx7mcT54V9KIjg+d2wi9EXsPvAPKe7i7WjfVWB8g==}
 
-  '@scure/base@1.2.4':
-    resolution: {integrity: sha512-5Yy9czTO47mqz+/J8GM6GIId4umdCk1wc1q8rKERQulIoc8VP9pzDcghv10Tl2E7R96ZUx/PhND3ESYUQX8NuQ==}
-
-  '@scure/bip39@1.5.4':
-    resolution: {integrity: sha512-TFM4ni0vKvCfBpohoh+/lY05i9gRbSwXWngAsF4CABQxoaOHijxuaZ2R6cStDQ5CHtHO9aGJTr4ksVJASRRyMA==}
-
   '@sec-ant/readable-stream@0.4.1':
     resolution: {integrity: sha512-831qok9r2t8AlxLko40y2ebgSDhenenCatLVeW/uBtnHPyhHOvG0C7TvfgecV+wHzIm5KUICgzmVpWS+IMEAeg==}
 
@@ -4683,9 +4656,6 @@ packages:
 
   bl@4.1.0:
     resolution: {integrity: sha512-1W07cM9gS6DcLperZfFSj+bWLtaPGSOHWhPiGzXmvVJbRLdG82sH/Kn8EtW1VqWVA54AKf2h5k5BbnIbwF3h6w==}
-
-  bls-eth-wasm@1.4.0:
-    resolution: {integrity: sha512-9TJR3r3CUJQR97PU6zokV2kVA80H8g4tkVBnaf9HNH3lFMBZUKZETNCwIuN+exFLujdbt1K188rH3mnq8UgmKw==}
 
   bn.js@4.12.1:
     resolution: {integrity: sha512-k8TVBiPkPJT9uHLdOKfFpqcfprwBFOAAXXozRubr7R7PfIuKvQlzcI4M0pALeqXN09vdaMbUdUj+pass+uULAg==}
@@ -9438,21 +9408,6 @@ snapshots:
 
   '@chainsafe/as-sha256@1.2.4': {}
 
-  '@chainsafe/bls-hd-key@0.3.0':
-    dependencies:
-      '@noble/hashes': 1.7.1
-
-  '@chainsafe/bls-keygen@0.4.0':
-    dependencies:
-      '@chainsafe/bls-hd-key': 0.3.0
-      '@noble/hashes': 1.7.1
-      '@scure/bip39': 1.5.4
-
-  '@chainsafe/bls@8.1.0':
-    dependencies:
-      '@chainsafe/bls-keygen': 0.4.0
-      bls-eth-wasm: 1.4.0
-
   '@chainsafe/is-ip@2.1.0': {}
 
   '@chainsafe/libp2p-noise@17.0.0':
@@ -11115,13 +11070,6 @@ snapshots:
 
   '@rtsao/scc@1.1.0': {}
 
-  '@scure/base@1.2.4': {}
-
-  '@scure/bip39@1.5.4':
-    dependencies:
-      '@noble/hashes': 1.7.1
-      '@scure/base': 1.2.4
-
   '@sec-ant/readable-stream@0.4.1': {}
 
   '@shikijs/engine-oniguruma@3.23.0':
@@ -12044,8 +11992,6 @@ snapshots:
       buffer: 5.7.1
       inherits: 2.0.4
       readable-stream: 3.6.2
-
-  bls-eth-wasm@1.4.0: {}
 
   bn.js@4.12.1: {}
 

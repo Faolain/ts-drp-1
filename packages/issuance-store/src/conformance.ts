@@ -41,8 +41,14 @@ import {
 	type DurableIssuancePruningMaintenance,
 	type DurableIssuancePruningReceipt,
 	type DurableIssuancePruningState,
+	findCoveringGapRange,
 	settlementPlanPermitsAuthenticatedPruning,
 } from "./maintenance.js";
+import {
+	captureDurableIssuanceRestoredLineageFastForwardInput,
+	createDurableIssuanceRestoredLineageFastForwardReceipt,
+	type DurableIssuanceRestoredLineageFastForwardReceipt,
+} from "./restored-lineage.js";
 import { DEFAULT_DURABLE_ISSUANCE_PAGE_LIMIT, MAXIMUM_DURABLE_ISSUANCE_PAGE_LIMIT } from "./types.js";
 import type {
 	DurableBuildAndSign,
@@ -154,6 +160,10 @@ class EphemeralDurableIssuanceStore implements DurableIssuanceStore {
 	readonly #outbox = new Map<string, DurableIssuanceOutboxRecord>();
 	readonly #plans = new Map<string, SettlementPlan>();
 	readonly #watermarks = new Map<string, number>();
+	readonly #skippedGaps = new Map<
+		string,
+		Array<{ readonly from: number; readonly gapSequence: number; readonly to: number }>
+	>();
 	#closed = false;
 	#poison?: IssuanceFailure;
 
@@ -242,7 +252,11 @@ class EphemeralDurableIssuanceStore implements DurableIssuanceStore {
 		const consumed = durableIssuanceLineageConsumed(lineage, authorSequence);
 		const pruned = durableIssuanceAddressIsPruned(watermark, authorSequence);
 		if (record === undefined && outbox === undefined) {
-			if (consumed && !pruned) throw this.#latchCorruption();
+			if (consumed && !pruned) {
+				const gaps = this.#skippedGaps.get(scopeKey(scope)) ?? [];
+				if (findCoveringGapRange(gaps, authorSequence) !== undefined) return null;
+				throw this.#latchCorruption();
+			}
 			return null;
 		}
 		if (record === undefined || outbox === undefined || !consumed || pruned) throw this.#latchCorruption();
@@ -484,10 +498,14 @@ class EphemeralDurableIssuanceStore implements DurableIssuanceStore {
 		) {
 			throw failure("ISSUANCE_RETRY_REQUIRED", "settlement plan still references the selected prefix");
 		}
+		const gaps = this.#skippedGaps.get(key) ?? [];
 		for (let authorSequence = from; authorSequence <= captured.throughAuthorSequence; authorSequence += 1) {
 			const recordAddress = recordKey(captured.scope, authorSequence);
 			const issued = this.#issued.get(recordAddress);
 			const outbox = this.#outbox.get(recordAddress);
+			if (issued === undefined && outbox === undefined && findCoveringGapRange(gaps, authorSequence) !== undefined) {
+				continue;
+			}
 			if (issued === undefined || outbox === undefined) throw this.#latchCorruption();
 			const decoded = decodeDurableIssuancePreimage(
 				issued.envelope.canonicalPreimageBytes,
@@ -520,7 +538,48 @@ class EphemeralDurableIssuanceStore implements DurableIssuanceStore {
 			this.#outbox.delete(recordAddress);
 		}
 		this.#watermarks.set(key, captured.throughAuthorSequence);
+		if (gaps.length > 0) {
+			const remaining = gaps.filter((gap) => gap.to > captured.throughAuthorSequence + 1);
+			if (remaining.length === 0) this.#skippedGaps.delete(key);
+			else this.#skippedGaps.set(key, remaining);
+		}
 		return createDurableIssuancePruningReceipt(captured, lineage, from);
+	}
+
+	async fastForwardRestoredLineage(input: unknown): Promise<DurableIssuanceRestoredLineageFastForwardReceipt> {
+		await Promise.resolve();
+		this.#assertAvailable();
+		const captured = captureDurableIssuanceRestoredLineageFastForwardInput(input);
+		const key = scopeKey(captured.scope);
+		const current = this.#lineages.get(key) ?? { exhausted: false, next: 0 };
+		const watermark = this.#watermarks.get(key) ?? null;
+		if (
+			watermark !== captured.expectedPrunedThroughAuthorSequence ||
+			!durableIssuanceLineagesEqual(current, captured.expectedLineage)
+		) {
+			throw failure("ISSUANCE_RETRY_REQUIRED", "restored-lineage fast-forward state changed");
+		}
+		if (current.exhausted) {
+			throw failure("ISSUANCE_EXHAUSTED", "author sequence lineage is exhausted");
+		}
+		if (current.next > captured.admittedAuthorSequence) {
+			throw failure("ISSUANCE_RETRY_REQUIRED", "local lineage is already above the admitted frontier");
+		}
+		const targetNext = captured.admittedAuthorSequence + 1;
+		const previousNext = current.next;
+		let nextWatermark = watermark;
+		if (previousNext === 0) {
+			this.#watermarks.set(key, captured.admittedAuthorSequence);
+			nextWatermark = captured.admittedAuthorSequence;
+		} else {
+			const existingGaps = this.#skippedGaps.get(key) ?? [];
+			existingGaps.push(Object.freeze({ from: previousNext, gapSequence: targetNext, to: targetNext }));
+			existingGaps.sort((left, right) => left.from - right.from);
+			this.#skippedGaps.set(key, existingGaps);
+		}
+		this.#lineages.set(key, { exhausted: false, next: targetNext });
+		this.#plans.delete(key);
+		return createDurableIssuanceRestoredLineageFastForwardReceipt(captured, previousNext, nextWatermark);
 	}
 
 	#assertAvailable(): void {
@@ -557,16 +616,13 @@ export function createEphemeralDurableIssuanceStore(
 		transactWriteSettlementPlan: (input) => implementation.transactWriteSettlementPlan(input),
 	};
 	implementationByStore.set(store, implementation);
-	if (
-		!bindDurableIssuancePruningMaintenance(
-			store,
-			Object.freeze({
-				inspectPruningState: (scope: DurableIssueScope) => implementation.inspectPruningState(scope),
-				pruneAuthenticatedSettledPrefix: (input: unknown) => implementation.pruneAuthenticatedSettledPrefix(input),
-				prunePublishedPrefix: (input: unknown) => implementation.prunePublishedPrefix(input),
-			})
-		)
-	) {
+	const maintenance = Object.freeze({
+		fastForwardRestoredLineage: (input: unknown) => implementation.fastForwardRestoredLineage(input),
+		inspectPruningState: (scope: DurableIssueScope) => implementation.inspectPruningState(scope),
+		pruneAuthenticatedSettledPrefix: (input: unknown) => implementation.pruneAuthenticatedSettledPrefix(input),
+		prunePublishedPrefix: (input: unknown) => implementation.prunePublishedPrefix(input),
+	});
+	if (!bindDurableIssuancePruningMaintenance(store, maintenance)) {
 		throw new TypeError("ephemeral issuance maintenance was already bound");
 	}
 	return store;

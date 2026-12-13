@@ -4,7 +4,6 @@
 //   - Deterministic RFC 1951 raw-deflate (`deflateRawFixedWasm`)
 //   - Domain-separated SHA-256 for reconstructed archive vertices (`hashVertexPreimage32`)
 //   - Coarse single-call columnar archive packer + deflate (`packColumnarSegmentWasm`, `getLastUncompressedBodyLen`)
-//   - Coarse single-call strict `zip215: false` Ed25519 batch verifier (`verifyEd25519BatchWasm`)
 
 import { initDeflateTables } from "./deflate-raw";
 export { deflateRawFixedWasm, initDeflateTables } from "./deflate-raw";
@@ -18,7 +17,6 @@ export {
   packColumnarSegmentWasm,
 } from "./columnar-pack";
 export { hashVertexPreimage32 } from "./sha256";
-export { MAX_WASM_ED25519_BATCH, verifyEd25519BatchWasm } from "./ed25519-batch";
 
 // Hard ceiling on linear memory: 512 pages = 32 MiB (strictly enforces bounded linear-memory safety).
 const MAX_LINEAR_MEMORY_PAGES: i32 = 512;

@@ -1,5 +1,7 @@
 # `ts-drp` Final Wave 1 + Wave 2 + Wave 3 (`cand/int7-c21`) Full-Stack Measurements & 3-Point Progression (`c18` → `c20` → `c21`) vs `Yjs@13.6.33` and `Automerge@3.5.0`
 
+> **Superseded Caveat (Track 14a / Wave 4):** The Firefox 159 `opfs-sqlite-strict` `member-install` I/O fsync spike caveat noted below (`1` >5 s window on Chat, `11` >5 s windows on Grid at `c21`) was subsequently resolved by Track 14a (`a13967f1f`, integrated in Wave 4 `cand/int7-c22`, [docs/realtime-latency/README.md](../../realtime-latency/README.md) row 554), achieving **6/6 PASS** (`0` `overBound` >5 s windows across Chromium and Firefox Canvas, Chat, and Grid).
+
 **Landed Build Measured (`c21`):** `12d1eb35b00f03e119ecdd58df650f991eaae28d` (`codex/phase3a1b-p6-golden-path`, merging `cand/int7-c21` `0c1230218` — **Wave 1 + Wave 2 + Wave 3**: OPFS SQLite-WASM, Binary ACL v4 + Compact Frontiers + Columnar Snapshot v2 for 128–256 Writers, Native Epoch-Compacted YATA/RGA + Peritext Rich-Text, and Chat v6 Post-Export Cache Fix)  
 **Progression Checkpoints:**
 - **`c18` Baseline:** `bac4533f7c0d730dbf1ee5acdb22da936767bf73` ([benchmarks-c18/README.md](../benchmarks-c18/README.md))

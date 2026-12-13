@@ -1,0 +1,124 @@
+name: Security audit
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "pnpm-lock.yaml"
+      - "package.json"
+      - "packages/*/package.json"
+      - "examples/*/package.json"
+      - ".github/workflows/security-audit.yml"
+  push:
+    branches: [main]
+    paths:
+      - "pnpm-lock.yaml"
+      - "package.json"
+      - "packages/*/package.json"
+      - "examples/*/package.json"
+      - ".github/workflows/security-audit.yml"
+  schedule:
+    # Weekly audit every Monday at 06:00 UTC.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-audit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pnpm-audit:
+    name: pnpm dependency security audit (high+)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Fetch merge base on PRs so we can gate on net-new high/critical advisories.
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.24.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run workspace pnpm audit (high/critical)
+        id: audit-head
+        shell: bash
+        run: |
+          set +e
+          pnpm audit --audit-level=high --json > /tmp/pnpm-audit-head.json
+          AUDIT_EXIT=$?
+          pnpm audit --prod --audit-level=high --json > /tmp/pnpm-audit-prod-head.json
+          PROD_EXIT=$?
+          set -e
+          echo "audit_exit=${AUDIT_EXIT}" >> "$GITHUB_OUTPUT"
+          echo "prod_exit=${PROD_EXIT}" >> "$GITHUB_OUTPUT"
+
+          node -e '
+            const fs = require("node:fs");
+            const head = JSON.parse(fs.readFileSync("/tmp/pnpm-audit-head.json", "utf8"));
+            const prod = JSON.parse(fs.readFileSync("/tmp/pnpm-audit-prod-head.json", "utf8"));
+            const hm = head.metadata?.vulnerabilities ?? {};
+            const pm = prod.metadata?.vulnerabilities ?? {};
+            const lines = [
+              "## pnpm Security Audit Summary (`--audit-level=high`)",
+              "",
+              "| Scope | Critical | High | Moderate | Low |",
+              "| --- | ---: | ---: | ---: | ---: |",
+              `| Workspace (all) | ${hm.critical ?? 0} | ${hm.high ?? 0} | ${hm.moderate ?? 0} | ${hm.low ?? 0} |`,
+              `| Production (\`--prod\`) | ${pm.critical ?? 0} | ${pm.high ?? 0} | ${pm.moderate ?? 0} | ${pm.low ?? 0} |`,
+              "",
+            ];
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+            console.log(lines.join("\n"));
+          '
+
+      - name: Gate pull requests against newly introduced high/critical advisories
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          BASE_DIR=$(mktemp -d)
+          trap 'rm -rf "$BASE_DIR"' EXIT
+          git archive "$BASE_SHA" pnpm-lock.yaml package.json | tar -x -C "$BASE_DIR"
+          set +e
+          (cd "$BASE_DIR" && pnpm audit --audit-level=high --json > /tmp/pnpm-audit-base.json)
+          set -e
+
+          node -e '
+            const fs = require("node:fs");
+            const base = JSON.parse(fs.readFileSync("/tmp/pnpm-audit-base.json", "utf8"));
+            const head = JSON.parse(fs.readFileSync("/tmp/pnpm-audit-head.json", "utf8"));
+            const highSev = new Set(["high", "critical"]);
+            const baseIds = new Set(
+              Object.values(base.advisories ?? {})
+                .filter((a) => highSev.has(a.severity))
+                .map((a) => a.github_advisory_id ?? String(a.id))
+            );
+            const introduced = Object.values(head.advisories ?? {}).filter((a) => {
+              const id = a.github_advisory_id ?? String(a.id);
+              return highSev.has(a.severity) && !baseIds.has(id);
+            });
+            if (introduced.length > 0) {
+              console.error(`ERROR: Pull request introduced ${introduced.length} new high/critical advisory(ies):`);
+              for (const adv of introduced) {
+                console.error(`- [${adv.severity}] ${adv.github_advisory_id ?? adv.id} (${adv.module_name}): ${adv.title}`);
+              }
+              process.exit(1);
+            }
+            console.log("No new high or critical advisories introduced by this pull request.");
+          '
+
+      - name: Print human-readable high/critical audit report on schedule or manual run
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        shell: bash
+        run: pnpm audit --audit-level=high

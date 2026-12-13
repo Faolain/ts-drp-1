@@ -1,6 +1,7 @@
 export {
 	detectOpfsSahpoolSupport,
 	type InjectedOpfsSqliteTestEngine,
+	isOpfsStorageAvailable,
 	opfsRoomDirectoryExists,
 	opfsRoomIdentity,
 	OpfsSqliteError,

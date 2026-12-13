@@ -848,11 +848,20 @@ export async function verifyArchiveAvailabilityReceipt(
 		const cryptoPub = await getCachedEd25519VerifyKey(subtle, mirrorPublicKey);
 		const verified = await subtle.verify("Ed25519", cryptoPub, toArrayBuffer(signature), toArrayBuffer(digest));
 		if (!verified) {
-			return Object.freeze({
-				ok: false,
-				code: "RECEIPT_INVALID_SIGNATURE",
-				detail: "Ed25519 signature verification failed",
-			});
+			// Maintain exact `ts-drp-ed25519-acceptance-v2` (`zip215: false`) parity with
+			// `verifyArchiveAvailabilityReceiptBatch` when WebCrypto rejects valid cofactored
+			// mixed-order or small-order-R signatures.
+			const strictRes = await verifyArchiveSignatureBatchStrict(
+				[{ signature, message: digest, publicKey: mirrorPublicKey }],
+				{ minBatchSize: 2 }
+			);
+			if (!strictRes.allValid) {
+				return Object.freeze({
+					ok: false,
+					code: "RECEIPT_INVALID_SIGNATURE",
+					detail: "Ed25519 signature verification failed",
+				});
+			}
 		}
 	} catch {
 		return Object.freeze({

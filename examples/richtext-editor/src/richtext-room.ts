@@ -297,6 +297,27 @@ async function defaultBrowserHeadAuthority(
 	});
 }
 
+async function isOpfsStorageAvailable(): Promise<boolean> {
+	if (!detectOpfsSahpoolSupport()) return false;
+	const storage = globalThis.navigator?.storage;
+	if (typeof storage?.getDirectory !== "function") return true;
+	try {
+		await storage.getDirectory();
+		return true;
+	} catch (error) {
+		const name =
+			error instanceof DOMException
+				? error.name
+				: error !== null && typeof error === "object"
+					? Reflect.get(error, "name")
+					: undefined;
+		if (name === "SecurityError" || name === "NotAllowedError" || name === "UnknownError") {
+			return false;
+		}
+		throw error;
+	}
+}
+
 function emptyArchiveSnapshot(): RichTextArchiveSnapshot {
 	return Object.freeze({ archiveRootDigest: null, treeSize: 0, entries: Object.freeze([]) });
 }
@@ -309,9 +330,19 @@ export function createRichTextRoom(
 	const localAuthor = node.keychain.localAuthorId;
 	const localPeerId = node.networkNode.peerId;
 	const enrollment = encodeEnrollment({ author: localAuthor, peerId: localPeerId });
-	const storageBackend: "opfs-sqlite-strict" | "idb-strict" = detectOpfsSahpoolSupport()
+	let storageBackend: "opfs-sqlite-strict" | "idb-strict" = detectOpfsSahpoolSupport()
 		? "opfs-sqlite-strict"
 		: "idb-strict";
+	if (storageBackend === "opfs-sqlite-strict") {
+		void isOpfsStorageAvailable()
+			.then((available) => {
+				if (!available && storageBackend !== "idb-strict") {
+					storageBackend = "idb-strict";
+					emit();
+				}
+			})
+			.catch(() => undefined);
+	}
 
 	let room: V3RoomSession<RichTextRoomProjection> | undefined;
 	let ownedHead: BrowserRoomHeadAuthority | undefined;
@@ -614,6 +645,9 @@ export function createRichTextRoom(
 				objectId: selectedDocId,
 				author: localAuthor,
 			});
+
+			storageBackend =
+				detectOpfsSahpoolSupport() && (await isOpfsStorageAvailable()) ? "opfs-sqlite-strict" : "idb-strict";
 
 			opened = await createV3RoomSession<RichTextRoomProjection>({
 				application,

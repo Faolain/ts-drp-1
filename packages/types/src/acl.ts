@@ -28,9 +28,9 @@ export enum ACLGroup {
 
 export interface PeerPermissions {
 	/**
-	 * The bls public key of the peer.
+	 * The public key of the peer.
 	 */
-	blsPublicKey: string;
+	publicKey: string;
 	/**
 	 * The permissions of the peer.
 	 */
@@ -56,9 +56,9 @@ export interface IACL extends IDRP {
 	revoke(peerId: string, group: ACLGroup): void;
 	/**
 	 * Set the public key of a peer.
-	 * @param blsPublicKey - The public key of the peer.
+	 * @param publicKey - The public key of the peer.
 	 */
-	setKey(blsPublicKey: string): void;
+	setKey(publicKey: string): void;
 	/**
 	 * Gets the finality signers.
 	 */

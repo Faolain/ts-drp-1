@@ -138,7 +138,7 @@ Work at coherent lifecycle-contract boundaries. Independent contracts proceed in
 parallel; bounded discovery feeds immediate implementation and a focused review
 afterward. Serialize genuine dependencies, not every finding or evidence package.
 The roadmap is not permission to weaken or omit later requirements. Preserve the
-[native lifecycle investigation](../grid-memory-production/lifecycle-audit.md)
+[native lifecycle investigation](../done/grid-memory-production/lifecycle-audit.md)
 and existing diagnostic artifacts as historical evidence. Production storage
 and memory boundedness remain unaccepted.
 

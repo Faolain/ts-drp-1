@@ -76,6 +76,9 @@ export type {
 	V3RoomProjectionAuthority,
 	V3RoomProjectionFoldInput,
 	V3RoomProjectionInput,
+	V3RoomRestoredDeviceHealingOptions,
+	V3RoomRestoredDeviceHealingRefusalReason,
+	V3RoomRestoredDeviceHealingResult,
 	V3RoomSession,
 	V3RoomSettlementStatus,
 	V3RoomSuccessorAuthority,
@@ -414,6 +417,33 @@ function resolveRequestedStorageBackend(explicit?: BrowserRoomStorageBackend): B
 	return "auto";
 }
 
+async function isOpfsStorageAvailable(): Promise<boolean> {
+	if (!detectOpfsSahpoolSupport()) return false;
+	const storage = globalThis.navigator?.storage;
+	if (typeof storage?.getDirectory !== "function") {
+		// In Node unit tests using setOpfsSqliteTestEngineForTests, detectOpfsSahpoolSupport()
+		// reflects the injected test engine while navigator.storage.getDirectory is absent.
+		return true;
+	}
+	try {
+		await storage.getDirectory();
+		return true;
+	} catch (error) {
+		const name =
+			error instanceof DOMException
+				? error.name
+				: error !== null && typeof error === "object"
+					? Reflect.get(error, "name")
+					: undefined;
+		if (name === "SecurityError" || name === "NotAllowedError" || name === "UnknownError") {
+			return false;
+		}
+		throw new OpfsSqliteError("OPFS_ACCESS_FAILED", "failed to probe OPFS root directory", {
+			cause: error,
+		});
+	}
+}
+
 async function withRoomBackendSelectionLock<T>(databaseNames: readonly string[], fn: () => Promise<T>): Promise<T> {
 	const uniqueSorted = [...new Set(databaseNames.map((n) => normalizeOpfsRoomDatabaseName(n)))].sort();
 	const locks = globalThis.navigator?.locks;
@@ -564,7 +594,7 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 			return { kind: "idb-room" as const };
 		}
 
-		const opfsSupported = detectOpfsSahpoolSupport();
+		const opfsSupported = detectOpfsSahpoolSupport() && (await isOpfsStorageAvailable());
 		// Split-brain guard: existing OPFS SQLite room never silently falls back to an empty IDB DB.
 		if (anyOpfs) {
 			if (!opfsSupported) {

@@ -26,7 +26,7 @@ jobs:
 
       - shell: bash
         run: |
-          pnpm install --no-frozen-lockfile
+          pnpm install --frozen-lockfile
 
       - shell: bash
         run: |

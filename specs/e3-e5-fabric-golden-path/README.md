@@ -2,15 +2,7 @@
 
 ## Next Agent Prompt
 
-Status: reconciled on 2026-08-24 from tracked-clean signed HEAD
-`be4e80865d57ef748c20cb931f6f241366ddeff9`. The E3 transport track,
-loss-tolerant targeted AOI, the browser bandwidth proof, canonical co-signed
-intent and pre-journal outcome admission are shipped. Do not rebuild them.
-The E5-01 handoff passed formatter, targeted lint and typechecks, 28 focused
-tests in 1.55 seconds, retained migration/fold owners and diff check. Its bounded
-browser attempts reached durable acceptance and reconnect recovery; the final
-product-view corrections were source-verified without exceeding the retry
-limit.
+Status (refreshed 2026-12-13; originally reconciled 2026-08-24 at `be4e80865d57ef748c20cb931f6f241366ddeff9`): Slices E3-00 through E5-01 — unreliable raw WebRTC transport, deterministic AOI selection and loss-tolerant delta projection (further optimized in Wave 4, `docs/production-hardening/benchmarks-wave4/aoi/README.md`), browser bandwidth proof, canonical co-signed intent, and pre-journal outcome admission — are shipped on `main`. This spec remains open solely for [Slice E5-02](slices/09-referee-arm.md) (`tests/outcome-commit-e5-02-referee-red.test.ts`), which is pending an explicit user decision on adding an authenticated `referee` ACL role through the bounded protocol-v3 successor path. Do not rebuild E3–E5-01 or delete E5-02 RED tests while that decision is open.
 
 This is a parallel product track, not the core durable-lifecycle spine. First
 retain the signed T4 result and record the current two-client chat/zone baseline:

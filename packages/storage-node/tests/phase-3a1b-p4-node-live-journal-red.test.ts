@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 
 import { allowOutOfBandWrites } from "./fixtures/out-of-band-sqlite.js";
 import {
@@ -101,9 +101,18 @@ const DECISION_MUTANT = path.resolve(
 );
 const RUN_LONG = process.env.TS_DRP_PHASE_3A1B_P4_NODE_DEATH === "1";
 const directories: string[] = [];
+const sharedBundleDirectories: string[] = [];
+let decisionMutantCandidatePromise: Promise<Candidate> | undefined;
+let snapshotValidationCandidatePromise: Promise<SnapshotValidationObservedModule> | undefined;
 
 afterEach(() => {
 	for (const directory of directories.splice(0)) fs.rmSync(directory, { force: true, recursive: true });
+});
+
+afterAll(() => {
+	decisionMutantCandidatePromise = undefined;
+	snapshotValidationCandidatePromise = undefined;
+	for (const directory of sharedBundleDirectories.splice(0)) fs.rmSync(directory, { force: true, recursive: true });
 });
 
 function primary(label: string): string {
@@ -120,30 +129,38 @@ async function loadCandidate(): Promise<Candidate> {
 	}
 }
 
-async function loadDecisionMutantCandidate(label: string): Promise<Candidate> {
-	const source = path.join(PACKAGE_DIRECTORY, "src/live-journal.ts");
-	const shared = path.resolve(PACKAGE_DIRECTORY, "../live-journal/src/index.ts");
-	const directory = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), `phase-3a1b-p4-node-${label}-`));
-	directories.push(directory);
-	const output = path.join(directory, "candidate.mjs");
-	const plugin: Plugin = {
-		name: "phase-3a1b-p4-shared-decision-mutant",
-		setup(builder): void {
-			builder.onResolve({ filter: /^@ts-drp\/live-journal$/ }, ({ importer }) => ({
-				path: path.resolve(importer) === DECISION_MUTANT ? shared : DECISION_MUTANT,
-			}));
-		},
-	};
-	await build({
-		bundle: true,
-		entryPoints: [source],
-		format: "esm",
-		outfile: output,
-		platform: "node",
-		plugins: [plugin],
-		target: "node22",
-	});
-	return (await import(`${pathToFileURL(output).href}?${label}`)) as Candidate;
+async function loadDecisionMutantCandidate(): Promise<Candidate> {
+	if (!decisionMutantCandidatePromise) {
+		decisionMutantCandidatePromise = (async (): Promise<Candidate> => {
+			const source = path.join(PACKAGE_DIRECTORY, "src/live-journal.ts");
+			const shared = path.resolve(PACKAGE_DIRECTORY, "../live-journal/src/index.ts");
+			const directory = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "phase-3a1b-p4-node-decision-bundle-"));
+			sharedBundleDirectories.push(directory);
+			const output = path.join(directory, "candidate.mjs");
+			const plugin: Plugin = {
+				name: "phase-3a1b-p4-shared-decision-mutant",
+				setup(builder): void {
+					builder.onResolve({ filter: /^@ts-drp\/live-journal$/ }, ({ importer }) => ({
+						path: path.resolve(importer) === DECISION_MUTANT ? shared : DECISION_MUTANT,
+					}));
+				},
+			};
+			await build({
+				bundle: true,
+				entryPoints: [source],
+				format: "esm",
+				outfile: output,
+				platform: "node",
+				plugins: [plugin],
+				target: "node22",
+			});
+			return (await import(pathToFileURL(output).href)) as Candidate;
+		})().catch((error: unknown) => {
+			decisionMutantCandidatePromise = undefined;
+			throw error;
+		});
+	}
+	return decisionMutantCandidatePromise;
 }
 
 interface SnapshotValidationObservation {
@@ -158,99 +175,123 @@ interface SnapshotValidationObservedCandidate extends Candidate {
 	readonly snapshotValidationObservations: SnapshotValidationObservation[];
 }
 
+interface SnapshotValidationObservedModule extends SnapshotValidationObservedCandidate {
+	resetSnapshotValidationObserver(omitValidation: boolean): void;
+}
+
 // Observe the actual shared-module boundary in an isolated native-adapter
 // bundle, using the same bundling seam as the decision-mutant fixture. Every
 // decision still delegates to the original implementation; no global mock or
 // test-supplied validation fact participates in a native read.
 async function loadSnapshotValidationObservedCandidate(
-	label: string,
 	omitValidation = false
 ): Promise<SnapshotValidationObservedCandidate> {
-	const source = path.join(PACKAGE_DIRECTORY, "src/live-journal.ts");
-	const shared = path.resolve(PACKAGE_DIRECTORY, "../live-journal/src/index.ts");
-	const contract = path.resolve(PACKAGE_DIRECTORY, "../live-journal/src/contract.ts");
-	const observer = "phase-3a1b-p4-snapshot-validation-observer";
-	const directory = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), `phase-3a1b-p4-node-${label}-`));
-	directories.push(directory);
-	const output = path.join(directory, "candidate.mjs");
-	const plugin: Plugin = {
-		name: observer,
-		setup(builder): void {
-			builder.onResolve({ filter: /^@ts-drp\/live-journal$/ }, () => ({ path: observer, namespace: observer }));
-			builder.onResolve({ filter: /^phase-3a1b-p4-snapshot-validation-observer$/ }, () => ({
-				path: observer,
-				namespace: observer,
-			}));
-			builder.onResolve({ filter: /^\..*\.js$/ }, ({ path: imported, importer }) => {
-				const current = path.resolve(path.dirname(importer), `${imported.slice(0, -3)}.ts`);
-				if (current.startsWith(path.resolve(PACKAGE_DIRECTORY, "../..") + path.sep) && fs.existsSync(current))
-					return { path: current };
-				return undefined;
+	if (!snapshotValidationCandidatePromise) {
+		snapshotValidationCandidatePromise = (async (): Promise<SnapshotValidationObservedModule> => {
+			const source = path.join(PACKAGE_DIRECTORY, "src/live-journal.ts");
+			const shared = path.resolve(PACKAGE_DIRECTORY, "../live-journal/src/index.ts");
+			const contract = path.resolve(PACKAGE_DIRECTORY, "../live-journal/src/contract.ts");
+			const observer = "phase-3a1b-p4-snapshot-validation-observer";
+			const directory = fs.mkdtempSync(
+				path.join(fs.realpathSync(os.tmpdir()), "phase-3a1b-p4-node-snapshot-validation-bundle-")
+			);
+			sharedBundleDirectories.push(directory);
+			const output = path.join(directory, "candidate.mjs");
+			const plugin: Plugin = {
+				name: observer,
+				setup(builder): void {
+					builder.onResolve({ filter: /^@ts-drp\/live-journal$/ }, () => ({ path: observer, namespace: observer }));
+					builder.onResolve({ filter: /^phase-3a1b-p4-snapshot-validation-observer$/ }, () => ({
+						path: observer,
+						namespace: observer,
+					}));
+					builder.onResolve({ filter: /^\..*\.js$/ }, ({ path: imported, importer }) => {
+						const current = path.resolve(path.dirname(importer), `${imported.slice(0, -3)}.ts`);
+						if (current.startsWith(path.resolve(PACKAGE_DIRECTORY, "../..") + path.sep) && fs.existsSync(current))
+							return { path: current };
+						return undefined;
+					});
+					builder.onLoad({ filter: /\/live-journal\/src\/contract\.ts$/ }, ({ path: filename }) => {
+						let contents = fs.readFileSync(filename, "utf8");
+						for (const name of ["exactDecoded", "validateReceived", "rowCommitment"]) {
+							const entry = new RegExp(`(^function ${name}\\([\\s\\S]*?\\{)`, "gm");
+							if ([...contents.matchAll(entry)].length !== 1) throw new Error(`missing original computation: ${name}`);
+							contents = contents.replace(entry, `$1\n p4SnapshotValidationComputations.${name}++;`);
+						}
+						return {
+							contents: `export const p4SnapshotValidationComputations = {exactDecoded: 0, validateReceived: 0, rowCommitment: 0};\n${contents}`,
+							loader: "ts",
+							resolveDir: path.dirname(filename),
+						};
+					});
+					builder.onLoad({ filter: /.*/, namespace: observer }, () => ({
+						contents: `
+							import * as original from ${JSON.stringify(shared)};
+							import {p4SnapshotValidationComputations} from ${JSON.stringify(contract)};
+							export * from ${JSON.stringify(shared)};
+							export {p4SnapshotValidationComputations as snapshotValidationComputations};
+							export const snapshotValidationObservations = [];
+							let omitValidationMode = false;
+							export function resetSnapshotValidationObserver(nextOmitValidation) {
+								omitValidationMode = Boolean(nextOmitValidation);
+								snapshotValidationObservations.length = 0;
+								p4SnapshotValidationComputations.exactDecoded = 0;
+								p4SnapshotValidationComputations.validateReceived = 0;
+								p4SnapshotValidationComputations.rowCommitment = 0;
+							}
+							export function createLiveJournalSnapshotValidation(...args) {
+								const validation = original.createLiveJournalSnapshotValidation(...args);
+								snapshotValidationObservations.push({kind: "create", validation});
+								return validation;
+							}
+							export function deriveLiveJournalSnapshot(input) {
+								const originalInput = omitValidationMode ? {...input, validation: undefined} : input;
+								snapshotValidationObservations.push({kind: "snapshot", validation: originalInput.validation,
+									objectId: input.durable?.scope?.scope?.objectId});
+								return original.deriveLiveJournalSnapshot(originalInput);
+							}
+							// d2436812: the append path's addressed closure validates through
+							// validateLiveJournalSnapshot instead of deriving a snapshot.
+							export function validateLiveJournalSnapshot(input) {
+								const originalInput = omitValidationMode ? {...input, validation: undefined} : input;
+								snapshotValidationObservations.push({kind: "validate", validation: originalInput.validation,
+									objectId: input.durable?.scope?.scope?.objectId});
+								return original.validateLiveJournalSnapshot(originalInput);
+							}
+							export function deriveLiveJournalSnapshotReadiness(input) {
+								const originalInput = omitValidationMode ? {...input, validation: undefined} : input;
+								snapshotValidationObservations.push({kind: "readiness", validation: originalInput.validation,
+									objectId: input.durable?.scope?.scope?.objectId});
+								return original.deriveLiveJournalSnapshotReadiness(originalInput);
+							}
+						`,
+						loader: "js",
+						resolveDir: PACKAGE_DIRECTORY,
+					}));
+				},
+			};
+			await build({
+				bundle: true,
+				stdin: {
+					contents: `export {createNodeDurableLiveJournalStore} from ${JSON.stringify(source)};
+						export {resetSnapshotValidationObserver, snapshotValidationComputations, snapshotValidationObservations} from ${JSON.stringify(observer)};`,
+					resolveDir: PACKAGE_DIRECTORY,
+				},
+				format: "esm",
+				outfile: output,
+				platform: "node",
+				plugins: [plugin],
+				target: "node22",
 			});
-			builder.onLoad({ filter: /\/live-journal\/src\/contract\.ts$/ }, ({ path: filename }) => {
-				let contents = fs.readFileSync(filename, "utf8");
-				for (const name of ["exactDecoded", "validateReceived", "rowCommitment"]) {
-					const entry = new RegExp(`(^function ${name}\\([\\s\\S]*?\\{)`, "gm");
-					if ([...contents.matchAll(entry)].length !== 1) throw new Error(`missing original computation: ${name}`);
-					contents = contents.replace(entry, `$1\n p4SnapshotValidationComputations.${name}++;`);
-				}
-				return {
-					contents: `export const p4SnapshotValidationComputations = {exactDecoded: 0, validateReceived: 0, rowCommitment: 0};\n${contents}`,
-					loader: "ts",
-					resolveDir: path.dirname(filename),
-				};
-			});
-			builder.onLoad({ filter: /.*/, namespace: observer }, () => ({
-				contents: `
-					import * as original from ${JSON.stringify(shared)};
-					export * from ${JSON.stringify(shared)};
-					export {p4SnapshotValidationComputations as snapshotValidationComputations} from ${JSON.stringify(contract)};
-					export const snapshotValidationObservations = [];
-					export function createLiveJournalSnapshotValidation(...args) {
-						const validation = original.createLiveJournalSnapshotValidation(...args);
-						snapshotValidationObservations.push({kind: "create", validation});
-						return validation;
-					}
-					export function deriveLiveJournalSnapshot(input) {
-						const originalInput = ${omitValidation} ? {...input, validation: undefined} : input;
-						snapshotValidationObservations.push({kind: "snapshot", validation: originalInput.validation,
-							objectId: input.durable?.scope?.scope?.objectId});
-						return original.deriveLiveJournalSnapshot(originalInput);
-					}
-					// d2436812: the append path's addressed closure validates through
-					// validateLiveJournalSnapshot instead of deriving a snapshot.
-					export function validateLiveJournalSnapshot(input) {
-						const originalInput = ${omitValidation} ? {...input, validation: undefined} : input;
-						snapshotValidationObservations.push({kind: "validate", validation: originalInput.validation,
-							objectId: input.durable?.scope?.scope?.objectId});
-						return original.validateLiveJournalSnapshot(originalInput);
-					}
-					export function deriveLiveJournalSnapshotReadiness(input) {
-						const originalInput = ${omitValidation} ? {...input, validation: undefined} : input;
-						snapshotValidationObservations.push({kind: "readiness", validation: originalInput.validation,
-							objectId: input.durable?.scope?.scope?.objectId});
-						return original.deriveLiveJournalSnapshotReadiness(originalInput);
-					}
-				`,
-				loader: "js",
-				resolveDir: PACKAGE_DIRECTORY,
-			}));
-		},
-	};
-	await build({
-		bundle: true,
-		stdin: {
-			contents: `export {createNodeDurableLiveJournalStore} from ${JSON.stringify(source)};
-				export {snapshotValidationComputations, snapshotValidationObservations} from ${JSON.stringify(observer)};`,
-			resolveDir: PACKAGE_DIRECTORY,
-		},
-		format: "esm",
-		outfile: output,
-		platform: "node",
-		plugins: [plugin],
-		target: "node22",
-	});
-	return (await import(`${pathToFileURL(output).href}?${label}`)) as SnapshotValidationObservedCandidate;
+			return (await import(pathToFileURL(output).href)) as SnapshotValidationObservedModule;
+		})().catch((error: unknown) => {
+			snapshotValidationCandidatePromise = undefined;
+			throw error;
+		});
+	}
+	const loaded = await snapshotValidationCandidatePromise;
+	loaded.resetSnapshotValidationObserver(omitValidation);
+	return loaded;
 }
 
 function loadMaterial(): Material {
@@ -861,7 +902,7 @@ describe("bounded replay pages", () => {
 
 describe("SQLite bounded snapshot validation ownership", () => {
 	it("reuses original leaf facts across fresh SQL captures, detaches public bytes, and starts a new owner on reopen", async () => {
-		const candidate = await loadSnapshotValidationObservedCandidate("snapshot-validation-owner");
+		const candidate = await loadSnapshotValidationObservedCandidate();
 		const filename = primary("snapshot-validation-owner");
 		const values = exactInputs();
 		const background = generatedInputs("9");
@@ -986,10 +1027,7 @@ describe("SQLite bounded snapshot validation ownership", () => {
 			// The baseline only omits the optional fact owner at the original
 			// derivation seam. Both arms run original validation decisions and
 			// identical native writes/reads, not timing or estimated call counts.
-			const candidate = await loadSnapshotValidationObservedCandidate(
-				`snapshot-validation-ab-${omitValidation}`,
-				omitValidation
-			);
+			const candidate = await loadSnapshotValidationObservedCandidate(omitValidation);
 			const filename = primary(`snapshot-validation-ab-${omitValidation}`);
 			const store = candidate.createNodeDurableLiveJournalStore({ primaryFilename: filename });
 			const values = exactInputs();
@@ -1058,7 +1096,7 @@ describe("SQLite bounded snapshot validation ownership", () => {
 		],
 	] as const) {
 		it(`refuses fresh native ${label} corruption after successful leaf enrollment`, async () => {
-			const candidate = await loadSnapshotValidationObservedCandidate(`snapshot-validation-${label}`);
+			const candidate = await loadSnapshotValidationObservedCandidate();
 			const filename = primary(`snapshot-validation-${label}`);
 			const store = candidate.createNodeDurableLiveJournalStore({ primaryFilename: filename });
 			const values = exactInputs();
@@ -1778,8 +1816,8 @@ describe("D.93.34 p4-b Node strict live-journal RED", () => {
 	});
 
 	it("routes all four shared pure decisions through the real Node adapter build", async () => {
+		const { createNodeDurableLiveJournalStore } = await loadDecisionMutantCandidate();
 		for (const mode of ["capture", "duplicate", "snapshot", "observation"] as const) {
-			const { createNodeDurableLiveJournalStore } = await loadDecisionMutantCandidate(mode);
 			const primaryFilename = primary(`decision-${mode}`);
 			const store = createNodeDurableLiveJournalStore({ primaryFilename });
 			const material = loadMaterial();

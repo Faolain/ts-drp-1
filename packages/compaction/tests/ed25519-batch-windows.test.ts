@@ -1,7 +1,10 @@
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
-import { BULK_WASM_BASE64 } from "../src/wasm-accelerator/bulk-wasm-bytes.js";
+import {
+	ED25519_BATCH_WASM_BASE64,
+	ED25519_BATCH_WASM_BYTE_LENGTH,
+} from "../src/wasm-accelerator/ed25519-batch-wasm-bytes.js";
 import {
 	type Ed25519BatchVerifyItem,
 	ed25519StrictPrecheckBytes,
@@ -10,123 +13,122 @@ import {
 	verifyEd25519BatchStrictSync,
 } from "../src/wasm-accelerator/index.js";
 
-const ONE = BigInt(1);
-const L = (ONE << BigInt(252)) + BigInt("27742317777372353535851937790883648493");
-const MAX_Z = (ONE << BigInt(128)) - ONE;
-
-function littleEndian(bytes: Uint8Array): bigint {
-	return BigInt("0x" + Buffer.from(bytes).reverse().toString("hex"));
-}
-
-function signedItem(): Ed25519BatchVerifyItem {
+function signedItem(seedIdx: number): Ed25519BatchVerifyItem {
 	const { publicKey, privateKey } = generateKeyPairSync("ed25519");
-	const key = publicKey.export({ format: "der", type: "spki" }).subarray(-32);
-	const message = createHash("sha256").update(key).digest();
-	return { publicKey: key, signature: sign(null, message, privateKey), message };
+	const key = new Uint8Array(publicKey.export({ format: "der", type: "spki" }).subarray(-32));
+	const message = new Uint8Array(createHash("sha256").update(key).update(String(seedIdx)).digest());
+	return { publicKey: key, signature: new Uint8Array(sign(null, message, privateKey)), message };
 }
 
-// Exercise the actual embedded kernel without exporting a production test hook.
-interface BatchKernel extends WebAssembly.Exports {
+interface RustEd25519BatchKernel extends WebAssembly.Exports {
 	memory: WebAssembly.Memory;
-	ensureScratchBytes(needed: number, cap: number): number;
-	verifyEd25519BatchWasm(count: number, entries: number, work: number): number;
+	alloc_buf(len: number): number;
+	free_buf(ptr: number, len: number): void;
+	verify_ed25519_batch(entriesPtr: number, count: number, seedPtr: number): number;
 }
 
-function batchKernel(): BatchKernel {
-	const module = new WebAssembly.Module(Buffer.from(BULK_WASM_BASE64, "base64"));
-	return new WebAssembly.Instance(module, {
-		env: {
-			abort(): never {
-				throw new Error("WASM aborted");
-			},
-		},
-	}).exports as BatchKernel;
+function createRustKernel(): RustEd25519BatchKernel {
+	const raw = Buffer.from(ED25519_BATCH_WASM_BASE64, "base64");
+	expect(raw.byteLength).toBe(ED25519_BATCH_WASM_BYTE_LENGTH);
+	const mod = new WebAssembly.Module(raw);
+	return new WebAssembly.Instance(mod, {}).exports as RustEd25519BatchKernel;
 }
 
-function checkWindows(wasm: BatchKernel, items: Ed25519BatchVerifyItem[], n: number, low: number, high: number): void {
-	const u = items.length;
-	const base = wasm.ensureScratchBytes(n * (120 + 32 + 456) + 256, 16 * 1024 * 1024);
-	expect(base).toBeGreaterThan(0);
-	const mem = new Uint8Array(wasm.memory.buffer);
-	const view = new DataView(mem.buffer);
-	const messages = base + 120 * n;
-	const work = messages + 32 * n;
-	const rDigits = work + n * (160 + 160 + 32);
-	const aDigits = rDigits + 36 * n;
-	const bDigits = aDigits + 68 * u;
-	mem.fill(0x55, rDigits, bDigits + 68);
+describe("audited Rust ed25519-zebra WASM batch verifier scale & memory invariants", () => {
+	it("verifies valid and single-poisoned batches across Straus/Pippenger thresholds (U and N from 1 to 640)", () => {
+		const pool = Array.from({ length: 640 }, (_, i) => signedItem(i));
+		// Exercises curve25519-dalek Straus (<190) and Pippenger (>=190) thresholds across single- & multi-author counts.
+		const shapes: ReadonlyArray<readonly [number, number]> = [
+			[1, 1],
+			[2, 1],
+			[2, 2],
+			[16, 1],
+			[16, 16],
+			[32, 1],
+			[32, 32],
+			[96, 1],
+			[96, 32],
+			[96, 96],
+			[190, 1],
+			[190, 64],
+			[190, 190],
+			[256, 1],
+			[256, 128],
+			[256, 256],
+			[640, 1],
+			[640, 128],
+			[640, 640],
+		];
 
-	// Test-only coefficients include the longest carry chain and the most negative digit.
-	const z = [ONE, MAX_Z, (ONE << BigInt(127)) + ONE, (ONE << BigInt(2 * low - 1)) + ONE];
-	const a = new Array<bigint>(u).fill(BigInt(0));
-	let b = BigInt(0);
-	for (let i = 0; i < n; i++) {
-		const { signature, publicKey, message } = items[i % u];
-		const entry = base + 120 * i;
-		const msg = messages + 32 * i;
-		const coefficient = z[i % z.length];
-		mem.set(signature, entry);
-		mem.set(publicKey, entry + 64);
-		view.setBigUint64(entry + 96, coefficient, true);
-		view.setBigUint64(entry + 104, coefficient >> BigInt(64), true);
-		view.setUint32(entry + 112, msg, true);
-		view.setUint32(entry + 116, 32, true);
-		mem.set(message, msg);
+		for (const [n, u] of shapes) {
+			const batch: Ed25519BatchVerifyItem[] = Array.from({ length: n }, (_, i) => pool[i % u]);
+			const ok = verifyEd25519BatchStrictSync(batch, { minBatchSize: 1 });
+			expect(ok, `valid n=${n} u=${u}`).toEqual({
+				allValid: true,
+				verifiedCount: n,
+				failedIndices: [],
+				backend: "wasm-batch",
+			});
 
-		const h = createHash("sha512").update(signature.subarray(0, 32)).update(publicKey).update(message).digest();
-		a[i % u] = (a[i % u] + coefficient * littleEndian(h)) % L;
-		b = (b + L - ((coefficient * littleEndian(signature.subarray(32))) % L)) % L;
-	}
+			// Poison the last entry by flipping 1 bit in S (stays canonical < L with high probability, or rejected by precheck)
+			const badIdx = n - 1;
+			const poisoned = batch.slice();
+			const badSig = new Uint8Array(poisoned[badIdx].signature);
+			badSig[32] ^= 0x01;
+			poisoned[badIdx] = { ...poisoned[badIdx], signature: badSig };
 
-	// Reconstruct integers directly from the signed bytes, including the mixed-radix transition.
-	const split = Math.ceil(130 / low);
-	const windows = split + Math.ceil((254 - split * low) / high);
-	function reconstruct(ptr: number, count: number): bigint {
-		let value = BigInt(0);
-		for (let k = count - 1; k >= 0; k--) {
-			const digit = view.getInt8(ptr + k);
-			const bits = k < split ? low : high;
-			const half = 1 << (bits - 1);
-			if (digit < -half || digit >= half) throw new Error(`digit ${digit} outside signed ${bits}-bit window ${k}`);
-			value = (value << BigInt(bits)) + BigInt(digit);
+			const fail = verifyEd25519BatchStrictSync(poisoned, { minBatchSize: 1 });
+			expect(fail, `poisoned n=${n} u=${u}`).toEqual({
+				allValid: false,
+				verifiedCount: n - 1,
+				failedIndices: [badIdx],
+				backend: "per-signature-fallback",
+			});
 		}
-		return value;
-	}
+	}, 60_000);
 
-	expect(wasm.verifyEd25519BatchWasm(n, base, work)).toBe(1);
-	for (let i = 0; i < n; i++) expect(reconstruct(rDigits + 36 * i, split)).toBe(z[i % z.length]);
-	for (let i = 0; i < u; i++) expect(reconstruct(aDigits + 68 * i, windows)).toBe(a[i]);
-	expect(reconstruct(bDigits, windows)).toBe(b);
-	expect(mem[bDigits + windows]).toBe(0x55);
+	it("keeps linear memory bounded with zero heap leaks across 200 repeated alloc_buf/verify/free_buf cycles", () => {
+		const kernel = createRustKernel();
+		const items = Array.from({ length: 64 }, (_, i) => signedItem(1000 + i));
+		const seed = new Uint8Array(32).fill(0x5a);
+		const totalMsgBytes = items.reduce((acc, it) => acc + it.message.byteLength, 0);
+		const totalNeeded = 32 + items.length * 104 + totalMsgBytes;
 
-	// A zero coefficient would silently discard the first signature.
-	mem[base + 96] = 0;
-	expect(wasm.verifyEd25519BatchWasm(n, base, work)).toBe(0);
-	mem[base + 96] = 1;
-
-	// With z[0] = 1, force -sum(z*S) to exactly L-1, including the otherwise rare 253rd bit.
-	// This breaks the equation while leaving every point and scalar encoding canonical.
-	for (let i = 0; i < n; i++) mem.fill(0, base + 120 * i + 32, base + 120 * i + 64);
-	mem[base + 32] = 1;
-	expect(wasm.verifyEd25519BatchWasm(n, base, work)).toBe(0);
-	expect(reconstruct(bDigits, windows)).toBe(L - ONE);
-}
-
-describe("adaptive Ed25519 Pippenger windows", () => {
-	it("reconstructs R, A and B scalars for all 15 width pairs and both sides of every threshold", () => {
-		const wasm = batchKernel();
-		const items = Array.from({ length: 639 }, signedItem);
-		const starts = [2, 32, 96, 240, 640];
-		for (const [i, threshold] of starts.entries()) {
-			for (let j = 0; j <= i; j++) {
-				const u = starts[j] - 1;
-				checkWindows(wasm, items.slice(0, u), Math.max(u, threshold - u - 1), i + 4, j + 4);
+		const runOnce = (): number => {
+			const base = kernel.alloc_buf(totalNeeded);
+			expect(base).toBeGreaterThan(0);
+			try {
+				const memU8 = new Uint8Array(kernel.memory.buffer);
+				const view = new DataView(kernel.memory.buffer);
+				const seedPtr = base;
+				const entriesPtr = seedPtr + 32;
+				let msgCursor = entriesPtr + items.length * 104;
+				memU8.set(seed, seedPtr);
+				for (let i = 0; i < items.length; i++) {
+					const it = items[i];
+					const off = entriesPtr + i * 104;
+					memU8.set(it.signature, off);
+					memU8.set(it.publicKey, off + 64);
+					view.setUint32(off + 96, msgCursor, true);
+					view.setUint32(off + 100, it.message.byteLength, true);
+					memU8.set(it.message, msgCursor);
+					msgCursor += it.message.byteLength;
+				}
+				return kernel.verify_ed25519_batch(entriesPtr, items.length, seedPtr);
+			} finally {
+				kernel.free_buf(base, totalNeeded);
 			}
-			if (i === 0) continue;
-			// One term short in the low (N+U+1) or high (U+1) range.
-			checkWindows(wasm, items.slice(0, 1), threshold - 3, i + 3, 4);
-			checkWindows(wasm, items.slice(0, threshold - 2), threshold - 2, i + 4, i + 3);
+		};
+
+		// Warmup allocation establishes steady-state linear memory watermark
+		for (let i = 0; i < 5; i++) expect(runOnce()).toBe(1);
+		const steadyBytes = kernel.memory.buffer.byteLength;
+
+		// 200 subsequent cycles must NOT grow WASM linear memory
+		for (let i = 0; i < 200; i++) {
+			expect(runOnce()).toBe(1);
 		}
+		expect(kernel.memory.buffer.byteLength).toBe(steadyBytes);
 	});
 
 	it("compares all point bytes when a prefix matches a small-order encoding", () => {
@@ -140,8 +142,8 @@ describe("adaptive Ed25519 Pippenger windows", () => {
 		}
 	});
 
-	it("switches widths after a full chunk and locates a bad equation in the short tail", async () => {
-		const item = signedItem();
+	it("handles multi-chunk batches across MAX_WASM_ED25519_BATCH_SIZE and locates a bad equation in the short tail", async () => {
+		const item = signedItem(9999);
 		const batch = new Array<Ed25519BatchVerifyItem>(MAX_WASM_ED25519_BATCH_SIZE + 16).fill(item);
 		const good = { backend: "wasm-batch", verifiedCount: batch.length, failedIndices: [], allValid: true };
 		expect(verifyEd25519BatchStrictSync(batch)).toEqual(good);

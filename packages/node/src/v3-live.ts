@@ -334,6 +334,13 @@ import {
 	type MoveTraceMark,
 	moveTraceOpen,
 } from "./internal/move-trace.js";
+import {
+	allowPeerDurableVertexMessage,
+	classifyInvalidDurableVertex,
+	getPeerDurableIngressGuard,
+	type PeerIngressStrikeReason,
+} from "./internal/peer-ingress-guard.js";
+import { registerV3PlaneHealingBridge } from "./internal/restored-device-healing.js";
 import { noteRoomOrderWork } from "./internal/room-order-work.js";
 import { createRoomRetentionLedger, type RoomRetentionLedger } from "./internal/room-retention-ledger.js";
 import { v3RoomRetentionOpener, type V3RoomRetirementSession } from "./internal/room-retirement.js";
@@ -3558,7 +3565,13 @@ interface V3PlaneRegistration {
 	 * refused, with the refusal. A pure function of the plane's immutable payload and authorization and
 	 * those exact bytes, so a later copy of the same bytes is refused again without the signature check.
 	 * Bounded (FINAL_INGRESS_VERDICT_LIMIT, oldest first out); released with the plane. */
-	finalIngressVerdicts?: Map<string, ExtractAdmittedReceivedVertexFailureReason>;
+	finalIngressVerdicts?: Map<
+		string,
+		Readonly<{
+			readonly reason: ExtractAdmittedReceivedVertexFailureReason;
+			readonly strikeReason?: PeerIngressStrikeReason;
+		}>
+	>;
 	/** Track 51 (f): earlier frontiers of this plane's index, for the retained summary (see
 	 * recordRetainedCheckpoint). Bound to the index they were read from. */
 	retainedCheckpoints?: RetainedCheckpoints;
@@ -3740,6 +3753,12 @@ interface V3PlaneRegistration {
 	 * sign, and every vertex depending on one. Never indexed, never parked; this plane only.
 	 */
 	creatorSupersededClosure?: Set<string>;
+	/**
+	 * Non-creator restored-device guard: highest authorSequence of an Ed25519-verified active-epoch
+	 * vertex under this plane's own author key received from peers that is not this store's own row.
+	 * Closes the epoch-0 gap where no snapshot historicalIssuance frontier exists yet.
+	 */
+	observedOwnPeerFrontier?: number;
 	pendingIngressBytes: number;
 	publicationCursor: number | undefined;
 	/**
@@ -7844,17 +7863,31 @@ export class V3LocalLineageBehindFrontier extends TypeError {
 	}
 }
 
-/** The registration's authenticated closed frontier for its own local author, if any. */
+/**
+ * The registration's authenticated closed or peer-observed frontier for its own local author, if any.
+ * @param registration
+ * @param scope
+ */
 function localAdmittedFrontier(registration: V3PlaneRegistration, scope: DurableIssueScope): number | null {
 	const historical = registration.historicalIssuance;
 	const identity =
 		historical === undefined ? undefined : resolveVerifiedCreatorHistoricalIssuance(historical.capability);
-	return identity !== undefined &&
+	const historicalAdmitted =
+		identity !== undefined &&
 		identity.author === scope.author &&
 		identity.objectId === scope.objectId &&
 		identity.successorEpoch === registration.payload.provenance.epoch
-		? identity.admittedAuthorSequence
-		: null;
+			? identity.admittedAuthorSequence
+			: null;
+	const peerAdmitted =
+		scope.author === registration.issuanceScope.author &&
+		scope.objectId === registration.issuanceScope.objectId &&
+		registration.observedOwnPeerFrontier !== undefined
+			? registration.observedOwnPeerFrontier
+			: null;
+	if (historicalAdmitted === null) return peerAdmitted;
+	if (peerAdmitted === null) return historicalAdmitted;
+	return historicalAdmitted >= peerAdmitted ? historicalAdmitted : peerAdmitted;
 }
 
 /**
@@ -11138,18 +11171,34 @@ function finalIngressVerdictKey(preimageDigest: string, signature: Uint8Array): 
 function rememberFinalIngressVerdict(
 	registration: V3PlaneRegistration,
 	key: string | undefined,
-	reason: ExtractAdmittedReceivedVertexFailureReason
+	reason: ExtractAdmittedReceivedVertexFailureReason,
+	strikeReason?: PeerIngressStrikeReason
 ): void {
 	if (key === undefined) return;
 	const verdicts = (registration.finalIngressVerdicts ??= new IntrinsicMap<
 		string,
-		ExtractAdmittedReceivedVertexFailureReason
+		Readonly<{
+			readonly reason: ExtractAdmittedReceivedVertexFailureReason;
+			readonly strikeReason?: PeerIngressStrikeReason;
+		}>
 	>());
 	if (verdicts.size >= FINAL_INGRESS_VERDICT_LIMIT) {
 		const oldest = verdicts.keys().next();
 		if (oldest.done !== true) verdicts.delete(oldest.value);
 	}
-	verdicts.set(key, reason);
+	verdicts.set(key, strikeReason === undefined ? ObjectFreeze({ reason }) : ObjectFreeze({ reason, strikeReason }));
+}
+
+function notePeerIngressStrike(
+	registration: V3PlaneRegistration,
+	sender: string,
+	reason: PeerIngressStrikeReason
+): void {
+	try {
+		getPeerDurableIngressGuard(registration.networkNode, registration.topic)?.recordStrike(sender, reason);
+	} catch {
+		// Per-peer DoS accounting must never throw into ingress.
+	}
 }
 
 async function authenticateV3Ingress(
@@ -11198,12 +11247,14 @@ async function authenticateV3Ingress(
 			const decoded = V3Envelope.decode(exactWireBytes);
 			const canonicalEnvelope = V3Envelope.encode(decoded).finish();
 			if (!sameBytes(exactWireBytes, canonicalEnvelope)) {
+				notePeerIngressStrike(registration, captured.sender, "malformed-envelope");
 				ingressFailureLog("envelope-rejected");
 				return;
 			}
 			const detachedPreimage = copyDetachedBytes(decoded.canonicalPreimage);
 			const detachedSignature = copyDetachedBytes(decoded.signature);
 			if (detachedPreimage === undefined || detachedSignature === undefined) {
+				notePeerIngressStrike(registration, captured.sender, "malformed-envelope");
 				ingressFailureLog("envelope-rejected");
 				return;
 			}
@@ -11211,6 +11262,7 @@ async function authenticateV3Ingress(
 			signature = detachedSignature;
 			if (traced !== undefined) traced.preimage = detachedPreimage;
 		} catch {
+			notePeerIngressStrike(registration, captured.sender, "malformed-envelope");
 			ingressFailureLog("envelope-rejected");
 			return;
 		}
@@ -11228,7 +11280,10 @@ async function authenticateV3Ingress(
 		const verdictKey = preimageDigest === undefined ? undefined : finalIngressVerdictKey(preimageDigest, signature);
 		const knownVerdict = verdictKey === undefined ? undefined : registration.finalIngressVerdicts?.get(verdictKey);
 		if (knownVerdict !== undefined) {
-			ingressFailureLog(knownVerdict);
+			if (knownVerdict.strikeReason !== undefined) {
+				notePeerIngressStrike(registration, captured.sender, knownVerdict.strikeReason);
+			}
+			ingressFailureLog(knownVerdict.reason);
 			return;
 		}
 		if (ed25519NeedsAsyncWebCryptoPrewarm() && signature.byteLength === 64) {
@@ -11266,15 +11321,45 @@ async function authenticateV3Ingress(
 			if (retained.value !== undefined)
 				retained.value = ObjectFreeze({ ...retained.value, authorization: registration.authorization });
 		} catch {
+			const strikeReason = classifyInvalidDurableVertex({
+				preimageBytes: receivedCanonicalPreimageBytes,
+				signature,
+				expectedObjectId: registration.payload.provenance.objectId,
+				expectedEpoch: registration.payload.provenance.epoch,
+				expectedAnchorDigest: registration.payload.provenance.anchorDigest,
+				extractReason: "malformed-input",
+				isAuthorizedAuthor: (author) => resolveV3AuthorizedAuthor(registration.authorization, author) !== undefined,
+			});
+			if (strikeReason !== undefined) notePeerIngressStrike(registration, captured.sender, strikeReason);
 			ingressFailureLog("malformed-input");
 			return;
 		}
 		if (extracted === undefined) {
+			const strikeReason = classifyInvalidDurableVertex({
+				preimageBytes: receivedCanonicalPreimageBytes,
+				signature,
+				expectedObjectId: registration.payload.provenance.objectId,
+				expectedEpoch: registration.payload.provenance.epoch,
+				expectedAnchorDigest: registration.payload.provenance.anchorDigest,
+				extractReason: "malformed-input",
+				isAuthorizedAuthor: (author) => resolveV3AuthorizedAuthor(registration.authorization, author) !== undefined,
+			});
+			if (strikeReason !== undefined) notePeerIngressStrike(registration, captured.sender, strikeReason);
 			ingressFailureLog("malformed-input");
 			return;
 		}
 		if (!extracted.ok) {
-			rememberFinalIngressVerdict(registration, verdictKey, extracted.reason);
+			const strikeReason = classifyInvalidDurableVertex({
+				preimageBytes: receivedCanonicalPreimageBytes,
+				signature,
+				expectedObjectId: registration.payload.provenance.objectId,
+				expectedEpoch: registration.payload.provenance.epoch,
+				expectedAnchorDigest: registration.payload.provenance.anchorDigest,
+				extractReason: extracted.reason,
+				isAuthorizedAuthor: (author) => resolveV3AuthorizedAuthor(registration.authorization, author) !== undefined,
+			});
+			rememberFinalIngressVerdict(registration, verdictKey, extracted.reason, strikeReason);
+			if (strikeReason !== undefined) notePeerIngressStrike(registration, captured.sender, strikeReason);
 			ingressFailureLog(extracted.reason);
 			return;
 		}
@@ -11283,8 +11368,14 @@ async function authenticateV3Ingress(
 			traced.authenticated = moveTraceOpen();
 			traced.digest = authenticated?.digest;
 		}
-		if (authenticated === undefined) return ingressFailureLog("malformed-input");
-		if (!hasBoundedDependencies(registration.payload, authenticated)) return ingressFailureLog("admission-rejected");
+		if (authenticated === undefined) {
+			notePeerIngressStrike(registration, captured.sender, "malformed-preimage");
+			return ingressFailureLog("malformed-input");
+		}
+		if (!hasBoundedDependencies(registration.payload, authenticated)) {
+			notePeerIngressStrike(registration, captured.sender, "schema-violation");
+			return ingressFailureLog("admission-rejected");
+		}
 		const evidence = ObjectFreeze({
 			authenticated,
 			exactCanonicalPreimageBytes: new Uint8ArrayConstructor(receivedCanonicalPreimageBytes),
@@ -11299,21 +11390,44 @@ async function authenticateV3Ingress(
 			(await refuseCreatorSuperseded(registration, authenticated, evidence))
 		)
 			return ingressFailureLog("admission-rejected", "creator-superseded-incarnation");
-		// SB7 (non-creator writer): re-adopt peer-delivered genuine own-key rows inside abandoned ranges.
+		// Non-creator writer: inspect verified own-key vertices from peers. In sequence-block rooms
+		// (SB7), genuine own-key rows inside abandoned ranges are re-adopted byte-for-byte; otherwise
+		// any verified own-key vertex absent from or differing from this store proves another device
+		// signed that slot (records observedOwnPeerFrontier so epoch-0 restores also fail closed).
+		// Creators have their own dedicated supersession path (refuseCreatorSuperseded) and must
+		// never record non-creator peer frontier state (including on direct creator planes).
+		const creatorAuthor = resolveCreatorSettlementAuthor(registration.payload.trust.trust);
+		const isNonCreatorWriter =
+			!registration.creatorMaintenanceBound &&
+			(creatorAuthor === undefined || creatorAuthor !== registration.issuanceScope.author);
 		if (
 			!registration.creatorMaintenanceBound &&
 			!registration.index.has(authenticated.digest) &&
-			planeAuthorSequenceBlocksEnabled(registration) &&
-			authenticated.author === registration.issuanceScope.author
+			authenticated.author === registration.issuanceScope.author &&
+			(isNonCreatorWriter || planeAuthorSequenceBlocksEnabled(registration))
 		) {
 			let own: DurableIssueCommit | null = null;
+			let ownReadFailed = false;
 			try {
 				own = await registration.issuanceStore.readIssued(registration.issuanceScope, authenticated.authorSequence);
 			} catch {
 				own = null;
+				ownReadFailed = true;
 			}
-			if (own === null) {
-				await tryAdoptOwnAbandonedVertex(registration, evidence);
+			let adoptedOwn = false;
+			if (own === null && !ownReadFailed && planeAuthorSequenceBlocksEnabled(registration)) {
+				adoptedOwn = (await tryAdoptOwnAbandonedVertex(registration, evidence)) === "adopted";
+			}
+			if (
+				isNonCreatorWriter &&
+				!adoptedOwn &&
+				!ownReadFailed &&
+				(own === null || lowerHexDigest(own.envelope.digest) !== authenticated.digest)
+			) {
+				const priorPeer = registration.observedOwnPeerFrontier;
+				if (priorPeer === undefined || authenticated.authorSequence > priorPeer) {
+					registration.observedOwnPeerFrontier = authenticated.authorSequence;
+				}
 			}
 		}
 		// Refused, not retained: held work would block the interrupted close's own
@@ -23543,6 +23657,7 @@ async function issueOneVertex(
 		// reserve (they are the settlement); the creator closes its own epoch and needs none.
 		const settlementReplacementReserve =
 			input.settlementSource === undefined &&
+			!isAuthorFenceOperation(operation) &&
 			(planEffect === undefined || planEffect.kind === "hand-back") &&
 			!registration.creatorMaintenanceBound &&
 			registration.payload.trust.trust.profileId === "creator-trusted-settlement-v1" &&
@@ -24167,6 +24282,7 @@ async function issueOneVertex(
 			!requireTerminalAuthorization &&
 			input.settlementCustody === undefined &&
 			planEffect?.kind !== "fence" &&
+			!isAuthorFenceOperation(operation) &&
 			typeof resolveLiveNodeRoomSingleCommitCoordinator === "function"
 				? resolveLiveNodeRoomSingleCommitCoordinator(registration.issuanceStore, registration.liveJournalStore)
 				: undefined;
@@ -24224,7 +24340,10 @@ async function issueOneVertex(
 							throw new TypeError("source-bound replacement requires its original native job");
 						if (registration.creatorMaintenanceBound && nativeSignAdmission === undefined)
 							throw new TypeError("creator issuance maintenance requires its original native job");
-						if (planEffect?.kind === "fence" && Reflect.get(operation, "fenceSequence") !== authorSequence) {
+						if (
+							(planEffect?.kind === "fence" || isAuthorFenceOperation(operation)) &&
+							Reflect.get(operation, "fenceSequence") !== authorSequence
+						) {
 							throw new TypeError("v3 author fence does not match the issuance lineage");
 						}
 						// The lexical hook belongs to this exact native issuance job. A
@@ -24484,7 +24603,7 @@ async function issueOneVertex(
 					},
 					transactIssue: transactWithPlanEffect,
 				});
-				if (planEffect?.kind === "fence") {
+				if (planEffect?.kind === "fence" || isAuthorFenceOperation(operation)) {
 					commit = await transactWithPlanEffect(scope, async (authorSequence, nativeSignAdmission) => {
 						const canonicalPreimageBytes = encodeCanonical(
 							ObjectFreeze({
@@ -29579,7 +29698,7 @@ function beginTerminalTransition(registration: V3PlaneRegistration): Promise<V3T
 		registration.terminalBarrier = undefined;
 		release?.();
 	};
-	// eslint-disable-next-line @typescript-eslint/require-await -- queue tasks share one async result contract.
+
 	return enqueueRegistrationTask(registration, () => async () => {
 		if (hasPendingWriteBehindWork(registration)) {
 			await flushWriteBehindPrefix(registration);
@@ -36878,6 +36997,11 @@ export function routeV3Ingress(networkNode: DRPNetworkNode, message: Message): b
 		if (registration.mode === "snapshot-closed") return true;
 		const byteLength = typedArrayByteLength(message.data);
 		if (byteLength === undefined || byteLength === 0 || typeof message.sender !== "string") return true;
+		const peerGuard = getPeerDurableIngressGuard(networkNode, gossipTopic);
+		if (peerGuard !== undefined && !allowPeerDurableVertexMessage(peerGuard, message.sender, message).allowed) {
+			ingressFailureLog("admission-rejected", "peer-rate-limited");
+			return true;
+		}
 		// The native carrier owns an exclusive payload and its private provenance
 		// copy. Metadata is bounded by native peer identity and this signed topic.
 		const bytes =
@@ -36957,6 +37081,15 @@ export function routeV3RetainedIngress(
 		message.objectId !== registration.topic ||
 		registration.networkNode.gossipTopicFor(message) !== undefined
 	) {
+		return false;
+	}
+	const peerGuard = getPeerDurableIngressGuard(registration.networkNode, registration.topic);
+	if (
+		peerGuard !== undefined &&
+		typeof message.sender === "string" &&
+		!allowPeerDurableVertexMessage(peerGuard, message.sender, message).allowed
+	) {
+		ingressFailureLog("admission-rejected", "peer-rate-limited");
 		return false;
 	}
 	// Track AA: so the input pool can name this copy's sender if it refuses it.
@@ -38787,6 +38920,84 @@ export function resumeV3PendingIssuanceIntent(
 		});
 	});
 }
+
+registerV3PlaneHealingBridge({
+	inspectPlaneHealingState(plane: V3PlaneHandle) {
+		const registration = v3HandleRegistrations.get(plane);
+		if (registration === undefined || !currentRegistration(registration)) return undefined;
+		const profile = settlementProfileFor(registration.payload.trust.trust.profileId);
+		return ObjectFreeze({
+			admittedFrontier: localAdmittedFrontier(registration, registration.issuanceScope),
+			anchorDigest: registration.payload.provenance.anchorDigest,
+			epoch: registration.payload.provenance.epoch,
+			settlementProfile: profile === "v1" ? ("v1" as const) : null,
+		});
+	},
+	issueRestoredDeviceAuthorFence(plane, rawInput) {
+		const registration = v3HandleRegistrations.get(plane);
+		if (registration === undefined || !currentRegistration(registration)) {
+			return Promise.resolve(localIssueFailure("not-active", "v3 plane is not active"));
+		}
+		if (registration.receiveOnly) {
+			return Promise.resolve(localIssueFailure("authorization-rejected", "v3 plane is receive-only"));
+		}
+		const fenceSequence = rawInput.fenceSequence;
+		const logicalTime = rawInput.logicalTime;
+		const signRegisteredVertexDigest = rawInput.signRegisteredVertexDigest;
+		if (
+			!NumberIsSafeInteger(fenceSequence) ||
+			fenceSequence < 0 ||
+			!NumberIsSafeInteger(logicalTime) ||
+			logicalTime < 0 ||
+			typeof signRegisteredVertexDigest !== "function"
+		) {
+			return Promise.resolve(localIssueFailure("malformed-input", "v3 restored-device author fence input is invalid"));
+		}
+		return enqueueRegistrationTask(registration, () => async (): Promise<V3LocalIssueResult> => {
+			if (
+				!currentRegistration(registration) ||
+				registration.blueprintClosing ||
+				registration.terminalState !== "active"
+			) {
+				return localIssueFailure("not-active", "v3 plane is not accepting local issues");
+			}
+			if (settlementProfileFor(registration.payload.trust.trust.profileId) !== "v1") {
+				return localIssueFailure("malformed-input", "v3 restored-device author fence requires settlement profile v1");
+			}
+			const tips = registration.index.tips();
+			if (tips.length === 0 || tips.length > registration.payload.parameters.maxDependencies) {
+				return localIssueFailure("graph-rejected", "v3 restored-device author fence frontier is invalid");
+			}
+			const lineage = await registration.issuanceStore.readLineage(registration.issuanceScope);
+			if (lineage.exhausted || lineage.next !== fenceSequence) {
+				return localIssueFailure(
+					"issuance-rejected",
+					`v3 restored-device author fence expected lineage ${fenceSequence}, observed ${lineage.next}`
+				);
+			}
+			const fenceOperation = ObjectFreeze({
+				action: AUTHOR_FENCE_ACTION,
+				fenceSequence,
+				version: 1,
+			});
+			const capturedInput: CapturedLocalIssueInput = ObjectFreeze({
+				operations: ObjectFreeze([ObjectFreeze({ logicalTime, operation: fenceOperation })]),
+				signRegisteredVertexDigest,
+			});
+			const issued = await issueOneVertex(
+				registration,
+				capturedInput,
+				tips,
+				logicalTime,
+				fenceOperation,
+				false,
+				undefined
+			);
+			if (issued.ok) await drainPendingIngress(registration);
+			return issued;
+		});
+	},
+});
 
 /**
  * Explicit local-author abandonment of one durable unresolved accepted source:

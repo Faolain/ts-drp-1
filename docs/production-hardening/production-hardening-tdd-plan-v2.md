@@ -59,7 +59,7 @@ The live lifecycle handoff and review ledger own current status; older narrative
 below remains qualified history, not instructions to reopen completed reviews.
 
 **The 100-transition diagnostic and follow-up memory attribution are preserved.
-The primary [end-to-end storage investigation](../../specs/grid-memory-production/lifecycle-audit.md)
+The primary [end-to-end storage investigation](../../specs/done/grid-memory-production/lifecycle-audit.md)
 finds incomplete history retirement and a required-snapshot expiry availability gap.
 Independent review and diagnostic corrections are complete; production memory/storage acceptance remains open.
 The user authorized production-sensible bounded-lifecycle implementation on

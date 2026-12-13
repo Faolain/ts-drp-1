@@ -1,5 +1,3 @@
-import { bls } from "@chainsafe/bls/herumi";
-import { deriveKeyFromEntropy } from "@chainsafe/bls-keygen";
 import { generateKeyPairFromSeed, privateKeyFromRaw } from "@libp2p/crypto/keys";
 import { sha256, sha512 } from "@noble/hashes/sha2";
 import { etc } from "@noble/secp256k1";
@@ -103,7 +101,7 @@ describe("D.93.35 p5 Keychain configured local-author RED", () => {
 		await expect(keychain.start()).rejects.toThrow();
 		expect(() => keychain.localAuthorId).toThrowError(new Error("local author identity is unavailable"));
 		expect(() => keychain.secp256k1PublicKey).toThrow();
-		expect(() => keychain.blsPublicKey).toThrow();
+		expect(() => keychain.secp256k1PrivateKey).toThrow();
 	});
 
 	test("[RED] snapshots the configured seed before start reaches its first await", async () => {
@@ -189,12 +187,10 @@ describe("D.93.35 p5 Keychain configured local-author RED", () => {
 		expect(Object.keys(keychainModule).sort()).toEqual(["Keychain"]);
 		expect(Reflect.ownKeys(Keychain.prototype).map(String).sort()).toEqual([
 			"acquireLocalAuthorFinalitySigner",
-			"blsPublicKey",
 			"constructor",
 			"localAuthorId",
 			"secp256k1PrivateKey",
 			"secp256k1PublicKey",
-			"signWithBls",
 			"signWithLocalAuthor",
 			"signWithSecp256k1",
 			"start",
@@ -215,35 +211,30 @@ describe("D.93.35 p5 Keychain legacy-preservation controls", () => {
 		}
 	});
 
-	test("[CONTROL] configured secp256k1 and BLS derivation remain bound to the legacy SHA-512 bytes", async () => {
+	test("[CONTROL] configured secp256k1 derivation remains bound to the legacy SHA-512 bytes", async () => {
 		const legacy = new Keychain({ private_key_seed: alphaSeed });
 		await legacy.start();
 		const legacySeed64 = sha512.create().update(alphaSeed).digest();
 		const expectedSecp256k1 = privateKeyFromRaw(etc.hashToPrivateKey(legacySeed64));
 		if (expectedSecp256k1.type !== "secp256k1") throw new Error("legacy secp256k1 oracle type mismatch");
-		const expectedBls = bls.SecretKey.fromBytes(deriveKeyFromEntropy(legacySeed64));
 
 		expect(legacy.secp256k1PublicKey).toBe(uint8ArrayToString(expectedSecp256k1.publicKey.raw, "base64"));
-		expect(legacy.blsPublicKey).toBe(uint8ArrayToString(expectedBls.toPublicKey().toBytes(), "base64"));
 		expect(bytesToHex(legacy.secp256k1PrivateKey)).toBe(bytesToHex(expectedSecp256k1.raw));
-		expect(bytesToHex(legacy.signWithBls("p5-legacy-message"))).toBe(
-			bytesToHex(expectedBls.sign(new TextEncoder().encode("p5-legacy-message")).toBytes())
-		);
+		await expect(legacy.signWithSecp256k1("p5-legacy-message")).resolves.toHaveLength(65);
 	});
 
-	test("[CONTROL] seedless starts preserve random legacy secp256k1/BLS behavior", async () => {
+	test("[CONTROL] seedless starts preserve random legacy secp256k1 behavior", async () => {
 		const first = new Keychain();
 		const second = new Keychain({ private_key_seed: "" });
 		await Promise.all([first.start(), second.start()]);
 		expect(first.secp256k1PublicKey).not.toBe(second.secp256k1PublicKey);
-		expect(first.blsPublicKey).not.toBe(second.blsPublicKey);
-		expect(first.signWithBls("p5-control")).toHaveLength(96);
 		await expect(first.signWithSecp256k1("p5-control")).resolves.toHaveLength(65);
 	});
 
 	test("[CONTROL] pre-start legacy unavailable errors remain unchanged", async () => {
 		const keychain = new Keychain({ private_key_seed: alphaSeed });
-		expect(() => keychain.signWithBls("p5-control")).toThrowError("Private key not found");
+		expect(() => keychain.secp256k1PublicKey).toThrowError("Secp256k1 private key not found");
+		expect(() => keychain.secp256k1PrivateKey).toThrowError("Private key not found");
 		await expect(keychain.signWithSecp256k1("p5-control")).rejects.toThrowError("Private key not found");
 	});
 });

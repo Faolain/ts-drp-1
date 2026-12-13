@@ -1,6 +1,6 @@
 # @ts-drp/keychain
 
-The `@ts-drp/keychain` package provides a simple interface for generating and managing cryptographic keys used in the DRP (Distributed Real-Time Programs) protocol. It utilizes the `@chainsafe/bls` library for generating BLS (Boneh-Lynn-Shacham) keys and the `@noble/secp256k1` library for generating Secp256k1 keys.
+The `@ts-drp/keychain` package provides a simple interface for generating and managing cryptographic keys used in the DRP (Distributed Real-Time Programs) protocol. It utilizes `@libp2p/crypto` for Ed25519 local-author keys and `@noble/secp256k1` for Secp256k1 keys.
 
 ## Installation
 
@@ -52,18 +52,7 @@ Signs the provided data using the Secp256k1 private key and returns the signatur
 const data = "Hello, World!";
 const signature = await keychain.signWithSecp256k1(data);
 console.log(signature);
-// Output: Uint8Array(64) [...]
-```
-
-### `signWithBls(data: string)`
-
-Signs the provided data using the BLS private key and returns the signature as a `Uint8Array`.
-
-```typescript
-const data = "Hello, World!";
-const signature = keychain.signWithBls(data);
-console.log(signature);
-// Output: Uint8Array(48) [...]
+// Output: Uint8Array(65) [...]
 ```
 
 ### `secp256k1PublicKey`
@@ -74,16 +63,6 @@ A getter property that returns the Secp256k1 public key as a base64-encoded stri
 const secpPublicKey = keychain.secp256k1PublicKey;
 console.log("Secp256k1 Public Key:", secpPublicKey);
 // Output: Base64 encoded string representing the Secp256k1 public key.
-```
-
-### `blsPublicKey`
-
-A getter property that returns the Bls public key as a base64-encoded string.
-
-```typescript
-const blsPublicKey = keychain.blsPublicKey;
-console.log("Bls Public Key:", blsPublicKey);
-// Output: Base64 encoded string representing the Bls public key.
 ```
 
 ### `secp256k1PrivateKey`

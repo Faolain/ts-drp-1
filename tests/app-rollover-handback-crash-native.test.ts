@@ -157,7 +157,13 @@ function writerIssuance(file: string, author: string) {
 	}
 }
 
-async function openPair(directory: string, reopen: boolean) {
+type AdmittedVertexRecord = Readonly<{ digest: string; author: string; operation: string }>;
+
+async function openPair(
+	directory: string,
+	reopen: boolean,
+	onCreatorAccepted?: (vertex: AdmittedVertexRecord) => void
+) {
 	const options = {
 		app: "grid" as const,
 		host: "node" as const,
@@ -180,7 +186,11 @@ async function openPair(directory: string, reopen: boolean) {
 	};
 	let stage = "open-creator";
 	try {
-		const creator = await openRole(options, 0, env);
+		const creator = await openRole(
+			options,
+			0,
+			onCreatorAccepted === undefined ? env : { ...env, onAcceptedVertex: onCreatorAccepted }
+		);
 		stage = "open-writer";
 		const writer = await openRole(options, 1, { ...env, relay: (request) => creator.dispatch(request) });
 		return { creator, writer };
@@ -243,9 +253,11 @@ async function waitFor<T>(label: string, read: () => Promise<T>, done: (value: T
 	}
 }
 
-async function acceptedCounts(role: RoleEndpoint, author: string, ids: readonly string[]) {
-	const vertices = (await role.acceptedVertices?.()) ?? [];
-	return ids.map((id) => vertices.filter((vertex) => vertex.author === author && idOf(vertex.operation) === id).length);
+function acceptedCountsFromVertices(vertices: readonly AdmittedVertexRecord[], author: string, ids: readonly string[]) {
+	const seen = new Map<string, AdmittedVertexRecord>();
+	for (const vertex of vertices) if (!seen.has(vertex.digest)) seen.set(vertex.digest, vertex);
+	const unique = [...seen.values()];
+	return ids.map((id) => unique.filter((vertex) => vertex.author === author && idOf(vertex.operation) === id).length);
 }
 
 type Status = Readonly<{ state: string; kept: readonly Record<string, unknown>[] }>;
@@ -274,7 +286,15 @@ it.runIf(INNER)(
 			// "pruned": the durable hand-back record of the target move that armed the edge.
 			arm: undefined as { sourceSequence: number; intent: number } | undefined,
 		};
+		// Synchronous mirror of the creator's durably accepted vertices (admission identity = digest).
+		// Creator ingress authentication is asynchronous after inject(), so a SIGKILL inside a Writer
+		// COMMIT can happen after the creator admitted and sealed rows but before the next rows.toCreator().
+		const creatorAdmitted: AdmittedVertexRecord[] = [];
+		const persistAdmitted = () => {
+			if (watch.author !== "") writeFileSync(admittedFile, JSON.stringify(creatorAdmitted));
+		};
 		const die = (detail: Record<string, unknown>) => {
+			persistAdmitted();
 			writeFileSync(deathFile, JSON.stringify({ edge, pid: process.pid, signal: "SIGKILL", ...detail }));
 			process.kill(process.pid, "SIGKILL");
 			throw Error("SIGKILL_DID_NOT_TERMINATE");
@@ -352,7 +372,9 @@ it.runIf(INNER)(
 		};
 		const restore = await installEnvironment("node", () => undefined);
 		try {
-			const { creator, writer } = await openPair(directory, false);
+			const { creator, writer } = await openPair(directory, false, (vertex) => {
+				creatorAdmitted.push({ digest: vertex.digest, author: vertex.author, operation: vertex.operation });
+			});
 			const wire = successorWire(() => [creator, writer] as const);
 			// rehandback: the wire loses every row carrying TARGET after reconnecting (its reissue and any
 			// replacement of it), so the window gives the move back a second time.
@@ -368,13 +390,14 @@ it.runIf(INNER)(
 			const ordinal = { next: 0 };
 			const ids: string[] = [];
 			// The creator's admissions are observed in memory (acceptedVertices), so the reopened process
-			// cannot see what this one admitted. Every carry of the Writer's rows records them durably first.
+			// cannot see rows sealed into closed epochs before the kill. Record them durably on each carry
+			// and again synchronously inside die() right before SIGKILL; the parent deduplicates by digest
+			// so replayed open-epoch rows are counted once while distinct double-applies still count as 2.
 			const rows = {
 				toWriter: wireRows.toWriter,
 				toCreator: async () => {
 					await wireRows.toCreator();
-					if (watch.author !== "")
-						writeFileSync(admittedFile, JSON.stringify(await acceptedCounts(creator, watch.author, ids)));
+					persistAdmitted();
 				},
 			};
 			let epoch = 0;
@@ -458,10 +481,17 @@ it.skipIf(INNER).each(EDGES)(
 		const setup = JSON.parse(readFileSync(join(directory, "setup.json"), "utf8")) as Setup;
 		// What the creator admitted before the death (its in-memory observation does not survive reopen).
 		const admittedFile = join(directory, "admitted.json");
-		const before = existsSync(admittedFile) ? (JSON.parse(readFileSync(admittedFile, "utf8")) as number[]) : [];
+		const beforeVertices = existsSync(admittedFile)
+			? (JSON.parse(readFileSync(admittedFile, "utf8")) as AdmittedVertexRecord[])
+			: [];
+		const before = acceptedCountsFromVertices(beforeVertices, setup.writerAuthor, setup.ids);
 		process.stdout.write(`HANDBACK_CRASH_DEATH ${JSON.stringify({ death, setup, before })}\n`);
 		const total = async (role: RoleEndpoint) =>
-			(await acceptedCounts(role, setup.writerAuthor, setup.ids)).map((count, index) => count + (before[index] ?? 0));
+			acceptedCountsFromVertices(
+				[...beforeVertices, ...((await role.acceptedVertices?.()) ?? [])],
+				setup.writerAuthor,
+				setup.ids
+			);
 		expect(death).toMatchObject({ signal: "SIGKILL", edge });
 		// The pruned edge is reached only after its arm: the target move's durable hand-back record.
 		if (edge === "pruned")

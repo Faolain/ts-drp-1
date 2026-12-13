@@ -2351,7 +2351,6 @@ describe("Phase 3a-1B Seam 3 private live-plane RED", () => {
 		};
 		expect(Object.keys(manifest.dependencies).sort()).toEqual([
 			"@bufbuild/protobuf",
-			"@chainsafe/bls",
 			"@grpc/grpc-js",
 			"@grpc/proto-loader",
 			"@grpc/reflection",
