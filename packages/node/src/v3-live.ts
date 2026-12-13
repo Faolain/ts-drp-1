@@ -12920,7 +12920,10 @@ function countHistoricalIssuanceRow(context: HistoricalIssuanceContext | undefin
 	context.count += 1;
 	ReflectApply(SetPrototypeAdd, context.countedSequences, [authorSequence]);
 	const identity = resolveVerifiedCreatorHistoricalIssuance(context.capability);
-	const maxHistoricalIssuanceRows = context.maxEpochVertices * (identity?.admissionEpoch === undefined ? 1 : 3);
+	const memberIdentity =
+		context.memberFrontier === undefined ? undefined : resolveCreatorMemberFrontier(context.memberFrontier);
+	const admissionEpoch = identity?.admissionEpoch ?? memberIdentity?.admissionEpoch;
+	const maxHistoricalIssuanceRows = context.maxEpochVertices * (admissionEpoch === undefined ? 1 : 3);
 	return context.count <= maxHistoricalIssuanceRows;
 }
 
@@ -20463,7 +20466,7 @@ function authenticatedCoveredHistoricalOutboxRow(
 			!NumberIsSafeInteger(epoch) ||
 			(epoch as number) < 0 ||
 			(coverage === "member-frontier"
-				? epoch > identity.closedEpoch
+				? epoch > identity.closedEpoch || (epoch === identity.closedEpoch && anchor !== identity.closedAnchorDigest)
 				: coverage === "historical"
 					? epoch >= identity.closedEpoch
 					: filterPayload.trust.trust.profileId !== "creator-trusted-v1" ||

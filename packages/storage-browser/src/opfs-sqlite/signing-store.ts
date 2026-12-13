@@ -579,6 +579,9 @@ function loadCachedOpfsSigningImage(
 	incarnation: string,
 	allowAbsent = false
 ): OpfsSigningImage {
+	if (session.inTransaction) {
+		return session.runReadSync((db) => loadOpfsSigningImage(db, objectId, incarnation, allowAbsent));
+	}
 	const currentRev = session.ownerRevision("signing");
 	const cacheKey = `${objectId}\0${incarnation}`;
 	let byKey = signingImageMemo.get(session);
@@ -692,13 +695,16 @@ export async function acquireOpfsSigningRetirementObservation(
 		const rawReservation = await (acquireReservation !== undefined
 			? acquireReservation({ objectId })
 			: session.acquireNativeReadReservation("signing", { objectId }));
+		let loadedImage: OpfsSigningImage | undefined;
 		try {
-			image = loadCachedOpfsSigningImage(session, objectId, incarnation, allowAbsent);
+			loadedImage = loadCachedOpfsSigningImage(session, objectId, incarnation, allowAbsent);
 			await rawReservation.check();
 		} catch (error) {
+			if (loadedImage !== undefined) releaseCapturedSigningRetirementDataImage(loadedImage.data);
 			await rawReservation.release().catch(() => undefined);
 			throw error;
 		}
+		image = loadedImage;
 		reservation = rawReservation;
 	}
 	const runWrite = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
