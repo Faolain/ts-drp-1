@@ -25,7 +25,6 @@ import {
 	encodeColumnarArchiveSegmentChunks,
 	generateArchiveMirrorKeyPair,
 	inflateRawBoundedPure,
-	isEd25519BatchWasmAvailable,
 	isWasmAcceleratorAvailable,
 	MAX_WASM_DEFLATE_INPUT_BYTES,
 	MAX_WASM_ED25519_BATCH_SIZE,
@@ -38,6 +37,7 @@ import {
 	verifyEd25519BatchStrictSync,
 	verifyEd25519StrictPureTs,
 } from "../src/index.js";
+import { isEd25519BatchWasmAvailable } from "../src/wasm-accelerator/index.js";
 
 const L_BIGINT = (BigInt(1) << BigInt(252)) + BigInt("27742317777372353535851937790883648493");
 const P_BIGINT = (BigInt(1) << BigInt(255)) - BigInt(19);

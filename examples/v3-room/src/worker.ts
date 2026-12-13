@@ -17,8 +17,10 @@ import {
 	V3RoomHandBackRefused,
 	V3RoomLocalBacklogFull,
 	V3RoomNotYetCurrent,
+	V3RoomRestoredDeviceHealingError,
 	V3RoomStateLimitRefused,
 	V3RoomSuccessorInstallExpired,
+	V3RoomWriterLockHeldError,
 } from "@ts-drp/node/v3-room";
 import {
 	errorCodec,
@@ -60,6 +62,8 @@ export const V3_ROOM_WORKER_ERROR_CODECS: readonly RoomWorkerErrorCodec[] = Obje
 	errorCodec("V3RoomStateLimitRefused", V3RoomStateLimitRefused),
 	errorCodec("V3RoomMoveDeclined", V3RoomMoveDeclined),
 	errorCodec("V3RoomPlayerDatabaseMigrationUnavailable", V3RoomPlayerDatabaseMigrationUnavailable),
+	errorCodec("V3RoomRestoredDeviceHealingError", V3RoomRestoredDeviceHealingError),
+	errorCodec("V3RoomWriterLockHeldError", V3RoomWriterLockHeldError),
 	// DRPError carries a symbol brand (isDRPError) a data copy cannot restore: rebuild it.
 	errorCodec("DRPError", DRPError, {
 		construct: (fields, message, cause) =>

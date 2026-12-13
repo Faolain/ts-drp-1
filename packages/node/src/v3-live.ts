@@ -11394,10 +11394,17 @@ async function authenticateV3Ingress(
 		// (SB7), genuine own-key rows inside abandoned ranges are re-adopted byte-for-byte; otherwise
 		// any verified own-key vertex absent from or differing from this store proves another device
 		// signed that slot (records observedOwnPeerFrontier so epoch-0 restores also fail closed).
+		// Creators have their own dedicated supersession path (refuseCreatorSuperseded) and must
+		// never record non-creator peer frontier state (including on direct creator planes).
+		const creatorAuthor = resolveCreatorSettlementAuthor(registration.payload.trust.trust);
+		const isNonCreatorWriter =
+			!registration.creatorMaintenanceBound &&
+			(creatorAuthor === undefined || creatorAuthor !== registration.issuanceScope.author);
 		if (
 			!registration.creatorMaintenanceBound &&
 			!registration.index.has(authenticated.digest) &&
-			authenticated.author === registration.issuanceScope.author
+			authenticated.author === registration.issuanceScope.author &&
+			(isNonCreatorWriter || planeAuthorSequenceBlocksEnabled(registration))
 		) {
 			let own: DurableIssueCommit | null = null;
 			let ownReadFailed = false;
@@ -11412,6 +11419,7 @@ async function authenticateV3Ingress(
 				adoptedOwn = (await tryAdoptOwnAbandonedVertex(registration, evidence)) === "adopted";
 			}
 			if (
+				isNonCreatorWriter &&
 				!adoptedOwn &&
 				!ownReadFailed &&
 				(own === null || lowerHexDigest(own.envelope.digest) !== authenticated.digest)

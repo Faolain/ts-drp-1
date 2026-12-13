@@ -13,7 +13,7 @@ import {
 	required,
 } from "./fixtures/chat-membership-shares/room.js";
 import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
-import { V3RoomRestoredDeviceHealingError, V3RoomWriterLockHeldError } from "../examples/v3-room/src/index.js";
+import { V3RoomRestoredDeviceHealingError, V3RoomWriterLockHeldError } from "../packages/node/src/v3-room.js";
 
 afterEach(async () => expect(await closeChatSharesRooms()).toEqual([]));
 

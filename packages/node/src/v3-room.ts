@@ -1108,11 +1108,6 @@ export interface CreateV3RoomSessionInput<Projection extends V3RoomProjectionAut
 	 * admission. Memory-only and display-only; projection() stays authoritative.
 	 */
 	readonly presentation?: V3RoomPresentationOptions<Projection>;
-	/**
-	 * Optional per-peer durable vertex DoS guard options (token-bucket rate limiting and
-	 * invalid-vertex strike threshold for automatic peer disconnect).
-	 */
-	readonly peerIngressGuard?: PeerDurableIngressGuardOptions;
 }
 
 export interface V3RoomIssueReceipt {
@@ -7863,9 +7858,6 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		recoverStartupPlane = (): Promise<void> => activateStartupPlane(true);
 		await activateStartupPlane(false);
 		if (activeHandle === undefined) throw new TypeError("v3 room live plane is unavailable");
-		if (input.peerIngressGuard !== undefined && typeof openedTransport.configurePeerIngressGuard === "function") {
-			openedTransport.configurePeerIngressGuard(input.peerIngressGuard);
-		}
 		openedTransport.setIngressHandler(
 			activeHandle.topic,
 			(message) => {
@@ -7888,7 +7880,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			unbindPeerIngressGuard = bindPeerDurableIngressGuard(
 				openedTransport.networkNode,
 				activeHandle.topic,
-				createNetworkPeerDurableIngressGuard(openedTransport.networkNode, input.peerIngressGuard)
+				createNetworkPeerDurableIngressGuard(openedTransport.networkNode)
 			);
 		}
 		// Track G (row 9): every route that queues a gossiped envelope presents it, including the node's own
