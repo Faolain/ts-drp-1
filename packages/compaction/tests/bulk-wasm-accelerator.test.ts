@@ -25,6 +25,7 @@ import {
 	encodeColumnarArchiveSegmentChunks,
 	generateArchiveMirrorKeyPair,
 	inflateRawBoundedPure,
+	isEd25519BatchWasmAvailable,
 	isWasmAcceleratorAvailable,
 	MAX_WASM_DEFLATE_INPUT_BYTES,
 	MAX_WASM_ED25519_BATCH_SIZE,
@@ -153,8 +154,9 @@ function makeVertexRecords(input: {
 }
 
 describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Batch Ed25519)", () => {
-	it("instantiates the embedded zero-dependency WASM module cleanly", () => {
+	it("instantiates both embedded zero-dependency WASM modules cleanly", () => {
 		expect(isWasmAcceleratorAvailable()).toBe(true);
+		expect(isEd25519BatchWasmAvailable()).toBe(true);
 	});
 
 	it("proves 100% bit-for-bit deflateRawWasm === deflateRawPure parity across 2,000+ diverse & edge-case inputs and zlib round-trip", () => {
@@ -546,7 +548,11 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 			}
 
 			for (const tc of adversarialCases) {
-				expect(ed25519StrictPrecheckBytes(tc.item.signature, tc.item.publicKey), tc.name).toBe(false);
+				// ts-drp-ed25519-acceptance-v2 byte pre-check refuses non-canonical R/A, S>=L, and small-order A;
+				// forged small-order R with honest A is rejected by the cofactored curve equation inside ed25519-zebra.
+				if (!tc.name.startsWith("small-order R #")) {
+					expect(ed25519StrictPrecheckBytes(tc.item.signature, tc.item.publicKey), tc.name).toBe(false);
+				}
 				// Inject into a batch of 32 valid signatures and assert EXACT rejection via fallback!
 				const batch = validItems.slice(0, 32);
 				batch[19] = tc.item;

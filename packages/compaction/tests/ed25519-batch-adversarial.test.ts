@@ -1,5 +1,7 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { createHash, createPublicKey, generateKeyPairSync, verify as nodeVerify, sign } from "node:crypto";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -9,10 +11,15 @@ import {
 	verifyArchiveAvailabilityReceipt,
 	verifyArchiveAvailabilityReceiptBatch,
 } from "../src/archive-availability.js";
-import { BULK_WASM_BASE64 } from "../src/wasm-accelerator/bulk-wasm-bytes.js";
+import {
+	ED25519_BATCH_WASM_BACKEND,
+	ED25519_BATCH_WASM_BASE64,
+	ED25519_BATCH_WASM_BYTE_LENGTH,
+} from "../src/wasm-accelerator/ed25519-batch-wasm-bytes.js";
 import {
 	type Ed25519BatchVerifyItem,
 	ed25519StrictPrecheckBytes,
+	isEd25519BatchWasmAvailable,
 	MAX_WASM_ED25519_BATCH_SIZE,
 	verifyArchiveSignatureBatchStrict,
 	verifyEd25519BatchStrictSync,
@@ -36,20 +43,16 @@ const SPKI_PREFIX = Uint8Array.of(0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65
 
 interface BatchWasmKernel extends WebAssembly.Exports {
 	memory: WebAssembly.Memory;
-	getScratchBase(): number;
-	ensureScratchBytes(needed: number, cap: number): number;
-	verifyEd25519BatchWasm(count: number, entriesPtr: number, workPtr: number): number;
+	alloc_buf(len: number): number;
+	free_buf(ptr: number, len: number): void;
+	verify_ed25519_batch(entriesPtr: number, count: number, seedPtr: number): number;
 }
 
-function createKernel(): BatchWasmKernel {
-	const mod = new WebAssembly.Module(Buffer.from(BULK_WASM_BASE64, "base64"));
-	return new WebAssembly.Instance(mod, {
-		env: {
-			abort(): never {
-				throw new Error("WASM aborted");
-			},
-		},
-	}).exports as BatchWasmKernel;
+function createKernel(): { readonly kernel: BatchWasmKernel; readonly mod: WebAssembly.Module } {
+	const raw = Buffer.from(ED25519_BATCH_WASM_BASE64, "base64");
+	expect(raw.byteLength).toBe(ED25519_BATCH_WASM_BYTE_LENGTH);
+	const mod = new WebAssembly.Module(raw);
+	return { kernel: new WebAssembly.Instance(mod, {}).exports as BatchWasmKernel, mod };
 }
 
 function createPrng(seed: number): () => number {
@@ -222,7 +225,7 @@ describe("Ed25519 batch verifier adversarial & differential audit suite", () => 
 			const forgedSmallR = new Uint8Array(64);
 			forgedSmallR.set(torsionBytes, 0);
 			forgedSmallR.set(honestSig.subarray(32, 64), 32);
-			expect(ed25519StrictPrecheckBytes(forgedSmallR, honestKey.pub)).toBe(false);
+			expect(ed25519StrictPrecheckBytes(forgedSmallR, honestKey.pub)).toBe(true);
 			expect(nobleVerifyV2(forgedSmallR, msg, honestKey.pub)).toBe(false);
 			expect(opensslVerifyStrict(forgedSmallR, msg, honestKey.pub)).toBe(false);
 			{
@@ -236,7 +239,8 @@ describe("Ed25519 batch verifier adversarial & differential audit suite", () => 
 
 			// 3. Valid cofactored signature with small-order R (`r = 0`, `R = T_t`, `S = k*a mod L`):
 			//    ts-drp-ed25519-acceptance-v2 (noble zip215:false) accepts ALL 8, OpenSSL accepts ONLY identity (t=0).
-			//    WASM fast-path rejects small-order R so it ALWAYS routes to exact per-signature fallback!
+			//    Audited Rust ed25519-zebra verifies the cofactored equation `[8]Q == O`, so valid small-order R
+			//    passes DIRECTLY on the `wasm-batch` fast path with exact ts-drp-ed25519-acceptance-v2 parity!
 			const validSmallRSig = craftSignature({
 				a: honestKey.a,
 				pubBytes: honestKey.pub,
@@ -244,7 +248,7 @@ describe("Ed25519 batch verifier adversarial & differential audit suite", () => 
 				r: ZERO,
 				torsionR: torsionPt,
 			});
-			expect(ed25519StrictPrecheckBytes(validSmallRSig, honestKey.pub)).toBe(false);
+			expect(ed25519StrictPrecheckBytes(validSmallRSig, honestKey.pub)).toBe(true);
 			expect(nobleVerifyV2(validSmallRSig, msg, honestKey.pub)).toBe(true);
 			expect(opensslVerifyStrict(validSmallRSig, msg, honestKey.pub)).toBe(t === 0);
 			expect(verifyEd25519StrictPureTs(validSmallRSig, msg, honestKey.pub)).toBe(true);
@@ -257,7 +261,7 @@ describe("Ed25519 batch verifier adversarial & differential audit suite", () => 
 					allValid: true,
 					verifiedCount: 16,
 					failedIndices: [],
-					backend: "per-signature-fallback",
+					backend: "wasm-batch",
 				});
 				expect(asyncRes).toEqual(syncRes);
 			}
@@ -613,30 +617,15 @@ describe("Ed25519 batch verifier adversarial & differential audit suite", () => 
 		expect(opensslVerifyStrict(sig1, msg1, k.pub)).toBe(false);
 		expect(opensslVerifyStrict(sig2, msg2, k.pub)).toBe(false);
 
-		// First prove on the raw WASM kernel that equal weights z_1 = z_2 = 1 DO cancel (confirming exact E_1 = -E_2).
-		const kernel = createKernel();
-		const base = kernel.ensureScratchBytes(2 * (120 + 64 + 456) + 256, 16 * 1024 * 1024);
-		const mem = new Uint8Array(kernel.memory.buffer);
-		const view = new DataView(mem.buffer);
-		const msgs = base + 240;
-		const work = msgs + 64;
-		for (const [i, pair] of [
-			[sig1, msg1],
-			[sig2, msg2],
-		].entries()) {
-			const e = base + i * 120;
-			const mOff = msgs + i * 32;
-			mem.set(pair[0], e);
-			mem.set(k.pub, e + 64);
-			view.setBigUint64(e + 96, ONE, true);
-			view.setBigUint64(e + 104, ZERO, true);
-			view.setUint32(e + 112, mOff, true);
-			view.setInt32(e + 116, pair[1].byteLength, true);
-			mem.set(pair[1], mOff);
-		}
-		expect(kernel.verifyEd25519BatchWasm(2, base, work)).toBe(1);
+		// First prove mathematically that equal weights z_1 = z_2 = 1 DO cancel (E_1 + E_2 == O).
+		const e1 = Point.fromBytes(r1Bytes).add(k.A.multiplyUnsafe(h1)).subtract(BASEPOINT.multiplyUnsafe(s1));
+		const e2 = Point.fromBytes(r2Bytes).add(k.A.multiplyUnsafe(h2)).subtract(BASEPOINT.multiplyUnsafe(s2));
+		expect(e1.equals(Point.ZERO)).toBe(false);
+		expect(e2.equals(Point.ZERO)).toBe(false);
+		expect(e1.add(e2).equals(Point.ZERO)).toBe(true);
 
-		// Now prove production batch verifier with CSPRNG 128-bit randomizers ALWAYS rejects both across 50 trials.
+		// Now prove production Rust ed25519-zebra batch verifier with fresh 256-bit WebCrypto CSPRNG seed
+		// driving ChaCha12Rng ALWAYS rejects both across 50 trials.
 		const honest = Array.from({ length: 14 }, (_, i) => {
 			const m = Uint8Array.from(Buffer.from(`honest-${i}`));
 			return {
@@ -663,72 +652,120 @@ describe("Ed25519 batch verifier adversarial & differential audit suite", () => 
 		expect(asyncRes.failedIndices).toEqual([5, 11]);
 	});
 
-	it("enforces WASM linear-memory bounds, non-overlap checks, and graceful fallback when CSPRNG throws", () => {
-		const kernel = createKernel();
-		const base = kernel.ensureScratchBytes(4096, 16 * 1024 * 1024);
+	it("enforces Rust WASM ABI bounds, zero-import isolation, non-overlap checks, and graceful fallback when CSPRNG throws", () => {
+		expect(isEd25519BatchWasmAvailable()).toBe(true);
+		expect(ED25519_BATCH_WASM_BACKEND).toContain("ed25519-zebra");
+		expect(ED25519_BATCH_WASM_BACKEND).toContain("fiat");
+
+		const { kernel, mod } = createKernel();
+		expect(WebAssembly.Module.imports(mod)).toEqual([]);
+
+		// alloc_buf / free_buf edge guards
+		expect(kernel.alloc_buf(0)).toBe(0);
+		expect(kernel.alloc_buf(16 * 1024 * 1024 + 1)).toBe(0);
+		expect(() => kernel.free_buf(0, 0)).not.toThrow();
+		expect(() => kernel.free_buf(3, 64)).not.toThrow();
+
+		const slabLen = 4096;
+		const base = kernel.alloc_buf(slabLen);
 		expect(base).toBeGreaterThan(0);
+		const seedPtr = base;
+		const entriesPtr = base + 64;
+		const msgPtr = base + 256;
 		const memBytes = kernel.memory.buffer.byteLength;
 
-		// Invalid count bounds -> -1
-		expect(kernel.verifyEd25519BatchWasm(0, base, base + 256)).toBe(-1);
-		expect(kernel.verifyEd25519BatchWasm(-1, base, base + 256)).toBe(-1);
-		expect(kernel.verifyEd25519BatchWasm(MAX_WASM_ED25519_BATCH_SIZE + 1, base, base + 256)).toBe(-1);
-
-		// Null pointers -> -1
-		expect(kernel.verifyEd25519BatchWasm(1, 0, base + 256)).toBe(-1);
-		expect(kernel.verifyEd25519BatchWasm(1, base, 0)).toBe(-1);
-
-		// Overlapping entries & work regions -> -1
-		expect(kernel.verifyEd25519BatchWasm(1, base, base + 64)).toBe(-1);
-		expect(kernel.verifyEd25519BatchWasm(1, base + 64, base)).toBe(-1);
-
-		// Out-of-bounds pointers beyond linear memory -> -1
-		expect(kernel.verifyEd25519BatchWasm(1, memBytes - 64, base)).toBe(-1);
-		expect(kernel.verifyEd25519BatchWasm(1, base, memBytes - 256)).toBe(-1);
-
-		// Out-of-bounds msgPtr + msgLen and msg overlapping workPtr -> -1
-		const mem = new Uint8Array(kernel.memory.buffer);
-		const view = new DataView(mem.buffer);
-		const { item } = makeOpenSslSignedItem(Uint8Array.of(1, 2, 3));
-		mem.set(item.signature, base);
-		mem.set(item.publicKey, base + 64);
-		view.setBigUint64(base + 96, ONE, true);
-		view.setBigUint64(base + 104, ZERO, true);
-		// msgPtr + msgLen exceeds memory
-		view.setUint32(base + 112, memBytes - 4, true);
-		view.setInt32(base + 116, 16, true);
-		expect(kernel.verifyEd25519BatchWasm(1, base, base + 256)).toBe(-1);
-		// msg overlaps workPtr
-		view.setUint32(base + 112, base + 256, true);
-		view.setInt32(base + 116, 8, true);
-		expect(kernel.verifyEd25519BatchWasm(1, base, base + 256)).toBe(-1);
-		// negative msgLen -> 0
-		view.setUint32(base + 112, base + 128, true);
-		view.setInt32(base + 116, -5, true);
-		expect(kernel.verifyEd25519BatchWasm(1, base, base + 256)).toBe(0);
-
-		// Graceful fallback when crypto.getRandomValues throws
-		const origCrypto = globalThis.crypto;
-		Object.defineProperty(globalThis, "crypto", {
-			value: {
-				getRandomValues(): never {
-					throw new Error("simulated CSPRNG failure");
-				},
-			},
-			configurable: true,
-			writable: true,
-		});
 		try {
-			const batch = Array.from({ length: 16 }, () => item);
-			const res = verifyEd25519BatchStrictSync(batch);
-			expect(res).toEqual({
-				allValid: true,
-				verifiedCount: 16,
-				failedIndices: [],
-				backend: "per-signature-fallback",
+			// Invalid count bounds -> -1
+			expect(kernel.verify_ed25519_batch(entriesPtr, 0, seedPtr)).toBe(-1);
+			expect(kernel.verify_ed25519_batch(entriesPtr, MAX_WASM_ED25519_BATCH_SIZE + 1, seedPtr)).toBe(-1);
+			expect(kernel.verify_ed25519_batch(entriesPtr, 0xffffffff, seedPtr)).toBe(-1);
+
+			// Null pointers -> -1
+			expect(kernel.verify_ed25519_batch(0, 1, seedPtr)).toBe(-1);
+			expect(kernel.verify_ed25519_batch(entriesPtr, 1, 0)).toBe(-1);
+
+			// Overlapping entries & seed regions -> -1
+			expect(kernel.verify_ed25519_batch(seedPtr, 1, seedPtr)).toBe(-1);
+			expect(kernel.verify_ed25519_batch(seedPtr + 16, 1, seedPtr)).toBe(-1);
+			expect(kernel.verify_ed25519_batch(seedPtr, 1, seedPtr + 32)).toBe(-1);
+
+			// Out-of-bounds pointers & integer overflow beyond linear memory -> -1
+			expect(kernel.verify_ed25519_batch(memBytes - 64, 1, seedPtr)).toBe(-1);
+			expect(kernel.verify_ed25519_batch(entriesPtr, 1, memBytes - 16)).toBe(-1);
+			expect(kernel.verify_ed25519_batch(0xffff_ffe0, 1, seedPtr)).toBe(-1);
+			expect(kernel.verify_ed25519_batch(entriesPtr, 1, 0xffff_fff0)).toBe(-1);
+
+			// Populate a valid entry, then test malformed msg_ptr / msg_len -> -1
+			const mem = new Uint8Array(kernel.memory.buffer);
+			const view = new DataView(mem.buffer);
+			const { item } = makeOpenSslSignedItem(Uint8Array.of(1, 2, 3));
+			mem.fill(0x42, seedPtr, seedPtr + 32);
+			mem.set(item.signature, entriesPtr);
+			mem.set(item.publicKey, entriesPtr + 64);
+			mem.set(item.message, msgPtr);
+
+			// Sanity: valid entry returns 1
+			view.setUint32(entriesPtr + 96, msgPtr, true);
+			view.setUint32(entriesPtr + 100, item.message.byteLength, true);
+			expect(kernel.verify_ed25519_batch(entriesPtr, 1, seedPtr)).toBe(1);
+
+			// msg_ptr + msg_len exceeds linear memory -> -1
+			view.setUint32(entriesPtr + 96, memBytes - 4, true);
+			view.setUint32(entriesPtr + 100, 16, true);
+			expect(kernel.verify_ed25519_batch(entriesPtr, 1, seedPtr)).toBe(-1);
+
+			// msg_ptr == 0 with non-zero msg_len -> -1
+			view.setUint32(entriesPtr + 96, 0, true);
+			view.setUint32(entriesPtr + 100, 3, true);
+			expect(kernel.verify_ed25519_batch(entriesPtr, 1, seedPtr)).toBe(-1);
+
+			// msg_len == 0 with out-of-bounds msg_ptr -> -1
+			view.setUint32(entriesPtr + 96, memBytes + 8, true);
+			view.setUint32(entriesPtr + 100, 0, true);
+			expect(kernel.verify_ed25519_batch(entriesPtr, 1, seedPtr)).toBe(-1);
+
+			// msg overlaps entries -> -1
+			view.setUint32(entriesPtr + 96, entriesPtr + 8, true);
+			view.setUint32(entriesPtr + 100, 8, true);
+			expect(kernel.verify_ed25519_batch(entriesPtr, 1, seedPtr)).toBe(-1);
+
+			// msg overlaps seed -> -1
+			view.setUint32(entriesPtr + 96, seedPtr + 4, true);
+			view.setUint32(entriesPtr + 100, 8, true);
+			expect(kernel.verify_ed25519_batch(entriesPtr, 1, seedPtr)).toBe(-1);
+
+			// msg_len exceeding 16 MiB cap (and u32 overflow) -> -1
+			view.setUint32(entriesPtr + 96, msgPtr, true);
+			view.setUint32(entriesPtr + 100, 16 * 1024 * 1024 + 1, true);
+			expect(kernel.verify_ed25519_batch(entriesPtr, 1, seedPtr)).toBe(-1);
+			view.setUint32(entriesPtr + 100, 0xffff_fffb, true);
+			expect(kernel.verify_ed25519_batch(entriesPtr, 1, seedPtr)).toBe(-1);
+
+			// Graceful fallback when crypto.getRandomValues throws
+			const origCrypto = globalThis.crypto;
+			Object.defineProperty(globalThis, "crypto", {
+				value: {
+					getRandomValues(): never {
+						throw new Error("simulated CSPRNG failure");
+					},
+				},
+				configurable: true,
+				writable: true,
 			});
+			try {
+				const batch = Array.from({ length: 16 }, () => item);
+				const res = verifyEd25519BatchStrictSync(batch);
+				expect(res).toEqual({
+					allValid: true,
+					verifiedCount: 16,
+					failedIndices: [],
+					backend: "per-signature-fallback",
+				});
+			} finally {
+				Object.defineProperty(globalThis, "crypto", { value: origCrypto, configurable: true, writable: true });
+			}
 		} finally {
-			Object.defineProperty(globalThis, "crypto", { value: origCrypto, configurable: true, writable: true });
+			kernel.free_buf(base, slabLen);
 		}
 	});
 
@@ -839,5 +876,66 @@ describe("Ed25519 batch verifier adversarial & differential audit suite", () => 
 				expect(asyncRes.failedIndices).toEqual(syncRes.failedIndices);
 			}
 		}
+	}, 60_000);
+
+	it("matches @noble/curves zip215:false with 0 diffs across the full 1,445-vector Wycheproof + RFC 8032 + djb sign.input + ZIP-215 + edge-cases corpus", async () => {
+		type CorpusVector = {
+			readonly group: string;
+			readonly sig: Uint8Array;
+			readonly msg: Uint8Array;
+			readonly pub: Uint8Array;
+			readonly id?: string;
+		};
+		type CorpusModule = {
+			readonly RFC8032: readonly CorpusVector[];
+			wycheproof(): readonly CorpusVector[];
+			signInput(): readonly CorpusVector[];
+			zip215(): readonly CorpusVector[];
+			edgeCases(): readonly CorpusVector[];
+		};
+		const corpusPath = resolve(import.meta.dirname, "../../../tests/fixtures/ed25519-differential/corpus.mjs");
+		const corpus = (await import(pathToFileURL(corpusPath).href)) as CorpusModule;
+
+		const vectors: readonly CorpusVector[] = [
+			...corpus.wycheproof(),
+			...corpus.RFC8032,
+			...corpus.signInput(),
+			...corpus.zip215(),
+			...corpus.edgeCases(),
+		];
+		expect(vectors.length).toBeGreaterThanOrEqual(1_400);
+
+		const allAcceptedItems: Ed25519BatchVerifyItem[] = [];
+		const diffs: string[] = [];
+
+		for (let i = 0; i < vectors.length; i++) {
+			const v = vectors[i];
+			const expected = nobleVerifyV2(v.sig, v.msg, v.pub);
+			const item: Ed25519BatchVerifyItem = { signature: v.sig, message: v.msg, publicKey: v.pub };
+			const syncRes = verifyEd25519BatchStrictSync([item], { minBatchSize: 1 });
+			if (syncRes.allValid !== expected) {
+				diffs.push(`${v.group}#${v.id ?? i}: expected=${expected} got=${syncRes.allValid}`);
+			}
+			// Every valid vector under noble zip215:false (including cofactored small-order R / mixed-order A)
+			// must pass directly on the audited Rust ed25519-zebra WASM fast path!
+			if (expected) {
+				expect(syncRes.backend, `${v.group}#${v.id ?? i}`).toBe("wasm-batch");
+				allAcceptedItems.push(item);
+			}
+		}
+
+		expect(diffs).toEqual([]);
+		expect(allAcceptedItems.length).toBeGreaterThan(1_000);
+
+		// Verify ALL accepted corpus vectors together in ONE single coarse Rust WASM batch call!
+		const batchSync = verifyEd25519BatchStrictSync(allAcceptedItems);
+		expect(batchSync).toEqual({
+			allValid: true,
+			verifiedCount: allAcceptedItems.length,
+			failedIndices: [],
+			backend: "wasm-batch",
+		});
+		const batchAsync = await verifyArchiveSignatureBatchStrict(allAcceptedItems);
+		expect(batchAsync).toEqual(batchSync);
 	}, 60_000);
 });

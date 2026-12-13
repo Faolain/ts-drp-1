@@ -2,6 +2,13 @@ import { sha512 as nobleSha512 } from "@noble/hashes/sha2";
 import { verifyEd25519Async } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 
 import { BULK_WASM_BASE64, BULK_WASM_BYTE_LENGTH, BULK_WASM_SHA256 } from "./bulk-wasm-bytes.js";
+import {
+	ED25519_BATCH_WASM_BACKEND,
+	ED25519_BATCH_WASM_BASE64,
+	ED25519_BATCH_WASM_BYTE_LENGTH,
+	ED25519_BATCH_WASM_GZIP_BYTE_LENGTH,
+	ED25519_BATCH_WASM_SHA256,
+} from "./ed25519-batch-wasm-bytes.js";
 
 /** Hard ceiling on a single WASM deflate-raw input buffer (8 MiB, prevents unbounded linear-memory growth). */
 export const MAX_WASM_DEFLATE_INPUT_BYTES = 8 * 1024 * 1024;
@@ -11,10 +18,17 @@ export const MAX_WASM_COLUMNAR_SLAB_BYTES = 16 * 1024 * 1024;
 export const MAX_WASM_COLUMNAR_RECORDS = 4096;
 /** Hard ceiling on signatures verified in a single coarse WASM Ed25519 batch call. */
 export const MAX_WASM_ED25519_BATCH_SIZE = 4096;
-/** Default minimum batch size to engage coarse WASM Pippenger multi-scalar multiplication. */
+/** Default minimum batch size to engage coarse WASM Ed25519 multi-scalar batch verification. */
 export const DEFAULT_ED25519_MIN_BATCH_SIZE = 16;
 
-export { BULK_WASM_BYTE_LENGTH, BULK_WASM_SHA256 };
+export {
+	BULK_WASM_BYTE_LENGTH,
+	BULK_WASM_SHA256,
+	ED25519_BATCH_WASM_BACKEND,
+	ED25519_BATCH_WASM_BYTE_LENGTH,
+	ED25519_BATCH_WASM_GZIP_BYTE_LENGTH,
+	ED25519_BATCH_WASM_SHA256,
+};
 
 const PACK_ERR_FALLBACK_TO_TS = -2;
 const PACK_ERR_DIGEST_MISMATCH = -3;
@@ -80,10 +94,17 @@ interface BulkWasmExports {
 		outCap: number
 	): number;
 	getLastUncompressedBodyLen(): number;
-	verifyEd25519BatchWasm(count: number, entriesPtr: number, workPtr: number): number;
+}
+
+interface Ed25519BatchWasmExports {
+	readonly memory: WebAssembly.Memory;
+	alloc_buf(len: number): number;
+	free_buf(ptr: number, len: number): void;
+	verify_ed25519_batch(entriesPtr: number, count: number, seedPtr: number): number;
 }
 
 let cachedWasm: BulkWasmExports | null | undefined;
+let cachedEd25519BatchWasm: Ed25519BatchWasmExports | null | undefined;
 
 function decodeBase64Pure(b64: string): Uint8Array<ArrayBuffer> {
 	if (typeof globalThis.atob === "function") {
@@ -141,8 +162,7 @@ function getWasmAccelerator(): BulkWasmExports | null {
 			typeof exp.ensureScratchBytes === "function" &&
 			typeof exp.deflateRawFixedWasm === "function" &&
 			typeof exp.packColumnarSegmentWasm === "function" &&
-			typeof exp.getLastUncompressedBodyLen === "function" &&
-			typeof exp.verifyEd25519BatchWasm === "function"
+			typeof exp.getLastUncompressedBodyLen === "function"
 		) {
 			cachedWasm = exp as BulkWasmExports;
 			return cachedWasm;
@@ -154,11 +174,51 @@ function getWasmAccelerator(): BulkWasmExports | null {
 	return null;
 }
 
+function getEd25519BatchWasm(): Ed25519BatchWasmExports | null {
+	if (cachedEd25519BatchWasm !== undefined) return cachedEd25519BatchWasm;
+	try {
+		if (typeof WebAssembly !== "object" || typeof WebAssembly.Module !== "function") {
+			cachedEd25519BatchWasm = null;
+			return null;
+		}
+		const bytes = decodeBase64Pure(ED25519_BATCH_WASM_BASE64);
+		if (bytes.byteLength !== ED25519_BATCH_WASM_BYTE_LENGTH) {
+			cachedEd25519BatchWasm = null;
+			return null;
+		}
+		const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+		const mod = new WebAssembly.Module(buffer);
+		const inst = new WebAssembly.Instance(mod, {});
+		const exp = inst.exports as unknown as Partial<Ed25519BatchWasmExports>;
+		if (
+			exp.memory instanceof WebAssembly.Memory &&
+			typeof exp.alloc_buf === "function" &&
+			typeof exp.free_buf === "function" &&
+			typeof exp.verify_ed25519_batch === "function"
+		) {
+			cachedEd25519BatchWasm = exp as Ed25519BatchWasmExports;
+			return cachedEd25519BatchWasm;
+		}
+	} catch {
+		// Graceful fallback to per-signature strict verification when WebAssembly is unavailable or blocked by CSP.
+	}
+	cachedEd25519BatchWasm = null;
+	return null;
+}
+
 /**
  * Returns true if the coarse-grained bulk WASM accelerator instantiated cleanly on this host.
  */
 export function isWasmAcceleratorAvailable(): boolean {
 	return getWasmAccelerator() !== null;
+}
+
+/**
+ * Returns true if the audited Rust `ed25519-zebra` WASM batch verifier instantiated cleanly on this host.
+ * @returns Whether the embedded Rust Ed25519 batch WASM module is available.
+ */
+export function isEd25519BatchWasmAvailable(): boolean {
+	return getEd25519BatchWasm() !== null;
 }
 
 /**
@@ -492,15 +552,14 @@ function ed25519Zip215FalseByteRefused(signature: Uint8Array, publicKey: Uint8Ar
 }
 
 /**
- * Strict non-malleable batch fast-path byte pre-check for coarse WASM Ed25519 verification:
- * enforces all `ts-drp-ed25519-acceptance-v2` (`zip215: false`) byte checks AND excludes small-order
- * `R` points from the cofactorless batch fast path (routing any torsion edge cases to the exact
- * per-signature `zip215: false` fallback).
+ * Strict non-malleable byte pre-check matching `ts-drp-ed25519-acceptance-v2` (`noble zip215: false`):
+ * enforces canonical `y < p` and `!(x = 0 && sign = 1)` for `A` and `R`, canonical `S < L`, and rejects
+ * all 8 small-order torsion public keys `A`. Because the audited Rust `ed25519-zebra` WASM kernel
+ * verifies the cofactored equation `[8](sum z_i R_i + sum z_i k_i A_i - (sum z_i S_i) B) == O`,
+ * valid cofactored signatures with small-order `R` or mixed-order `A`/`R` pass directly on the fast path.
  */
 export function ed25519StrictPrecheckBytes(signature: Uint8Array, publicKey: Uint8Array): boolean {
-	if (ed25519Zip215FalseByteRefused(signature, publicKey)) return false;
-	if (isSmallOrder(signature)) return false;
-	return true;
+	return !ed25519Zip215FalseByteRefused(signature, publicKey);
 }
 
 // ============================================================================
@@ -752,35 +811,29 @@ function verifySingleNativeStrict(signature: Uint8Array, message: Uint8Array, pu
 	}
 }
 
-function fillCsprng128(out: Uint8Array<ArrayBuffer>, count: number): boolean {
+const RUST_ED25519_ENTRY_BYTES = 104;
+const RUST_ED25519_SEED_BYTES = 32;
+
+function fillCsprngSeed32(out: Uint8Array<ArrayBuffer>): boolean {
 	const cryptoObj = globalThis.crypto;
 	if (cryptoObj === undefined || typeof cryptoObj.getRandomValues !== "function") {
 		return false;
 	}
 	try {
-		// WebCrypto getRandomValues caps at 65,536 bytes per call; chunk safely.
-		const totalBytes = count * 16;
-		for (let off = 0; off < totalBytes; off += 65536) {
-			const len = Math.min(65536, totalBytes - off);
-			cryptoObj.getRandomValues(out.subarray(off, off + len));
-		}
+		cryptoObj.getRandomValues(out);
+		return true;
 	} catch {
 		return false;
 	}
-	// Guarantee every 128-bit randomizer z_i is strictly non-zero (set bit 0 -> odd in [1, 2^128 - 1]).
-	for (let i = 0; i < count; i++) {
-		out[i * 16] = (out[i * 16] ?? 0) | 1;
-	}
-	return true;
 }
 
 function runWasmBatchChunk(
-	wasm: BulkWasmExports,
+	wasm: Ed25519BatchWasmExports,
 	items: readonly Ed25519BatchVerifyItem[],
 	startIdx: number,
 	chunkLen: number
 ): boolean {
-	// Strict byte pre-check EVERY item in the chunk BEFORE touching WASM linear memory.
+	// Strict `ts-drp-ed25519-acceptance-v2` byte pre-check EVERY item BEFORE touching WASM linear memory.
 	let totalMsgBytes = 0;
 	for (let i = 0; i < chunkLen; i++) {
 		const item = items[startIdx + i];
@@ -796,60 +849,70 @@ function runWasmBatchChunk(
 		if (totalMsgBytes > MAX_WASM_COLUMNAR_SLAB_BYTES) return false;
 	}
 
-	const entriesBytes = Math.ceil((chunkLen * 120) / 16) * 16;
-	const msgsBytes = Math.ceil(totalMsgBytes / 16) * 16;
-	// workPtr needs: count*160 (R) + count*160 (A) + count*32 (c_j) + count*36 (rDigits) + (count+1)*68 (aDigits)
-	const workBytes = chunkLen * 456 + 256;
-	const totalNeeded = entriesBytes + msgsBytes + workBytes;
+	const entriesBytes = chunkLen * RUST_ED25519_ENTRY_BYTES;
+	const totalNeeded = RUST_ED25519_SEED_BYTES + entriesBytes + totalMsgBytes;
 	if (totalNeeded > MAX_WASM_COLUMNAR_SLAB_BYTES) return false;
 
-	const zBuf = new Uint8Array(chunkLen * 16);
-	if (!fillCsprng128(zBuf, chunkLen)) return false;
+	const seed32 = new Uint8Array(RUST_ED25519_SEED_BYTES);
+	if (!fillCsprngSeed32(seed32)) return false;
 
-	const base = wasm.ensureScratchBytes(totalNeeded, MAX_WASM_COLUMNAR_SLAB_BYTES);
-	if (base === 0) return false;
-
-	const entriesPtr = base;
-	const msgsPtr = entriesPtr + entriesBytes;
-	const workPtr = msgsPtr + msgsBytes;
-
+	let base = 0;
 	try {
+		base = wasm.alloc_buf(totalNeeded);
+		if (base === 0) return false;
+
+		const seedPtr = base;
+		const entriesPtr = seedPtr + RUST_ED25519_SEED_BYTES;
+		const msgsPtr = entriesPtr + entriesBytes;
+		const msgsEnd = msgsPtr + totalMsgBytes;
+
 		const memU8 = new Uint8Array(wasm.memory.buffer);
 		const memView = new DataView(wasm.memory.buffer);
+
+		memU8.set(seed32, seedPtr);
 
 		let msgCursor = msgsPtr;
 		for (let i = 0; i < chunkLen; i++) {
 			const item = items[startIdx + i];
 			const msgLen = item.message.byteLength;
-			if (item.signature.byteLength !== 64 || item.publicKey.byteLength !== 32 || msgCursor + msgLen > workPtr) {
+			if (item.signature.byteLength !== 64 || item.publicKey.byteLength !== 32 || msgCursor + msgLen > msgsEnd) {
 				return false;
 			}
-			const eOff = entriesPtr + i * 120;
+			const eOff = entriesPtr + i * RUST_ED25519_ENTRY_BYTES;
 			memU8.set(item.signature, eOff);
 			memU8.set(item.publicKey, eOff + 64);
-			memU8.set(zBuf.subarray(i * 16, i * 16 + 16), eOff + 96);
-			memView.setUint32(eOff + 112, msgCursor, true);
-			memView.setInt32(eOff + 116, msgLen, true);
+			memView.setUint32(eOff + 96, msgCursor, true);
+			memView.setUint32(eOff + 100, msgLen, true);
 			if (msgLen > 0) {
 				memU8.set(item.message, msgCursor);
 				msgCursor += msgLen;
 			}
 		}
 
-		return wasm.verifyEd25519BatchWasm(chunkLen, entriesPtr, workPtr) === 1;
+		return wasm.verify_ed25519_batch(entriesPtr, chunkLen, seedPtr) === 1;
 	} catch {
 		return false;
+	} finally {
+		if (base !== 0) {
+			try {
+				wasm.free_buf(base, totalNeeded);
+			} catch {
+				// Ignore cleanup trap; caller falls back to per-signature verification.
+			}
+		}
 	}
 }
 
 /**
  * Synchronous coarse-grained batch Ed25519 verifier enforcing strict `zip215: false` non-malleability.
  *
- * - Runs strict pre-checks (`S < L`, canonical `R`/`A`, zero small-order torsion `A`/`R`) BEFORE batching.
- * - Executes Bos-Coster / signed-window Pippenger multi-scalar multiplication inside ONE coarse WASM call
- *   per chunk (up to `maxBatchSize`, default `4096`) using fresh 128-bit CSPRNG randomizers `z_i`.
+ * - Runs strict `ts-drp-ed25519-acceptance-v2` byte pre-checks (`S < L`, canonical `R`/`A`, zero small-order
+ *   torsion `A`) BEFORE batching.
+ * - Executes audited Rust `ed25519-zebra::batch::Verifier` (`curve25519-dalek` Coq formally-verified `fiat-crypto`
+ *   32-bit backend) inside ONE coarse WASM call per chunk (up to `maxBatchSize`, default `4096`) seeded with
+ *   a fresh 256-bit host WebCrypto CSPRNG seed driving `ChaCha12Rng`.
  * - On ANY batch failure, runs mandatory strict per-signature verification on that chunk to identify
- *   exact failing indices without ever accepting a forged, malleable, or small-order signature.
+ *   exact failing indices without ever accepting a forged, malleable, or small-order-key signature.
  */
 export function verifyEd25519BatchStrictSync(
 	items: readonly Ed25519BatchVerifyItem[],
@@ -868,7 +931,7 @@ export function verifyEd25519BatchStrictSync(
 		throw new RangeError("minBatchSize must be a positive safe integer");
 	}
 
-	const wasm = options?.forcePureFallback === true ? null : getWasmAccelerator();
+	const wasm = options?.forcePureFallback === true ? null : getEd25519BatchWasm();
 	const failedIndices: number[] = [];
 	let allChunksUsedBatch = true;
 
@@ -908,9 +971,9 @@ export function verifyEd25519BatchStrictSync(
 /**
  * Coarse-grained batch Ed25519 verifier for archival segment audits (`zip215: false` strictly enforced).
  *
- * Uses the single-call WASM Pippenger/Bos-Coster verifier for batches `>= minBatchSize` (default `16`),
- * and falls back on ANY batch failure (or WASM unavailability) to mandatory per-signature strict
- * `zip215: false` verification (`ed25519StrictPrecheckBytes` + `@ts-drp/protocol-v3` `verifyEd25519Async`)
+ * Uses the single-call audited Rust `ed25519-zebra` WASM batch verifier for batches `>= minBatchSize`
+ * (default `16`), and falls back on ANY batch failure (or WASM unavailability) to mandatory per-signature
+ * strict `zip215: false` verification (`ed25519StrictPrecheckBytes` + `@ts-drp/protocol-v3` `verifyEd25519Async`)
  * reporting every failing index deterministically.
  */
 export async function verifyArchiveSignatureBatchStrict(
@@ -930,7 +993,7 @@ export async function verifyArchiveSignatureBatchStrict(
 		throw new RangeError("minBatchSize must be a positive safe integer");
 	}
 
-	const wasm = options?.forcePureFallback === true ? null : getWasmAccelerator();
+	const wasm = options?.forcePureFallback === true ? null : getEd25519BatchWasm();
 	const failedIndices: number[] = [];
 	let allChunksUsedBatch = true;
 
