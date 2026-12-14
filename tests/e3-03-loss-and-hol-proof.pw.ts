@@ -1,8 +1,38 @@
-import { type CDPSession, expect, type Page, test, type TestInfo } from "@playwright/test";
+import { type BrowserContext, type CDPSession, expect, type Page, test, type TestInfo } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
 
 import { installGridRoomHeadAuthority } from "./fixtures/phase-3a1b/grid-room-head-authority";
+import { GRID_ROLLOVER_BUDGET } from "../examples/grid/src/rollover.js";
 
-const BROWSER_VERSION = "151.0.7922.34";
+const GRID_ROOM_HEAD_FACTORY = "__TS_DRP_GRID_ROOM_HEAD_AUTHORITY_FOR_OPEN__";
+const MIN_CHROMIUM_MAJOR_VERSION = 151;
+
+function resolvePinnedChromiumVersion(): string {
+	const rootRequire = createRequire(import.meta.url);
+	const testPackagePath = rootRequire.resolve("@playwright/test/package.json");
+	const playwrightPackagePath = createRequire(testPackagePath).resolve("playwright/package.json");
+	const corePackagePath = createRequire(playwrightPackagePath).resolve("playwright-core/package.json");
+	const browsersPath = path.join(path.dirname(corePackagePath), "browsers.json");
+	const manifest = JSON.parse(readFileSync(browsersPath, "utf8")) as {
+		readonly browsers?: readonly Readonly<{ readonly browserVersion?: unknown; readonly name?: unknown }>[];
+	};
+	const entry = manifest.browsers?.find((browser) => browser.name === "chromium");
+	const version = entry?.browserVersion;
+	if (typeof version !== "string") {
+		throw new TypeError(`Expected string Chromium browserVersion in ${browsersPath}`);
+	}
+	const match = /^(\d+)\.\d+\.\d+\.\d+$/u.exec(version);
+	if (match === null || Number(match[1]) < MIN_CHROMIUM_MAJOR_VERSION) {
+		throw new RangeError(
+			`Expected pinned Playwright Chromium major >= ${String(MIN_CHROMIUM_MAJOR_VERSION)}, got ${version}`
+		);
+	}
+	return version;
+}
+
+const BROWSER_VERSION = resolvePinnedChromiumVersion();
 const CALIBRATION_LOSS_PERCENT = 100;
 const CAMPAIGN_LOSS_PERCENT = 30;
 const LATENCY_MS = 40;
@@ -79,6 +109,7 @@ interface ZoneSnapshot {
 	readonly enrollment: string;
 	readonly invite: string;
 	readonly localPeerId: string;
+	readonly outcomeContext: Readonly<{ readonly epoch: number }> | null;
 	readonly rawTransport: Readonly<{
 		readonly authenticatedConnectionLosses: number;
 		readonly backpressuredDrops: number;
@@ -1133,6 +1164,17 @@ async function network(page: Page): Promise<NetworkSnapshot> {
 	});
 }
 
+async function installIndependentGridRoomHeadAuthorities(
+	creatorContext: BrowserContext,
+	receiverContext: BrowserContext
+): Promise<void> {
+	// Two distinct players, each with its own external room-head account (matching E4-03's setup):
+	// one shared account advances its floor when the creator rolls over, causing the product to
+	// refuse the member's successor install behind that floor.
+	await installGridRoomHeadAuthority([creatorContext], GRID_ROOM_HEAD_FACTORY);
+	await installGridRoomHeadAuthority([receiverContext], GRID_ROOM_HEAD_FACTORY, "create");
+}
+
 async function createZone(
 	creator: Page,
 	receiver: Page
@@ -1151,12 +1193,26 @@ async function createZone(
 	await expect.poll(async () => (await zone(receiver)).zoneId).toBe(created.zoneId);
 	await expect.poll(async () => (await zone(creator)).durableVertexCount).toBe(2);
 	await expect.poll(async () => (await zone(receiver)).durableVertexCount).toBe(2);
+	// The shipped Grid creator closes an epoch one idle period (GRID_ROLLOVER_BUDGET.idleMs) after
+	// its last admitted vertex (the join's vertices here). Because the E3-03 loss campaign runs
+	// longer than that idle window without admitting durable vertices, wait for that single
+	// post-join rollover to install on both players and for raw links to reopen before taking the
+	// durable baseline and transport snapshots.
+	const epochOf = async (page: Page): Promise<number> => (await zone(page)).outcomeContext?.epoch ?? -1;
+	const joinedEpoch = await epochOf(creator);
+	await expect
+		.poll(async () => Promise.all([epochOf(creator), epochOf(receiver)]), {
+			timeout: GRID_ROLLOVER_BUDGET.idleMs + 60_000,
+		})
+		.toEqual([joinedEpoch + 1, joinedEpoch + 1]);
 	const durableBaseline = (await zone(creator)).durableVertexCount;
+	expect((await zone(receiver)).durableVertexCount).toBe(durableBaseline);
+	const rawReceivedBefore = (await zone(receiver)).rawTransport.received;
 	await expect
 		.poll(
 			async () => {
 				await creator.evaluate(() => window.__TS_DRP_V3_ZONE__?.move(1, 0));
-				return (await zone(receiver)).rawTransport.received;
+				return (await zone(receiver)).rawTransport.received - rawReceivedBefore;
 			},
 			{ intervals: [100, 250, 500, 1_000] }
 		)
@@ -1169,6 +1225,16 @@ async function createZone(
 				maxRetransmits: 0,
 				ordered: false,
 				peerId: receiverNetwork.peerId,
+			},
+		]);
+	await expect
+		.poll(async () => (await zone(receiver)).rawTransport.links)
+		.toEqual([
+			{
+				label: "ts-drp-ephemeral/1",
+				maxRetransmits: 0,
+				ordered: false,
+				peerId: creatorNetwork.peerId,
 			},
 		]);
 	return Object.freeze({
@@ -9735,7 +9801,7 @@ if (process.env["D108E4G_TELEMETRY"] === "1") {
 		test.setTimeout(180_000);
 		const creatorContext = await browser.newContext();
 		const receiverContext = await browser.newContext();
-		await installGridRoomHeadAuthority([creatorContext, receiverContext]);
+		await installIndependentGridRoomHeadAuthorities(creatorContext, receiverContext);
 		await Promise.all([
 			creatorContext.addInitScript(installRtcObserver),
 			receiverContext.addInitScript(installRtcObserver),
@@ -10045,7 +10111,7 @@ if (process.env["D108E4AY_RESET_REPLAY"] === "1") {
 		expect(browser.version()).toBe(BROWSER_VERSION);
 		const creatorContext = await browser.newContext();
 		const receiverContext = await browser.newContext();
-		await installGridRoomHeadAuthority([creatorContext, receiverContext]);
+		await installIndependentGridRoomHeadAuthorities(creatorContext, receiverContext);
 		await Promise.all([
 			creatorContext.addInitScript(installRtcObserver),
 			receiverContext.addInitScript(installRtcObserver),
@@ -10231,7 +10297,7 @@ test("three fixed browser trials prove raw freshness and no head-of-line blockin
 	expect(browser.version()).toBe(BROWSER_VERSION);
 	const creatorContext = await browser.newContext();
 	const receiverContext = await browser.newContext();
-	await installGridRoomHeadAuthority([creatorContext, receiverContext]);
+	await installIndependentGridRoomHeadAuthorities(creatorContext, receiverContext);
 	await Promise.all([
 		creatorContext.addInitScript(installRtcObserver),
 		receiverContext.addInitScript(installRtcObserver),
