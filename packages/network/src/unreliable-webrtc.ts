@@ -41,6 +41,7 @@ const MAX_CANDIDATES = 32;
 const MAX_SDP_BYTES = 16_384;
 const MAX_SIGNALING_FRAME_BYTES = 65_536;
 const SETUP_TIMEOUT_MS = 10_000;
+const ICE_GATHER_SETTLE_MS = 1_500;
 const BUFFERED_AMOUNT_CEILING = 65_536;
 
 export interface DRPUnreliableWebRtcSnapshot {
@@ -406,34 +407,78 @@ function candidateInit(candidate: RTCIceCandidate): RTCIceCandidateInit {
 
 async function localDescription(
 	pc: RTCPeerConnection,
-	description: RTCSessionDescriptionInit
+	description: RTCSessionDescriptionInit,
+	signal: AbortSignal
 ): Promise<SignalDescription> {
+	if (signal.aborted) throw errorFrom(signal.reason, "RTC local description aborted");
 	const candidates: RTCIceCandidateInit[] = [];
 	let malformedCandidate = false;
 	let complete = pc.iceGatheringState === "complete";
+	let settleTimer: ReturnType<typeof setTimeout> | undefined;
 	let resolveComplete: (() => void) | undefined;
+	let rejectAbort: ((error: Error) => void) | undefined;
 	const completion = new Promise<void>((resolve) => {
 		resolveComplete = resolve;
 	});
+	const aborted = new Promise<never>((_resolve, reject) => {
+		rejectAbort = reject;
+	});
+	aborted.catch(() => undefined);
+	const clearSettleTimer = (): void => {
+		if (settleTimer !== undefined) {
+			clearTimeout(settleTimer);
+			settleTimer = undefined;
+		}
+	};
+	const finishGathering = (): void => {
+		if (complete) return;
+		complete = true;
+		clearSettleTimer();
+		resolveComplete?.();
+	};
+	const armSettleTimer = (): void => {
+		if (complete || settleTimer !== undefined) return;
+		settleTimer = setTimeout(() => {
+			settleTimer = undefined;
+			finishGathering();
+		}, ICE_GATHER_SETTLE_MS);
+	};
+	const onAbort = (): void => {
+		clearSettleTimer();
+		rejectAbort?.(errorFrom(signal.reason, "RTC local description aborted"));
+	};
 	const onCandidate = (event: RTCPeerConnectionIceEvent): void => {
 		if (event.candidate === null) {
-			complete = true;
-			resolveComplete?.();
+			finishGathering();
 			return;
 		}
 		if (event.candidate === undefined) {
 			malformedCandidate = true;
 			return;
 		}
-		candidates.push(candidateInit(event.candidate));
+		const init = candidateInit(event.candidate);
+		candidates.push(init);
+		if (typeof init.candidate === "string" && init.candidate.length > 0) armSettleTimer();
+	};
+	const onGatheringStateChange = (): void => {
+		if (pc.iceGatheringState === "complete") finishGathering();
 	};
 	pc.addEventListener("icecandidate", onCandidate);
+	pc.addEventListener("icegatheringstatechange", onGatheringStateChange);
+	signal.addEventListener("abort", onAbort, { once: true });
 	try {
-		await pc.setLocalDescription(description);
-		if (pc.iceGatheringState === "complete") complete = true;
-		if (!complete) await completion;
+		const setLocal = pc.setLocalDescription(description);
+		setLocal.catch(() => undefined);
+		await Promise.race([setLocal, aborted]);
+		if (signal.aborted) throw errorFrom(signal.reason, "RTC local description aborted");
+		if (pc.iceGatheringState === "complete") finishGathering();
+		if (!complete) await Promise.race([completion, aborted]);
+		if (signal.aborted) throw errorFrom(signal.reason, "RTC local description aborted");
 	} finally {
+		clearSettleTimer();
 		pc.removeEventListener("icecandidate", onCandidate);
+		pc.removeEventListener("icegatheringstatechange", onGatheringStateChange);
+		signal.removeEventListener("abort", onAbort);
 	}
 	if (malformedCandidate || candidates.length > MAX_CANDIDATES) throw new Error("RTC candidate bound exceeded");
 	const selected = pc.localDescription ?? description;
@@ -966,7 +1011,7 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 			const channel = pc.createDataChannel(RAW_CHANNEL_LABEL, { maxRetransmits: 0, ordered: false });
 			channel.binaryType = "arraybuffer";
 			validateChannel(channel);
-			const offer = await localDescription(pc, await pc.createOffer());
+			const offer = await localDescription(pc, await pc.createOffer(), signal);
 			const offerBytes = encodeDescription(offer);
 			const answer = decodeDescription(await connection.exchange(offerBytes, signal), "answer");
 			if (authenticatedClosed || !this.#isCurrent(connection)) throw new Error("authenticated connection changed");
@@ -1164,7 +1209,7 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 			if (inboundChannelError !== undefined) throw inboundChannelError;
 			await addRemoteCandidates(pc, offer.candidates);
 			if (!ownsSetup()) throw errorFrom(signal.reason, "RTC accept setup ended");
-			const answer = await localDescription(pc, await pc.createAnswer());
+			const answer = await localDescription(pc, await pc.createAnswer(), signal);
 			if (!ownsSetup()) throw errorFrom(signal.reason, "RTC accept setup ended");
 			validateSctp(pc);
 			const finish = async (): Promise<void> => {
