@@ -23,7 +23,7 @@ Abbreviations:
 - BSL = [specs/bounded-storage-lifecycle/README.md](README.md)
 - R2E = [specs/bounded-storage-lifecycle/requirements-to-evidence.md](requirements-to-evidence.md)
 - 6B = [specs/done/phase-6b-bounded-pruning/README.md](../done/phase-6b-bounded-pruning/README.md) (archived rationale; historical 6B01/6B04 slice rules folded into that README)
-- E35 = [specs/e3-e5-fabric-golden-path/README.md](../e3-e5-fabric-golden-path/README.md)
+- E35 = [specs/done/e3-e5-fabric-golden-path/README.md](../done/e3-e5-fabric-golden-path/README.md) (archived rationale; E3–E5 shipped including referee arm)
 - 02D = [slices/02d-declaration-free-shipped-startup.md](slices/02d-declaration-free-shipped-startup.md)
 - PLAN = docs/production-hardening/production-hardening-tdd-plan-v2.md
 - Code files: creator-closed-rollback-data.ts = packages/node/src/internal/creator-closed-rollback-data.ts;

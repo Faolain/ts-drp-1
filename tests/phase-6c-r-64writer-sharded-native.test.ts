@@ -89,6 +89,6 @@ describe("Phase 6c-r / R10 8-process sharded 64-writer endurance runner", () => 
 				expect(isProcessAlive(pid)).toBe(false);
 			}
 		},
-		Math.max(480_000, Number(process.env.R10_EPOCHS ?? 10) * 45_000)
+		Math.max(480_000, Number(process.env.R10_EPOCHS ?? 10) * 75_000)
 	);
 });

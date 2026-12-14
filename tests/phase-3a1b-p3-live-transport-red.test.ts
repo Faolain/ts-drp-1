@@ -2386,7 +2386,6 @@ describe("Phase 3a-1B Seam 3 private live-plane RED", () => {
 			"@ts-drp/tracer",
 			"@ts-drp/types",
 			"@ts-drp/utils",
-			"@ts-drp/validation",
 			"@types/node",
 			"dotenv",
 			"esbuild-plugins-node-modules-polyfill",

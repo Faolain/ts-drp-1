@@ -97,9 +97,12 @@ export default defineRoomWorkerApp<ZoneWorkerInit>({
 			"rehearseMigration": () => zone.rehearseMigration(),
 			"activateMigration": (receipt: Parameters<typeof zone.activateMigration>[0]) => zone.activateMigration(receipt),
 			"approveTradeIntent": (input: Parameters<typeof zone.approveTradeIntent>[0]) => zone.approveTradeIntent(input),
+			"approveTradeIntentAsReferee": (input: Parameters<typeof zone.approveTradeIntentAsReferee>[0]) =>
+				zone.approveTradeIntentAsReferee(input),
 			"prepareTradeIntent": (input: Parameters<typeof zone.prepareTradeIntent>[0]) => zone.prepareTradeIntent(input),
 			"finalizeTradeIntent": (input: Parameters<typeof zone.finalizeTradeIntent>[0]) => zone.finalizeTradeIntent(input),
 			"commitTradeIntent": (input: Parameters<typeof zone.commitTradeIntent>[0]) => zone.commitTradeIntent(input),
+			"setRefereeRole": (input: Parameters<typeof zone.setRefereeRole>[0]) => zone.setRefereeRole(input),
 			"publishAoiPopulation": (input: Parameters<typeof zone.publishAoiPopulation>[0]) =>
 				zone.publishAoiPopulation(input),
 			"fabric.reset": (trialId: string) => zone.fabric.reset(trialId),

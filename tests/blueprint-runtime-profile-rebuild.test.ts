@@ -181,7 +181,7 @@ describe("the parameterized blueprint toolchain (row 183, owner decision #32)", 
 		const pairs = [
 			[
 				"examples/grid/src/zone-catalog-material.json",
-				"a35564f8d7bb4c3c133d1c1d8696b7b21b3029a146c5fe6ac8ef6dbef502acba",
+				"22dffa1aac6a1557607727d4c5ade7a6eeb9896374a719077e7498556bd10ea6",
 				[grid + "zone-state-artifact.mts", arena + "zone-state-artifact.mts"],
 			],
 			[

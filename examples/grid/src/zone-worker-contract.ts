@@ -51,9 +51,11 @@ export const ZONE_WORKER_CONTRACT = defineRoomWorkerContract({
 		"rehearseMigration": call(),
 		"activateMigration": call(),
 		"approveTradeIntent": call(),
+		"approveTradeIntentAsReferee": call(),
 		"prepareTradeIntent": call(),
 		"finalizeTradeIntent": call(),
 		"commitTradeIntent": call(),
+		"setRefereeRole": call(),
 		"publishAoiPopulation": call(),
 		"fabric.reset": call(),
 		"fabric.runTrial": call(),
@@ -127,9 +129,11 @@ export interface ZoneWorkerCommands {
 	"rehearseMigration": V3ZoneApi["rehearseMigration"];
 	"activateMigration": V3ZoneApi["activateMigration"];
 	"approveTradeIntent": V3ZoneApi["approveTradeIntent"];
+	"approveTradeIntentAsReferee": V3ZoneApi["approveTradeIntentAsReferee"];
 	"prepareTradeIntent": V3ZoneApi["prepareTradeIntent"];
 	"finalizeTradeIntent": V3ZoneApi["finalizeTradeIntent"];
 	"commitTradeIntent": V3ZoneApi["commitTradeIntent"];
+	"setRefereeRole": V3ZoneApi["setRefereeRole"];
 	"publishAoiPopulation": V3ZoneApi["publishAoiPopulation"];
 	"fabric.reset": ZoneFabricWorkbench["reset"];
 	"fabric.runTrial": ZoneFabricWorkbench["runTrial"];

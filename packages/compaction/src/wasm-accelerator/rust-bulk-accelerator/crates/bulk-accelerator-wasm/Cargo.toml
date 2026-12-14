@@ -1,0 +1,14 @@
+[package]
+name = "ts-drp-bulk-accelerator-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+dlmalloc.workspace = true
+sha2.workspace = true
+ts-drp-rfc1951 = { path = "../rfc1951" }

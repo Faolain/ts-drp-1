@@ -370,7 +370,7 @@ describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
 			const artBytes = readFileSync(join(outDir, "artifact.mjs"));
 			// Pin the complete original JS, including the toolchain-generated export table.
 			expect(createHash("sha256").update(artBytes).digest("hex")).toBe(
-				"0e9b54395140cf2ec83c45c377d45d0459da9b99b67be3b0a262d6fd795cf8d7"
+				"4470ffd328e57d59c35e36e3b6fbc695536acbee35ee926f420533c921f0d2ee"
 			);
 			expect(artBytes.toString("utf8")).not.toMatch(/\/\*|\/\//u);
 			expectMatchingArtifact(sourcePath, artBytes);

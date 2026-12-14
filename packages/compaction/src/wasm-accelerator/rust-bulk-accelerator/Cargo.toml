@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rfc1951",
+    "crates/miniz-rfc1951-wasm",
+    "crates/bulk-accelerator-wasm",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+dlmalloc = { version = "0.2", features = ["global"] }
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+sha2 = { version = "0.10", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

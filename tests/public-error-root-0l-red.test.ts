@@ -10,13 +10,6 @@ import {
 	UnsupportedProfileError,
 } from "../packages/protocol-v2/src/index.js";
 import * as typesRoot from "../packages/types/src/index.js";
-import {
-	DRPValidationError,
-	InvalidDependenciesError,
-	InvalidHashError,
-	InvalidTimestampError,
-	VertexValidationError,
-} from "../packages/validation/src/index.js";
 
 interface ErrorRoot {
 	DRPError: new (code: string, message?: string, options?: ErrorOptions) => Error & { readonly code: string };
@@ -113,11 +106,6 @@ describe("Phase 0l @ts-drp/errors public root RED", () => {
 		["EmptyQuorumCertificateError", new EmptyQuorumCertificateError(), "EMPTY_QC"],
 		["MixedQuorumCertificateError", new MixedQuorumCertificateError(), "MIXED_QC"],
 		["UnsupportedProfileError", new UnsupportedProfileError("unknown", "unknown"), "UNSUPPORTED_PROFILE"],
-		["DRPValidationError", new DRPValidationError({ message: "invalid schema" } as never), "DRP_VALIDATION"],
-		["InvalidDependenciesError", new InvalidDependenciesError(), "INVALID_DEPENDENCIES"],
-		["InvalidHashError", new InvalidHashError(), "INVALID_HASH"],
-		["InvalidTimestampError", new InvalidTimestampError(), "INVALID_TIMESTAMP"],
-		["VertexValidationError", new VertexValidationError(new Error("graph access")), "VERTEX_VALIDATION_FAILED"],
 	] as const)("catalogues and recognizes %s with its exact public code", async (_name, error, code) => {
 		const errors = await loadErrorRoot();
 
@@ -178,23 +166,5 @@ describe("Phase 0l exclusion and no-taxonomy controls", () => {
 	it("keeps blueprints and types free of intentional runtime error classes", () => {
 		expect(runtimeErrorExports(blueprintsRoot)).toEqual([]);
 		expect(runtimeErrorExports(typesRoot)).toEqual([]);
-	});
-});
-
-describe("Phase 0l declared subpath reachability controls", () => {
-	it("retains all four declared validation runtime entry points", () => {
-		const manifest = JSON.parse(
-			readFileSync(new URL("../packages/validation/package.json", import.meta.url), "utf8")
-		) as {
-			exports: Record<string, { import: string; types: string }>;
-		};
-
-		expect(Object.keys(manifest.exports).sort()).toEqual([".", "./errors", "./message", "./vertex"]);
-		expect(manifest.exports).toEqual({
-			".": { import: "./dist/src/index.js", types: "./dist/src/index.d.ts" },
-			"./errors": { import: "./dist/src/errors.js", types: "./dist/src/errors.d.ts" },
-			"./message": { import: "./dist/src/schemas/message.js", types: "./dist/src/schemas/message.d.ts" },
-			"./vertex": { import: "./dist/src/vertex.js", types: "./dist/src/vertex.d.ts" },
-		});
 	});
 });

@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 
 import { installGridRoomHeadAuthority } from "./fixtures/phase-3a1b/grid-room-head-authority";
 import { importWorkspacePackageExportFile } from "./fixtures/shared/workspace-package-export-file.mjs";
+import { GRID_GENESIS_PROFILE } from "../examples/grid/src/profile.js";
 
 const { hashDomain } = (
 	await importWorkspacePackageExportFile({
@@ -25,13 +26,14 @@ interface PreparedIntent {
 }
 
 interface Snapshot {
-	readonly aclVersion: 1 | 2;
+	readonly aclVersion: 1 | 2 | 3;
 	readonly aclMembers: readonly Readonly<{ readonly author: string; readonly groups: readonly string[] }>[];
 	readonly durableVertexCount: number;
 	readonly enrollment: string;
 	readonly invite: string;
 	readonly localAuthor: string;
 	readonly localRoles: readonly string[];
+	readonly outcomeContext: Readonly<{ readonly epoch: number }> | null;
 	readonly outcomeCount: number;
 	readonly tradeIntent: Readonly<{ readonly status: string }>;
 }
@@ -102,7 +104,15 @@ function bytes(value: string): Uint8Array {
 test("one current referee decision makes one writer-issued outcome durable across reconnect", async ({ browser }) => {
 	test.setTimeout(180_000);
 	const contexts = await Promise.all([browser.newContext(), browser.newContext(), browser.newContext()]);
-	await installGridRoomHeadAuthority(contexts);
+	const [aliceContext, bobContext, refereeContext] = contexts;
+	if (aliceContext === undefined || bobContext === undefined || refereeContext === undefined) {
+		throw new Error("E502_CONTEXTS_ABSENT");
+	}
+	await Promise.all([
+		installGridRoomHeadAuthority([aliceContext]),
+		installGridRoomHeadAuthority([bobContext], undefined, "create-then-reopen"),
+		installGridRoomHeadAuthority([refereeContext], undefined, "create-then-reopen"),
+	]);
 	const [alice, bob, referee] = await Promise.all(contexts.map((context) => context.newPage()));
 	try {
 		await Promise.all([openGrid(alice), openGrid(bob), openGrid(referee)]);
@@ -126,17 +136,17 @@ test("one current referee decision makes one writer-issued outcome durable acros
 		]);
 		await expect.poll(async () => (await snapshot(referee)).durableVertexCount).toBe(3);
 		const refereeAuthor = (await snapshot(referee)).localAuthor;
+		const expectedAclVersion = GRID_GENESIS_PROFILE.latchedAclVersion;
 		await expect
 			.poll(async () => {
 				const values = await Promise.all([snapshot(alice), snapshot(bob), snapshot(referee)]);
-				return values.map((value) => [value.aclVersion, groupsFor(value, refereeAuthor)]);
+				return values.map((value) => [value.outcomeContext?.epoch, value.aclVersion, groupsFor(value, refereeAuthor)]);
 			})
 			.toEqual([
-				[2, ["writer"]],
-				[2, ["writer"]],
-				[2, ["writer"]],
+				[0, expectedAclVersion, ["writer"]],
+				[0, expectedAclVersion, ["writer"]],
+				[0, expectedAclVersion, ["writer"]],
 			]);
-		const roleBaseline = (await snapshot(alice)).durableVertexCount;
 		await alice.evaluate(
 			(author) => window.__TS_DRP_V3_ZONE__?.setRefereeRole({ author, enabled: true }),
 			refereeAuthor
@@ -144,12 +154,12 @@ test("one current referee decision makes one writer-issued outcome durable acros
 		await expect
 			.poll(async () => {
 				const values = await Promise.all([snapshot(alice), snapshot(bob), snapshot(referee)]);
-				return values.map((value) => [value.durableVertexCount, value.aclVersion, groupsFor(value, refereeAuthor)]);
+				return values.map((value) => [value.outcomeContext?.epoch, value.aclVersion, groupsFor(value, refereeAuthor)]);
 			})
 			.toEqual([
-				[roleBaseline + 2, 2, ["referee"]],
-				[roleBaseline + 2, 2, ["referee"]],
-				[roleBaseline + 2, 2, ["referee"]],
+				[1, expectedAclVersion, ["referee"]],
+				[1, expectedAclVersion, ["referee"]],
+				[1, expectedAclVersion, ["referee"]],
 			]);
 		await expect(
 			referee.evaluate(() =>
@@ -161,9 +171,9 @@ test("one current referee decision makes one writer-issued outcome durable acros
 		await expect
 			.poll(async () => {
 				const value = await snapshot(referee);
-				return [value.aclVersion, value.localRoles, groupsFor(value, refereeAuthor)];
+				return [value.outcomeContext?.epoch, value.aclVersion, value.localRoles, groupsFor(value, refereeAuthor)];
 			})
-			.toEqual([2, ["referee"], ["referee"]]);
+			.toEqual([1, expectedAclVersion, ["referee"], ["referee"]]);
 		await expect(
 			referee.evaluate(() =>
 				window.__TS_DRP_V3_ZONE__?.placeBlock({ id: "recovered-referee-must-not-write", kind: "stone", x: 2, y: 2 })

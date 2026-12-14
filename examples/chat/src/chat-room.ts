@@ -24,7 +24,11 @@ import {
 	V3RoomSuccessorUnavailable,
 } from "@ts-drp/example-v3-room";
 import type { DRPNode } from "@ts-drp/node";
-import { type ArchiveSegmentTransport, authenticateV3RoomCreatorInvite } from "@ts-drp/node/v3-room";
+import {
+	type ArchiveSegmentTransport,
+	authenticateV3RoomCreatorInvite,
+	type VerifiedArchiveContentPage,
+} from "@ts-drp/node/v3-room";
 import { DRP_DISCOVERY_TOPIC } from "@ts-drp/types";
 
 import {
@@ -146,10 +150,10 @@ export interface ChatRoom {
 	network(): ChatNetworkView;
 	/** Re-renders (the archive writes in later tasks) and lets an admin issue a due share update. */
 	refresh(): void;
-	/** Optional (Phase 7a): pages one older Merkle-verified archive segment on demand (0 bootstrap bytes). */
-	loadOlderArchivePage?(): Promise<ChatArchivePageLoadResult>;
-	/** Optional (Phase 7a): returns the verified archive paging client for the open room, if initialized. */
-	archiveHistory?(): ChatArchiveHistoryClient | undefined;
+	/** Optional (Phase 7a): pages one older Merkle-verified content-only archive segment on demand (0 bootstrap bytes). */
+	loadOlderArchivePage?(): Promise<ChatArchivePageLoadResult<VerifiedArchiveContentPage>>;
+	/** Optional (Phase 7a): returns the verified content-only archive paging client for the open room, if initialized. */
+	archiveHistory?(): ChatArchiveHistoryClient<VerifiedArchiveContentPage> | undefined;
 	/** Closes the chat (it joins admitted work); waits for the operations in progress first. */
 	close(): Promise<void>;
 }
@@ -251,7 +255,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 	// This device's history of the open room (outside room storage; display only).
 	let archive: ShippingChatLocalArchive | undefined;
 	// Phase 7a: bounded Merkle-verified demand-paging client (0 bootstrap archive bytes on open).
-	let verifiedArchiveHistory: ChatArchiveHistoryClient | undefined;
+	let verifiedArchiveHistory: ChatArchiveHistoryClient<VerifiedArchiveContentPage> | undefined;
 	let openContext: ChatOpenContext | undefined;
 	// The room-head authority the open room's replica was opened with (its account floor).
 	let roomAuthority: V3RoomHeadAuthority | undefined;
@@ -740,6 +744,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 					: createChatArchiveHistoryClient({
 							objectId: context.objectId,
 							transport: segmentTransport,
+							readMode: "content-only",
 						});
 			openContext = context;
 			observer = receiveOnly;
@@ -819,7 +824,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 			render();
 			updateShares();
 		},
-		async loadOlderArchivePage(): Promise<ChatArchivePageLoadResult> {
+		async loadOlderArchivePage(): Promise<ChatArchivePageLoadResult<VerifiedArchiveContentPage>> {
 			const selected = room;
 			const history = verifiedArchiveHistory;
 			if (selected === undefined || history === undefined) {
@@ -846,7 +851,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 			if (loaded.ok) render();
 			return loaded;
 		},
-		archiveHistory(): ChatArchiveHistoryClient | undefined {
+		archiveHistory(): ChatArchiveHistoryClient<VerifiedArchiveContentPage> | undefined {
 			return verifiedArchiveHistory;
 		},
 		async close(): Promise<void> {

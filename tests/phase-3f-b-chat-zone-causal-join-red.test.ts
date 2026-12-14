@@ -472,6 +472,7 @@ describe("Phase 3f-b real chat and zone causalJoin composition RED", () => {
 		]) as ProductApplication;
 		expect(application.batchableOperationActions).toEqual(["placeBlock"]);
 		expectExactOperations(application, [
+			"acl",
 			"applicationBatch",
 			"causalJoin",
 			"commit-outcome-v1",
@@ -567,6 +568,7 @@ describe("Phase 3f-b real chat and zone causalJoin composition RED", () => {
 					maxMessageBytes: 65_536,
 					maxSequencedKeys: 9,
 					maxSequencedSenders: 2,
+					wireVersion: 4,
 				});
 				expect(entrySession.openCommittedProjection.at(-1)).toBe(true);
 			}

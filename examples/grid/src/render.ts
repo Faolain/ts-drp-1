@@ -222,13 +222,25 @@ function renderTradeIntent(snapshot: ZoneSnapshot): void {
 	if (!(container instanceof HTMLElement)) return;
 	const heading = document.createElement("h2");
 	heading.textContent = "Co-signed trade intent";
+	const localRoles = snapshot.localRoles ?? [];
+	const role = document.createElement("p");
+	role.dataset.localRoles = localRoles.join(",");
+	role.textContent = localRoles.length === 0 ? "Role: none" : `Role: ${localRoles.join(", ")}`;
 	const intent = snapshot.tradeIntent;
+	const isRefereeDecision =
+		intent.approvalCount === 1 &&
+		(intent.status === "accepted" ||
+			intent.status === "recovered" ||
+			intent.status === "ready" ||
+			localRoles.includes("referee"));
 	const status = document.createElement("p");
 	status.dataset.tradeIntentStatus = intent.status;
 	status.textContent =
 		intent.status === "absent"
 			? "No trade intent prepared."
-			: `${intent.status}: ${String(intent.approvalCount)} / 2 approvals for ${intent.clientOperationId}`;
+			: isRefereeDecision
+				? `${intent.status}: referee signed decision (${String(intent.approvalCount)} / 1) for ${intent.clientOperationId}`
+				: `${intent.status}: ${String(intent.approvalCount)} / 2 approvals for ${intent.clientOperationId}`;
 	const context = document.createElement("p");
 	context.textContent =
 		intent.status === "absent"
@@ -236,7 +248,7 @@ function renderTradeIntent(snapshot: ZoneSnapshot): void {
 			: `Intent ${intent.intentDigest}; object ${intent.objectId}; epoch ${String(intent.epoch)}; counterparties ${intent.counterparties.join(
 					", "
 				)}`;
-	container.replaceChildren(heading, status, context);
+	container.replaceChildren(heading, role, status, context);
 }
 
 function renderAoiBandwidth(snapshot: ZoneSnapshot): void {

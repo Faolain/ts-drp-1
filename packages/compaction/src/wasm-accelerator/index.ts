@@ -86,6 +86,9 @@ interface BulkWasmExports {
 	getScratchBase(): number;
 	ensureScratchBytes(neededBytes: number, maxAllowedBytes: number): number;
 	deflateRawFixedWasm(inPtr: number, inLen: number, outPtr: number, outCap: number): number;
+	inflateRawBoundedWasm(inPtr: number, inLen: number, maxOut: number): number;
+	getLastInflateResultPtr(): number;
+	clearLastInflateResult(): void;
 	packColumnarSegmentWasm(
 		metaPtr: number,
 		recTablePtr: number,
@@ -149,18 +152,15 @@ function getWasmAccelerator(): BulkWasmExports | null {
 		}
 		const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
 		const mod = new WebAssembly.Module(buffer);
-		const inst = new WebAssembly.Instance(mod, {
-			env: {
-				abort: (): void => {
-					throw new Error("bulk WASM accelerator aborted");
-				},
-			},
-		});
+		const inst = new WebAssembly.Instance(mod, {});
 		const exp = inst.exports as unknown as Partial<BulkWasmExports>;
 		if (
 			exp.memory instanceof WebAssembly.Memory &&
 			typeof exp.ensureScratchBytes === "function" &&
 			typeof exp.deflateRawFixedWasm === "function" &&
+			typeof exp.inflateRawBoundedWasm === "function" &&
+			typeof exp.getLastInflateResultPtr === "function" &&
+			typeof exp.clearLastInflateResult === "function" &&
 			typeof exp.packColumnarSegmentWasm === "function" &&
 			typeof exp.getLastUncompressedBodyLen === "function"
 		) {
@@ -266,6 +266,64 @@ export function deflateRawWasm(
 
 	const memAfter = new Uint8Array(wasm.memory.buffer);
 	return memAfter.slice(outPtr, outPtr + outLen);
+}
+
+const INFLATE_ERR_MAX_OUTPUT_EXCEEDED = -2;
+const INFLATE_ERR_TRAILING_DATA = -3;
+const INFLATE_ERR_INVALID_STREAM = -4;
+
+/**
+ * Strictly bounded RFC 1951 raw-deflate decompressor backed by audited Rust `miniz_oxide` WASM.
+ * Enforces `maxDecompressedBytes` BEFORE over-allocation (zip-bomb safe) and rejects trailing
+ * bytes, multi-member streams, truncated bitstreams, and reserved/invalid Huffman symbols.
+ * @param input - Compressed RFC 1951 deflate-raw bytes.
+ * @param maxDecompressedBytes - Maximum permitted decompressed byte length.
+ * @returns Isolated decompressed `Uint8Array`.
+ */
+export function inflateRawBoundedWasm(input: Uint8Array, maxDecompressedBytes: number): Uint8Array {
+	if (!Number.isSafeInteger(maxDecompressedBytes) || maxDecompressedBytes < 0) {
+		throw new RangeError("maxDecompressedBytes must be a non-negative safe integer");
+	}
+	if (input.byteLength === 0) {
+		throw new TypeError("truncated deflate-raw bitstream");
+	}
+	const wasm = getWasmAccelerator();
+	if (wasm === null) {
+		throw new TypeError("RFC 1951 bounded inflate requires WebAssembly support");
+	}
+	const inLen = input.byteLength;
+	if (inLen > MAX_WASM_COLUMNAR_SLAB_BYTES) {
+		throw new RangeError(`archive deflate-raw compressed input exceeds ${MAX_WASM_COLUMNAR_SLAB_BYTES} bytes`);
+	}
+	const wasmMaxOut = Math.min(maxDecompressedBytes, MAX_WASM_COLUMNAR_SLAB_BYTES);
+	const inPtr = wasm.ensureScratchBytes(inLen, MAX_WASM_COLUMNAR_SLAB_BYTES);
+	if (inPtr === 0) {
+		throw new RangeError(`archive deflate-raw scratch allocation exceeded (${inLen} bytes)`);
+	}
+	new Uint8Array(wasm.memory.buffer).set(input, inPtr);
+
+	const outLen = wasm.inflateRawBoundedWasm(inPtr, inLen, wasmMaxOut);
+	if (outLen < 0) {
+		if (outLen === INFLATE_ERR_MAX_OUTPUT_EXCEEDED) {
+			throw new RangeError(
+				`archive deflate-raw decompressed size exceeds maxDecompressedBytes (${maxDecompressedBytes})`
+			);
+		}
+		if (outLen === INFLATE_ERR_TRAILING_DATA) {
+			throw new TypeError("trailing data after RFC 1951 deflate-raw stream");
+		}
+		if (outLen === INFLATE_ERR_INVALID_STREAM) {
+			throw new TypeError("invalid RFC 1951 deflate-raw stream");
+		}
+		throw new TypeError("invalid RFC 1951 deflate-raw arguments");
+	}
+	try {
+		if (outLen === 0) return new Uint8Array(0);
+		const resPtr = wasm.getLastInflateResultPtr();
+		return new Uint8Array(wasm.memory.buffer).slice(resPtr, resPtr + outLen);
+	} finally {
+		wasm.clearLastInflateResult();
+	}
 }
 
 // ============================================================================

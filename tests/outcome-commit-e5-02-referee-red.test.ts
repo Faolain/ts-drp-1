@@ -7,29 +7,8 @@ import * as outcomeCommit from "../packages/outcome-commit/src/index.js";
 type Prepared = ReturnType<typeof outcomeCommit.prepareOutcomeIntent>;
 type Admission = outcomeCommit.OutcomeCommitAdmissionOperation;
 
-type CreateRefereeAdmission = (
-	input: Readonly<{
-		readonly decision: outcomeCommit.OutcomeApproval;
-		readonly prepared: Prepared;
-	}>
-) => Admission;
-
-type CreateAclBoundPolicy = (
-	input: Readonly<{
-		readonly aclDigest: string;
-		readonly anchorDigest: string;
-		readonly epoch: number;
-		readonly exactCanonicalLatchedAclBytes: Uint8Array;
-		readonly maxEntries: number;
-		readonly objectId: string;
-	}>
-) => outcomeCommit.OutcomeCommitAdmissionPolicy;
-
-const createRefereeAdmission = Reflect.get(outcomeCommit, "createRefereeOutcomeCommitAdmissionOperation") as
-	| CreateRefereeAdmission
-	| undefined;
-const createAclBoundPolicy = outcomeCommit.createOutcomeCommitAdmissionPolicy as unknown as CreateAclBoundPolicy;
-const refereeOwnerReady = typeof createRefereeAdmission === "function";
+const createRefereeAdmission = outcomeCommit.createRefereeOutcomeCommitAdmissionOperation;
+const createAclBoundPolicy = outcomeCommit.createOutcomeCommitAdmissionPolicy;
 
 const ALICE_SEED = "11".repeat(32);
 const BOB_SEED = "22".repeat(32);
@@ -55,14 +34,14 @@ function aclBytes(
 	referee = REFEREE,
 	epoch = 7,
 	selectedObjectId = objectId,
-	version: 1 | 2 = 2,
+	version: 1 | 2 | 3 = 2,
 	includeReferee = true
 ): Uint8Array {
 	const members = [
 		{ author: ADMIN, finalityKey: ADMIN, groups: ["admin", "finality", "writer"] },
 		{ author: FINALITY, finalityKey: FINALITY, groups: ["finality"] },
 		...(includeReferee
-			? [{ author: referee, finalityKey: null, groups: version === 2 ? ["referee"] : ["writer"] }]
+			? [{ author: referee, finalityKey: null, groups: version >= 2 ? ["referee"] : ["writer"] }]
 			: []),
 		{ author: WRITER, finalityKey: null, groups: ["writer"] },
 	]
@@ -121,7 +100,6 @@ function approval(selected: Prepared, seed: string): outcomeCommit.OutcomeApprov
 }
 
 function refereeAdmission(selected = prepared(), seed = REFEREE_SEED): Admission {
-	if (createRefereeAdmission === undefined) throw new TypeError("referee outcome owner is unavailable");
 	return createRefereeAdmission({ decision: approval(selected, seed), prepared: selected });
 }
 
@@ -155,9 +133,7 @@ it("preserves the complete two-counterparty branch without requiring referee cus
 	).toEqual({ kind: "rejected" });
 });
 
-// The E5-02 referee arm is a deferred product contract. Keep it executable as
-// soon as the dedicated API is exported (specs/e3-e5-fabric-golden-path/slices/09-referee-arm.md).
-describe.skipIf(!refereeOwnerReady)("E5-02 authenticated referee outcome admission", () => {
+describe("E5-02 authenticated referee outcome admission", () => {
 	it("accepts one current referee decision and keeps exact replay idempotent", () => {
 		const selectedContext = context();
 		const selected = prepared("trade-referee-0001", selectedContext);
@@ -269,11 +245,128 @@ describe.skipIf(!refereeOwnerReady)("E5-02 authenticated referee outcome admissi
 		const selected = prepared("trade-detached", selectedContext);
 		const decision = approval(selected, REFEREE_SEED);
 		const signatureBefore = new Uint8Array(decision.signature);
-		const operation = createRefereeAdmission?.({ decision, prepared: selected });
+		const operation = createRefereeAdmission({ decision, prepared: selected });
 		const policy = createAclBoundPolicy(selectedContext);
 		decision.signature.fill(0);
 		selectedContext.exactCanonicalLatchedAclBytes.fill(0);
-		expect(operation?.proof.approvals[0]?.signature).toEqual(signatureBefore);
-		expect(policy.reserve(operation as Admission).kind).toBe("fresh");
+		expect(operation.proof.approvals[0]?.signature).toEqual(signatureBefore);
+		expect(policy.reserve(operation).kind).toBe("fresh");
+	});
+
+	it("rejects forged referee signatures both at construction and admission", () => {
+		const selectedContext = context();
+		const selected = prepared("trade-forged", selectedContext);
+		const validDecision = approval(selected, REFEREE_SEED);
+		const forgedSignature = new Uint8Array(validDecision.signature);
+		forgedSignature[63] = (forgedSignature[63] ?? 0) ^ 0xff;
+		expect(() =>
+			createRefereeAdmission({
+				decision: Object.freeze({ signature: forgedSignature, signer: REFEREE }),
+				prepared: selected,
+			})
+		).toThrow(TypeError);
+		const validOp = createRefereeAdmission({ decision: validDecision, prepared: selected });
+		const policy = createAclBoundPolicy(selectedContext);
+		expect(
+			policy.reserve({
+				action: "commit-outcome-v1",
+				proof: {
+					...validOp.proof,
+					approvals: [{ signature: forgedSignature, signer: REFEREE }],
+				},
+			})
+		).toEqual({ kind: "rejected" });
+		// Forged attempt must not consume the clientOperationId reservation.
+		expect(policy.reserve(validOp).kind).toBe("fresh");
+	});
+
+	it("accepts version-3 settlement latched ACL referees and rejects non-members", () => {
+		const v3Bytes = aclBytes(REFEREE, 11, objectId, 3, true);
+		const v3Context = context(v3Bytes, 11);
+		const selected = prepared("trade-v3-settlement", v3Context);
+		const policy = createAclBoundPolicy(v3Context);
+		expect(policy.reserve(refereeAdmission(selected, ALICE_SEED))).toEqual({ kind: "rejected" });
+		const reservation = policy.reserve(refereeAdmission(selected, REFEREE_SEED));
+		expect(reservation.kind).toBe("fresh");
+		if (reservation.kind !== "fresh") return;
+		expect(reservation.commit()).toBe("committed");
+		expect(policy.reserve(refereeAdmission(selected, REFEREE_SEED))).toEqual({ kind: "duplicate" });
+	});
+
+	it("rejects non-canonical ACL carriers (unsorted groups, finalityKey without finality, missing admin)", () => {
+		const badGroupOrder = encodeCanonical({
+			epoch: 7,
+			kind: "drp-v3-latched-acl",
+			members: [
+				{ author: ADMIN, finalityKey: ADMIN, groups: ["admin", "finality", "writer"] },
+				{ author: REFEREE, finalityKey: null, groups: ["writer", "referee"] },
+			].sort((left, right) => left.author.localeCompare(right.author)),
+			objectId,
+			permissionless: false,
+			version: 2,
+		});
+		const badFinalityKey = encodeCanonical({
+			epoch: 7,
+			kind: "drp-v3-latched-acl",
+			members: [
+				{ author: ADMIN, finalityKey: ADMIN, groups: ["admin", "finality", "writer"] },
+				{ author: REFEREE, finalityKey: REFEREE, groups: ["referee"] },
+			].sort((left, right) => left.author.localeCompare(right.author)),
+			objectId,
+			permissionless: false,
+			version: 2,
+		});
+		const noAdmin = encodeCanonical({
+			epoch: 7,
+			kind: "drp-v3-latched-acl",
+			members: [{ author: REFEREE, finalityKey: null, groups: ["referee"] }],
+			objectId,
+			permissionless: false,
+			version: 2,
+		});
+		for (const [label, bytes] of [
+			["bad-group-order", badGroupOrder],
+			["bad-finality-key", badFinalityKey],
+			["no-admin", noAdmin],
+		] as const) {
+			const selectedContext = context(bytes);
+			const selected = prepared(`trade-${label}`, selectedContext);
+			expect(createAclBoundPolicy(selectedContext).reserve(refereeAdmission(selected))).toEqual({ kind: "rejected" });
+		}
+	});
+
+	it("preserves inherited referee outcomes across epoch rollover after referee revocation", () => {
+		const priorContext = context(aclBytes(REFEREE, 7, objectId, 3, true), 7);
+		const priorSelected = prepared("trade-inherited-referee", priorContext);
+		const priorOp = refereeAdmission(priorSelected, REFEREE_SEED);
+		const nextBytes = aclBytes(REFEREE, 8, objectId, 3, false);
+		const nextContext = context(nextBytes, 8);
+		const inheritedStateBytes = encodeCanonical({ outcomes: [priorOp] });
+		const nextPolicy = createAclBoundPolicy({
+			...nextContext,
+			authenticatedApplicationStateBytes: inheritedStateBytes,
+		});
+		expect(nextPolicy.size).toBe(1);
+		// Revoked referee cannot approve new outcomes in epoch 8.
+		const revokedNext = prepared("trade-after-revocation", nextContext);
+		expect(nextPolicy.reserve(refereeAdmission(revokedNext, REFEREE_SEED))).toEqual({ kind: "rejected" });
+		// Bilateral attempt reusing the already-committed clientOperationId with a different payload conflicts.
+		const conflictingBilateral = outcomeCommit.prepareOutcomeIntent({
+			aclDigest: nextContext.aclDigest,
+			anchorDigest: nextContext.anchorDigest,
+			clientOperationId: "trade-inherited-referee",
+			counterparties: [ALICE, BOB],
+			epoch: nextContext.epoch,
+			exactCanonicalPayloadBytes: encodeCanonical({ offered: "ore", requested: "crystal", version: 1 }),
+			objectId: nextContext.objectId,
+			outcomeKind: "same-zone-trade-v1",
+		});
+		const bilateralOp = outcomeCommit.createOutcomeCommitAdmissionOperation(
+			outcomeCommit.createOutcomeCommitOperation({
+				approvals: [approval(conflictingBilateral, ALICE_SEED), approval(conflictingBilateral, BOB_SEED)],
+				prepared: conflictingBilateral,
+			})
+		);
+		expect(nextPolicy.reserve(bilateralOp)).toEqual({ kind: "conflict" });
 	});
 });

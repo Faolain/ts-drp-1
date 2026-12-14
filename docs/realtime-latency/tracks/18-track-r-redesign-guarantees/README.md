@@ -25,7 +25,7 @@ You are Track R. Explore and attempt the most viable alternatives from an alread
   - specs/bounded-storage-lifecycle/README.md, especially the golden-path table around line 160 and the "One owner per decision" section.
   - specs/bounded-storage-lifecycle/requirements-to-evidence.md (long; search it).
   - specs/phase-6b-bounded-pruning/README.md.
-  - specs/e3-e5-fabric-golden-path/README.md.
+  - specs/done/e3-e5-fabric-golden-path/README.md.
   - The golden-path sections of docs/production-hardening/production-hardening-tdd-plan-v2.md. It is huge; grep for golden/MMORPG/Discord/fail-closed/strict durability.
   - Typical guarantees include: boundedness that doesn't grow with room age; crash-atomicity and strict durability of retirement; authenticated recovery (genuine transitions, all admitted writers, offline/rebase work, crash recovery and next issuance); fail-closed loss semantics and the host freshness/custody threat model; a single retirement decision owner (no independent sweeper, and no treating epoch age/TTL/head observation/adopted:true as deletion proof); no resurrection of terminal sessions or deleted keys; cross-tab/cross-connection exclusion; backpressure before storage exhaustion; and the existing ingress ordering, including FIFO-queued ingress during deferrable lulls.
 

@@ -8,6 +8,15 @@ const OUTCOME_ROOM_STATE_DEFAULT_BYTES = 32_768;
 
 const INTENT_DOMAIN = "ts-drp/outcome-intent/v1";
 const PAYLOAD_DOMAIN = "ts-drp/outcome-payload/v1";
+const LATCHED_ACL_DOMAIN = "ts-drp/latched-acl/v3";
+const LATCHED_ACL_KEYS = ["epoch", "kind", "members", "objectId", "permissionless", "version"] as const;
+const LATCHED_ACL_MEMBER_KEYS = ["author", "finalityKey", "groups"] as const;
+const LATCHED_ACL_GROUPS_V1 = ["admin", "finality", "writer"] as const;
+const LATCHED_ACL_GROUPS_V2 = ["admin", "finality", "referee", "writer"] as const;
+const LATCHED_ACL_MAX_BYTES_V1_V2 = 8_192;
+const LATCHED_ACL_MAX_ITEMS_V1_V2 = 2_048;
+const LATCHED_ACL_MAX_BYTES_V3 = 65_536;
+const LATCHED_ACL_MAX_ITEMS_V3 = 8_192;
 const DIGEST = /^[0-9a-f]{64}$/u;
 const IDENTIFIER = /^[A-Za-z0-9._:-]{1,128}$/u;
 const OBJECT_ID = /^[A-Za-z0-9._:-]{1,256}$/u;
@@ -346,18 +355,114 @@ function copyApproval(value: unknown): OutcomeApproval | undefined {
 	return Object.freeze({ signature, signer: record.signer });
 }
 
-function copyApprovals(value: unknown, requireSorted: boolean): readonly OutcomeApproval[] | undefined {
+function copyApprovals(
+	value: unknown,
+	requireSorted: boolean,
+	allowSingle = false
+): readonly OutcomeApproval[] | undefined {
 	const values = exactDenseArray(value);
-	if (values === undefined || values.length !== 2) return undefined;
+	if (values === undefined || (values.length !== 2 && (!allowSingle || values.length !== 1))) return undefined;
 	const copies = values.map(copyApproval);
 	if (copies.some((entry) => entry === undefined)) return undefined;
 	const approvals = copies as OutcomeApproval[];
+	if (approvals.length === 1) return Object.freeze(approvals);
 	const sorted = [...approvals].sort((left, right) => compareText(left.signer, right.signer));
 	if (sorted[0]?.signer === sorted[1]?.signer) return undefined;
 	if (requireSorted && (approvals[0]?.signer !== sorted[0]?.signer || approvals[1]?.signer !== sorted[1]?.signer)) {
 		return undefined;
 	}
 	return Object.freeze(sorted);
+}
+
+function openAuthenticatedReferees(
+	input: Readonly<{
+		readonly exactCanonicalLatchedAclBytes: unknown;
+		readonly expectedAclDigest: string;
+		readonly expectedEpoch: number;
+		readonly expectedObjectId: string;
+	}>
+): ReadonlySet<string> | undefined {
+	const aclBytes = strictBytes(input.exactCanonicalLatchedAclBytes);
+	if (
+		aclBytes === undefined ||
+		aclBytes.byteLength === 0 ||
+		aclBytes.byteLength > LATCHED_ACL_MAX_BYTES_V3 ||
+		hex(hashDomain(LATCHED_ACL_DOMAIN, aclBytes)) !== input.expectedAclDigest
+	) {
+		return undefined;
+	}
+	try {
+		const decoded = decodeCanonical(aclBytes, {
+			maxBytes: LATCHED_ACL_MAX_BYTES_V3,
+			maxDepth: 4,
+			maxItems: LATCHED_ACL_MAX_ITEMS_V3,
+		});
+		const record = exactRecord(decoded, LATCHED_ACL_KEYS);
+		if (
+			record === undefined ||
+			record.kind !== "drp-v3-latched-acl" ||
+			(record.version !== 1 && record.version !== 2 && record.version !== 3) ||
+			typeof record.epoch !== "number" ||
+			!Number.isSafeInteger(record.epoch) ||
+			record.epoch < 0 ||
+			record.epoch !== input.expectedEpoch ||
+			typeof record.objectId !== "string" ||
+			!OBJECT_ID.test(record.objectId) ||
+			record.objectId !== input.expectedObjectId ||
+			typeof record.permissionless !== "boolean"
+		) {
+			return undefined;
+		}
+		const version = record.version;
+		if (version !== 3) {
+			if (aclBytes.byteLength > LATCHED_ACL_MAX_BYTES_V1_V2) return undefined;
+			decodeCanonical(aclBytes, {
+				maxBytes: LATCHED_ACL_MAX_BYTES_V1_V2,
+				maxDepth: 4,
+				maxItems: LATCHED_ACL_MAX_ITEMS_V1_V2,
+			});
+		}
+		if (!sameBytes(encodeCanonical(decoded), aclBytes)) return undefined;
+		const members = exactDenseArray(record.members);
+		const maxMembers = version === 3 ? 256 : 64;
+		if (members === undefined || members.length === 0 || members.length > maxMembers) return undefined;
+		const allowedGroups: readonly string[] = version === 1 ? LATCHED_ACL_GROUPS_V1 : LATCHED_ACL_GROUPS_V2;
+		const referees = new Set<string>();
+		let previousAuthor = "";
+		let hasAdmin = false;
+		for (const candidate of members) {
+			const member = exactRecord(candidate, LATCHED_ACL_MEMBER_KEYS);
+			const groups = exactDenseArray(member?.groups);
+			if (
+				member === undefined ||
+				typeof member.author !== "string" ||
+				!DIGEST.test(member.author) ||
+				member.author <= previousAuthor ||
+				groups === undefined ||
+				groups.length === 0 ||
+				groups.length > allowedGroups.length ||
+				(member.finalityKey !== null && (typeof member.finalityKey !== "string" || !DIGEST.test(member.finalityKey)))
+			) {
+				return undefined;
+			}
+			let previousGroup = -1;
+			let memberHasFinality = false;
+			for (const valueGroup of groups) {
+				if (typeof valueGroup !== "string") return undefined;
+				const index = allowedGroups.indexOf(valueGroup);
+				if (index === -1 || index <= previousGroup) return undefined;
+				previousGroup = index;
+				if (valueGroup === "admin") hasAdmin = true;
+				if (valueGroup === "finality") memberHasFinality = true;
+				if (version !== 1 && valueGroup === "referee") referees.add(member.author);
+			}
+			if (member.finalityKey !== null && !memberHasFinality) return undefined;
+			previousAuthor = member.author;
+		}
+		return hasAdmin ? referees : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 function detachedOperation(
@@ -379,7 +484,7 @@ function detachedOperation(
 
 function copiedOperation(value: unknown): OutcomeCommitOperation | undefined {
 	const operation = exactRecord(value, OPERATION_KEYS);
-	const approvals = copyApprovals(operation?.approvals, false);
+	const approvals = copyApprovals(operation?.approvals, false, true);
 	const intentBytes = strictBytes(operation?.exactCanonicalIntentBytes);
 	const payloadBytes = strictBytes(operation?.exactCanonicalPayloadBytes);
 	if (
@@ -485,6 +590,33 @@ export function prepareOutcomeIntent(
 	});
 }
 
+function validatePreparedInput(value: unknown):
+	| Readonly<{
+			readonly opened: NonNullable<ReturnType<typeof openIntent>>;
+			readonly payload: Uint8Array;
+	  }>
+	| undefined {
+	const prepared = exactRecord(value, PREPARED_KEYS);
+	const opened = openIntent(prepared?.exactCanonicalIntentBytes);
+	const payload = canonicalPayload(prepared?.exactCanonicalPayloadBytes);
+	const registeredDigest = strictBytes(prepared?.registeredDigest);
+	if (
+		prepared === undefined ||
+		opened === undefined ||
+		payload === undefined ||
+		registeredDigest === undefined ||
+		registeredDigest.byteLength !== 32 ||
+		prepared.intentDigest !== hex(opened.digest) ||
+		!sameBytes(registeredDigest, opened.digest) ||
+		copyIntent(prepared.intent) === undefined ||
+		!sameBytes(encodeCanonical(prepared.intent), opened.bytes) ||
+		opened.intent.payloadDigest !== hex(hashDomain(PAYLOAD_DOMAIN, payload))
+	) {
+		return undefined;
+	}
+	return Object.freeze({ opened, payload });
+}
+
 /** Construct one detached operation only after both exact approvals verify. */
 export function createOutcomeCommitOperation(
 	input: Readonly<{
@@ -493,29 +625,48 @@ export function createOutcomeCommitOperation(
 	}>
 ): OutcomeCommitOperation {
 	const record = exactRecord(input, ["approvals", "prepared"]);
-	const prepared = exactRecord(record?.prepared, PREPARED_KEYS);
-	const opened = openIntent(prepared?.exactCanonicalIntentBytes);
-	const payload = canonicalPayload(prepared?.exactCanonicalPayloadBytes);
-	const approvals = copyApprovals(record?.approvals, false);
-	const registeredDigest = strictBytes(prepared?.registeredDigest);
+	const prepared = validatePreparedInput(record?.prepared);
+	const approvals = copyApprovals(record?.approvals, false, false);
 	if (
 		record === undefined ||
 		prepared === undefined ||
-		opened === undefined ||
-		payload === undefined ||
 		approvals === undefined ||
-		registeredDigest === undefined ||
-		registeredDigest.byteLength !== 32 ||
-		prepared.intentDigest !== hex(opened.digest) ||
-		!sameBytes(registeredDigest, opened.digest) ||
-		copyIntent(prepared.intent) === undefined ||
-		!sameBytes(encodeCanonical(prepared.intent), opened.bytes) ||
-		opened.intent.payloadDigest !== hex(hashDomain(PAYLOAD_DOMAIN, payload)) ||
-		!validApprovals(approvals, opened.intent, opened.digest)
+		!validApprovals(approvals, prepared.opened.intent, prepared.opened.digest)
 	) {
 		throw new TypeError("outcome approvals or prepared intent are invalid");
 	}
-	return detachedOperation(opened.bytes, payload, opened.intent.clientOperationId, approvals);
+	return detachedOperation(
+		prepared.opened.bytes,
+		prepared.payload,
+		prepared.opened.intent.clientOperationId,
+		approvals
+	);
+}
+
+/** Construct one detached referee-approved admission operation after the decision signature verifies. */
+export function createRefereeOutcomeCommitAdmissionOperation(
+	input: Readonly<{
+		readonly decision: OutcomeApproval;
+		readonly prepared: PreparedOutcomeIntent;
+	}>
+): OutcomeCommitAdmissionOperation {
+	const record = exactRecord(input, ["decision", "prepared"]);
+	const prepared = validatePreparedInput(record?.prepared);
+	const decision = copyApproval(record?.decision);
+	if (
+		record === undefined ||
+		prepared === undefined ||
+		decision === undefined ||
+		!validApprovalSignatures([decision], prepared.opened.digest)
+	) {
+		throw new TypeError("outcome referee decision or prepared intent are invalid");
+	}
+	return Object.freeze({
+		action: "commit-outcome-v1" as const,
+		proof: detachedOperation(prepared.opened.bytes, prepared.payload, prepared.opened.intent.clientOperationId, [
+			decision,
+		]),
+	});
 }
 
 /** Wrap one verified-shape proof in the blueprint's canonical-object operation carrier. */
@@ -533,9 +684,28 @@ function rejected(
 	return Object.freeze({ ok: false as const, reason });
 }
 
+function brandVerifiedOutcome(
+	opened: NonNullable<ReturnType<typeof openIntent>>,
+	payload: Uint8Array,
+	approvals: readonly OutcomeApproval[]
+): VerifiedOutcomeCommit {
+	const detached = detachedOperation(opened.bytes, payload, opened.intent.clientOperationId, approvals);
+	const verified = Object.freeze({
+		clientOperationId: opened.intent.clientOperationId,
+		intentDigest: hex(opened.digest),
+		operation: detached,
+	});
+	verifiedStates.set(
+		verified,
+		Object.freeze({ clientOperationId: verified.clientOperationId, intentDigest: verified.intentDigest })
+	);
+	return verified;
+}
+
 /** Verify one wire-shaped outcome operation against current authenticated room context. */
 export function verifyOutcomeCommitOperation(
 	input: Readonly<{
+		readonly exactCanonicalLatchedAclBytes?: Uint8Array;
 		readonly expectedAclDigest: string;
 		readonly expectedAnchorDigest: string;
 		readonly expectedEpoch: number;
@@ -543,7 +713,9 @@ export function verifyOutcomeCommitOperation(
 		readonly operation: OutcomeCommitOperation;
 	}>
 ): OutcomeCommitVerificationResult {
-	const record = exactRecord(input, VERIFY_KEYS);
+	const hasLatchedAcl =
+		typeof input === "object" && input !== null && Object.hasOwn(input, "exactCanonicalLatchedAclBytes");
+	const record = exactRecord(input, hasLatchedAcl ? [...VERIFY_KEYS, "exactCanonicalLatchedAclBytes"] : VERIFY_KEYS);
 	const operation = exactRecord(record?.operation, OPERATION_KEYS);
 	const intentBytes = strictBytes(operation?.exactCanonicalIntentBytes);
 	const payloadBytes = strictBytes(operation?.exactCanonicalPayloadBytes);
@@ -551,7 +723,7 @@ export function verifyOutcomeCommitOperation(
 		return rejected("malformed-proof");
 	}
 	const approvalValues = exactDenseArray(operation.approvals);
-	const approvals = copyApprovals(operation.approvals, false);
+	const approvals = copyApprovals(operation.approvals, false, true);
 	const proofBytes = intentBytes.byteLength + payloadBytes.byteLength + (approvals?.length ?? 0) * 96;
 	if (proofBytes > OUTCOME_COMMIT_MAX_PROOF_BYTES) return rejected("proof-too-large");
 	if (payloadBytes.byteLength > OUTCOME_COMMIT_MAX_PAYLOAD_BYTES) return rejected("payload-mismatch");
@@ -577,6 +749,24 @@ export function verifyOutcomeCommitOperation(
 	) {
 		return rejected("context-mismatch");
 	}
+	if (approvals.length === 1) {
+		if (record.exactCanonicalLatchedAclBytes === undefined) return rejected("approval-mismatch");
+		const referees = openAuthenticatedReferees({
+			exactCanonicalLatchedAclBytes: record.exactCanonicalLatchedAclBytes,
+			expectedAclDigest: record.expectedAclDigest as string,
+			expectedEpoch: record.expectedEpoch as number,
+			expectedObjectId: record.expectedObjectId as string,
+		});
+		const decision = approvals[0] as OutcomeApproval;
+		if (
+			referees === undefined ||
+			!referees.has(decision.signer) ||
+			!validApprovalSignatures(approvals, opened.digest)
+		) {
+			return rejected("approval-mismatch");
+		}
+		return Object.freeze({ ok: true as const, verified: brandVerifiedOutcome(opened, payload, approvals) });
+	}
 	const firstApproval = exactRecord(approvalValues?.[0], APPROVAL_KEYS);
 	const secondApproval = exactRecord(approvalValues?.[1], APPROVAL_KEYS);
 	const approvalRosterMatches = approvals.every(({ signer }, index) => signer === opened.intent.counterparties[index]);
@@ -588,22 +778,13 @@ export function verifyOutcomeCommitOperation(
 		return rejected("malformed-proof");
 	}
 	if (!approvalRosterMatches) return rejected("approval-mismatch");
-	const detached = detachedOperation(opened.bytes, payload, opened.intent.clientOperationId, approvals);
-	const verified = Object.freeze({
-		clientOperationId: opened.intent.clientOperationId,
-		intentDigest: hex(opened.digest),
-		operation: detached,
-	});
-	verifiedStates.set(
-		verified,
-		Object.freeze({ clientOperationId: verified.clientOperationId, intentDigest: verified.intentDigest })
-	);
-	return Object.freeze({ ok: true as const, verified });
+	return Object.freeze({ ok: true as const, verified: brandVerifiedOutcome(opened, payload, approvals) });
 }
 
 /** Verify either the public proof or its durable blueprint carrier against one authenticated room context. */
 export function verifyOutcomeCommitAdmissionOperation(
 	input: Readonly<{
+		readonly exactCanonicalLatchedAclBytes?: Uint8Array;
 		readonly expectedAclDigest: string;
 		readonly expectedAnchorDigest: string;
 		readonly expectedEpoch: number;
@@ -611,10 +792,15 @@ export function verifyOutcomeCommitAdmissionOperation(
 		readonly operation: Readonly<Record<string, unknown>>;
 	}>
 ): OutcomeCommitVerificationResult {
-	const record = exactRecord(input, VERIFY_KEYS);
+	const hasLatchedAcl =
+		typeof input === "object" && input !== null && Object.hasOwn(input, "exactCanonicalLatchedAclBytes");
+	const record = exactRecord(input, hasLatchedAcl ? [...VERIFY_KEYS, "exactCanonicalLatchedAclBytes"] : VERIFY_KEYS);
 	const proof = admissionProof(record?.operation);
 	if (record === undefined || proof === undefined) return rejected("malformed-proof");
 	return verifyOutcomeCommitOperation({
+		...(record.exactCanonicalLatchedAclBytes === undefined
+			? {}
+			: { exactCanonicalLatchedAclBytes: record.exactCanonicalLatchedAclBytes as Uint8Array }),
 		expectedAclDigest: record.expectedAclDigest as string,
 		expectedAnchorDigest: record.expectedAnchorDigest as string,
 		expectedEpoch: record.expectedEpoch as number,
@@ -659,6 +845,34 @@ export function createOutcomeCommitRegistry(input: Readonly<{ readonly maxEntrie
 	});
 }
 
+function verifyAuthenticatedHistoricalRefereeOutcome(
+	operation: Readonly<Record<string, unknown>>,
+	expectedObjectId: string,
+	maxEpoch: number
+): VerifiedOutcomeCommit | undefined {
+	const proof = admissionProof(operation);
+	if (proof === undefined || proof.approvals.length !== 1) return undefined;
+	const proofBytes =
+		proof.exactCanonicalIntentBytes.byteLength +
+		proof.exactCanonicalPayloadBytes.byteLength +
+		proof.approvals.length * 96;
+	if (proofBytes > OUTCOME_COMMIT_MAX_PROOF_BYTES) return undefined;
+	const opened = openIntent(proof.exactCanonicalIntentBytes);
+	const payload = canonicalPayload(proof.exactCanonicalPayloadBytes);
+	if (
+		opened === undefined ||
+		payload === undefined ||
+		proof.clientOperationId !== opened.intent.clientOperationId ||
+		opened.intent.objectId !== expectedObjectId ||
+		opened.intent.epoch > maxEpoch ||
+		opened.intent.payloadDigest !== hex(hashDomain(PAYLOAD_DOMAIN, payload)) ||
+		!validApprovalSignatures(proof.approvals, opened.digest)
+	) {
+		return undefined;
+	}
+	return brandVerifiedOutcome(opened, payload, proof.approvals);
+}
+
 /** Create one fresh replay/conflict policy bound to an authenticated room context. */
 export function createOutcomeCommitAdmissionPolicy(
 	input: Readonly<{
@@ -668,13 +882,14 @@ export function createOutcomeCommitAdmissionPolicy(
 		readonly maxEntries: number;
 		readonly objectId: string;
 		readonly authenticatedApplicationStateBytes?: Uint8Array;
+		readonly exactCanonicalLatchedAclBytes?: Uint8Array;
 		/** The room's application state limit (canonical bytes); 32,768 when the room declares none. */
 		readonly maxApplicationStateBytes?: number;
 	}>
 ): OutcomeCommitAdmissionPolicy {
-	const optionalKeys = (["authenticatedApplicationStateBytes", "maxApplicationStateBytes"] as const).filter(
-		(key) => typeof input === "object" && input !== null && Object.hasOwn(input, key)
-	);
+	const optionalKeys = (
+		["authenticatedApplicationStateBytes", "exactCanonicalLatchedAclBytes", "maxApplicationStateBytes"] as const
+	).filter((key) => typeof input === "object" && input !== null && Object.hasOwn(input, key));
 	const record = exactRecord(input, [...ADMISSION_POLICY_KEYS, ...optionalKeys]);
 	const maxApplicationStateBytes = record?.maxApplicationStateBytes ?? OUTCOME_ROOM_STATE_DEFAULT_BYTES;
 	if (
@@ -693,8 +908,10 @@ export function createOutcomeCommitAdmissionPolicy(
 	) {
 		throw new TypeError("outcome admission policy context is invalid");
 	}
+	const detachedLatchedAclBytes =
+		record.exactCanonicalLatchedAclBytes === undefined ? undefined : strictBytes(record.exactCanonicalLatchedAclBytes);
 	const registry = createOutcomeCommitRegistry({ maxEntries: record.maxEntries as number });
-	const inheritedOutcomes = (state: unknown): readonly VerifiedOutcomeCommit[] => {
+	const inheritedOutcomes = (state: unknown, fromAuthenticatedBase: boolean): readonly VerifiedOutcomeCommit[] => {
 		const values = state !== null && typeof state === "object" ? Reflect.get(state, "outcomes") : undefined;
 		if (!Array.isArray(values) || values.length > (record.maxEntries as number))
 			throw new TypeError("outcome inherited state is invalid");
@@ -705,24 +922,35 @@ export function createOutcomeCommitAdmissionPolicy(
 				proof !== null && typeof proof === "object" ? Reflect.get(proof, "exactCanonicalIntentBytes") : undefined;
 			const intent = openIntent(intentBytes)?.intent;
 			if (intent === undefined) throw new TypeError("outcome inherited intent is invalid");
+			const matchingCurrentAcl =
+				detachedLatchedAclBytes !== undefined &&
+				intent.aclDigest === record.aclDigest &&
+				intent.epoch === record.epoch &&
+				intent.objectId === record.objectId;
 			const verified = verifyOutcomeCommitAdmissionOperation({
+				...(matchingCurrentAcl ? { exactCanonicalLatchedAclBytes: detachedLatchedAclBytes } : {}),
 				expectedAclDigest: intent.aclDigest,
 				expectedAnchorDigest: intent.anchorDigest,
 				expectedEpoch: intent.epoch,
 				expectedObjectId: intent.objectId,
 				operation,
 			});
-			if (!verified.ok || ids.has(verified.verified.clientOperationId))
+			const accepted = verified.ok
+				? verified.verified
+				: fromAuthenticatedBase
+					? verifyAuthenticatedHistoricalRefereeOutcome(operation, record.objectId as string, record.epoch as number)
+					: undefined;
+			if (accepted === undefined || ids.has(accepted.clientOperationId))
 				throw new TypeError("outcome inherited proof or identity is invalid");
-			ids.add(verified.verified.clientOperationId);
-			return verified.verified;
+			ids.add(accepted.clientOperationId);
+			return accepted;
 		});
 	};
 	if (record.authenticatedApplicationStateBytes !== undefined) {
 		const exactState = strictBytes(record.authenticatedApplicationStateBytes);
 		if (exactState === undefined || exactState.byteLength > (maxApplicationStateBytes as number))
 			throw new TypeError("outcome inherited state is unbounded");
-		for (const outcome of inheritedOutcomes(decodeCanonical(exactState))) {
+		for (const outcome of inheritedOutcomes(decodeCanonical(exactState), true)) {
 			if (registry.commit(outcome) !== "committed") throw new TypeError("outcome inherited registry is invalid");
 		}
 	}
@@ -751,7 +979,7 @@ export function createOutcomeCommitAdmissionPolicy(
 					const transfer = Reflect.get(operation, "record");
 					if (transfer === null || typeof transfer !== "object" || Reflect.get(transfer, "version") !== 2)
 						return Object.freeze({ kind: "rejected" as const });
-					const outcomes = inheritedOutcomes(Reflect.get(transfer, "applicationState"));
+					const outcomes = inheritedOutcomes(Reflect.get(transfer, "applicationState"), false);
 					if (
 						outcomes.length + registry.size > (record.maxEntries as number) ||
 						outcomes.some((outcome) => registry.classify(outcome) !== "fresh")
@@ -791,6 +1019,7 @@ export function createOutcomeCommitAdmissionPolicy(
 			}
 			if (action !== "commit-outcome-v1") return ordinaryReservation();
 			const verified = verifyOutcomeCommitAdmissionOperation({
+				...(detachedLatchedAclBytes === undefined ? {} : { exactCanonicalLatchedAclBytes: detachedLatchedAclBytes }),
 				expectedAclDigest: record.aclDigest as string,
 				expectedAnchorDigest: record.anchorDigest as string,
 				expectedEpoch: record.epoch as number,

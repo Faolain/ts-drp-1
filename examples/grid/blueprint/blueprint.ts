@@ -91,7 +91,7 @@ function outcomeValue(value): Outcome | undefined {
 		!isCanonicalBytes(proof.exactCanonicalIntentBytes) ||
 		!isCanonicalBytes(proof.exactCanonicalPayloadBytes) ||
 		!isCanonicalArray(proof.approvals) ||
-		proof.approvals.length !== 2
+		(proof.approvals.length !== 1 && proof.approvals.length !== 2)
 	)
 		return undefined;
 	const approvals = [];
@@ -107,7 +107,7 @@ function outcomeValue(value): Outcome | undefined {
 		approvals.push(canonicalValue({ signer: approval.signer, signature: approval.signature.slice() }));
 	}
 	approvals.sort((left, right) => compareText(left.signer, right.signer));
-	if (approvals[0].signer === approvals[1].signer) return undefined;
+	if (approvals.length === 2 && approvals[0].signer === approvals[1].signer) return undefined;
 	return canonicalValue({
 		action: "commit-outcome-v1",
 		proof: canonicalValue({
@@ -172,7 +172,7 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId): ZoneKernel {
 		)
 			reject("v3 zone projection state is invalid");
 		const action = operation.action;
-		if (action === "join" || action === "causalJoin" || action === "$drp.author-fence.v1") {
+		if (action === "acl" || action === "join" || action === "causalJoin" || action === "$drp.author-fence.v1") {
 			return canonicalValue({ state, output: null });
 		}
 		if (action === "installRoster") {
@@ -317,6 +317,9 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId): ZoneKernel {
 		reject("v3 zone operation is invalid");
 	}
 	return { apply };
+}
+function aclReducer(input): ZoneResult {
+	return zoneReducer(input);
 }
 function applicationBatchReducer(input): ZoneResult {
 	return zoneReducer(input);

@@ -1,0 +1,9 @@
+[package]
+name = "ts-drp-rfc1951"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+miniz_oxide.workspace = true

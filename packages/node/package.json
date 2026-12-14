@@ -153,7 +153,6 @@
 		"@ts-drp/tracer": "0.11.0",
 		"@ts-drp/types": "0.11.0",
 		"@ts-drp/utils": "0.11.0",
-		"@ts-drp/validation": "0.11.0",
 		"@types/node": "^22.5.4",
 		"dotenv": "^16.4.5",
 		"esbuild-plugins-node-modules-polyfill": "^1.7.0",

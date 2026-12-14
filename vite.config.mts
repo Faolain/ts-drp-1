@@ -167,9 +167,6 @@ const config = defineConfig({
 			"@ts-drp/test-utils": path.resolve(__dirname, "packages/test-utils/src/index.ts"),
 			"@ts-drp/utils/serialization/equality": path.resolve(__dirname, "packages/utils/src/serialization/equality.ts"),
 			"@ts-drp/utils/serialization": path.resolve(__dirname, "packages/utils/src/serialization/index.ts"),
-			"@ts-drp/validation/message": path.resolve(__dirname, "packages/validation/src/schemas/message.ts"),
-			"@ts-drp/validation/errors": path.resolve(__dirname, "packages/validation/src/errors.ts"),
-			"@ts-drp/validation": path.resolve(__dirname, "packages/validation/src/index.ts"),
 		},
 	},
 	test: {

@@ -781,6 +781,11 @@ function verifyCandidateSegment(
 				limits,
 			});
 			return (
+				content.descriptor.objectId === request.objectId &&
+				content.descriptor.startOrdinal === entry.startOrdinal &&
+				content.descriptor.endOrdinal === entry.endOrdinal &&
+				content.descriptor.recordCount === entry.recordCount &&
+				content.descriptor.payloadDigest === entry.payloadDigest &&
 				content.records.length === entry.recordCount &&
 				content.records[0]?.ordinal === entry.startOrdinal &&
 				content.records[content.records.length - 1]?.ordinal === entry.endOrdinal
