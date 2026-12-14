@@ -7,7 +7,7 @@ import {
 } from "@libp2p/kad-dht";
 import { peerIdFromString } from "@libp2p/peer-id";
 import { tcp } from "@libp2p/tcp";
-import { multiaddr } from "@multiformats/multiaddr";
+import { CODE_P2P, multiaddr } from "@multiformats/multiaddr";
 import { type DRPNetworkHostExtensions, type DRPNetworkHostFactory, DRPNetworkNode } from "@ts-drp/network";
 import {
 	type AddressDecision,
@@ -586,7 +586,9 @@ export class NodeRouting {
 			boundedAddresses.map((address) => this.#policy.evaluate(address, this.#resolver, signal))
 		);
 		return {
-			addresses: boundedAddresses.filter((_, index) => decisions[index]?.dialable === true),
+			addresses: boundedAddresses
+				.filter((_, index) => decisions[index]?.dialable === true)
+				.map((address) => withPeerId(address, peerId)),
 			addressDecisions: decisions,
 			inputAddressCount: addresses.length,
 			peerId,
@@ -815,6 +817,17 @@ function assertKadDHTComponents(components: object): asserts components is typeo
 	) {
 		throw new Error("Amino DHT requires the production ping service");
 	}
+}
+
+function withPeerId(address: string, peerId: string): string {
+	// @libp2p/peer-store@12.0.37 (libp2p/js-libp2p#3720) strips a trailing
+	// `/p2p/<peerId>` from all stored peer addresses, including `/p2p-circuit`
+	// addresses. Re-encapsulate `peerId` when the terminal component is not
+	// already `/p2p` (mirroring libp2p's DialQueue.calculateMultiaddrs) so
+	// returned `RoutingPeer.addresses` remain complete, dialable multiaddrs.
+	const parsed = multiaddr(address);
+	const last = parsed.getComponents().at(-1);
+	return last?.code === CODE_P2P ? parsed.toString() : parsed.encapsulate(`/p2p/${peerId}`).toString();
 }
 
 function parseCid(value: CID | string): CID {
