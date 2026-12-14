@@ -1,1 +1,21 @@
-[]
+[
+  {
+    "appliedVertices": 30000,
+    "browsers": [],
+    "completedEpochs": 10000,
+    "completedShards": 100,
+    "date": "2026-12-14",
+    "epochs": 10000,
+    "mismatches": [],
+    "nonemptyStates": 10000,
+    "referenceSamples": 1000,
+    "runtimes": [
+      "node-22"
+    ],
+    "schemaVersion": 1,
+    "seed": 147211109,
+    "sha": "c1c631c026d5435bfc124903e596385a44e705c9",
+    "shards": 100,
+    "tier": "nightly"
+  }
+]
