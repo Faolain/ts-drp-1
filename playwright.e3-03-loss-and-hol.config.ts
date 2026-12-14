@@ -25,7 +25,17 @@ export default defineConfig({
 	expect: { timeout: 20_000 },
 	forbidOnly: Boolean(process.env.CI),
 	fullyParallel: false,
-	projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+	projects: [
+		{
+			name: "chromium",
+			use: {
+				...devices["Desktop Chrome"],
+				launchOptions: {
+					args: ["--disable-features=WebRtcHideLocalIpsWithMdns"],
+				},
+			},
+		},
+	],
 	reporter: "line",
 	retries: 0,
 	testDir: "./tests",
