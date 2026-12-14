@@ -1,7 +1,7 @@
 diff --git a/dist/src/connection.js b/dist/src/connection.js
 --- a/dist/src/connection.js
 +++ b/dist/src/connection.js
-@@ -203,8 +203,10 @@ export class Connection extends TypedEventEmitter {
+@@ -221,8 +221,10 @@ export class Connection extends TypedEventEmitter {
                          connection = c;
                          resolve();
                      });
@@ -17,7 +17,7 @@ diff --git a/dist/src/connection.js b/dist/src/connection.js
 diff --git a/src/connection.ts b/src/connection.ts
 --- a/src/connection.ts
 +++ b/src/connection.ts
-@@ -277,8 +277,10 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> implements Conn
+@@ -299,8 +299,10 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> implements C
              resolve()
            })
  

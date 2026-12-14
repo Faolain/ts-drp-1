@@ -32,7 +32,7 @@ const manifest = JSON.parse(await readFile(resolve(packageDirectory, "package.js
 	name: string;
 	version: string;
 };
-if (manifest.name !== "libp2p" || manifest.version !== "3.3.5")
+if (manifest.name !== "libp2p" || manifest.version !== "3.5.6")
 	throw new TypeError("R9_LIBP2P_INSTALLED_VERSION_MISMATCH");
 const filename = resolve(dirname(entry), "connection.js");
 const sourceSha256 = createHash("sha256")

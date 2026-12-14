@@ -1,8 +1,8 @@
 /**
- * Phase 1k corrective RED: StrictSign verifies a supplied non-inline public key,
- * but gossipsub 16.0.4 does not bind that key to a SHA-256 `from` peer ID.
- * The production event boundary must therefore perform that binding before it
- * attributes and queues the message.
+ * Phase 1k corrective RED: StrictSign verifies a supplied non-inline public key;
+ * gossipsub >=16.0.5 / 17.x now binds that key to a SHA-256 `from` peer ID in
+ * validateToRawMessage, and the production event boundary must continue to
+ * enforce that binding before it attributes and queues any message.
  */
 import { generateKeyPair, generateKeyPairFromSeed, publicKeyToProtobuf } from "@libp2p/crypto/keys";
 import { type GossipSub, type GossipsubMessage, type SignedMessage, StrictSign } from "@libp2p/gossipsub";
@@ -15,7 +15,7 @@ import { afterEach, beforeAll, describe, expect, test } from "vitest";
 import {
 	SignPrefix,
 	validateToRawMessage,
-} from "../../../node_modules/.pnpm/@libp2p+gossipsub@16.0.4/node_modules/@libp2p/gossipsub/dist/src/utils/buildRawMessage.js";
+} from "../../../node_modules/.pnpm/@libp2p+gossipsub@17.2.7/node_modules/@libp2p/gossipsub/dist/src/utils/buildRawMessage.js";
 import { type DRPNetworkHostFactory, DRPNetworkNode } from "../src/node.js";
 
 const config: DRPNetworkNodeConfig = {
@@ -134,7 +134,7 @@ describe("Phase 1k non-inline gossipsub key/publisher binding", () => {
 		await Promise.allSettled(running.splice(0).map((node) => node.stop()));
 	});
 
-	test("drops a StrictSign-admitted RSA message whose key does not derive its non-inline from ID", async () => {
+	test("drops a mismatched RSA message at both StrictSign validation and the production event boundary", async () => {
 		const { node, pubsub } = await makeStartedReceiver();
 		running.push(node);
 		const received: Message[] = [];
@@ -142,9 +142,29 @@ describe("Phase 1k non-inline gossipsub key/publisher binding", () => {
 			received.push(message);
 		});
 
-		// The first result proves the installed validator admits the mismatch. The
-		// matched sentinel proves the same production event/queue path has drained.
-		const mismatch = await validatedMessage(rsaSigner, rsaGhostId, "phase-1k-rsa-ghost");
+		// Verify gossipsub 17.x now rejects the non-inline RSA key/from mismatch
+		// itself, and also verify the production event boundary independently drops
+		// a mismatched SignedMessage before attribution/queueing.
+		const rawMismatch = await signedRawMessage(rsaSigner, rsaGhostId, "phase-1k-rsa-ghost");
+		const rawValidation = await validateToRawMessage(StrictSign, rawMismatch);
+		expect(rawValidation.valid).toBe(false);
+		if (rawMismatch.seqno === undefined || rawMismatch.signature === undefined) {
+			throw new Error("signedRawMessage omitted seqno or signature");
+		}
+
+		const mismatch: SignedMessage = {
+			type: "signed",
+			from: rsaGhostId,
+			data: rawMismatch.data ?? new Uint8Array(0),
+			sequenceNumber: new DataView(
+				rawMismatch.seqno.buffer,
+				rawMismatch.seqno.byteOffset,
+				rawMismatch.seqno.byteLength
+			).getBigUint64(0, false),
+			topic,
+			signature: rawMismatch.signature,
+			key: rsaSigner.publicKey,
+		};
 		const sentinel = await validatedMessage(rsaSigner, rsaSignerId, "phase-1k-rsa-sentinel");
 		dispatchValidated(pubsub, mismatch, rsaSignerId);
 		dispatchValidated(pubsub, sentinel, rsaSignerId);

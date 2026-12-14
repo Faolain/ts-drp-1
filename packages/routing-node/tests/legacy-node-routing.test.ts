@@ -104,6 +104,28 @@ describe("NodeRouting", () => {
 		}
 	);
 
+	it("encapsulates peer IDs on dialable stripped direct and circuit addresses returned by peer store", async () => {
+		const relayPeerId = "12D3KooWDpJ7As7BWAwRMfu1VU2WCqNjvq387JEYKDBj4kx6nXTN";
+		const strippedCircuit = `/ip4/8.8.8.8/tcp/443/wss/p2p/${relayPeerId}/p2p-circuit`;
+		const strippedDirect = "/ip4/8.8.8.8/tcp/4001";
+		const encapsulatedCircuit = `/ip4/8.8.8.9/tcp/443/wss/p2p/${relayPeerId}/p2p-circuit/p2p/${TEST_PEER_ID}`;
+		const foreignTerminalPeer = `/ip4/8.8.8.10/tcp/4001/p2p/${relayPeerId}`;
+		const routing = fakeNodeRouting([strippedCircuit, strippedDirect, encapsulatedCircuit, foreignTerminalPeer]);
+		try {
+			const cid = await namespaceCid("drp/testing/stripped-circuit-provider");
+			const providers = await collect(routing.findProviders(cid));
+			expect(providers).toHaveLength(1);
+			expect(providers[0]?.addresses).toEqual([
+				`${strippedCircuit}/p2p/${TEST_PEER_ID}`,
+				`${strippedDirect}/p2p/${TEST_PEER_ID}`,
+				encapsulatedCircuit,
+				foreignTerminalPeer,
+			]);
+		} finally {
+			await routing.stop();
+		}
+	});
+
 	it("truncates excess addresses and enforces the DHT send-query request budget", async () => {
 		const addresses = Array.from({ length: 20 }, (_, index) => `/ip4/8.8.8.${(index % 200) + 1}/tcp/4001`);
 		const bounded = fakeNodeRouting(addresses);
@@ -235,6 +257,18 @@ function fakeNodeRouting(addresses: string[], progressEvents = 0): NodeRouting {
 		getProtocols: (): string[] => [AMINO_DHT_PROTOCOL],
 		isDialable: (): Promise<boolean> => Promise.resolve(false),
 		peerId,
+		contentRouting: {
+			// eslint-disable-next-line @typescript-eslint/require-await -- interface-required async generator
+			async *findProviders(
+				_cid: unknown,
+				options: { onProgress?(event: { type: string }): void }
+			): AsyncIterable<{ id: typeof peerId; multiaddrs: ReturnType<typeof multiaddr>[] }> {
+				for (let index = 0; index < progressEvents; index += 1) {
+					options.onProgress?.({ type: "kad-dht:query:send-query" });
+				}
+				yield { id: peerId, multiaddrs: addresses.map((address) => multiaddr(address)) };
+			},
+		},
 		peerRouting: {
 			findPeer: (
 				_peerId: unknown,

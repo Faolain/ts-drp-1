@@ -32,8 +32,8 @@
 		"loglevel": "^1.9.2"
 	},
 	"peerDependencies": {
-		"@libp2p/gossipsub": "^16.0.4",
-		"@libp2p/interface": "^3.2.5",
+		"@libp2p/gossipsub": "^17.2.7",
+		"@libp2p/interface": "^3.4.0",
 		"@multiformats/multiaddr": "^13.0.3"
 	},
 	"devDependencies": {
