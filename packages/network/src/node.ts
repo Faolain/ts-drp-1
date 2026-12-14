@@ -1,5 +1,3 @@
-import { noise } from "@chainsafe/libp2p-noise";
-import { yamux } from "@chainsafe/libp2p-yamux";
 import { inspectorMetrics } from "@ipshipyard/libp2p-inspector-metrics";
 import { autoNAT } from "@libp2p/autonat";
 import { bootstrap, type BootstrapComponents } from "@libp2p/bootstrap";
@@ -26,11 +24,13 @@ import {
 	type PeerId,
 	type Stream,
 } from "@libp2p/interface";
+import { noise } from "@libp2p/noise";
 import { peerIdFromPublicKey, peerIdFromString } from "@libp2p/peer-id";
 import { ping } from "@libp2p/ping";
 import { pubsubPeerDiscovery, type PubSubPeerDiscoveryComponents } from "@libp2p/pubsub-peer-discovery";
 import { webRTC } from "@libp2p/webrtc";
 import { webSockets } from "@libp2p/websockets";
+import { yamux } from "@libp2p/yamux";
 import { dns } from "@multiformats/dns";
 import { type Multiaddr, multiaddr, type MultiaddrInput } from "@multiformats/multiaddr";
 import { WebRTC } from "@multiformats/multiaddr-matcher";

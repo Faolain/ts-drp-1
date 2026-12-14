@@ -6,7 +6,7 @@
  * prebuild whenever the binary is missing so installs are self-healing.
  */
 import { execSync } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const pnpmDir = join(import.meta.dirname, "..", "node_modules", ".pnpm");
@@ -23,6 +23,25 @@ const packageDirs = readdirSync(pnpmDir)
 for (const dir of packageDirs) {
 	if (existsSync(join(dir, "build", "Release", "node_datachannel.node"))) {
 		continue;
+	}
+
+	const manifestPath = join(dir, "package.json");
+	const optionalDeps = existsSync(manifestPath)
+		? (JSON.parse(readFileSync(manifestPath, "utf8")).optionalDependencies ?? {})
+		: {};
+	const usesPlatformOptionalDeps = Object.keys(optionalDeps).some((name) => name.startsWith("@node-datachannel/"));
+
+	if (usesPlatformOptionalDeps) {
+		const scopeDir = join(dir, "..", "@node-datachannel");
+		const hasPlatformBinary =
+			existsSync(scopeDir) &&
+			readdirSync(scopeDir).some((entry) => existsSync(join(scopeDir, entry, "node_datachannel.node")));
+		if (hasPlatformBinary) {
+			continue;
+		}
+		throw new Error(
+			`[ensure-native-deps] missing @node-datachannel/* platform binary in ${dir}; ensure optionalDependencies are installed`
+		);
 	}
 
 	console.log(`[ensure-native-deps] node-datachannel binary missing, fetching prebuild in ${dir}`);

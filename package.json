@@ -84,9 +84,9 @@
 		"@grpc/grpc-js": "^1.12.2",
 		"@informalsystems/quint": "0.32.0",
 		"@jridgewell/trace-mapping": "0.3.31",
-		"@libp2p/crypto": "5.1.21",
-		"@libp2p/interface": "3.2.5",
-		"@libp2p/peer-id": "6.0.12",
+		"@libp2p/crypto": "5.2.1",
+		"@libp2p/interface": "3.4.0",
+		"@libp2p/peer-id": "6.0.19",
 		"@multiformats/multiaddr": "13.0.3",
 		"@noble/curves": "2.2.0",
 		"@noble/hashes": "1.7.1",
@@ -161,9 +161,8 @@
 			"protobufjs"
 		],
 		"patchedDependencies": {
-			"@libp2p/webrtc@6.0.26": "patches/@libp2p__webrtc@6.0.26.patch",
 			"fake-indexeddb@6.2.5": "patches/fake-indexeddb@6.2.5.patch",
-			"libp2p@3.3.5": "patches/libp2p@3.3.5.patch"
+			"libp2p@3.5.6": "patches/libp2p@3.5.6.patch"
 		}
 	}
 }

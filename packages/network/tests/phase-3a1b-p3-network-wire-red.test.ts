@@ -15,7 +15,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
 	SignPrefix,
 	validateToRawMessage,
-} from "../../../node_modules/.pnpm/@libp2p+gossipsub@16.0.4/node_modules/@libp2p/gossipsub/dist/src/utils/buildRawMessage.js";
+} from "../../../node_modules/.pnpm/@libp2p+gossipsub@17.2.7/node_modules/@libp2p/gossipsub/dist/src/utils/buildRawMessage.js";
 import { type DRPNetworkHostFactory, DRPNetworkNode, type RawMessageStructure } from "../src/node.js";
 
 interface Seam3NetworkSurface {
@@ -620,8 +620,8 @@ describe("Phase 3a-1B Seam 3 network and generated-wire RED", () => {
 			"loglevel": "^1.9.2",
 		});
 		expect(packageManifest.peerDependencies).toEqual({
-			"@libp2p/gossipsub": "^16.0.4",
-			"@libp2p/interface": "^3.2.5",
+			"@libp2p/gossipsub": "^17.2.7",
+			"@libp2p/interface": "^3.4.0",
 			"@multiformats/multiaddr": "^13.0.3",
 		});
 		expect(packageManifest.devDependencies).toEqual({ "@types/object-inspect": "^1.13.0" });
@@ -636,11 +636,11 @@ describe("Phase 3a-1B Seam 3 network and generated-wire RED", () => {
 				"        specifier: ^2.0.0",
 				"        version: 2.2.5",
 				"      '@libp2p/gossipsub':",
-				"        specifier: ^16.0.4",
-				"        version: 16.0.4",
+				"        specifier: ^17.2.7",
+				"        version: 17.2.7",
 				"      '@libp2p/interface':",
-				"        specifier: ^3.2.5",
-				"        version: 3.2.5",
+				"        specifier: ^3.4.0",
+				"        version: 3.4.0",
 				"      '@multiformats/multiaddr':",
 				"        specifier: ^13.0.3",
 				"        version: 13.0.3",

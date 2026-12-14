@@ -1,11 +1,11 @@
-import { noise } from "@chainsafe/libp2p-noise";
-import { yamux } from "@chainsafe/libp2p-yamux";
 import { type Identify, identify } from "@libp2p/identify";
 import type { PeerInfo } from "@libp2p/interface";
 import { type KadDHT, kadDHT, passthroughMapper, type QueryEvent } from "@libp2p/kad-dht";
+import { noise } from "@libp2p/noise";
 import { peerIdFromString } from "@libp2p/peer-id";
 import { ping, type Ping } from "@libp2p/ping";
 import { webSockets } from "@libp2p/websockets";
+import { yamux } from "@libp2p/yamux";
 import { multiaddr } from "@multiformats/multiaddr";
 import { namespaceCid } from "@ts-drp/rendezvous";
 import { createLibp2p, type Libp2p } from "libp2p";
@@ -14,11 +14,11 @@ const DEFAULT_TIMEOUT_MS = 8_000;
 const DHT_PROTOCOL = "/ipfs/kad/1.0.0";
 
 export const BROWSER_DHT_PACKAGE_VERSIONS = Object.freeze({
-	kadDht: "16.3.4",
-	libp2p: "3.3.5",
-	noise: "17.0.0",
-	webSockets: "10.1.16",
-	yamux: "8.0.1",
+	kadDht: "16.4.14",
+	libp2p: "3.5.6",
+	noise: "17.0.13",
+	webSockets: "10.1.29",
+	yamux: "8.0.13",
 });
 
 export type BrowserDhtRejectionReason =
