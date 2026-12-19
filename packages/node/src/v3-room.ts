@@ -1,4 +1,3 @@
-import { CREATOR_BOOTSTRAP_LIMITS } from "./internal/creator-capacity.js";
 import { publicKeyFromRaw } from "@libp2p/crypto/keys";
 import { CanonicalEncodingError, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
@@ -241,6 +240,7 @@ import type {
 } from "./internal/author-sequence-vector.js";
 import { beginForegroundWork, createWorkCheckpoint, yieldToHost } from "./internal/cooperative-work.js";
 import { permitsStagedCreatorCheckpointFloorAdvance } from "./internal/creator-adoption-intent.js";
+import { CREATOR_BOOTSTRAP_LIMITS } from "./internal/creator-capacity.js";
 import {
 	createCreatorClosedRollbackProofAccounting,
 	CREATOR_MAINTENANCE_PROOF_MAX_BYTES,

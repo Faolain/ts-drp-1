@@ -1,4 +1,3 @@
-import { CREATOR_BOOTSTRAP_LIMITS, creatorIssuanceUnionBytes } from "./internal/creator-capacity.js";
 import type { ResolvedBlueprintBytes, TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
 import { CanonicalEncodingError, compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { openCanonicalDecodeScope } from "@ts-drp/canonical/decode-scope";
@@ -127,8 +126,8 @@ import {
 } from "@ts-drp/protocol-v3/author-authorization";
 import {
 	CREATOR_AUTHOR_SETTLEMENT_KIND,
-	readSettlementFrontiers,
 	openCreatorAuthorSettlement,
+	readSettlementFrontiers,
 	resolveCreatorAuthorSettlement,
 } from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
 import {
@@ -263,6 +262,7 @@ import {
 import { planClosedEpochCleanup, planClosedEpochRoleCleanup } from "./internal/closed-epoch-cleanup.js";
 import { createWorkCheckpoint, scheduleHostTask, yieldToHost } from "./internal/cooperative-work.js";
 import type { CreatorPendingClassificationCustodyInput } from "./internal/creator-adoption-recover.js";
+import { CREATOR_BOOTSTRAP_LIMITS, creatorIssuanceUnionBytes } from "./internal/creator-capacity.js";
 import {
 	encodeCreatorCloseMembership,
 	openCreatorCloseMembership,

@@ -1,5 +1,3 @@
-import { compactProofSnapshot } from "./creator-proof-snapshot.js";
-import { LARGE_ROOM_ORDINARY_PROOF_BYTES, creatorIssuanceUnionBytes } from "./creator-capacity.js";
 import type { TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
 import { CanonicalEncodingError, compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { canonicalValuesEqual, canonicalWidth, scanCanonicalFieldSlices } from "@ts-drp/canonical/exact";
@@ -260,12 +258,14 @@ import {
 	deriveReceivedCreatorTransitionCandidates,
 	matchesCreatorAdoptionReferences,
 } from "./creator-adoption-references.js";
+import { creatorIssuanceUnionBytes, LARGE_ROOM_ORDINARY_PROOF_BYTES } from "./creator-capacity.js";
 import type {
 	CreatorAcquisitionAuthentication,
 	CreatorCloseAuthenticationReplay,
 } from "./creator-close-authentication-replay.js";
 import { creatorCloseHistoryFields, deriveCreatorCloseHistory } from "./creator-close-history.js";
 import { creatorCloseMembershipFields, openCreatorCloseMembership } from "./creator-close-membership.js";
+import { compactProofSnapshot } from "./creator-proof-snapshot.js";
 import { openReceivedCertificate } from "./creator-received-certificate.js";
 import {
 	openReceivedCloseMembership,
