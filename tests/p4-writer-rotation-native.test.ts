@@ -36,6 +36,8 @@ beforeEach(async () => {
 
 it("binds handoff to one ACL, rejects replay and admits only the successor through SQLite reopen", async () => {
 	let next = await f.open(2, { receiveOnly: true });
+	await creator.room.issue(message("welcome"));
+	expect(await next.receive(await f.issuedAfter(0, null), 0)).toBe(true);
 	const keys = new Keychain({ private_key_seed: "peer", local_author_seed: required(f.identities[1]).seed });
 	await keys.start();
 	const rotation = await keys.rotation.rotate({ objectId: f.objectId, epoch: 0 }, required(f.identities[2]).seed);
@@ -48,6 +50,7 @@ it("binds handoff to one ACL, rejects replay and admits only the successor throu
 	await creator.room.stageWriterChange(change);
 	await expect(creator.room.stageWriterChange(change)).rejects.toThrow();
 	expect(creator.room.previewLatchedAcl().stagedOperations).toHaveLength(2);
+	expect(await next.receive(await f.issuedAfter(0, null), 0)).toBe(true);
 	expect((await creator.room.sealEpoch()).ok).toBe(true);
 	await creator.room.adoptCreatorSuccessor();
 	await expect(creator.room.stageWriterChange(change)).rejects.toThrow();
@@ -63,6 +66,7 @@ it("binds handoff to one ACL, rejects replay and admits only the successor throu
 			})
 		)
 	);
+	expect(await next.receive(await f.issuedAfter(0, null), 0)).toBe(true);
 	expect((await creator.room.sealEpoch()).ok).toBe(true);
 	await creator.room.adoptCreatorSuccessor();
 	await f.install(next);
@@ -73,9 +77,12 @@ it("binds handoff to one ACL, rejects replay and admits only the successor throu
 	expect((await creator.room.sealEpoch()).ok).toBe(true);
 	await creator.room.adoptCreatorSuccessor();
 	await f.install(next);
+	expect((await creator.room.sealEpoch()).ok).toBe(true);
+	await creator.room.adoptCreatorSuccessor();
+	await f.install(next);
 	await f.stop(next);
 	next = await f.open(2, { reopen: true });
-	expect(next.room.authority()).toMatchObject({ epoch: 3 });
+	expect(next.room.authority()).toMatchObject({ epoch: 4 });
 	await next.room.issue(message("reopened"));
 	await keys.stop();
 });
