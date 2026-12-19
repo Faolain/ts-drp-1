@@ -19,6 +19,10 @@
 			"types": "./dist/src/index.d.ts",
 			"import": "./dist/src/index.js"
 		},
+		"./rotation": {
+			"types": "./dist/src/rotation.d.ts",
+			"import": "./dist/src/rotation.js"
+		},
 		"./finality": {
 			"types": "./dist/src/finality.d.ts",
 			"import": "./dist/src/finality.js"
