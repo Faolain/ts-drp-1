@@ -1,9 +1,8 @@
 /**
  * Shared browser-ready mid-room host-migration and signer-rotation controller.
  *
- * Drives Track 7c's real cryptographic Ed25519 `CommitQC` signer rotation
- * (`@ts-drp/node/multisigner-close` + `@ts-drp/protocol-v3/creator-close` +
- * `@ts-drp/protocol-v3/seal`) over the room's existing authenticated `/drp/message`
+ * The certified V3 room session owns votes, adoption and settlement. This controller
+ * binds the browser identity and the authenticated `/drp/message`
  * channel with real durable IndexedDB (or injected) `SealStorePort` custody.
  *
  * Supports all 4 live mid-room host-migration actions:
@@ -12,12 +11,14 @@
  * 3. Upgrade to `3-of-4` BFT (`attested-bft-v1`, strict `floor(2N/3)+1`)
  * 4. Direct Host Handoff (`1-of-1` transfer of sole authority to a remote peer)
  */
+import { createV3RoomSession } from "@ts-drp/node/v3-room";
+import { createBrowserAheDurableStore } from "@ts-drp/storage-browser";
+import { type AheDurableStore, createMemoryAheDurableStore } from "@ts-drp/storage";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
 	type CertifiedEpochTransition,
 	type CertifiedNextSignerEntry,
-	createMultiSignerCloseCoordinator,
-	type MultiSignerCloseCoordinatorHandle,
+	type CertifiedV3RoomSession,
 	type MultiSignerCloseCoordinatorStatus,
 	type MultiSignerLocalSignerConfig,
 	type MultiSignerProfileId,
@@ -686,7 +687,8 @@ export function createV3RoomHostMigrationController(
 
 	let currentGeneration = -1;
 	let currentGenesis: GenesisBundle | null = null;
-	let coordinator: MultiSignerCloseCoordinatorHandle | null = null;
+	let activeHeadStore: AheDurableStore | null = null;
+	let coordinator: CertifiedV3RoomSession | null = null;
 	let activeSealStore: HostMigrationSealStoreHandle | null = null;
 	let cachedFinalitySigner: MultiSignerLocalSignerConfig["signer"] | null = null;
 
@@ -967,11 +969,14 @@ export function createV3RoomHostMigrationController(
 
 	const closeCurrentCoordinator = async (): Promise<void> => {
 		const prevCoord = coordinator;
+		const prevHead = activeHeadStore;
+		activeHeadStore = null;
 		const prevStore = activeSealStore;
 		coordinator = null;
 		activeSealStore = null;
 		lastObservedTransitionCount = 0;
-		await Promise.allSettled([prevCoord?.close(), prevStore?.close()]);
+		await prevCoord?.close().catch(() => undefined);
+		await Promise.allSettled([prevHead?.close(), prevStore?.close()]);
 	};
 
 	const openCoordinatorForGenesis = async (
@@ -1035,23 +1040,33 @@ export function createV3RoomHostMigrationController(
 			subscribe: () => () => undefined,
 		});
 
-		const coord = await createMultiSignerCloseCoordinator({
-			authorizedAuthors,
-			exactCanonicalAvailabilityPolicyBytes: CERTIFIED_AVAILABILITY_POLICY_BYTES,
-			exactCanonicalParametersBytes: CERTIFIED_PARAMETERS_BYTES,
-			initialTrust: trust,
-			localAuthor: Object.freeze({
-				authorId: localPublicKeyHex,
-				signRegisteredVertexDigest: (digest: Uint8Array) => input.identity.signDigest(digest),
-			}),
-			...(localSigner === undefined ? {} : { localSigner }),
-			onPacemakerEvent: (event) => {
-				if (event.kind === "finalized" || event.kind === "round_entered") {
-					recordNewTransitionsFromCoordinator();
-					emitState();
-				}
+		const store =
+			typeof globalThis.indexedDB === "undefined"
+				? createMemoryAheDurableStore()
+				: await createBrowserAheDurableStore({
+						databaseName: `certified-head-${bundle.installInput.pinnedGenesisAnchorDigest}-${localPublicKeyHex}`,
+					});
+		activeHeadStore = store;
+		const coord = await createV3RoomSession({
+			store,
+			certifiedRoom: {
+				authorizedAuthors,
+				exactCanonicalAvailabilityPolicyBytes: CERTIFIED_AVAILABILITY_POLICY_BYTES,
+				exactCanonicalParametersBytes: CERTIFIED_PARAMETERS_BYTES,
+				initialTrust: trust,
+				localAuthor: Object.freeze({
+					authorId: localPublicKeyHex,
+					signRegisteredVertexDigest: (digest: Uint8Array) => input.identity.signDigest(digest),
+				}),
+				...(localSigner === undefined ? {} : { localSigner }),
+				onPacemakerEvent: (event) => {
+					if (event.kind === "finalized" || event.kind === "round_entered") {
+						recordNewTransitionsFromCoordinator();
+						emitState();
+					}
+				},
+				transport,
 			},
-			transport,
 		});
 
 		if (closed) {
@@ -1773,7 +1788,7 @@ export function createV3RoomHostMigrationController(
 		},
 
 		currentTrust(): CertifiedAnchorTrust | null {
-			return coordinator?.currentTrust() ?? null;
+			return coordinator?.authority() ?? null;
 		},
 
 		transitions(): readonly CertifiedEpochTransition[] {

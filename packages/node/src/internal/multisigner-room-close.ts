@@ -234,6 +234,8 @@ export interface MultiSignerCloseCoordinatorHandle {
 	rejections(): readonly MultiSignerRejectionRecord[];
 	/** Triggers a live multi-signer epoch close (optionally rotating nextSignerSet & nextQuorum at the epoch boundary). */
 	sealEpoch(options?: MultiSignerSealEpochOptions): Promise<MultiSignerSealResult>;
+	/** Last QC-backed per-writer frontier. Speculative vertices never advance it. */
+	settledSequences(): Readonly<Record<string, number>>;
 	stateDigest(): string;
 	status(): MultiSignerCloseCoordinatorStatus;
 	transitions(): readonly CertifiedEpochTransition[];
@@ -276,7 +278,7 @@ function plainRecord(value: unknown): value is Readonly<Record<string, unknown>>
 }
 
 function encodeFoldedSnapshot(snapshot: FoldedRoomSnapshot): Uint8Array {
-	const sortedState: Record<string, unknown> = {};
+	const sortedState: Record<string, unknown> = Object.create(null);
 	for (const key of Object.keys(snapshot.state).sort(compareUtf8)) {
 		sortedState[key] = snapshot.state[key];
 	}
@@ -307,7 +309,7 @@ function decodeFoldedSnapshot(bytes: Uint8Array): FoldedRoomSnapshot | undefined
 			if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0) return undefined;
 			authorSequences[author] = seq;
 		}
-		const state: Record<string, unknown> = {};
+		const state: Record<string, unknown> = Object.create(null);
 		for (const key of Object.keys(decoded.state).sort(compareUtf8)) {
 			state[key] = structuredClone(decoded.state[key]);
 		}
@@ -386,8 +388,12 @@ export function createMultiSignerCloseCoordinator(
 	}
 }
 
-function openMultiSignerCloseCoordinator(
-	input: CreateMultiSignerCloseCoordinatorInput
+export function openMultiSignerCloseCoordinator(
+	input: CreateMultiSignerCloseCoordinatorInput,
+	live?: Readonly<{
+		snapshot?: Uint8Array;
+		adopt(transition: CertifiedEpochTransition): Promise<void>;
+	}>
 ): MultiSignerCloseCoordinatorHandle {
 	const initialMeta = resolveCertifiedSigners(input.initialTrust);
 	if (!initialMeta.ok) {
@@ -421,12 +427,27 @@ function openMultiSignerCloseCoordinator(
 	};
 	refreshActiveRosterAndRole();
 
+	const availabilityPolicyDigest = hex(
+		hashDomain("ts-drp/availability-policy/v3", input.exactCanonicalAvailabilityPolicyBytes)
+	);
 	const authorizedAuthors = new Map<string, Uint8Array>();
 	for (const [authorId, keyBytes] of input.authorizedAuthors.entries()) {
 		authorizedAuthors.set(authorId, Uint8Array.from(keyBytes));
 	}
 
 	let baseSnapshot: FoldedRoomSnapshot = { authorSequences: {}, state: {} };
+	if (live !== undefined) {
+		if (
+			hex(hashDomain("ts-drp/parameters/v3", input.exactCanonicalParametersBytes)) !==
+			meta.currentAnchor.parametersDigest
+		)
+			throw new TypeError("CERTIFIED_PARAMETERS_MISMATCH");
+		const bytes = live.snapshot ?? encodeFoldedSnapshot(baseSnapshot);
+		const snapshot = decodeFoldedSnapshot(bytes);
+		if (!snapshot || computeStateDigest(bytes) !== meta.currentAnchor.stateDigest)
+			throw new TypeError("CERTIFIED_SNAPSHOT_MISMATCH");
+		baseSnapshot = snapshot;
+	}
 	let epochVertices = new Map<
 		string,
 		Readonly<{ envelope: MultiSignerVertexEnvelope; operation: Readonly<Record<string, unknown>> }>
@@ -521,11 +542,31 @@ function openMultiSignerCloseCoordinator(
 				if (op.type === "delete") {
 					delete state[op.key];
 				} else {
-					state[op.key] = structuredClone(op.value);
+					Object.defineProperty(state, op.key, {
+						value: structuredClone(op.value),
+						enumerable: true,
+						configurable: true,
+						writable: true,
+					});
 				}
 			}
 		}
 		return { authorSequences, state };
+	};
+
+	// A frontier settles a contiguous prefix. Out-of-order delivery may fill a gap
+	// before close, but an equivocation or missing sequence cannot advance it.
+	const canSettleEpoch = (): boolean => {
+		const next = new Map<string, number>();
+		const ordered = [...epochVertices.values()].sort((a, b) => a.envelope.authorSequence - b.envelope.authorSequence);
+		for (const {
+			envelope: { author, authorSequence },
+		} of ordered) {
+			const expected = next.get(author) ?? (baseSnapshot.authorSequences[author] ?? -1) + 1;
+			if (authorSequence !== expected) return false;
+			next.set(author, expected + 1);
+		}
+		return true;
 	};
 
 	const currentSnapshotBytes = (): Uint8Array => encodeFoldedSnapshot(computeFoldedSnapshot());
@@ -640,6 +681,10 @@ function openMultiSignerCloseCoordinator(
 		});
 	};
 
+	const closeSetRootForEpoch = (): string =>
+		epochVertices.size === 0
+			? ZERO_DIGEST
+			: hex(hashDomain(CLOSE_SET_DOMAIN, encodeCanonical([...epochVertices.keys()].sort(compareUtf8))));
 	const prepareLocalCutAndSnapshot = (): Readonly<{
 		exactCanonicalCutValueBytes: Uint8Array;
 		snapshotBytes: Uint8Array;
@@ -647,10 +692,8 @@ function openMultiSignerCloseCoordinator(
 	}> => {
 		const snapshotBytes = currentSnapshotBytes();
 		const stateDigest = computeStateDigest(snapshotBytes);
-		const sortedDigests = [...epochVertices.keys()].sort(compareUtf8);
-		const closeSetRoot =
-			sortedDigests.length === 0 ? ZERO_DIGEST : hex(hashDomain(CLOSE_SET_DOMAIN, encodeCanonical(sortedDigests)));
-		const closeSetCount = sortedDigests.length;
+		const closeSetRoot = closeSetRootForEpoch();
+		const closeSetCount = epochVertices.size;
 		const previousHistorySize = typeof meta.currentAnchor.historySize === "number" ? meta.currentAnchor.historySize : 0;
 		const previousHistoryRoot =
 			typeof meta.currentAnchor.historyRoot === "string" ? meta.currentAnchor.historyRoot : ZERO_DIGEST;
@@ -728,6 +771,10 @@ function openMultiSignerCloseCoordinator(
 			snapshotBytes = cached.snapshotBytes;
 			valueDigest = lockedValueDigest;
 		} else {
+			if (live && !canSettleEpoch()) {
+				recordRejection("ms-proposal", "NONCONTIGUOUS_AUTHOR_SEQUENCE");
+				return;
+			}
 			const prepared = prepareLocalCutAndSnapshot();
 			cutBytes = prepared.exactCanonicalCutValueBytes;
 			snapshotBytes = prepared.snapshotBytes;
@@ -1094,14 +1141,13 @@ function openMultiSignerCloseCoordinator(
 			return false;
 		}
 		const decodedSnapshot = decodeFoldedSnapshot(transition.snapshotBytes);
+		if (live && decodedCut.availabilityPolicyDigest !== availabilityPolicyDigest) {
+			recordRejection("ms-epoch-commit", "AVAILABILITY_POLICY_MISMATCH");
+			return false;
+		}
 		if (decodedSnapshot === undefined || computeStateDigest(transition.snapshotBytes) !== decodedCut.stateDigest) {
 			recordRejection("ms-epoch-commit", "SNAPSHOT_STATE_DIGEST_MISMATCH");
 			return false;
-		}
-
-		// Finalize active pacemaker with the CommitQC before tearing it down.
-		if (activeClose !== null && activeClose.epoch === transition.epoch) {
-			await activeClose.pacemaker.observeCommitQc(transition.exactCanonicalCommitQcBytes);
 		}
 
 		const qcDecoded = decodeCanonical(transition.exactCanonicalCommitQcBytes);
@@ -1128,6 +1174,12 @@ function openMultiSignerCloseCoordinator(
 			successorEpoch: opened.trust.currentEpoch,
 			valueDigest: opened.valueDigest,
 		});
+		await live?.adopt(storedTransition);
+		// Finalize active pacemaker with the CommitQC before tearing it down.
+		if (activeClose !== null && activeClose.epoch === transition.epoch) {
+			await activeClose.pacemaker.observeCommitQc(storedTransition.exactCanonicalCommitQcBytes);
+		}
+
 		certifiedTransitions.push(storedTransition);
 
 		// Capture epoch e sealing roster & quorum BEFORE advancing to epoch e + 1's rotated roster.
@@ -1213,6 +1265,17 @@ function openMultiSignerCloseCoordinator(
 			recordRejection("ms-vertex", "vertex-binding-mismatch");
 			return false;
 		}
+		if (
+			live &&
+			(!Number.isSafeInteger(envelope.authorSequence) ||
+				envelope.authorSequence < 0 ||
+				!Number.isSafeInteger(envelope.logicalTime) ||
+				envelope.logicalTime < 0 ||
+				envelope.authorSequence <= (baseSnapshot.authorSequences[envelope.author] ?? -1))
+		) {
+			recordRejection("ms-vertex", "invalid-author-sequence");
+			return false;
+		}
 		const digestBytes = hashDomain(VERTEX_DOMAIN, envelope.preimageBytes);
 		const verified = await publicKeyFromRaw(authorKey).verify(digestBytes, envelope.signature);
 		if (!verified) {
@@ -1295,6 +1358,18 @@ function openMultiSignerCloseCoordinator(
 					!Array.isArray(decodedCut.nextSignerSet)
 				) {
 					recordRejection("ms-proposal", "SNAPSHOT_STATE_DIGEST_MISMATCH");
+					return;
+				}
+				// A valid proposal signature alone cannot establish a state transition.
+				if (
+					live &&
+					(!canSettleEpoch() ||
+						decodedCut.availabilityPolicyDigest !== availabilityPolicyDigest ||
+						decodedCut.stateDigest !== currentStateDigest() ||
+						decodedCut.closeSetCount !== epochVertices.size ||
+						decodedCut.closeSetRoot !== closeSetRootForEpoch())
+				) {
+					recordRejection("ms-proposal", "LOCAL_CUT_MISMATCH");
 					return;
 				}
 				const validatedProposalRotation = validateCertifiedSignerRotation({
@@ -1436,7 +1511,9 @@ function openMultiSignerCloseCoordinator(
 	};
 
 	const unsubscribe = input.transport.subscribe((message, fromPeerId) => {
-		void enqueue(() => handleMessageInternal(message, fromPeerId));
+		void enqueue(() => handleMessageInternal(message, fromPeerId)).catch((error: unknown) => {
+			recordRejection(message.kind, String(error));
+		});
 	});
 
 	let localNextLogicalTime = 0;
@@ -1628,6 +1705,9 @@ function openMultiSignerCloseCoordinator(
 			});
 
 			return waiterPromise;
+		},
+		settledSequences(): Readonly<Record<string, number>> {
+			return Object.freeze({ ...baseSnapshot.authorSequences });
 		},
 		stateDigest(): string {
 			return currentStateDigest();

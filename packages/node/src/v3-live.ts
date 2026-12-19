@@ -1,3 +1,8 @@
+import {
+	type CreateCertifiedV3RoomSessionInput,
+	openCertifiedLiveRoom,
+	type V3LiveRoom,
+} from "./internal/certified-live.js";
 import type { ResolvedBlueprintBytes, TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
 import { CanonicalEncodingError, compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { openCanonicalDecodeScope } from "@ts-drp/canonical/decode-scope";
@@ -20943,12 +20948,18 @@ function openRecoveryAuthorization(
 }
 
 /**
- * Recovers one authorized durable local vertex before any live effect is installed.
+ * Certified rooms replay their QC chain before joining the transport. Creator rooms
+ * recover one authorized durable local vertex before any live effect is installed.
  * @param rawInput - Closed durable recovery bindings and the one-use prepared capability.
  * @returns An opaque recovered capability or a closed fail-closed result.
  */
-export async function recoverV3LiveReplica(rawInput: RecoverV3LiveReplicaInput): Promise<RecoverV3LiveReplicaResult> {
+function recoverV3LiveReplica(rawInput: CreateCertifiedV3RoomSessionInput): Promise<V3LiveRoom>;
+function recoverV3LiveReplica(rawInput: RecoverV3LiveReplicaInput): Promise<RecoverV3LiveReplicaResult>;
+async function recoverV3LiveReplica(
+	rawInput: RecoverV3LiveReplicaInput | CreateCertifiedV3RoomSessionInput
+): Promise<RecoverV3LiveReplicaResult | V3LiveRoom> {
 	try {
+		if ("certifiedRoom" in rawInput) return openCertifiedLiveRoom(rawInput);
 		// These walks prepare an uninstalled capability. Yield only between
 		// completed rows; retain each original native read, authentication, charge
 		// and policy commit. Live registration replacement remains the later
@@ -38490,6 +38501,7 @@ function settlementSourceAuthorityRecordFor(
 }
 
 export { prepareV3LiveGeneration };
+export { recoverV3LiveReplica };
 
 export interface V3UnresolvedAcceptedWork {
 	readonly author: string;

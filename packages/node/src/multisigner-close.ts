@@ -1,3 +1,8 @@
+export type {
+	CreateCertifiedV3RoomSessionInput,
+	CertifiedV3RoomSession,
+	V3LiveRoom,
+} from "./internal/certified-live.js";
 export {
 	createInMemoryMultiSignerMesh,
 	createMultiSignerCloseCoordinator,

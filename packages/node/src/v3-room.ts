@@ -1,3 +1,4 @@
+import type { CertifiedV3RoomSession, CreateCertifiedV3RoomSessionInput } from "./internal/certified-live.js";
 import { publicKeyFromRaw } from "@libp2p/crypto/keys";
 import { CanonicalEncodingError, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
@@ -4392,9 +4393,20 @@ export function consumeOwnedLocalRoomBindingRequest(
  *
  * @param input
  */
-export async function createV3RoomSession<Projection extends V3RoomProjectionAuthority>(
+export function createV3RoomSession(input: CreateCertifiedV3RoomSessionInput): Promise<CertifiedV3RoomSession>;
+export function createV3RoomSession<Projection extends V3RoomProjectionAuthority>(
 	input: CreateV3RoomSessionInput<Projection> | CreateV3LocalRoomSessionInput<Projection>
-): Promise<V3RoomSession<Projection>> {
+): Promise<V3RoomSession<Projection>>;
+export async function createV3RoomSession<Projection extends V3RoomProjectionAuthority>(
+	input:
+		| CreateV3RoomSessionInput<Projection>
+		| CreateV3LocalRoomSessionInput<Projection>
+		| CreateCertifiedV3RoomSessionInput
+): Promise<V3RoomSession<Projection> | CertifiedV3RoomSession> {
+	if ("certifiedRoom" in input) {
+		const live = await recoverV3LiveReplica(input);
+		return Object.freeze({ ...live, objectId: live.currentTrust().objectId, authority: live.currentTrust });
+	}
 	if (!("localSession" in input)) {
 		const browserWriterLock = await acquireBrowserRoomWriterLock({
 			author: input.author,
