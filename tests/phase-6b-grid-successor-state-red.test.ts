@@ -175,10 +175,10 @@ it("retains the real grid roster and placed block in a genuine successor snapsho
 	const block = { id: "survives-real-close", kind: "stone", x: 17, y: -23 };
 	await writer.room.issue({ action: "placeBlock", ...block });
 	const expected = encodeCanonical({
-		version: 2,
+		version: 3,
 		creatorAuthor: required(roster[0]).author,
 		creatorPeerId: required(roster[0]).peerId,
-		blocks: [block],
+		blockChunks: [[block]],
 		outcomes: [],
 		roster,
 	});
@@ -225,10 +225,10 @@ it("ignores a noncreator's conflicting roster through genuine snapshot and adopt
 	const block = { id: "after-unauthorized-roster", kind: "stone", x: 31, y: 7 };
 	await writer.room.issue({ action: "placeBlock", ...block });
 	const expected = encodeCanonical({
-		version: 2,
+		version: 3,
 		creatorAuthor: required(roster[0]).author,
 		creatorPeerId: required(roster[0]).peerId,
-		blocks: [block],
+		blockChunks: [[block]],
 		outcomes: [],
 		roster,
 	});
@@ -356,12 +356,12 @@ it("uses one world order for independent same-block branches live and after genu
 			if (typeof id !== "string") throw new TypeError("GRID_BRANCH_ID_MISSING");
 			blocks.set(id, { id, kind, x, y });
 		}
-		// Zone state v2 binds the creator roster entry (ea4eb158).
+		// All eight slots and every writer are within tile (0,0).
 		return encodeCanonical({
-			version: 2,
+			version: 3,
 			creatorAuthor: creator.author,
 			creatorPeerId: required(roster[0]).peerId,
-			blocks: [...blocks.values()].sort((a, b) => (String(a.id) < String(b.id) ? -1 : 1)),
+			blockChunks: [[...blocks.values()].sort((a, b) => (String(a.id) < String(b.id) ? -1 : 1))],
 			outcomes: [],
 			roster,
 		});

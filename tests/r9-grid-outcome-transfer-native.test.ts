@@ -612,12 +612,12 @@ async function gridFixture(
 	const host = observeJournalHost(originalHost);
 	const signing = { calls: 0, failAt: 0, failures: 0, digests: [] as Uint8Array[] };
 	const objectId = `creator:${hex(hashDomain("r9-grid-object/v1", new TextEncoder().encode(directory))).slice(0, 32)}`;
-	const material = async (targetObjectId: string) => {
+	const material = async (targetObjectId: string, selected = application) => {
 		const signers = [{ publicKey: creator.author, signerId: "creator" }];
 		return createV3RoomCreatorInviteMaterial({
-			blueprintDigest: required(application.catalog.blueprintDigests[0]),
-			exactCanonicalApplicationStateBytes: required(application.migration).canonicalStateBytes(
-				application.projectAcceptedOperations({ authenticatedBase: undefined, currentEpochOperations: [] })
+			blueprintDigest: required(selected.catalog.blueprintDigests[0]),
+			exactCanonicalApplicationStateBytes: required(selected.migration).canonicalStateBytes(
+				selected.projectAcceptedOperations({ authenticatedBase: undefined, currentEpochOperations: [] })
 			),
 			exactCanonicalLatchedAclBytes: encodeCanonical({
 				epoch: 0,
@@ -3314,17 +3314,18 @@ it("native Grid refuses forged transfer context, changed proofs/state and duplic
 		[
 			"changed state",
 			rewritten((value) => {
-				(value.applicationState as { blocks: unknown[] }).blocks.push({ id: "injected", kind: "stone", x: 9, y: 9 });
+				(value.applicationState as { blockChunks: unknown[][] }).blockChunks.push([
+					{ id: "injected", kind: "stone", x: 9, y: 9 },
+				]);
 			}),
 		],
 		[
 			"changed approval",
 			rewritten((value) => {
-				const outcomes = (
-					value.applicationState as { outcomes: { proof: { approvals: { signature: Uint8Array }[] } }[] }
-				).outcomes;
-				const signature = required(required(outcomes[0]).proof.approvals[0]).signature;
-				signature[0] = required(signature[0]) ^ 0xff;
+				const outcomes = (value.applicationState as { outcomes: { proof: { approvals: { signature: string }[] } }[] })
+					.outcomes;
+				const approval = required(required(outcomes[0]).proof.approvals[0]);
+				approval.signature = (approval.signature.startsWith("0") ? "1" : "0") + approval.signature.slice(1);
 			}, true),
 		],
 		[
@@ -3716,8 +3717,9 @@ it("native Grid refuses digest-consistent transfer state differing from the auth
 		const before = await image();
 		for (const member of ["blocks", "roster"] as const) {
 			const record = structuredClone(original),
-				state = record.applicationState as { blocks: unknown[]; roster: { peerId: string }[] };
-			if (member === "blocks") state.blocks.push({ id: "absent-authenticated-import", kind: "stone", x: 9, y: 9 });
+				state = record.applicationState as { blockChunks: unknown[][]; roster: { peerId: string }[] };
+			if (member === "blocks")
+				state.blockChunks.push([{ id: "absent-authenticated-import", kind: "stone", x: 9, y: 9 }]);
 			else required(state.roster[0]).peerId = "altered-authenticated-roster";
 			record.applicationStateDigest = hex(hashDomain("ts-drp/v3-room-migration-state/v1", encodeCanonical(state)));
 			await expect(target.room.issue({ action: "migrationRecord", record }), member).rejects.toThrow();
@@ -3972,3 +3974,40 @@ it("native Grid settlement-v1 recipient refuses genuinely creator-signed null co
 		await issuance.close();
 	}
 }, 180_000);
+
+it("signed spatial upgrade preserves the v2 source through activation and redirect recovery", async () => {
+	const sourceDigest = "326e0a3eafb9e65b598b3dc153382cd63b3c3c71164b171817939fe05e187b14";
+	const fixture = await gridFixture(sourceDigest);
+	const target = required(required(fixture.application.migration).upgradeTarget);
+	const opened = await fixture.open("create");
+	const room = opened.room;
+	const place = { action: "placeBlock", id: "moved", kind: "stone", x: -17, y: 16 };
+	await room.issue(place);
+	const outcome = fixture.outcome(room, "upgrade");
+	await room.issue(outcome);
+	const rehearsalNonce = new Uint8Array(32).fill(35);
+	const targetObjectId = expectedTargetObjectId(fixture.objectId, rehearsalNonce);
+	const targetCreatorInvite = await fixture.material(targetObjectId, target);
+	const receipt = await room.rehearseMigration({ rehearsalNonce, targetCreatorInvite });
+	expect(decodeCanonical(receipt.exactCanonicalRecordBytes)).toMatchObject({
+		sourceBlueprintDigest: sourceDigest,
+		targetBlueprintDigest: target.catalog.blueprintDigests[0],
+		applicationState: { version: 2 },
+	});
+	await room.activateMigration({
+		targetCreatorInvite,
+		recordVertexDigest: receipt.recordVertexDigest,
+		exactCanonicalRecordBytes: receipt.exactCanonicalRecordBytes,
+	});
+	expect(room.objectId).toBe(targetObjectId);
+	expect(room.projection()).toMatchObject({ outcomes: [outcome], blocks: [{ id: "moved", x: -17 }] });
+	await fixture.stop(opened);
+	const reopened = await fixture.open("reopen");
+	expect(reopened.room.objectId).toBe(targetObjectId);
+	expect(reopened.room.projection()).toMatchObject({ outcomes: [outcome], blocks: [{ id: "moved", x: -17 }] });
+	await reopened.room.issue({ ...place, x: 32 });
+	expect(decodeCanonical(required(target.migration).canonicalStateBytes(reopened.room.projection()))).toMatchObject({
+		version: 3,
+		blockChunks: [[{ id: "moved", x: 32 }]],
+	});
+});

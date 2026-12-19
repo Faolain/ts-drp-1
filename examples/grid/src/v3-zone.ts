@@ -42,11 +42,18 @@ import {
 import { fabricAgeOfInformation, fabricPercentile } from "./age-of-information.js";
 import { GRID_GENESIS_PROFILE } from "./profile.js";
 import { GRID_ROLLOVER_BUDGET } from "./rollover.js";
+import spatialMaterial from "./zone-spatial-catalog.json" with { type: "json" };
 import catalogMaterial from "./zone-catalog-material.json" with { type: "json" };
 import predecessorCatalogMaterial from "./zone-catalog-predecessor-material.json" with { type: "json" };
 import {
 	createZoneStateKernel,
 	emptyZoneState,
+	emptyZoneStateV3,
+	encodeZoneStateV3Canonical,
+	materializeZoneBlocks,
+	zoneStateV2ToV3,
+	zoneBinaryOutcomes,
+	type ZoneStateV3,
 	type ZonePlacementGrowthMaterial,
 	type ZonePlacementGrowthProjection,
 	type ZoneState,
@@ -326,7 +333,7 @@ export interface TradeApproval {
 	readonly signer: string;
 }
 
-interface ZoneProjection {
+export interface ZoneProjection {
 	readonly creatorAuthor: string;
 	readonly creatorPeerId: string;
 	readonly acceptedDigests: readonly string[];
@@ -1768,15 +1775,23 @@ export function createV3ZoneApi(
  * @param projection - Product-owned durable zone state.
  * @returns Exact canonical durable zone state bytes.
  */
-function canonicalZoneStateBytes(projection: ZoneProjection): Uint8Array {
-	return encodeCanonical({
+function canonicalZoneStateBytes(projection: ZoneProjection, spatial = true): Uint8Array {
+	const state = projectionState(projection, spatial);
+	return state.version === 3 ? encodeZoneStateV3Canonical(state) : encodeCanonical(state);
+}
+const states = new WeakMap<ZoneProjection, ZoneStateV3>();
+function projectionState(projection: ZoneProjection, spatial: boolean): ZoneState | ZoneStateV3 {
+	const kept = states.get(projection);
+	if (spatial && kept) return kept;
+	const flat: ZoneState = {
 		version: 2,
 		creatorAuthor: projection.creatorAuthor,
 		creatorPeerId: projection.creatorPeerId,
 		blocks: projection.blocks,
 		outcomes: projection.outcomes,
 		roster: projection.roster,
-	});
+	};
+	return spatial ? zoneStateV2ToV3(flat, true) : flat;
 }
 
 /**
@@ -1931,26 +1946,19 @@ export function createV3ZoneApplication(
 		},
 		displacementPolicies: Object.freeze({ placeBlock: "rebase" as const }),
 		migration: Object.freeze({
-			...(material.artifactVersion === "current" ? { inheritAuthenticatedState: true as const } : {}),
-			containsInheritedOperation: (
-				operation: Readonly<Record<string, unknown>>,
-				exactCanonicalStateBytes: Uint8Array
-			) => {
-				if (operation.action !== "commit-outcome-v1") return false;
-				const exact = encodeCanonical(verifiedOutcomeCarrier(operation));
-				const projection = decodeZoneState(exactCanonicalStateBytes, kernel);
-				return projection.outcomes.some((outcome) => sameBytes(exact, encodeCanonical(outcome)));
-			},
-			canonicalStateBytes: canonicalZoneStateBytes,
-			prepare: (operations: readonly V3RoomAcceptedOperation[], exactCanonicalSourceStateBytes?: Uint8Array) => {
-				const prepared = prepareZoneMigration(operations, kernel, exactCanonicalSourceStateBytes);
-				if (
-					material.artifactVersion === "predecessor" &&
-					decodeZoneState(prepared.exactCanonicalApplicationStateBytes, kernel).outcomes.length !== 0
-				)
-					throw new TypeError("retained Grid blueprint has no authenticated outcome-transfer reducer");
-				return prepared;
-			},
+			...(material.artifactVersion === "current"
+				? { upgradeTarget: createV3ZoneApplication(members, creatorPeerId, creatorAuthor) }
+				: {}),
+			...(material.artifactVersion === "spatial"
+				? {
+						upgradeSource: Object.freeze({
+							blueprintDigest: legacyZoneDigest(),
+							...zoneMigrationCodec(createZoneStateKernel(creatorAuthor, creatorPeerId), false),
+						}),
+					}
+				: {}),
+			...(material.artifactVersion !== "predecessor" ? { inheritAuthenticatedState: true as const } : {}),
+			...zoneMigrationCodec(kernel, material.artifactVersion === "predecessor"),
 		}),
 		projectAcceptedOperations: (input: V3RoomProjectionInput) => {
 			const baseBytes = input.authenticatedBase?.exactCanonicalApplicationStateBytes;
@@ -1969,7 +1977,7 @@ export function createV3ZoneApplication(
 		// state and accepted digests the projection itself carries, exactly as a fold from a decoded base does.
 		foldAcceptedOperations: (input: V3RoomProjectionFoldInput<ZoneProjection>) => {
 			const kept = folds.get(input.projection);
-			const prior = kept ?? carriedFold(input.projection);
+			const prior = kept ?? carriedFold(input.projection, !!kernel.spatial);
 			const operations = Object.freeze(prior.operations.concat(input.operations));
 			const continued = foldZone(operations, kernel, undefined, prior, prior.baseBytes);
 			const fold = prior.continuable ? continued : Object.freeze({ ...continued, continuable: false });
@@ -1986,19 +1994,12 @@ export function createV3ZoneApplication(
  * @param projection - The projection to continue.
  * @returns Its fold record.
  */
-function carriedFold(projection: ZoneProjection): ZoneFold {
+function carriedFold(projection: ZoneProjection, spatial: boolean): ZoneFold {
 	return Object.freeze({
 		baseBytes: undefined,
 		operations: Object.freeze([]),
 		acceptedDigests: new Set(projection.acceptedDigests),
-		state: {
-			version: 2 as const,
-			creatorAuthor: projection.creatorAuthor,
-			creatorPeerId: projection.creatorPeerId,
-			blocks: projection.blocks,
-			outcomes: projection.outcomes,
-			roster: projection.roster,
-		},
+		state: projectionState(projection, spatial),
 		continuable: false,
 	});
 }
@@ -2008,7 +2009,7 @@ type ZoneFold = Readonly<{
 	baseBytes: Uint8Array | undefined;
 	operations: readonly V3RoomAcceptedOperation[];
 	acceptedDigests: ReadonlySet<string>;
-	state: ZoneState;
+	state: ZoneState | ZoneStateV3;
 	continuable: boolean;
 }>;
 
@@ -2049,19 +2050,9 @@ function foldZone(
 	prior?: ZoneFold,
 	baseBytes?: Uint8Array
 ): ZoneFold {
-	let state: ZoneState =
-		prior !== undefined
-			? prior.state
-			: base === undefined
-				? kernel.emptyState()
-				: {
-						version: 2,
-						creatorAuthor: base.creatorAuthor,
-						creatorPeerId: base.creatorPeerId,
-						blocks: base.blocks,
-						outcomes: base.outcomes,
-						roster: base.roster,
-					};
+	let state: ZoneState | ZoneStateV3 =
+		prior?.state ??
+		(base === undefined ? (kernel.spatial ?? kernel).emptyState() : projectionState(base, !!kernel.spatial));
 	const acceptedDigests = new Set<string>(prior?.acceptedDigests);
 	const start = prior?.operations.length ?? 0;
 	for (const accepted of operations.slice(start)) {
@@ -2073,7 +2064,11 @@ function foldZone(
 			accepted.operation.action === "commit-outcome-v1"
 				? verifiedOutcomeCarrier(accepted.operation)
 				: accepted.operation;
-		state = kernel.apply(state, operation, accepted.author).state;
+		if (state.version === 3) {
+			const spatial = kernel.spatial;
+			if (!spatial) throw new TypeError("unexpected spatial state");
+			state = spatial.apply(state, operation, accepted.author).state;
+		} else state = kernel.apply(state, operation, accepted.author).state;
 	}
 	// Continuable only over frozen records and a frozen (captured) state: identity then proves
 	// the prefix and its result are unchanged.
@@ -2092,17 +2087,22 @@ function foldZone(
 	});
 }
 
-function zoneProjection(acceptedDigests: readonly string[], state: ZoneState): ZoneProjection {
-	return Object.freeze({
+function zoneProjection(acceptedDigests: readonly string[], state: ZoneState | ZoneStateV3): ZoneProjection {
+	const projection = Object.freeze({
 		acceptedDigests: Object.freeze([...acceptedDigests]),
 		creatorAuthor: state.creatorAuthor,
 		creatorPeerId: state.creatorPeerId,
-		blocks: state.blocks,
-		outcomes: state.outcomes,
+		blocks:
+			state.version === 2
+				? state.blocks
+				: Object.freeze(materializeZoneBlocks(state).sort((a, b) => compareText(a.id, b.id))),
+		outcomes: state.version === 2 ? state.outcomes : zoneBinaryOutcomes(state.outcomes),
 		roster: state.roster,
 		transportPeerAuthors: Object.freeze(state.roster.map(({ author, peerId }) => Object.freeze({ author, peerId }))),
 		writerAuthors: Object.freeze(state.roster.map(({ author }) => author)),
 	});
+	if (state.version === 3) states.set(projection, state);
+	return projection;
 }
 
 function decodeZoneState(stateBytes: Uint8Array, kernel: ZoneStateKernel): ZoneProjection {
@@ -2119,14 +2119,14 @@ function decodeZoneState(stateBytes: Uint8Array, kernel: ZoneStateKernel): ZoneP
 	} catch {
 		return invalidState();
 	}
-	const state = kernel.captureState(value);
+	const state = (kernel.spatial ?? kernel).captureState(value);
+	const projection = zoneProjection([], state);
 	try {
-		for (const outcome of state.outcomes) verifiedOutcomeCarrier(outcome);
+		for (const outcome of projection.outcomes) verifiedOutcomeCarrier(outcome);
 	} catch {
 		return invalidState();
 	}
-	const projection = zoneProjection([], state);
-	if (!sameBytes(canonicalZoneStateBytes(projection), stateBytes)) return invalidState();
+	if (!sameBytes(canonicalZoneStateBytes(projection, !!kernel.spatial), stateBytes)) return invalidState();
 	return projection;
 }
 
@@ -2234,7 +2234,7 @@ function creatorAuthorFromInvite(invite: string | V3RoomCreatorInviteMaterial): 
 	return creatorAuthorFromSignerSet(signerSet);
 }
 
-function blueprintDigestFromInvite(invite: string | V3RoomCreatorInviteMaterial): string {
+export function blueprintDigestFromInvite(invite: string | V3RoomCreatorInviteMaterial): string {
 	const decoded =
 		typeof invite === "string"
 			? decodeCanonical(bytes(invite), { maxBytes: 131072, maxDepth: 4, maxItems: 128 })
@@ -2250,8 +2250,31 @@ function blueprintDigestFromInvite(invite: string | V3RoomCreatorInviteMaterial)
 	return selected;
 }
 
-function emptyProjection(creatorAuthor: string, creatorPeerId: string): ZoneProjection {
+export function emptyProjection(creatorAuthor: string, creatorPeerId: string): ZoneProjection {
 	return zoneProjection([], emptyZoneState(creatorAuthor, creatorPeerId));
+}
+
+function legacyZoneDigest(): string {
+	const digest = ZONE_CATALOG.blueprintDigests[0];
+	if (!digest || ZONE_CATALOG.blueprintDigests.length !== 1) throw new TypeError("invalid legacy zone catalog");
+	return digest;
+}
+
+function zoneMigrationCodec(kernel: ZoneStateKernel, predecessor: boolean) {
+	return {
+		containsInheritedOperation(operation: Readonly<Record<string, unknown>>, bytes: Uint8Array): boolean {
+			if (operation.action !== "commit-outcome-v1") return false;
+			const exact = encodeCanonical(verifiedOutcomeCarrier(operation));
+			return decodeZoneState(bytes, kernel).outcomes.some((outcome) => sameBytes(exact, encodeCanonical(outcome)));
+		},
+		canonicalStateBytes: (projection: ZoneProjection) => canonicalZoneStateBytes(projection, !!kernel.spatial),
+		prepare(operations: readonly V3RoomAcceptedOperation[], source?: Uint8Array): V3RoomMigrationProjection {
+			const prepared = prepareZoneMigration(operations, kernel, source);
+			if (predecessor && decodeZoneState(prepared.exactCanonicalApplicationStateBytes, kernel).outcomes.length !== 0)
+				throw new TypeError("retained Grid blueprint has no authenticated outcome-transfer reducer");
+			return prepared;
+		},
+	};
 }
 
 function prepareZoneMigration(
@@ -2277,7 +2300,7 @@ function prepareZoneMigration(
 			? projectZone(operations, kernel)
 			: decodeZoneState(exactCanonicalSourceStateBytes, kernel);
 	return Object.freeze({
-		exactCanonicalApplicationStateBytes: canonicalZoneStateBytes(projection),
+		exactCanonicalApplicationStateBytes: canonicalZoneStateBytes(projection, !!kernel.spatial),
 		importOperations: Object.freeze(
 			projection.blocks.map((block) => Object.freeze({ action: "placeBlock", ...block }))
 		),
@@ -2464,9 +2487,7 @@ async function createCreatorInviteMaterial(
 	const exactCanonicalParametersCarrierBytes = encodeCanonical(PARAMETERS);
 	return createV3RoomCreatorInviteMaterial({
 		blueprintDigest: application.blueprintDigest,
-		exactCanonicalApplicationStateBytes: canonicalZoneStateBytes(
-			emptyProjection(node.keychain.localAuthorId, creator.peerId)
-		),
+		exactCanonicalApplicationStateBytes: encodeCanonical(emptyZoneStateV3(node.keychain.localAuthorId, creator.peerId)),
 		exactCanonicalLatchedAclBytes,
 		exactCanonicalParametersCarrierBytes,
 		exactCanonicalProfileBytes,
@@ -2476,6 +2497,12 @@ async function createCreatorInviteMaterial(
 	});
 }
 
+const SPATIAL_CATALOG = openTrustedBlueprintCatalogBytes({
+	catalogBytes: bytes(spatialMaterial.catalogBytes),
+	assets: Object.fromEntries(
+		Object.entries(spatialMaterial.assets).map(([filename, value]) => [filename, bytes(value)])
+	),
+});
 const ZONE_CATALOG = openTrustedBlueprintCatalogBytes({
 	catalogBytes: bytes(catalogMaterial.catalogBytes),
 	assets: Object.fromEntries(
@@ -2489,16 +2516,18 @@ const PREDECESSOR_ZONE_CATALOG = openTrustedBlueprintCatalogBytes({
 	),
 });
 
-function applicationMaterial(selectedDigest?: string): Readonly<{
-	readonly artifactVersion: "current" | "predecessor";
+export function applicationMaterial(selectedDigest?: string): Readonly<{
+	readonly artifactVersion: "current" | "predecessor" | "spatial";
 	readonly blueprintDigest: string;
 	readonly canonicalBlueprintPackageBytes: Uint8Array;
 	readonly catalog: Parameters<typeof createV3RoomSession<ZoneProjection>>[0]["application"]["catalog"];
 }> {
 	const catalog =
-		selectedDigest === undefined || ZONE_CATALOG.blueprintDigests.includes(selectedDigest)
-			? ZONE_CATALOG
-			: PREDECESSOR_ZONE_CATALOG;
+		selectedDigest === undefined || SPATIAL_CATALOG.blueprintDigests.includes(selectedDigest)
+			? SPATIAL_CATALOG
+			: ZONE_CATALOG.blueprintDigests.includes(selectedDigest)
+				? ZONE_CATALOG
+				: PREDECESSOR_ZONE_CATALOG;
 	const blueprintDigest = catalog.blueprintDigests[0];
 	if (
 		blueprintDigest === undefined ||
@@ -2507,7 +2536,12 @@ function applicationMaterial(selectedDigest?: string): Readonly<{
 	)
 		throw new TypeError("v3 zone requires its exact single-entry catalog");
 	return Object.freeze({
-		artifactVersion: catalog === ZONE_CATALOG ? ("current" as const) : ("predecessor" as const),
+		artifactVersion:
+			catalog === SPATIAL_CATALOG
+				? ("spatial" as const)
+				: catalog === ZONE_CATALOG
+					? ("current" as const)
+					: ("predecessor" as const),
 		blueprintDigest,
 		canonicalBlueprintPackageBytes: catalog.resolve(blueprintDigest).canonicalBlueprintPackageBytes,
 		catalog,

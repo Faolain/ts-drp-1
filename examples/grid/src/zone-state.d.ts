@@ -106,6 +106,7 @@ export interface ChunkedZoneStateKernel {
 }
 
 export interface ZoneStateKernel {
+	readonly spatial?: ChunkedZoneStateKernel;
 	emptyState(): ZoneState;
 	apply(
 		state: ZoneState,
@@ -141,12 +142,14 @@ export const ZONE_STATE_V3_CHUNK_MAX: 16;
 export function createZoneStateKernel(
 	creatorAuthor: string,
 	creatorPeerId: string,
-	artifactVersion?: "current" | "predecessor"
+	artifactVersion?: "current" | "predecessor" | "spatial"
 ): ZoneStateKernel;
 export function emptyZoneState(creatorAuthor: string, creatorPeerId: string): ZoneState;
 export function createChunkedZoneStateKernel(creatorAuthor: string, creatorPeerId: string): ChunkedZoneStateKernel;
 export function emptyZoneStateV3(creatorAuthor: string, creatorPeerId: string): ZoneStateV3;
 export function encodeZoneStateV3Canonical(state: ZoneStateV3): Uint8Array;
 export function materializeZoneBlocks(state: ZoneState | ZoneStateV3): ZoneBlock[];
-export function zoneStateV2ToV3(state: ZoneState): ZoneStateV3;
+export function zoneStateV2ToV3(state: ZoneState, spatial?: boolean): ZoneStateV3;
 export function zoneStateV3ToV2(state: ZoneStateV3): ZoneState;
+export function zoneChunkDigest(chunk: readonly ZoneBlock[]): string;
+export function zoneBinaryOutcomes(values: ZoneStateV3["outcomes"]): ZoneState["outcomes"];

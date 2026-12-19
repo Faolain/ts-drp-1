@@ -672,9 +672,9 @@ describe("Grid ordinary resource callback catalog binding", () => {
 			exactArtifactBytes: resolved.exactArtifactBytes.slice(),
 			canonicalBlueprintPackageBytes: resolved.canonicalBlueprintPackageBytes.slice(),
 		};
-		const kernel = createZoneStateKernel(creator, peer);
+		const kernel = createZoneStateKernel(creator, peer, "spatial");
 		const material = {
-			exactCanonicalBaseStateBytes: [encodeCanonical(kernel.emptyState())],
+			exactCanonicalBaseStateBytes: [encodeCanonical(kernel.spatial?.emptyState())],
 			currentOperations: [app.bootstrapOperation],
 			protectedOperations: [],
 			recoveryOperations: [],
@@ -734,7 +734,9 @@ describe("Grid ordinary resource callback catalog binding", () => {
 			canonicalBlueprintPackageBytes: resolved.canonicalBlueprintPackageBytes.slice(),
 		};
 		const material = {
-			exactCanonicalBaseStateBytes: [encodeCanonical(createZoneStateKernel(creator, peer).emptyState())],
+			exactCanonicalBaseStateBytes: [
+				encodeCanonical(createZoneStateKernel(creator, peer, "spatial").spatial?.emptyState()),
+			],
 			currentOperations: [app.bootstrapOperation],
 			protectedOperations: [],
 			recoveryOperations: [],
@@ -944,7 +946,13 @@ describe("grid authenticated successor projection semantics RED", () => {
 	});
 	const application = async (members = roster): Promise<ReturnType<typeof createV3ZoneApplication>> => {
 		const { createV3ZoneApplication } = await import("../examples/grid/src/v3-zone.js");
-		return createV3ZoneApplication(members, "peer:creator", creator);
+		// This suite supplies exact signed v2 snapshot bytes. Select their released package.
+		return createV3ZoneApplication(
+			members,
+			"peer:creator",
+			creator,
+			"326e0a3eafb9e65b598b3dc153382cd63b3c3c71164b171817939fe05e187b14"
+		);
 	};
 	const authority = {
 		transportPeerAuthors: roster.map(({ author, peerId }) => ({ author, peerId })),

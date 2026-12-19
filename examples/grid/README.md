@@ -121,3 +121,27 @@ pnpm e2e-test
 See [Cross-browser grid testing](../../docs/cross-browser-testing.md) for the
 Firefox and WebKit validation evidence, relay-readiness contract, and guidance
 for interpreting repeated-run failures.
+
+## Spatial zone checkpoints
+
+Grid and Three.js Arena select the zone package by the signed genesis blueprint digest.
+New rooms use `v3-zone.v3`. Each nonempty 16 × 16 tile appears once in
+`blockChunks`, sorted by floor(y / 16), then floor(x / 16). The first block
+determines the key. Entries within a tile are ordered by ID. Moving an ID
+between tiles replaces both affected chunks and drops any empty tile.
+The public projection still exposes one globally ID-sorted block list.
+
+The encoder caches canonical chunks by deeply immutable identity. Chunk hashes
+use the `ts-drp/zone-chunk/v3` domain. The room continues to sign the digest
+of the full canonical checkpoint. Historical outcome proof bytes are encoded
+as lowercase hex in shared state and decoded for verification.
+
+Use the existing creator rehearsal and activation flow to upgrade the released
+v2 package. The signed record binds both digests and the exact source bytes.
+The target replays imports and checks the resulting projection through the
+source codec before redirect. The older predecessor without authenticated
+outcome transfer remains readable under its own digest.
+
+After building packages, run `node scripts/build-zone-catalog.mjs` from the
+repository root to regenerate the single-entry catalog with nightly evidence.
+The v2 manifest supplies the unchanged operation ABI and conformance cases.

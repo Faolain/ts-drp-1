@@ -745,6 +745,10 @@ export interface V3RoomMigrationProjection {
 export interface V3RoomMigrationCapability<Projection extends V3RoomProjectionAuthority = V3RoomProjectionAuthority> {
 	/** Inherit exact creator-authenticated state through the signed migration record, not ordinary import admission. */
 	readonly inheritAuthenticatedState?: true;
+	/** Explicit, directional upgrade. Both applications must opt in to the digest pair. */
+	readonly upgradeTarget?: V3RoomApplication<Projection>;
+	readonly upgradeSource?: Readonly<{ blueprintDigest: string }> &
+		Pick<V3RoomMigrationCapability<Projection>, "canonicalStateBytes" | "containsInheritedOperation" | "prepare">;
 	/** Recognize exact historical work only within already authenticated inherited state. */
 	containsInheritedOperation?(
 		operation: Readonly<Record<string, unknown>>,
@@ -3366,7 +3370,30 @@ function exactDenseArray(value: unknown): readonly unknown[] | undefined {
 	return value;
 }
 
+function applicationDigest(application: Pick<V3RoomApplication, "canonicalBlueprintPackageBytes">): string {
+	return digest("ts-drp/blueprint-admission/v3", application.canonicalBlueprintPackageBytes);
+}
+function migrationTarget<P extends V3RoomProjectionAuthority>(
+	source: V3RoomApplication<P>,
+	targetDigest: string
+): V3RoomApplication<P> {
+	const sourceDigest = applicationDigest(source);
+	if (sourceDigest === targetDigest) return source;
+	const target = source.migration?.upgradeTarget;
+	if (
+		!target ||
+		source.migration?.inheritAuthenticatedState !== true ||
+		target.migration?.inheritAuthenticatedState !== true ||
+		target.migration.upgradeSource?.blueprintDigest !== sourceDigest ||
+		applicationDigest(target) !== targetDigest
+	)
+		throw new TypeError("v3 room migration target authority is invalid");
+	return target;
+}
+
 interface MigrationRecordAuthority {
+	readonly upgradeSourceDigest?: string;
+	readonly upgradeTargetDigest?: string;
 	readonly aclDigest?: string;
 	readonly epoch?: number;
 	readonly anchorDigest: string;
@@ -3390,6 +3417,8 @@ interface AuthenticatedMigrationActivation extends ValidMigrationActivation {
 }
 
 interface RedirectSourceRecovery {
+	readonly sourceCatalog: V3RoomApplication["catalog"];
+	readonly sourcePolicy: V3LocalSettlementPolicy;
 	readonly currentSource?: V3TerminalMigrationSource;
 	prepareCurrentSource?(): Promise<V3TerminalMigrationSource>;
 	readonly roomHeadAuthority: V3RoomHeadAuthority;
@@ -3482,7 +3511,8 @@ function migrationActivationOperation(
 			targetAuthority.objectId !== decision.targetObjectId ||
 			targetAuthority.creatorAuthor !== authority.creatorAuthor ||
 			targetAuthority.creatorAuthor !== decision.targetCreatorAuthor ||
-			targetAuthority.blueprintDigest !== authority.blueprintDigest ||
+			(targetAuthority.blueprintDigest !== authority.blueprintDigest &&
+				targetAuthority.blueprintDigest !== authority.upgradeTargetDigest) ||
 			targetAuthority.blueprintDigest !== decision.targetBlueprintDigest ||
 			targetAuthority.signerSetDigest !== authority.signerSetDigest ||
 			targetCreatorInvite.pinnedGenesisAnchorDigest !== decision.targetAnchorDigest ||
@@ -3582,7 +3612,8 @@ function validMigrationRecordOperation(
 		targetObjectId !== authority.objectId ||
 		record.targetAnchorDigest !== authority.anchorDigest ||
 		record.targetBlueprintDigest !== authority.blueprintDigest ||
-		record.sourceBlueprintDigest !== authority.blueprintDigest ||
+		(record.sourceBlueprintDigest !== authority.blueprintDigest &&
+			(record.version !== 2 || record.sourceBlueprintDigest !== authority.upgradeSourceDigest)) ||
 		record.sourceCreatorAuthor !== authority.creatorAuthor ||
 		record.targetCreatorAuthor !== authority.creatorAuthor ||
 		author !== authority.creatorAuthor ||
@@ -3784,6 +3815,7 @@ function createRoomOperationAdmissionPolicy(
 					input.application.migration === undefined ||
 					!validMigrationRecordOperation(operation, authenticated.author, {
 						...context,
+						upgradeSourceDigest: input.application.migration.upgradeSource?.blueprintDigest,
 						blueprintDigest: authority.blueprintDigest,
 						creatorAuthor: authority.creatorAuthor,
 					}) ||
@@ -3800,7 +3832,7 @@ function createRoomOperationAdmissionPolicy(
 					const stateBytes = migrationRecordStateBytes(record);
 					// Exercise the same pure reducer against the exact already-admitted
 					// bootstrap/import prefix before signing or journaling the record.
-					input.application.projectAcceptedOperations({
+					const inheritedProjection = input.application.projectAcceptedOperations({
 						authenticatedBase: undefined,
 						currentEpochOperations: Object.freeze([
 							...prefix,
@@ -3815,20 +3847,26 @@ function createRoomOperationAdmissionPolicy(
 							}),
 						]),
 					});
-					const projection = input.application.projectAcceptedOperations(
-						Object.freeze({
-							authenticatedBase: Object.freeze({
-								blueprintDigest: authority.blueprintDigest,
-								epoch: context.epoch,
-								exactCanonicalApplicationStateBytes: stateBytes,
-								objectId: context.objectId,
-								stateDigest: digest("ts-drp/state/v3", stateBytes),
-							}),
-							currentEpochOperations: Object.freeze([]),
-						})
-					);
-					if (!sameBytes(stateBytes, input.application.migration.canonicalStateBytes(projection)))
-						return Object.freeze({ kind: "rejected" as const });
+					if (record.sourceBlueprintDigest !== record.targetBlueprintDigest) {
+						const source = input.application.migration.upgradeSource;
+						if (!source || !sameBytes(stateBytes, source.canonicalStateBytes(inheritedProjection)))
+							return Object.freeze({ kind: "rejected" as const });
+					} else {
+						const projection = input.application.projectAcceptedOperations(
+							Object.freeze({
+								authenticatedBase: Object.freeze({
+									blueprintDigest: authority.blueprintDigest,
+									epoch: context.epoch,
+									exactCanonicalApplicationStateBytes: stateBytes,
+									objectId: context.objectId,
+									stateDigest: digest("ts-drp/state/v3", stateBytes),
+								}),
+								currentEpochOperations: Object.freeze([]),
+							})
+						);
+						if (!sameBytes(stateBytes, input.application.migration.canonicalStateBytes(projection)))
+							return Object.freeze({ kind: "rejected" as const });
+					}
 				} catch {
 					return Object.freeze({ kind: "rejected" as const });
 				}
@@ -3929,7 +3967,10 @@ function acceptedOperationsForVertex(
 	if (
 		migrationAuthority !== undefined &&
 		Reflect.get(operation, "action") === "migrationRecord" &&
-		!validMigrationRecordOperation(operation, vertex.author, migrationAuthority)
+		!validMigrationRecordOperation(operation, vertex.author, {
+			...migrationAuthority,
+			upgradeSourceDigest: application.migration?.upgradeSource?.blueprintDigest,
+		})
 	) {
 		return undefined;
 	}
@@ -4080,6 +4121,7 @@ function localSettlementPolicy(
 				version: record?.version === 2,
 				inherits: migration?.inheritAuthenticatedState === true,
 				validTarget: validMigrationRecordOperation(context.operation, context.targetAuthor, {
+					upgradeSourceDigest: migration?.upgradeSource?.blueprintDigest,
 					objectId: context.targetObjectId,
 					anchorDigest: context.targetAnchorDigest,
 					epoch: context.targetEpoch,
@@ -4098,7 +4140,10 @@ function localSettlementPolicy(
 			}
 			try {
 				const state = migrationRecordStateBytes(record);
-				const prepared = migration.prepare(Object.freeze([]), state);
+				const codec =
+					record.sourceBlueprintDigest === record.targetBlueprintDigest ? migration : migration.upgradeSource;
+				if (!codec) return false;
+				const prepared = codec.prepare(Object.freeze([]), state);
 				const preparation = {
 					state: sameBytes(state, prepared.exactCanonicalApplicationStateBytes),
 					count: record.targetImportOperationCount === prepared.importOperations.length,
@@ -4112,7 +4157,7 @@ function localSettlementPolicy(
 				}
 				const membership = context.sourceOperations.map(
 					(operation) =>
-						migration.containsInheritedOperation?.(operation, state, { sourceAuthor: context.sourceAuthor }) === true ||
+						codec.containsInheritedOperation?.(operation, state, { sourceAuthor: context.sourceAuthor }) === true ||
 						prepared.importOperations.some((imported) => canonicalValuesEqual(imported, operation))
 				);
 				if (membership.length === 0 || membership.some((value) => !value)) {
@@ -4879,10 +4924,16 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		context
 	) => createRoomOperationAdmissionPolicy(input, material, context);
 	const roomInviteAuthority = input.application.migration === undefined ? undefined : inviteAuthority;
+	const upgradeTarget = input.application.migration?.upgradeTarget;
+	const upgradeAuthority = {
+		upgradeSourceDigest: input.application.migration?.upgradeSource?.blueprintDigest,
+		upgradeTargetDigest: upgradeTarget && applicationDigest(upgradeTarget),
+	};
 	const migrationActivationAuthority =
 		roomInviteAuthority === undefined
 			? undefined
 			: Object.freeze({
+					...upgradeAuthority,
 					anchorDigest: material.pinnedGenesisAnchorDigest,
 					blueprintDigest: roomInviteAuthority.blueprintDigest,
 					creatorAuthor: roomInviteAuthority.creatorAuthor,
@@ -4897,6 +4948,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			: ((): MigrationActivationAuthority => {
 					const authority = migrationInviteAuthority(sourceMaterial);
 					return Object.freeze({
+						upgradeTargetDigest: inviteAuthority.blueprintDigest,
 						anchorDigest: redirectSource.currentSource?.anchorDigest ?? sourceMaterial.pinnedGenesisAnchorDigest,
 						blueprintDigest: authority.blueprintDigest,
 						creatorAuthor: authority.creatorAuthor,
@@ -5524,6 +5576,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		input.application.migration === undefined
 			? undefined
 			: Object.freeze({
+					...upgradeAuthority,
 					aclDigest:
 						successorProjectionAuthority?.aclDigest ??
 						digest("ts-drp/latched-acl/v3", material.exactCanonicalLatchedAclBytes),
@@ -6975,6 +7028,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			const attempt = createV3RoomSessionOwned(
 				Object.freeze({
 					...inputWithoutRebase,
+					application: migrationTarget(input.application, activation.decision.targetBlueprintDigest as string),
 					creatorInvite: activation.targetCreatorInvite,
 					databaseName: scratchDatabaseName,
 					issuanceDatabaseName: `${scratchDatabaseName}--issuance`,
@@ -7001,6 +7055,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				}),
 				false,
 				Object.freeze({
+					sourceCatalog: input.application.catalog,
+					sourcePolicy: ownedSettlementPolicy,
 					activation,
 					...(currentSource === undefined ? {} : { currentSource, prepareCurrentSource }),
 					cancelled: redirectCancellation,
@@ -7109,10 +7165,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		) {
 			throw new TypeError("v3 room retained migration prefix differs");
 		}
-		const exactState = normalizeApplicationStateBytes(
-			Reflect.apply(migration.canonicalStateBytes, migration, [projection]) as Uint8Array,
-			"migration"
-		);
+		const sourceCodec =
+			record.sourceBlueprintDigest === record.targetBlueprintDigest ? migration : migration.upgradeSource;
+		if (!sourceCodec) throw new TypeError("v3 room migration source unavailable");
+		const exactState = normalizeApplicationStateBytes(sourceCodec.canonicalStateBytes(projection), "migration");
 		const recordState = migrationRecordStateBytes(record);
 		if (
 			!sameBytes(exactState, recordState) ||
@@ -9432,6 +9488,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		)
 			throw new TypeError("v3 room inheritance record authority is unavailable");
 		const stateBytes = migrationRecordStateBytes(record);
+		const codec =
+			record.sourceBlueprintDigest === record.targetBlueprintDigest
+				? input.application.migration
+				: input.application.migration.upgradeSource;
 		const imports = migrationImportIdentityRows();
 		const inheritance = Object.freeze({
 			sourceObjectId: record.sourceObjectId as string,
@@ -9446,7 +9506,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				isDisplacedAcl(source) ||
 				!source.intents.every(({ operation }) => {
 					if (
-						input.application.migration?.containsInheritedOperation?.(operation, stateBytes, {
+						codec?.containsInheritedOperation?.(operation, stateBytes, {
 							sourceAuthor: source.author,
 						}) === true
 					)
@@ -11483,7 +11543,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			sourceAuthority.signerSetDigest !== roomDescriptor.signerSetDigest ||
 			targetAuthority.creatorAuthor !== input.author ||
 			targetAuthority.objectId !== targetObjectId ||
-			targetAuthority.blueprintDigest !== roomDescriptor.blueprintDigest ||
+			(targetAuthority.blueprintDigest !== roomDescriptor.blueprintDigest &&
+				targetAuthority.blueprintDigest !== upgradeAuthority.upgradeTargetDigest) ||
 			targetAuthority.signerSetDigest !== roomDescriptor.signerSetDigest
 		) {
 			throw new TypeError("v3 room migration target authority is invalid");
@@ -11580,7 +11641,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			const scratchDatabaseName = migrationScratchDatabaseName(scratchDigest);
 			const targetAccepted: V3RoomAcceptedOperation[] = [];
 			let recordVertexDigest: string | undefined;
+			const targetApplication = migrationTarget(input.application, targetAuthority.blueprintDigest);
 			const targetRecordAuthority = Object.freeze({
+				upgradeSourceDigest: targetApplication.migration?.upgradeSource?.blueprintDigest,
 				aclDigest: digest("ts-drp/latched-acl/v3", targetMaterial.exactCanonicalLatchedAclBytes),
 				epoch: 0,
 				anchorDigest: targetMaterial.pinnedGenesisAnchorDigest,
@@ -11589,7 +11652,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				objectId: targetObjectId,
 			});
 			const acceptTarget = (vertex: V3RoomAcceptedVertex): void => {
-				for (const row of acceptedOperationsForVertex(input.application, vertex, targetRecordAuthority) ?? []) {
+				for (const row of acceptedOperationsForVertex(targetApplication, vertex, targetRecordAuthority) ?? []) {
 					targetAccepted.push(row);
 					if (Reflect.get(row.operation, "action") === "migrationRecord") recordVertexDigest = row.vertexDigest;
 				}
@@ -11599,7 +11662,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					? {}
 					: { createOperationAdmissionPolicy: input.createOperationAdmissionPolicy }),
 				storageHost: input.storageHost,
-				application: input.application,
+				application: targetApplication,
 				author: input.author,
 				creatorInvite: targetMaterial,
 				databaseName: scratchDatabaseName,
@@ -11719,7 +11782,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					Object.freeze({
 						...targetInput,
 						onAcceptedVertex: (vertex: V3RoomAcceptedVertex): void => {
-							for (const row of acceptedOperationsForVertex(input.application, vertex, targetRecordAuthority) ?? []) {
+							for (const row of acceptedOperationsForVertex(targetApplication, vertex, targetRecordAuthority) ?? []) {
 								reopenedAccepted.push(row);
 							}
 						},
@@ -11903,7 +11966,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		}
 		const targetCreatorInvite = decodeCreatorInvite(boundedMigrationCreatorInvite(targetInviteValue));
 		const targetAuthority = migrationInviteAuthority(targetCreatorInvite);
+		const targetApplication = migrationTarget(input.application, targetAuthority.blueprintDigest);
 		const targetRecordAuthority = Object.freeze({
+			upgradeSourceDigest: targetApplication.migration?.upgradeSource?.blueprintDigest,
 			aclDigest: digest("ts-drp/latched-acl/v3", targetCreatorInvite.exactCanonicalLatchedAclBytes),
 			epoch: 0,
 			anchorDigest: targetCreatorInvite.pinnedGenesisAnchorDigest,
@@ -11964,12 +12029,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			const target = await createV3RoomSessionOwned(
 				Object.freeze({
 					...inputWithoutRebase,
+					application: targetApplication,
 					creatorInvite: targetCreatorInvite,
 					databaseName: scratchDatabaseName,
 					issuanceDatabaseName: `${scratchDatabaseName}--issuance`,
 					objectId: targetObjectId,
 					onAcceptedVertex: (vertex: V3RoomAcceptedVertex): void => {
-						for (const row of acceptedOperationsForVertex(input.application, vertex, targetRecordAuthority) ?? []) {
+						for (const row of acceptedOperationsForVertex(targetApplication, vertex, targetRecordAuthority) ?? []) {
 							if (Reflect.get(row.operation, "action") === "migrationRecord") recoveredRecords.push(row);
 						}
 					},
@@ -14722,8 +14788,14 @@ async function prepareDurableRoomState<Projection extends V3RoomProjectionAuthor
 				exactCanonicalAnchorPreimageBytes: selected.exactCanonicalGenesisAnchorPreimageBytes,
 				detachedSignature: selected.detachedGenesisSignature,
 				exactCanonicalParametersCarrierBytes: selected.exactCanonicalParametersCarrierBytes,
-				catalog: input.application.catalog,
-				...(settlementPolicy === undefined ? {} : { settlementPolicy }),
+				catalog:
+					selected === sourceMaterial && redirectSource ? redirectSource.sourceCatalog : input.application.catalog,
+				...(settlementPolicy === undefined
+					? {}
+					: {
+							settlementPolicy:
+								selected === sourceMaterial && redirectSource ? redirectSource.sourcePolicy : settlementPolicy,
+						}),
 				...(selectedFloor.acquireNativeReadReservation === undefined || selectedFloor.readRetirementImage === undefined
 					? {}
 					: {

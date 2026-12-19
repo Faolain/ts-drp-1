@@ -14,7 +14,7 @@ import {
 
 interface AppState {
 	counters?: number[][];
-	blocks?: { id: string; x: number }[];
+	blockChunks?: { id: string; x: number }[][];
 	messages?: { clientOperationId: string }[];
 	lanes?: readonly (readonly [
 		string,
@@ -535,7 +535,8 @@ export async function driveActiveAppEndurance(
 				const expected = new Map<string, number>();
 				for (const row of accepted) expected.set(`block-${row.role}-${row.ordinal}`, row.epoch);
 				assert.deepEqual(
-					required(state.blocks)
+					required(state.blockChunks)
+						.flat()
 						.map((block) => [block.id, block.x])
 						.sort(),
 					[...expected].sort(),
@@ -552,7 +553,7 @@ export async function driveActiveAppEndurance(
 			}
 			return {
 				stateBytes: required(left).length / 2,
-				rows: chatMessageIds(state)?.length ?? state.blocks?.length ?? required(state.counters).length,
+				rows: chatMessageIds(state)?.length ?? state.blockChunks?.flat().length ?? required(state.counters).length,
 			};
 		};
 		// The Writer's dropped first copies, as the creator and the Writer's settlement account for them.

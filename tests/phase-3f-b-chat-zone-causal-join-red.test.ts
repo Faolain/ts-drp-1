@@ -484,10 +484,10 @@ describe("Phase 3f-b real chat and zone causalJoin composition RED", () => {
 		await expectNeutralReducer(
 			application,
 			Object.freeze({
-				version: 2,
+				version: 3,
 				creatorAuthor,
 				creatorPeerId: "peer:creator",
-				blocks: [{ id: "retained", kind: "stone", x: 3, y: 4 }],
+				blockChunks: [[{ id: "retained", kind: "stone", x: 3, y: 4 }]],
 				outcomes: [],
 				roster: [{ author: creatorAuthor, order: 0, peerId: "peer:creator" }],
 			})

@@ -2,7 +2,7 @@
 	"compilerOptions": {
 		"target": "ESNext",
 		"module": "ESNext",
-		"rootDir": ".",
+		"rootDir": "..",
 		"strict": true,
 		"moduleResolution": "bundler",
 		"resolveJsonModule": true,
