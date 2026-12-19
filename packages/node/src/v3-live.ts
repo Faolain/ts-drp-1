@@ -34538,7 +34538,10 @@ function creatorReceivedSettlementTerminalThrough(
 			ownDataValue(settlement, "closedAnchorDigest") !== scope.anchorDigest
 		)
 			return undefined;
-		const frontiers = readSettlementFrontiers(settlement as Record<string, unknown>);
+		const frontiers =
+			ownDataValue(settlement, "version") === 2
+				? readSettlementFrontiers(settlement as Record<string, unknown>)
+				: ownDataValue(settlement, "frontiers");
 		if (!ArrayIsArray(frontiers)) return undefined;
 		const terminalThrough = new IntrinsicMap<string, number | null>();
 		for (const entry of frontiers as unknown[]) {

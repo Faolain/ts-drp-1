@@ -261,6 +261,7 @@ import {
 } from "./creator-adoption-references.js";
 import {
 	creatorIssuanceUnionBytes,
+	creatorJournalCarrierBytes,
 	LARGE_ROOM_MAINTENANCE_PROOF_BYTES,
 	LARGE_ROOM_ORDINARY_PROOF_BYTES,
 } from "./creator-capacity.js";
@@ -691,6 +692,7 @@ const proofMaterialOwners = new WeakMap<
 			| null
 			| undefined;
 		bindReader(blobs: AheBoundedActiveRead["blobs"]): void;
+		readonly ordinaryMaxBytes: number;
 		captureKnownMaterial(): readonly Uint8Array[];
 		captureKnownProtectedMaterial(): readonly Uint8Array[];
 		/** Synchronous numeric union only; private borrowed bytes never escape. */
@@ -760,8 +762,8 @@ function chargeSnapshotTarget(accounting: CreatorClosedRollbackProofAccounting, 
 				owner.chargeSnapshotTarget(target.exactCanonicalPayloadBytes, scope);
 }
 
-function largeSettlementAcl(bytes: Uint8Array): boolean {
-	if (bytes.byteLength < 4096 || bytes.byteLength > 65536) return false;
+function largeSettlementAcl(bytes: Uint8Array | undefined): boolean {
+	if (!(bytes instanceof Uint8Array) || bytes.byteLength < 4096 || bytes.byteLength > 65536) return false;
 	const acl = canonicalCreatorDataRecord(bytes);
 	return (
 		acl?.kind === "drp-v3-latched-acl" &&
@@ -772,11 +774,11 @@ function largeSettlementAcl(bytes: Uint8Array): boolean {
 	);
 }
 
-function maintenanceProofLimit(bytes: Uint8Array): number {
+function maintenanceProofLimit(bytes: Uint8Array | undefined): number {
 	return largeSettlementAcl(bytes) ? LARGE_ROOM_MAINTENANCE_PROOF_BYTES : CREATOR_MAINTENANCE_PROOF_MAX_BYTES;
 }
 
-function ordinaryProofLimit(bytes: Uint8Array): number {
+function ordinaryProofLimit(bytes: Uint8Array | undefined): number {
 	return largeSettlementAcl(bytes) ? LARGE_ROOM_ORDINARY_PROOF_BYTES : CREATOR_ORDINARY_PROOF_MAX_BYTES;
 }
 
@@ -790,15 +792,17 @@ export function createCreatorClosedRollbackProofAccounting(
 	maintenance = false,
 	currentAcl?: Uint8Array
 ): CreatorClosedRollbackProofAccounting {
+	let largeRoom = currentAcl !== undefined && largeSettlementAcl(currentAcl);
 	let maxBytes: number = maintenance
-		? currentAcl
-			? maintenanceProofLimit(currentAcl)
+		? largeRoom
+			? LARGE_ROOM_MAINTENANCE_PROOF_BYTES
 			: CREATOR_MAINTENANCE_PROOF_MAX_BYTES
-		: currentAcl
-			? ordinaryProofLimit(currentAcl)
+		: largeRoom
+			? LARGE_ROOM_ORDINARY_PROOF_BYTES
 			: CREATOR_ORDINARY_PROOF_MAX_BYTES;
 	const bindReader = (blobs: AheBoundedActiveRead["blobs"]): void => {
 		if (!blobs.some((blob) => largeSettlementAcl(blob.bytes))) return;
+		largeRoom = true;
 		maxBytes = maintenance ? LARGE_ROOM_MAINTENANCE_PROOF_BYTES : LARGE_ROOM_ORDINARY_PROOF_BYTES;
 		observeRoomRetention({
 			kind: "creator-large-room-union",
@@ -923,6 +927,9 @@ export function createCreatorClosedRollbackProofAccounting(
 		accounting,
 		Object.freeze({
 			bindReader,
+			get ordinaryMaxBytes(): number {
+				return largeRoom ? LARGE_ROOM_ORDINARY_PROOF_BYTES : CREATOR_ORDINARY_PROOF_MAX_BYTES;
+			},
 			bindOrdinaryJournalCapture: (value) => {
 				if (ordinaryJournalCaptureBound) throw new TypeError("ordinary native journal source already captured");
 				ordinaryJournalCaptureBound = true;
@@ -8388,6 +8395,7 @@ export async function captureCreatorOrdinaryIssuanceProofSource(
 	const fenceBytes =
 		adoptionFenceUnsignedBytes === undefined ? undefined : capturePromotionBytes(adoptionFenceUnsignedBytes, 65_536);
 	const custody = maintenanceTerminalCustody.get(proof);
+	const encodeWarmCarrier = closedWarmSourceBytes;
 	const observation = observations.get(proof.observation),
 		forward = observation?.forward;
 	const frame = forward === undefined ? undefined : frames.get(forward.reader);
@@ -8411,7 +8419,8 @@ export async function captureCreatorOrdinaryIssuanceProofSource(
 		forward.pending !== undefined ||
 		forward.wholeFloor?.pending !== null ||
 		(adoptionFenceUnsignedBytes === undefined
-			? frame.accounting.maxBytes >= CREATOR_MAINTENANCE_PROOF_MAX_BYTES
+			? frame.accounting.maxBytes !==
+				(proofMaterialOwners.get(frame.accounting)?.ordinaryMaxBytes ?? CREATOR_ORDINARY_PROOF_MAX_BYTES)
 			: custody.adoptionFencePurpose !== true || fenceBytes === undefined || readiness !== undefined) ||
 		frame.accounting !== proof.accounting ||
 		ledgers.get(frame.accounting) !== frame ||
@@ -8599,7 +8608,7 @@ export async function captureCreatorOrdinaryIssuanceProofSource(
 				knownMaterial.reduce((sum, bytes) => sum + bytes.byteLength, 0) !== frame.accounting.chargedBytes
 			)
 				return decline("known-material-UNKNOWN-mismatch"); // UNKNOWN cannot become known bytes.
-			if (frame.accounting.chargedBytes > frame.accounting.maxBytes)
+			if (frame.accounting.chargedBytes > (materialOwner.ordinaryMaxBytes ?? CREATOR_ORDINARY_PROOF_MAX_BYTES))
 				return decline("ordinary-source-retention-capacity");
 			const knownMaterialUses = materialOwner.captureKnownMaterialUses();
 			if (knownMaterial.length !== knownMaterialUses.length) return decline("known-material-annotation-mismatch");
@@ -8609,6 +8618,13 @@ export async function captureCreatorOrdinaryIssuanceProofSource(
 			const knownProtectedMaterial = Object.freeze(
 				knownMaterial.filter((_, index) => knownMaterialUses[index].protected)
 			);
+			const largeRoomWarmCarrier =
+				materialOwner.ordinaryMaxBytes !== undefined &&
+				materialOwner.ordinaryMaxBytes > CREATOR_ORDINARY_PROOF_MAX_BYTES;
+			const closedWarmSourceBytes = (value: unknown): Uint8Array =>
+				largeRoomWarmCarrier
+					? closedWarmSourceBytesWithLimit(value, LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes)
+					: encodeWarmCarrier(value);
 			const journalObservation = closedWarmSourceBytes(
 				creatorIssuanceMaintenanceObservationCarriers({
 					journal: capture.journal,
@@ -9078,7 +9094,9 @@ export async function captureCreatorOrdinaryIssuanceProofSource(
 					material,
 					maintenanceResourceFacts,
 					nativeIssuance: native,
-					journal: detachClosedCaptureJournal(capture.journal),
+					journal: largeRoomWarmCarrier
+						? detachClosedCaptureJournal(capture.journal, LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes)
+						: detachClosedCaptureJournal(capture.journal),
 					capacity: { material: createCreatorOrdinaryFinishingMaterialIndex(knownMaterial, knownMaterialUses) },
 				})
 			);
@@ -9168,7 +9186,8 @@ export async function prepareCreatorOrdinaryIssuanceProofSourceReadiness(
 		seed.readinessRebased ||
 		facts.runtime.captureReadinessPreparation === undefined ||
 		facts.frame.accounting !== proof.accounting ||
-		proof.accounting.maxBytes >= CREATOR_MAINTENANCE_PROOF_MAX_BYTES
+		proof.accounting.maxBytes !==
+			(proofMaterialOwners.get(proof.accounting)?.ordinaryMaxBytes ?? CREATOR_ORDINARY_PROOF_MAX_BYTES)
 	)
 		return decline(seed?.readinessRebased ? "cold-boundary-required" : "fresh-warm-owner-unavailable");
 	const task = Promise.resolve().then(async () => {
@@ -9198,7 +9217,13 @@ export async function prepareCreatorOrdinaryIssuanceProofSourceReadiness(
 			return decline("known-material-UNKNOWN-mismatch");
 		const capture = facts.capture,
 			currentTrust = seed.currentTrust;
-		const journalObservation = closedWarmSourceBytes(
+		const largeRoomWarmCarrier =
+			owner.ordinaryMaxBytes !== undefined && owner.ordinaryMaxBytes > CREATOR_ORDINARY_PROOF_MAX_BYTES;
+		const encodeWarmCarrier = (value: unknown): Uint8Array =>
+			largeRoomWarmCarrier
+				? closedWarmSourceBytesWithLimit(value, LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes)
+				: closedWarmSourceBytes(value);
+		const journalObservation = encodeWarmCarrier(
 			creatorIssuanceMaintenanceObservationCarriers({
 				journal: capture.journal,
 				snapshot: capture.snapshot,
@@ -9211,9 +9236,7 @@ export async function prepareCreatorOrdinaryIssuanceProofSourceReadiness(
 			})[0]
 		);
 		const replaceableJournalBytes = owner.captureObservationOnlyMaterial(journalObservation);
-		const replaceableIssuanceBytes = owner.captureObservationOnlyMaterial(
-			closedWarmSourceBytes(capture.nativeIssuance)
-		);
+		const replaceableIssuanceBytes = owner.captureObservationOnlyMaterial(encodeWarmCarrier(capture.nativeIssuance));
 		const {
 			capacity: _oldCapacity,
 			replaceableJournalObservation: _oldJournalObservation,
@@ -9222,7 +9245,7 @@ export async function prepareCreatorOrdinaryIssuanceProofSourceReadiness(
 			runtimeCensusObservation: oldRuntimeObservation,
 			...unchanged
 		} = seed;
-		const detach = <T>(value: T): T => decodeCanonical(closedWarmSourceBytes(value)) as T;
+		const detach = <T>(value: T): T => decodeCanonical(encodeWarmCarrier(value)) as T;
 		const sourceFacts: CreatorOrdinaryIssuanceSourceFacts = Object.freeze({
 			...unchanged,
 			readinessRebased: true as const,
@@ -9263,7 +9286,9 @@ export async function prepareCreatorOrdinaryIssuanceProofSourceReadiness(
 				? {}
 				: { runtimeCensusObservation: oldRuntimeObservation }),
 			nativeIssuance: detach(capture.nativeIssuance),
-			journal: detachClosedCaptureJournal(capture.journal),
+			journal: largeRoomWarmCarrier
+				? detachClosedCaptureJournal(capture.journal, LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes)
+				: detachClosedCaptureJournal(capture.journal),
 			capacity: { material: createCreatorOrdinaryFinishingMaterialIndex(knownMaterial, knownMaterialUses) },
 		});
 		{
@@ -10950,6 +10975,7 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(
 			closedRetirementEqual(replaceable.scope, currentScope);
 		const encodeCarrierBytes = closedObservationCarrierBytes;
 		const chargeCarrier = chargeProofObservation;
+		const largeRoomJournalCarrier = materialOwner.ordinaryMaxBytes === LARGE_ROOM_ORDINARY_PROOF_BYTES;
 		{
 			const useFastCarriers =
 				typeof closedObservationCarrierWidth === "function" &&
@@ -10963,11 +10989,17 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(
 				journalCarrierWidth: number | undefined;
 			const closedObservationCarrierBytes = (carrier: unknown): Uint8Array | undefined => {
 				const index = carrierIndex++;
-				if (!useFastCarriers) return encodeCarrierBytes(carrier);
+				const encodeExact = (value: unknown): Uint8Array | undefined =>
+					index === 0 && largeRoomJournalCarrier
+						? closedObservationCarrierBytesWithLimit(value, LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes)
+						: encodeCarrierBytes(value);
+				if (!useFastCarriers) return encodeExact(carrier);
 				if (index === 0 && preparedCapacityOnly && replaceableJournalOmitted) {
-					const width = closedObservationCarrierWidth(carrier);
+					const width = largeRoomJournalCarrier
+						? closedObservationCarrierWidthWithLimit(carrier, LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes)
+						: closedObservationCarrierWidth(carrier);
 					if (quoteStateDebug()) {
-						const exact = encodeCarrierBytes(carrier);
+						const exact = encodeExact(carrier);
 						if (
 							width === undefined
 								? exact !== undefined
@@ -10988,7 +11020,7 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(
 					}
 					return cached;
 				}
-				return encodeCarrierBytes(carrier);
+				return encodeExact(carrier);
 			};
 			const chargeProofObservation = (book: CreatorClosedRollbackProofAccounting, bytes: Uint8Array): boolean => {
 				if ((bytes as unknown) === widthSentinel) {
@@ -11012,16 +11044,21 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(
 			requireLaw(chargeProofObservation(accounting, bytes), "proof-budget-exceeded");
 		const encodeWarmSourceBytes = closedWarmSourceBytes;
 		{
+			const issuanceCarrierLimits = largeRoomJournalCarrier
+				? { ...CLOSED_RETIREMENT_BYTES, maxBytes: LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes }
+				: CLOSED_RETIREMENT_BYTES;
 			const closedWarmSourceBytes = (value: unknown): Uint8Array => {
 				if (value === nativeIssuance && issuanceProbe !== undefined) {
-					const carried = issuanceProbe.readCarriedExactBytes?.(nativeIssuance, CLOSED_RETIREMENT_BYTES);
+					const carried = issuanceProbe.readCarriedExactBytes?.(nativeIssuance, issuanceCarrierLimits);
 					if (carried === "exceeded") requireLaw(false, "proof-budget-exceeded");
 					if (carried !== undefined) {
-						requireLaw(carried.byteLength <= CLOSED_RETIREMENT_BYTES.maxBytes, "proof-budget-exceeded");
+						requireLaw(carried.byteLength <= issuanceCarrierLimits.maxBytes, "proof-budget-exceeded");
 						return carried;
 					}
 				}
-				return encodeWarmSourceBytes(value);
+				return largeRoomJournalCarrier
+					? closedWarmSourceBytesWithLimit(value, LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes)
+					: encodeWarmSourceBytes(value);
 			};
 			requireLaw(chargeProofObservation(accounting, closedWarmSourceBytes(nativeIssuance)), "proof-budget-exceeded");
 		}
@@ -11238,7 +11275,12 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(
 			});
 			return beginTask;
 		};
-		const detachResult = <T>(value: T): T => decodeCanonical(closedWarmSourceBytes(value)) as T;
+		const detachResult = <T>(value: T): T =>
+			decodeCanonical(
+				largeRoomJournalCarrier
+					? closedWarmSourceBytesWithLimit(value, LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes)
+					: closedWarmSourceBytes(value)
+			) as T;
 		const proof: CreatorOrdinaryIssuanceMaintenanceProof = Object.freeze({
 			kind: "ordinary" as const,
 			source,
@@ -11582,14 +11624,15 @@ function detachClosedCaptureJournal<
 		drainSource?: unknown;
 		exactCanonicalControlCarriers?: readonly Uint8Array[];
 	}>,
->(journal: T): T {
+>(journal: T, maxBytes?: number): T {
 	const { drainSource, exactCanonicalControlCarriers, ...observed } = journal;
+	const observedJournal = Object.hasOwn(observed, "control")
+		? { ...observed, control: closedJournalObservationControl(observed.control) }
+		: observed;
 	const detached = decodeCanonical(
-		closedWarmSourceBytes(
-			Object.hasOwn(observed, "control")
-				? { ...observed, control: closedJournalObservationControl(observed.control) }
-				: observed
-		)
+		maxBytes === undefined
+			? closedWarmSourceBytes(observedJournal)
+			: closedWarmSourceBytesWithLimit(observedJournal, maxBytes)
 	) as Record<string, unknown>;
 	return {
 		...detached,
@@ -11839,6 +11882,11 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 			mandatoryAdoptionFence || terminalWithdrawal || maintenancePurpose === "archive-close",
 			currentAcl
 		);
+		const largeRoomJournalCarrier = currentAcl !== undefined && largeSettlementAcl(currentAcl);
+		const encodeObservationCarrier = (carrier: unknown, index: number): Uint8Array | undefined =>
+			index === 0 && largeRoomJournalCarrier
+				? closedObservationCarrierBytesWithLimit(carrier, LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes)
+				: closedObservationCarrierBytes(carrier);
 		let nativePreparation: Parameters<typeof acquireClosedData>[12];
 		// The mandatory adoption fence reads its retained closed data ONCE, under
 		// the custody it already holds: the original held path, with complete
@@ -11863,7 +11911,7 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 				floor: original.floorImage.state,
 				floorImage: original.floorImage,
 				snapshotInventory: { scopes: snapshotInventory.scopes, owner: snapshotInventory.owner },
-			}).map(closedObservationCarrierBytes))
+			}).map(encodeObservationCarrier))
 				requireLaw(bytes !== undefined && chargeProofObservation(accounting, bytes), "proof-budget-exceeded");
 			for (const reservation of reservations) await reservation.check();
 			await joinSourceReleases(reservations.map((reservation) => (): Promise<void> => reservation.release()));
@@ -12009,7 +12057,7 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 						floor: actual.floorImage.state,
 						floorImage: actual.floorImage,
 						snapshotInventory: { scopes: actualInventory.scopes, owner: actualInventory.owner },
-					}).map(closedObservationCarrierBytes))
+					}).map(encodeObservationCarrier))
 						requireLaw(bytes !== undefined && chargeProofObservation(accounting, bytes), "proof-budget-exceeded");
 					requireLaw(
 						closedJournalNativeObservationEqual(actual.journal.value, prepared.journal.value),
@@ -12141,7 +12189,7 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 			floor: forward.wholeFloor,
 			floorImage,
 			snapshotInventory: { scopes: snapshotInventory.scopes, owner: snapshotInventory.owner },
-		}).map(closedObservationCarrierBytes))
+		}).map(encodeObservationCarrier))
 			requireLaw(bytes !== undefined && chargeProofObservation(frame.accounting, bytes), "proof-budget-exceeded");
 		// The SAME close owner may reuse the complete, already charged native
 		// journal observation for its original fresh currency checks. Enrollment
@@ -16790,8 +16838,7 @@ async function classifySourceOwnedClosedJournalDetails(
 }
 
 const CLOSED_RETIREMENT_BYTES = Object.freeze({
-	// The local carrier includes canonical journal rows. AHE reads retain their separate union limit.
-	maxBytes: LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes,
+	maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes,
 	maxItems: 65_536,
 	maxDepth: 128,
 });
@@ -16823,9 +16870,27 @@ function closedWarmSourceBytes(value: unknown): Uint8Array {
 	requireLaw(bytes !== undefined, "proof-budget-exceeded");
 	return bytes;
 }
+function closedWarmSourceBytesWithLimit(value: unknown, maxBytes: number): Uint8Array {
+	const bytes = closedObservationCarrierBytesWithLimit(value, maxBytes);
+	requireLaw(bytes !== undefined, "proof-budget-exceeded");
+	return bytes;
+}
 function closedObservationCarrierBytes(value: unknown): Uint8Array | undefined {
 	try {
 		return closedRetirementBytes(value);
+	} catch (error) {
+		if (
+			error instanceof CanonicalEncodingError &&
+			(error.message === "canonical value exceeds byte limit" || error.message === "string exceeds byte limit")
+		)
+			return undefined;
+		throw error;
+	}
+}
+function closedObservationCarrierBytesWithLimit(value: unknown, maxBytes: number): Uint8Array | undefined {
+	if (maxBytes === CLOSED_RETIREMENT_BYTES.maxBytes) return closedObservationCarrierBytes(value);
+	try {
+		return encodeCanonical(value, { ...CLOSED_RETIREMENT_BYTES, maxBytes });
 	} catch (error) {
 		if (
 			error instanceof CanonicalEncodingError &&
@@ -16839,6 +16904,19 @@ function closedObservationCarrierBytes(value: unknown): Uint8Array | undefined {
 function closedObservationCarrierWidth(value: unknown): number | undefined {
 	try {
 		return closedRetirementWidth(value);
+	} catch (error) {
+		if (
+			error instanceof CanonicalEncodingError &&
+			(error.message === "canonical value exceeds byte limit" || error.message === "string exceeds byte limit")
+		)
+			return undefined;
+		throw error;
+	}
+}
+function closedObservationCarrierWidthWithLimit(value: unknown, maxBytes: number): number | undefined {
+	if (maxBytes === CLOSED_RETIREMENT_BYTES.maxBytes) return closedObservationCarrierWidth(value);
+	try {
+		return canonicalWidth(value, { ...CLOSED_RETIREMENT_BYTES, maxBytes });
 	} catch (error) {
 		if (
 			error instanceof CanonicalEncodingError &&
@@ -22384,13 +22462,17 @@ function prepareCreatorOrdinaryFinishingWindowForSizing(
 				nativeJournalControlBound,
 				nativeUnknown
 			);
+			const journalCarrierCap =
+				proofCeiling === LARGE_ROOM_MAINTENANCE_PROOF_BYTES
+					? LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes
+					: CLOSED_RETIREMENT_BYTES.maxBytes;
 			// The close encodes this journal carrier with closedRetirementBytes: one per-carrier cap, so
 			// admission refuses (typed) before the carrier grows past what the close can encode.
-			if (Math.max(freshJournal.byteLength, finishingJournal.byteLength) > CLOSED_RETIREMENT_BYTES.maxBytes)
+			if (Math.max(freshJournal.byteLength, finishingJournal.byteLength) > journalCarrierCap)
 				return decline(`${stage}:observation-carrier`, {
 					freshJournal: freshJournal.byteLength,
 					finishingJournal: finishingJournal.byteLength,
-					limit: CLOSED_RETIREMENT_BYTES.maxBytes,
+					limit: journalCarrierCap,
 				});
 			for (const phase of ["currentTurnover", "closeAdopt", "successorJob", "serial", "cold"] as const)
 				parameters.set(
@@ -22929,7 +23011,13 @@ function creatorOrdinarySuffixCapacityForSizing(
 			runtimeWidths.currentClose
 		);
 		if (projectedI > proof.accounting.maxBytes) return undefined;
-		if (
+		if (proofCeiling === LARGE_ROOM_MAINTENANCE_PROOF_BYTES) {
+			if (
+				freshJournalObservation.byteLength > LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes ||
+				finishingJournalObservation.byteLength > LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes
+			)
+				return undefined;
+		} else if (
 			freshJournalObservation.byteLength > CLOSED_RETIREMENT_BYTES.maxBytes ||
 			finishingJournalObservation.byteLength > CLOSED_RETIREMENT_BYTES.maxBytes
 		)
@@ -24211,8 +24299,9 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 			() => digest,
 			footprintPlan
 		).plan as CanonicalResourceFootprint;
-		compiler?.limit(compiler.references(currentEpochPlan).byteLength, CLOSED_RETIREMENT_BYTES.maxBytes, 1);
-		if (currentEpochPlan.byteLength > CLOSED_RETIREMENT_BYTES.maxBytes) return undefined;
+		const journalCarrierCap = creatorJournalCarrierBytes(writerCount > 64);
+		compiler?.limit(compiler.references(currentEpochPlan).byteLength, journalCarrierCap, 1);
+		if (currentEpochPlan.byteLength > journalCarrierCap) return undefined;
 		yield;
 		const nativeProgressFields = journalRetirementNativeProgressFields(
 			{ ...baseFields[1], revision: integer, sequence: integer, active: nil, completed: participantPreps[1] },
@@ -24402,9 +24491,14 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 			image: nativeImage,
 			control: participantBounds[2],
 		});
-		const issuanceLimit = creatorIssuanceUnionBytes(writerCount);
-		if (unionCensus.byteLength > issuanceLimit) return undefined;
-		compiler?.limit(compiler.references(unionCensus).byteLength, issuanceLimit, 1);
+		if (writerCount <= 64) {
+			if (unionCensus.byteLength > AHE_BOUNDED_READ_LIMITS.maxUnionBytes) return undefined;
+			compiler?.limit(compiler.references(unionCensus).byteLength, AHE_BOUNDED_READ_LIMITS.maxUnionBytes, 1);
+		} else {
+			const issuanceLimit = creatorIssuanceUnionBytes(writerCount);
+			if (unionCensus.byteLength > issuanceLimit) return undefined;
+			compiler?.limit(compiler.references(unionCensus).byteLength, issuanceLimit, 1);
+		}
 		// Successor reserved/entered phases hold PENDING successor rows; currentClose
 		// and successorFinal hold FINAL rows (the exact composer's post-adoption census).
 		const phaseCensus = (phase: string): CanonicalResourceFootprint =>
@@ -24572,7 +24666,9 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 				],
 				[participantBounds[2], ISSUANCE_RETIREMENT_LIMITS.maxBytes, ISSUANCE_RETIREMENT_LIMITS.maxRows * 16 + 64, 12],
 				[snapshotWrapper, snapshotRetirementContract.maxImageBytes, 65_536, 128],
-				[journalWrapper, CLOSED_RETIREMENT_BYTES.maxBytes, 65_536, 128],
+				...(writerCount <= 64
+					? ([[journalWrapper, CLOSED_RETIREMENT_BYTES.maxBytes, 65_536, 128]] as const)
+					: ([[journalWrapper, journalCarrierCap, 65_536, 128]] as const)),
 				[nativeRows, CREATOR_MAINTENANCE_PROOF_MAX_BYTES, 65_536, 16],
 			] as const) {
 				const refs = compiler.references(value);
@@ -24597,7 +24693,9 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 			participantBounds[2].items > ISSUANCE_RETIREMENT_LIMITS.maxRows * 16 + 64 ||
 			participantBounds[2].maxDepth > 12 ||
 			snapshotWrapper.byteLength > snapshotRetirementContract.maxImageBytes ||
-			journalWrapper.byteLength > CLOSED_RETIREMENT_BYTES.maxBytes ||
+			(writerCount <= 64
+				? journalWrapper.byteLength > CLOSED_RETIREMENT_BYTES.maxBytes
+				: journalWrapper.byteLength > journalCarrierCap) ||
 			nativeRows.items > 65_536 ||
 			nativeRows.maxDepth > 16
 		)
@@ -24905,7 +25003,14 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 						return record(value);
 					});
 		// Each observation is one carrier the job encodes with closedRetirementBytes: the same cap.
-		if (successorObservations.some((value) => value.byteLength > CLOSED_RETIREMENT_BYTES.maxBytes)) return undefined;
+		if (
+			writerCount <= 64
+				? successorObservations.some((value) => value.byteLength > CLOSED_RETIREMENT_BYTES.maxBytes)
+				: successorObservations.some(
+						(value, index) => value.byteLength > (index === 0 ? journalCarrierCap : CLOSED_RETIREMENT_BYTES.maxBytes)
+					)
+		)
+			return undefined;
 		const successorJobs =
 			current.successorFenceCount === 0
 				? []
@@ -25096,9 +25201,19 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 							)
 						);
 			// Each observation is one carrier the job encodes with closedRetirementBytes: the same cap.
-			successorObservations.forEach((value) =>
-				compiler.limit(compiler.references(value).byteLength, CLOSED_RETIREMENT_BYTES.maxBytes, 1)
-			);
+			if (writerCount > 64) {
+				successorObservations.forEach((value, index) =>
+					compiler.limit(
+						compiler.references(value).byteLength,
+						index === 0 ? journalCarrierCap : CLOSED_RETIREMENT_BYTES.maxBytes,
+						1
+					)
+				);
+			} else {
+				successorObservations.forEach((value) =>
+					compiler.limit(compiler.references(value).byteLength, CLOSED_RETIREMENT_BYTES.maxBytes, 1)
+				);
+			}
 			yield;
 			const roots = [
 				compiler.maximum(
@@ -28685,7 +28800,9 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 		);
 		const currentAnchor = anchorOf(record(unique(currentClosure, "drp-anchor-trust-state", epoch).bytes));
 		const currentAcl = canonicalCreatorDataRecord(input.exactCanonicalCurrentLatchedAclBytes);
+		const largeRoom = Array.isArray(currentAcl?.members) && currentAcl.members.length > 64;
 		const issuanceLimit = creatorIssuanceUnionBytes(Array.isArray(currentAcl?.members) ? currentAcl.members.length : 0);
+		const journalCarrierCap = creatorJournalCarrierBytes(largeRoom);
 		const successorAcl = canonicalCreatorDataRecord(input.exactCanonicalSuccessorLatchedAclBytes);
 		if (
 			currentAcl?.kind !== "drp-v3-latched-acl" ||
@@ -29528,7 +29645,8 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 			// The after-successor phases already carry the close's membership row, the successor's scope
 			// header, its fence and the adoption reserve fence's row, so bounding them by that encode cap is
 			// the journal headroom this admission leaves for the mandatory close/adoption rows.
-			nativeObservations.push({ width: wrapperWidth, maxBytes: CLOSED_RETIREMENT_BYTES.maxBytes });
+			if (largeRoom) nativeObservations.push({ width: wrapperWidth, maxBytes: journalCarrierCap });
+			else nativeObservations.push({ width: wrapperWidth, maxBytes: CLOSED_RETIREMENT_BYTES.maxBytes });
 		}
 		// The single-epoch plan bound: this epoch's own rows must still fit the drain plan that retires them two closes
 		// later (a rollover cannot shrink a closed epoch). Same owner as the carrier's plan projection; the template
@@ -29544,7 +29662,7 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 		});
 		nativeObservations.push({
 			width: compiler?.bind("journal.currentEpochPlan", currentEpochPlanWidth) ?? currentEpochPlanWidth,
-			maxBytes: CLOSED_RETIREMENT_BYTES.maxBytes,
+			maxBytes: largeRoom ? journalCarrierCap : CLOSED_RETIREMENT_BYTES.maxBytes,
 		});
 		const manifest = decodeSnapshotManifest({
 			exactCanonicalManifestBytes: input.exactCanonicalSnapshotManifestBytes,
@@ -31082,18 +31200,32 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 					});
 					// The carrier's control: a drain plan rides by digest (closedJournalObservationControl); the plan
 					// itself is journalNativeCarriers above, charged separately.
-					observe(
-						{
-							control: closedJournalObservationControl(maintenanceParticipants[1], () => digest),
-							image: journalImage,
-							canonicalRows: maintenanceEncodedWidth(
-								finalJournal.canonicalRowsBytes,
-								undefined,
-								LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes
-							),
-						},
-						CLOSED_RETIREMENT_BYTES.maxBytes
-					); // The journal observation carrier's encode cap.
+					if (largeRoom)
+						observe(
+							{
+								control: closedJournalObservationControl(maintenanceParticipants[1], () => digest),
+								image: journalImage,
+								canonicalRows: maintenanceEncodedWidth(
+									finalJournal.canonicalRowsBytes,
+									undefined,
+									LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes
+								),
+							},
+							journalCarrierCap
+						);
+					else
+						observe(
+							{
+								control: closedJournalObservationControl(maintenanceParticipants[1], () => digest),
+								image: journalImage,
+								canonicalRows: maintenanceEncodedWidth(
+									finalJournal.canonicalRowsBytes,
+									undefined,
+									LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes
+								),
+							},
+							CLOSED_RETIREMENT_BYTES.maxBytes
+						); // The journal observation carrier's encode cap.
 					observe({ control: maintenanceParticipants[0], image: sourceSnapshotImage });
 					return sourceWidths;
 				};
@@ -31949,8 +32081,15 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 								).map(maintenanceCanonicalWidth);
 								nativeObservations.push({ width: phaseCensusWidth, maxBytes: CREATOR_MAINTENANCE_PROOF_MAX_BYTES });
 								// Each observation is one carrier the job encodes with closedRetirementBytes: the same cap.
-								for (const width of observations)
-									nativeObservations.push({ width, maxBytes: CLOSED_RETIREMENT_BYTES.maxBytes });
+								if (largeRoom)
+									for (const [index, width] of observations.entries())
+										nativeObservations.push({
+											width,
+											maxBytes: index === 0 ? journalCarrierCap : CLOSED_RETIREMENT_BYTES.maxBytes,
+										});
+								else
+									for (const width of observations)
+										nativeObservations.push({ width, maxBytes: CLOSED_RETIREMENT_BYTES.maxBytes });
 								// Prior local PREs may be read/authenticated as standalone source
 								// leaves despite also appearing inside the complete native census.
 								// Only the immediate PRE has genuine bytes for SAME-owner identity;
@@ -32080,11 +32219,18 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 								// Unknown future wrappers remain separate occurrences; native point
 								// bounds and the complete proof envelope use their original SAME-U.
 								nativeObservations.push({ width: phaseCensusWidth, maxBytes: CREATOR_MAINTENANCE_PROOF_MAX_BYTES });
-								for (const [index, width] of [...observations, signingControlFrame, aheControlFrame].entries())
-									nativeObservations.push({
-										width,
-										maxBytes: index === 0 ? CLOSED_RETIREMENT_BYTES.maxBytes : AHE_BOUNDED_READ_LIMITS.maxUnionBytes,
-									});
+								if (largeRoom)
+									for (const [index, width] of [...observations, signingControlFrame, aheControlFrame].entries())
+										nativeObservations.push({
+											width,
+											maxBytes: index === 0 ? journalCarrierCap : AHE_BOUNDED_READ_LIMITS.maxUnionBytes,
+										});
+								else
+									for (const [index, width] of [...observations, signingControlFrame, aheControlFrame].entries())
+										nativeObservations.push({
+											width,
+											maxBytes: index === 0 ? CLOSED_RETIREMENT_BYTES.maxBytes : AHE_BOUNDED_READ_LIMITS.maxUnionBytes,
+										});
 								return maintenanceWidthSum(
 									[
 										fullFutureBase,

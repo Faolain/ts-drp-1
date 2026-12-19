@@ -3552,7 +3552,13 @@ async function captureCreatorOrdinarySourceWithoutForecast(
 				liveJournalStore: registration.liveJournalStore,
 			},
 			hold,
-			registration.currentTrust
+			registration.currentTrust,
+			false,
+			false,
+			undefined,
+			undefined,
+			undefined,
+			registration.exactCanonicalLatchedAclBytes
 		);
 	} catch (primary) {
 		// Optional priming cannot strand already-admitted recovery at reopen when
@@ -5789,7 +5795,10 @@ export async function bindCreatorLiveClose(
 							registration.currentTrust,
 							false,
 							false,
-							"archive-close"
+							"archive-close",
+							undefined,
+							undefined,
+							registration.exactCanonicalLatchedAclBytes
 						);
 						archiveAccounting = proof.accounting;
 						const sourceFloorBytes = encodeCanonical(proof.floor);

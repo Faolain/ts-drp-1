@@ -7854,6 +7854,7 @@ describe("CURRENT job phases reuse only identical same-schedule journal widths",
 					AHE_BOUNDED_READ_LIMITS,
 					ISSUANCE_RETIREMENT_LIMITS,
 					LIVE_JOURNAL_RETIREMENT_LIMITS,
+					largeRoom: false,
 					CLOSED_RETIREMENT_BYTES: { maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes, maxItems: 65_536, maxDepth: 128 },
 					capture: {
 						journal: { canonicalRows: Uint8Array.of(seed), control: { revision: seed } },
@@ -8598,6 +8599,7 @@ describe("issuance journal postimages stay native-point bounds, not current proo
 			maintenanceEncodedWidth: (width: number) => new Uint8Array(width),
 			maintenanceCanonicalWidth: (value: unknown) => encodeCanonical(value).byteLength,
 			LIVE_JOURNAL_RETIREMENT_LIMITS,
+			largeRoom: false,
 			CLOSED_RETIREMENT_BYTES: { maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes, maxItems: 65_536, maxDepth: 128 },
 		});
 		expect(immediate).toEqual([101]);
@@ -10088,6 +10090,7 @@ describe("R8 FUTURE snapshot turnover affected controls", () => {
 				finalJournalCapacity: undefined,
 				AHE_BOUNDED_READ_LIMITS,
 				LIVE_JOURNAL_RETIREMENT_LIMITS,
+				largeRoom: false,
 				CLOSED_RETIREMENT_BYTES: { maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes, maxItems: 65_536, maxDepth: 128 },
 				objectId: "room",
 				futureSnapshotTurnover: { retiringScopes: [snapshotScope75(3)] },
