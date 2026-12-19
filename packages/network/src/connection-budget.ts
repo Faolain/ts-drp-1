@@ -229,11 +229,13 @@ export interface ConnectionAdmissionController {
 		expectedReplicas: number | undefined,
 		globalDiscovery: boolean
 	): DRPPeerSelectionSnapshot;
-	hasActiveRelayPeer(peerId: string): boolean;
+	hasActiveRelayPeer(peerId: string, connectionId?: string): boolean;
 	reconcileRelayReservations(
 		reservations: readonly Readonly<{ peerId: string; priorityTicket?: ExplicitDialTicket }>[],
 		terminal?: string
 	): void;
+	reserveRawLink(): (() => void) | undefined;
+	getPhysicalSnapshot(): Readonly<{ libp2p: number; rawWebRtc: number; occupancy: number }>;
 	recordDenied(): void;
 	revokeDiscoveredPeer(peerId: PeerId): void;
 	stop(): void;
@@ -299,7 +301,9 @@ export function createConnectionAdmissionController(
 	let denied = 0;
 	let replacements = 0;
 
-	const occupancy = (): number => authorizations.size + reservations.size + liveConnections.size;
+	const rawLinks = new Set<symbol>();
+	const physicalCount = (): number => liveConnections.size + rawLinks.size;
+	const occupancy = (): number => authorizations.size + reservations.size + physicalCount();
 	const selectionOccupancy = (): number =>
 		[...authorizations.values()].filter(({ kind }) => kind === "selected").length;
 	const selectedCount = (): number =>
@@ -927,7 +931,7 @@ export function createConnectionAdmissionController(
 				dependencyDialQueue,
 				expectedReplicas,
 				globalDiscovery,
-				live: liveConnections.size,
+				live: physicalCount(),
 				priority: priorityOccupancyCount(),
 				prioritySlots: stopped ? 0 : prioritySlots,
 				queued: 0,
@@ -935,9 +939,13 @@ export function createConnectionAdmissionController(
 				selected: selectedCount(),
 				upgrade: reservations.size,
 			}),
-		hasActiveRelayPeer: (peerId): boolean => {
+		hasActiveRelayPeer: (peerId, connectionId): boolean => {
 			const state = activeRelayTickets.get(peerId);
-			return state !== undefined && !state.released;
+			return (
+				state !== undefined &&
+				!state.released &&
+				(connectionId === undefined || state.boundConnectionId === connectionId)
+			);
 		},
 		reconcileRelayReservations: (nextReservations): void => {
 			const next = new Map<string, PriorityTicketState>();
@@ -959,6 +967,19 @@ export function createConnectionAdmissionController(
 			}
 			activeRelayTickets.clear();
 			for (const [peerId, state] of next) activeRelayTickets.set(peerId, state);
+		},
+		getPhysicalSnapshot: () =>
+			Object.freeze({ libp2p: liveConnections.size, rawWebRtc: rawLinks.size, occupancy: occupancy() }),
+		reserveRawLink: (): (() => void) | undefined => {
+			if (stopped || occupancy() >= budget.maxConnections || ordinaryTailOccupancy() >= ordinaryTailCeiling) {
+				denied++;
+				return undefined;
+			}
+			const token = Symbol();
+			rawLinks.add(token);
+			return (): void => {
+				rawLinks.delete(token);
+			};
 		},
 		recordDenied: (): void => {
 			denied++;
@@ -983,6 +1004,7 @@ export function createConnectionAdmissionController(
 			for (const lease of [...reconnectTargets.values()]) removeReconnectLease(lease);
 			nestedPeerPermits.clear();
 			liveConnections.clear();
+			rawLinks.clear();
 			attachedHost = undefined;
 		},
 		wrapConnectionManager: <T extends object>(manager: T): T => {
