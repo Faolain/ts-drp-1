@@ -10,10 +10,10 @@
  * - `createV3RoomEphemeralManager` (128 Hz continuous rate limit, automatic rollover rebinding)
  */
 import {
-	type ZoneProjection as ArenaProjection,
-	createV3ZoneApplication,
 	applicationMaterial,
+	type ZoneProjection as ArenaProjection,
 	blueprintDigestFromInvite,
+	createV3ZoneApplication,
 	emptyProjection,
 } from "../../grid/src/v3-zone.js";
 import { emptyZoneStateV3 } from "../../grid/src/zone-state.js";

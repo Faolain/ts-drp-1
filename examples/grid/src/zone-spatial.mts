@@ -260,7 +260,7 @@ function upsertBlockChunked(chunks: Chunks, block: Block): Chunks {
 			else hi = mid;
 		}
 		if (lo === chunk.length || chunk[lo].id !== block.id) continue;
-		const old = chunk.at(lo)!;
+		const old = chunk.at(lo) as Block;
 		if (old.x === block.x && old.y === block.y && old.kind === block.kind) return chunks;
 		if (compareTile(old, block) === 0) {
 			const changed = chunk.slice();
@@ -545,7 +545,7 @@ function createZoneStateV3Kernel(creatorAuthor: string, creatorPeerId: string): 
 					if (supplied.length !== state.blockChunks.length) reject("invalid inherited migration state");
 					const flattened = [];
 					for (let i = 0; i < supplied.length; i++) {
-						const chunk = supplied.at(i)!;
+						const chunk = supplied.at(i) as readonly Block[];
 						if (!isCanonicalArray(chunk) || chunk.length !== state.blockChunks[i].length)
 							reject("invalid inherited migration state");
 						for (const candidate of chunk) {
@@ -653,5 +653,3 @@ export const blueprint = {
 		"placeBlock": placeBlockReducer,
 	},
 };
-
-export { compareTile };

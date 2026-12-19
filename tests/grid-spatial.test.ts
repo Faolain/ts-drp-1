@@ -1,6 +1,6 @@
 import { encodeCanonical } from "@ts-drp/canonical";
 import { expect, it } from "vitest";
-import { createZoneStateKernel, zoneStateV2ToV3, zoneChunkDigest } from "../examples/grid/src/zone-state.js";
+import { createZoneStateKernel, zoneChunkDigest, zoneStateV2ToV3 } from "../examples/grid/src/zone-state.js";
 import { applicationMaterial } from "../examples/grid/src/v3-zone.js";
 import { expectMatchingArtifact } from "./fixtures/typed-blueprint-artifact.js";
 
@@ -10,7 +10,13 @@ const roster = { action: "installRoster", roster: { entries: [{ author, peerId: 
 const legacy = createZoneStateKernel(author, peer);
 const spatial = createZoneStateKernel(author, peer, "spatial").spatial;
 if (!spatial) throw new Error("missing spatial kernel");
-const place = (id: string, x: number, y: number, kind = "stone") => ({ action: "placeBlock", id, x, y, kind });
+const place = (id: string, x: number, y: number, kind = "stone"): Record<string, unknown> => ({
+	action: "placeBlock",
+	id,
+	x,
+	y,
+	kind,
+});
 
 it("ships the exact spatial reducer admitted by the trusted catalog", () => {
 	const material = applicationMaterial();

@@ -4111,6 +4111,9 @@ function localSettlementPolicy(
 	const blueprintDigest = hex(hashDomain("ts-drp/blueprint-admission/v3", application.canonicalBlueprintPackageBytes));
 	return Object.freeze({
 		blueprintDigest,
+		...(application.migration?.upgradeSource === undefined
+			? {}
+			: { upgradeSourceDigest: application.migration.upgradeSource.blueprintDigest }),
 		inheritedImportActions: Object.freeze([...application.batchableOperationActions]),
 		verifyInherited(context: Parameters<NonNullable<V3LocalSettlementPolicy["verifyInherited"]>>[0]): boolean {
 			const authority = migrationInviteAuthority(invite);

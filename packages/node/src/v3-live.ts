@@ -621,6 +621,8 @@ export type V3LocalSettlementFloor = Readonly<{
 
 export interface V3LocalSettlementPolicy {
 	readonly blueprintDigest: string;
+	/** Only for cross-object recovery authenticated by a terminal activation. */
+	readonly upgradeSourceDigest?: string;
 	readonly inheritedImportActions?: readonly string[];
 	verifyInherited?(
 		input: Readonly<{
@@ -1420,6 +1422,14 @@ interface DurableStateSnapshot extends OpenedTrustSnapshot {
 	readonly references: readonly GenerationRef[];
 }
 
+function migrationBlueprintMatches(source: PreparedV3LivePayload, target: PreparedV3LivePayload): boolean {
+	return (
+		source.provenance.blueprintDigest === target.provenance.blueprintDigest ||
+		(source.provenance.objectId !== target.provenance.objectId &&
+			source.provenance.blueprintDigest === target.input.settlementPolicy?.upgradeSourceDigest)
+	);
+}
+
 interface PreparedV3LivePayload {
 	readonly admission: PreparedBlueprintAdmission;
 	readonly catalog: CatalogSnapshot;
@@ -1645,8 +1655,20 @@ function bytesToLowerHex(bytes: Uint8Array): string {
 export function captureV3LocalSettlementPolicy(input: unknown): V3LocalSettlementPolicy | undefined {
 	const policy =
 		snapshotClosedRecord(input, ["blueprintDigest", "derive"]) ??
-		snapshotClosedRecord(input, ["blueprintDigest", "derive", "inheritedImportActions", "verifyInherited"]);
+		snapshotClosedRecord(input, ["blueprintDigest", "derive", "inheritedImportActions", "verifyInherited"]) ??
+		snapshotClosedRecord(input, [
+			"blueprintDigest",
+			"derive",
+			"inheritedImportActions",
+			"verifyInherited",
+			"upgradeSourceDigest",
+		]);
 	if (policy === undefined || !isDigestHex(policy.blueprintDigest) || typeof policy.derive !== "function")
+		return undefined;
+	if (
+		Object.hasOwn(policy, "upgradeSourceDigest") &&
+		(!isDigestHex(policy.upgradeSourceDigest) || typeof policy.verifyInherited !== "function")
+	)
 		return undefined;
 	if (
 		policy.verifyInherited !== undefined &&
@@ -1658,6 +1680,7 @@ export function captureV3LocalSettlementPolicy(input: unknown): V3LocalSettlemen
 		return undefined;
 	return ObjectFreeze({
 		blueprintDigest: policy.blueprintDigest,
+		...(isDigestHex(policy.upgradeSourceDigest) ? { upgradeSourceDigest: policy.upgradeSourceDigest } : {}),
 		derive: policy.derive as V3LocalSettlementPolicy["derive"],
 		...(policy.verifyInherited === undefined
 			? {}
@@ -8368,7 +8391,7 @@ function portableSettlementSourceAuthority(
 		// A cross-object grant exists only through original authenticated terminal migration recovery.
 		if (source.objectId !== context.payload.provenance.objectId && displaced.activationVertexDigest === undefined)
 			return undefined;
-		if (displaced.prepared.provenance.blueprintDigest !== context.payload.provenance.blueprintDigest) return undefined;
+		if (!migrationBlueprintMatches(displaced.prepared, context.payload)) return undefined;
 		return ObjectFreeze({ payload: displaced.prepared, authorization: displaced.authorization });
 	}
 	if (
@@ -8396,7 +8419,12 @@ function portableSettlementSourceAuthority(
 			expectedObjectId: source.objectId,
 			expectedProfileId: trust.profileId,
 		});
-		if (!opened.ok || anchor.blueprintDigest !== context.payload.provenance.blueprintDigest) return undefined;
+		if (
+			!opened.ok ||
+			anchor.blueprintDigest !== sourceTrustOwner.provenance.blueprintDigest ||
+			!migrationBlueprintMatches(sourceTrustOwner, context.payload)
+		)
+			return undefined;
 		return ObjectFreeze({
 			payload: {
 				...sourceTrustOwner,
@@ -8521,7 +8549,8 @@ function verifyPortableSettlementSource(
 			return false;
 		const sourceAnchor = decodeCanonical(record.sourceAnchorPreimage) as Record<string, unknown>;
 		if (
-			sourceAnchor.blueprintDigest !== context.payload.provenance.blueprintDigest ||
+			sourceAnchor.blueprintDigest !== authority.payload.provenance.blueprintDigest ||
+			!migrationBlueprintMatches(authority.payload, context.payload) ||
 			authority.authorization.kind !== "latched-acl" ||
 			!sameBytes(encodeCanonical(authority.authorization.value), record.sourceAclBytes)
 		)
@@ -21122,7 +21151,7 @@ export async function recoverV3LiveReplica(rawInput: RecoverV3LiveReplicaInput):
 					? sourcePayload.provenance.objectId !== payload.provenance.objectId
 					: sourcePayload.provenance.objectId === payload.provenance.objectId) ||
 				sourcePayload.provenance.anchorDigest === payload.provenance.anchorDigest ||
-				sourcePayload.provenance.blueprintDigest !== payload.provenance.blueprintDigest ||
+				!migrationBlueprintMatches(sourcePayload, payload) ||
 				sourcePayload.provenance.signerSetDigest !== payload.provenance.signerSetDigest
 			) {
 				return recoveryFailure("authorization-rejected", "v3 displaced source provenance does not match");
@@ -21408,6 +21437,8 @@ export async function recoverV3LiveReplica(rawInput: RecoverV3LiveReplicaInput):
 					if (
 						operation?.action !== "migrationActivation" ||
 						!isObject(decision) ||
+						(displacedSource.prepared.provenance.blueprintDigest !== payload.provenance.blueprintDigest &&
+							decision.sourceBlueprintDigest !== displacedSource.prepared.provenance.blueprintDigest) ||
 						decision.targetObjectId !== payload.provenance.objectId ||
 						payload.provenance.epoch !== 0 ||
 						decision.targetAnchorDigest !== payload.provenance.anchorDigest ||

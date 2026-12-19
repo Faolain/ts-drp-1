@@ -51,13 +51,13 @@ import {
 	emptyZoneStateV3,
 	encodeZoneStateV3Canonical,
 	materializeZoneBlocks,
-	zoneStateV2ToV3,
 	zoneBinaryOutcomes,
-	type ZoneStateV3,
 	type ZonePlacementGrowthMaterial,
 	type ZonePlacementGrowthProjection,
 	type ZoneState,
 	type ZoneStateKernel,
+	zoneStateV2ToV3,
+	type ZoneStateV3,
 } from "./zone-state.js";
 /**
  * Grid's bounded board. A cell placement (placeCell) keys its block by its cell, so it overwrites
@@ -2260,14 +2260,17 @@ function legacyZoneDigest(): string {
 	return digest;
 }
 
-function zoneMigrationCodec(kernel: ZoneStateKernel, predecessor: boolean) {
+function zoneMigrationCodec(
+	kernel: ZoneStateKernel,
+	predecessor: boolean
+): NonNullable<ReturnType<typeof createV3ZoneApplication>["migration"]> {
 	return {
 		containsInheritedOperation(operation: Readonly<Record<string, unknown>>, bytes: Uint8Array): boolean {
 			if (operation.action !== "commit-outcome-v1") return false;
 			const exact = encodeCanonical(verifiedOutcomeCarrier(operation));
 			return decodeZoneState(bytes, kernel).outcomes.some((outcome) => sameBytes(exact, encodeCanonical(outcome)));
 		},
-		canonicalStateBytes: (projection: ZoneProjection) => canonicalZoneStateBytes(projection, !!kernel.spatial),
+		canonicalStateBytes: (projection: ZoneProjection): Uint8Array => canonicalZoneStateBytes(projection, !!kernel.spatial),
 		prepare(operations: readonly V3RoomAcceptedOperation[], source?: Uint8Array): V3RoomMigrationProjection {
 			const prepared = prepareZoneMigration(operations, kernel, source);
 			if (predecessor && decodeZoneState(prepared.exactCanonicalApplicationStateBytes, kernel).outcomes.length !== 0)

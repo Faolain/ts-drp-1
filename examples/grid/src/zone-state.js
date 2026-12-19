@@ -10,10 +10,15 @@ import {
 	canonicalRecordResourceForSizing,
 } from "@ts-drp/canonical/resource";
 
-import { blueprint as spatialBlueprint, compareTile } from "./zone-spatial.mts";
+import { blueprint as spatialBlueprint } from "./zone-spatial.mts";
 import { blueprint } from "./zone-state-artifact.mts";
 import { blueprint as predecessorBlueprint } from "./zone-state-predecessor-artifact.mts";
 import { blueprint as blueprintV3 } from "./zone-state-v3-artifact.mts";
+
+// Independently validate the reducer's implicit tile keys on snapshot ingress.
+function compareTile(a, b) {
+	return Math.floor(a.y / 16) - Math.floor(b.y / 16) || Math.floor(a.x / 16) - Math.floor(b.x / 16);
+}
 
 function exactKeys(value, keys) {
 	if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
