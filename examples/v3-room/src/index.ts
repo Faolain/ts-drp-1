@@ -662,3 +662,4 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 		recoveryPoolScheduledLull: input.recoveryPoolScheduledLull ?? true,
 	});
 }
+export { createRoomPresence, trackPresence, type PresencePort } from "./presence.js";

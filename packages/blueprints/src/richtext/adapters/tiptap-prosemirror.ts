@@ -144,13 +144,13 @@ export interface ProseMirrorSchemaLike {
 					create(
 						attrs?: Readonly<Record<string, unknown>> | null,
 						content?: unknown,
-						marks?: readonly unknown[]
+						marks?: readonly never[]
 					): unknown;
 			  }>
 			| undefined
 		>
 	>;
-	text(text: string, marks?: readonly unknown[]): unknown;
+	text(text: string, marks?: readonly never[]): unknown;
 }
 
 /** Minimal structural mutable ProseMirror `Transaction` interface for `applyRemoteStepsToProseMirrorTransaction`. */
@@ -223,6 +223,7 @@ export function applyRemoteStepsToProseMirrorTransaction(
 	if (savedStoredMarks !== undefined) {
 		tr.setStoredMarks?.(savedStoredMarks);
 	}
+	tr.setMeta("addToHistory", false);
 	tr.setMeta(PROSEMIRROR_REMOTE_META_KEY, true);
 }
 

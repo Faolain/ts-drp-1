@@ -3,12 +3,12 @@ import { expect, type Page, test } from "@playwright/test";
 import type { RichTextDebugApi, RichTextPageTelemetry } from "../src/richtext-page";
 import type { RichTextRoomSnapshot } from "../src/richtext-room";
 
-async function openEditorPage(page: Page, errors: string[]): Promise<void> {
+async function openEditorPage(page: Page, errors: string[], url = "/"): Promise<void> {
 	page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
 	page.on("console", (msg) => {
 		if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
 	});
-	await page.goto("/");
+	await page.goto(url);
 	await page.waitForFunction(
 		() => Boolean((window as typeof window & { __richtextDebug?: RichTextDebugApi }).__richtextDebug),
 		undefined,
@@ -544,5 +544,51 @@ test("Test 3: Live Phase 7a/7c version history browse + cryptographic DEK key er
 		expect(memberErrors).toEqual([]);
 	} finally {
 		await Promise.allSettled([creatorContext.close(), memberContext.close()]);
+	}
+});
+
+test("TipTap ProseMirror and CodeMirror 6 exchange edits, marks, local undo and live selections", async ({
+	browser,
+}) => {
+	const errors: string[] = [];
+	const a = await browser.newContext(),
+		b = await browser.newContext();
+	try {
+		const pm = await a.newPage(),
+			cm = await b.newPage();
+		await openEditorPage(pm, errors, "/?editor=prosemirror");
+		await waitForPeerReady(pm);
+		await openEditorPage(cm, errors, "/?editor=codemirror");
+		await connectCreatorAndMember(pm, cm);
+		const left = pm.locator(".ProseMirror"),
+			right = cm.locator(".cm-content");
+		await left.click();
+		await pm.keyboard.insertText("A😀éBCD");
+		await expect(right).toHaveText("A😀éBCD");
+		const select = async (page: Page, anchor: number, head = anchor): Promise<void> =>
+			page.evaluate(([start, end]) => window.__richtextDebug?.setCursor(start, end), [anchor, head]);
+		await Promise.all([select(pm, 0, 5), select(cm, 3, 7)]);
+		await expect(left.locator("[data-cursor]")).toHaveCount(1);
+		await expect(right.locator("[data-cursor]")).toHaveCount(1);
+		await Promise.all([pm.locator('[data-mark-type="bold"]').click(), cm.locator('[data-mark-type="italic"]').click()]);
+		for (const page of [pm, cm])
+			await expect
+				.poll(async () => (await readSnapshot(page, true)).marks.map((m) => m.markType).sort())
+				.toEqual(["bold", "italic"]);
+		await expect(left.locator("strong em, em strong")).toContainText("éB");
+		await expect(right.locator(".rt-bold.rt-italic, .rt-bold .rt-italic, .rt-italic .rt-bold")).toContainText("éB");
+		await Promise.all([left.focus(), right.focus()]);
+		await Promise.all([select(pm, 0), select(cm, 7)]);
+		await Promise.all([pm.keyboard.insertText("X"), cm.keyboard.insertText("Y")]);
+		for (const editor of [left, right]) await expect(editor).toHaveText("XA😀éBCDY");
+		await cm.keyboard.press("ControlOrMeta+z");
+		await expect(left).toHaveText("XA😀éBCD");
+		await pm.keyboard.press("ControlOrMeta+z");
+		await expect(right).toHaveText("A😀éBCD");
+		const snapshots = await Promise.all([readSnapshot(pm, true), readSnapshot(cm, true)]);
+		expect(snapshots[0].marks).toEqual(snapshots[1].marks);
+		expect(errors).toEqual([]);
+	} finally {
+		await Promise.allSettled([a.close(), b.close()]);
 	}
 });

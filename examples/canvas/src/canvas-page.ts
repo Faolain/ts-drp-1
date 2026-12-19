@@ -3,7 +3,14 @@
  * the main thread with `?mainThread`): the views it renders are canvas-room.ts's, and its controls
  * call the room through CanvasPageRoom.
  */
-import { V3RoomBusy, V3RoomNotReachingHost, V3RoomReadOnly, V3RoomSuccessorUnavailable } from "@ts-drp/example-v3-room";
+import {
+	type PresencePort,
+	trackPresence,
+	V3RoomBusy,
+	V3RoomNotReachingHost,
+	V3RoomReadOnly,
+	V3RoomSuccessorUnavailable,
+} from "@ts-drp/example-v3-room";
 
 import {
 	CANVAS_SIDE,
@@ -40,6 +47,7 @@ declare global {
 
 /** The room as the page's controls reach it. */
 export interface CanvasPageRoom {
+	readonly presence: PresencePort;
 	open(operation: "create" | "join", invite: string): Promise<CanvasView>;
 	paint(x: number, y: number, rgb: readonly [number, number, number]): Promise<void>;
 	/** Closes the room for good (page unload). */
@@ -67,6 +75,8 @@ export interface CanvasPage {
 export function createCanvasPage(): CanvasPage {
 	let current: CanvasView = { canvasId: undefined, invite: "", observer: false, pixels: null };
 	let renderedCanvasId: string | undefined;
+	let presence: ReturnType<typeof trackPresence> | undefined;
+	const events = new AbortController();
 	let room: CanvasPageRoom | undefined;
 	let opening = false;
 	let closing = false;
@@ -215,6 +225,37 @@ export function createCanvasPage(): CanvasPage {
 			(document.getElementById("canvasDimensions") as HTMLElement).textContent =
 				`${CANVAS_SIDE} × ${CANVAS_SIDE} live field`;
 			canvas.innerHTML = "";
+			canvas.style.position = "relative";
+			const overlay = document.createElement("span");
+			overlay.style.cssText = "position:absolute;inset:0;pointer-events:none;z-index:1";
+			overlay.id = "cursors";
+			canvas.append(overlay);
+			const color = crypto.getRandomValues(new Uint8Array(3));
+			presence = trackPresence(selected.presence, "p", 5, 50, (peers) => {
+				overlay.replaceChildren();
+				for (const [sender, [x, y, r, g, b]] of peers) {
+					const dot = document.createElement("span");
+					dot.dataset.peer = sender;
+					dot.style.cssText = `position:absolute;left:${(x / 255) * 100}%;top:${(y / 255) * 100}%;transform:translate(-50%,-50%);width:12px;height:12px;border-radius:50%;border:2px solid white;box-shadow:0 0 3px black;background:rgb(${r},${g},${b})`;
+					overlay.append(dot);
+				}
+			});
+			const coordinate = (ratio: number): number => Math.round(Math.min(1, Math.max(0, ratio)) * 255);
+			canvas.addEventListener(
+				"pointermove",
+				(event) => {
+					const rect = canvas.getBoundingClientRect();
+					presence?.publish(
+						Uint8Array.of(
+							coordinate((event.clientX - rect.left) / rect.width),
+							coordinate((event.clientY - rect.top) / rect.height),
+							...color
+						)
+					);
+				},
+				{ signal: events.signal }
+			);
+			canvas.addEventListener("pointerleave", () => presence?.publish(), { signal: events.signal });
 			for (let x = 0; x < CANVAS_SIDE; x++) {
 				for (let y = 0; y < CANVAS_SIDE; y++) {
 					const pixel = document.createElement("div");
@@ -240,6 +281,8 @@ export function createCanvasPage(): CanvasPage {
 			render();
 		},
 		unload(): void {
+			events.abort();
+			presence?.dispose();
 			closing = true;
 		},
 	};

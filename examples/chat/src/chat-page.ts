@@ -3,7 +3,14 @@
  * the main thread with `?mainThread`): the views it renders are chat-room.ts's, and its controls call
  * the room through ChatPageRoom.
  */
-import { V3RoomBusy, V3RoomNotReachingHost, V3RoomReadOnly, V3RoomSuccessorUnavailable } from "@ts-drp/example-v3-room";
+import {
+	type PresencePort,
+	trackPresence,
+	V3RoomBusy,
+	V3RoomNotReachingHost,
+	V3RoomReadOnly,
+	V3RoomSuccessorUnavailable,
+} from "@ts-drp/example-v3-room";
 
 import type {
 	ChatHeadFactory,
@@ -45,6 +52,7 @@ declare global {
 
 /** The room as the page's controls reach it. */
 export interface ChatPageRoom {
+	readonly presence: PresencePort;
 	open(operation: "create" | "join", invite: string): Promise<Readonly<{ view: ChatView; role: ChatOpenRole }>>;
 	send(text: string): Promise<ChatSendOutcome>;
 	changeWriter(kind: "grant" | "revoke", target: string): Promise<boolean>;
@@ -134,6 +142,8 @@ export function createChatPage(): ChatPage {
 	const revokeButton = document.getElementById("revokeWriter") as HTMLButtonElement;
 
 	let current: ChatView | undefined;
+	let presence: ReturnType<typeof trackPresence> | undefined;
+	const events = new AbortController();
 	let room: ChatPageRoom | undefined;
 	let renderedRoomId: string | undefined;
 	let openTask: Promise<void> | undefined;
@@ -241,6 +251,7 @@ export function createChatPage(): ChatPage {
 
 	const issueMessage = async (selected: ChatPageRoom): Promise<void> => {
 		if (current?.roomId === undefined || closing || current.sendBlocked !== undefined) return;
+		presence?.publish();
 		const text = messageInput.value;
 		if (text.length === 0) {
 			showToast("Please enter a message", ToastType.ERROR, 5000);
@@ -368,6 +379,17 @@ export function createChatPage(): ChatPage {
 		bind(selected): void {
 			if (room !== undefined) return;
 			room = selected;
+			const line = document.getElementById("typing") as HTMLElement;
+			presence = trackPresence(selected.presence, "t", 1, 400, (peers) => {
+				line.replaceChildren();
+				for (const sender of peers.keys()) line.append(createPeerNameElement(sender), " is typing… ");
+			});
+			messageInput.addEventListener(
+				"input",
+				() => presence?.publish(messageInput.value ? Uint8Array.of(1) : undefined),
+				{ signal: events.signal }
+			);
+			messageInput.addEventListener("blur", () => presence?.publish(), { signal: events.signal });
 			disposeCopy = setupCopyButton();
 			createButton.addEventListener("click", () => startOpen("create"));
 			joinButton.addEventListener("click", () => startOpen("join"));
@@ -384,6 +406,8 @@ export function createChatPage(): ChatPage {
 			render();
 		},
 		unload(): void {
+			events.abort();
+			presence?.dispose();
 			closing = true;
 			disposeCopy?.();
 		},

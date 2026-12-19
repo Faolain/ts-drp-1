@@ -7,6 +7,7 @@
  */
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import {
+	createRoomPresence,
 	createV3RoomCreatorInviteMaterial,
 	createV3RoomRolloverPolicy,
 	createV3RoomSession,
@@ -135,6 +136,7 @@ export type ChatOpenRole = "observer" | "enrolledWriter" | "writer";
 export type ChatSendOutcome = "sent" | "superseded" | "skipped";
 
 export interface ChatRoom {
+	readonly presence: ReturnType<typeof createRoomPresence>;
 	/** Creates a chat or joins one by signed invite; rejects (after cleaning up) when it cannot. */
 	open(operation: "create" | "join", invite: string): Promise<Readonly<{ view: ChatView; role: ChatOpenRole }>>;
 	/**
@@ -245,6 +247,7 @@ function reopenedAuthority(authority: V3RoomHeadAuthority): V3RoomHeadAuthority 
 export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: ChatRoomListeners): ChatRoom {
 	if (node !== undefined) throw new TypeError("this module already hosts a chat room");
 	node = started;
+	const presence = createRoomPresence(started);
 	const author = started.keychain.localAuthorId;
 	// Each open session's rollover policy (examples/chat/src/rollover.ts): the creator's seals at its
 	// budget; a Writer's only offers a refused message again after the next checkpoint.
@@ -525,6 +528,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 		}
 		successors.bind(session);
 		deliveries.set(session, successors);
+		presence.bind(session);
 		return session;
 	};
 
@@ -801,6 +805,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 	};
 
 	return {
+		presence,
 		open: (operation, invite) => track(open(operation, invite)),
 		send: (text) => track(send(text)),
 		changeWriter: (kind, target) =>
@@ -855,6 +860,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 			return verifiedArchiveHistory;
 		},
 		async close(): Promise<void> {
+			await presence.close();
 			closing = true;
 			await Promise.allSettled([...operations]);
 			await shareTask;

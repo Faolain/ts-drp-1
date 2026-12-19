@@ -10,6 +10,7 @@
 import type { HostMigrationState } from "@ts-drp/example-v3-room";
 import type { RoomWorkerEphemeralFrame, RoomWorkerEphemeralPublishInput } from "@ts-drp/room-worker";
 
+import { codeMirrorSurface, prosemirrorSurface } from "./native-editors";
 import type { ArchivedEpochReadResult } from "./richtext-archive";
 import { createRichTextSurface, type LocalSelectionRange } from "./richtext-editor-surface";
 import type { RichTextLocalEditInput, RichTextRoomSnapshot } from "./richtext-room";
@@ -409,16 +410,31 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 		void cursorSync.publishCursor(viewState, sel.anchor, sel.head);
 	};
 
-	const surface = createRichTextSurface({
-		editorEl,
-		cursorOverlayEl,
-		onLocalSteps: (steps, anchorState) => {
-			enqueueAnchoredSteps(steps, anchorState);
-		},
-		onSelectionChange: (sel) => {
-			publishSelectionCursor(sel);
-		},
-	});
+	const editor = new URLSearchParams(location.search).get("editor");
+	const native =
+		editor === "prosemirror" ? prosemirrorSurface : editor === "codemirror" ? codeMirrorSurface : undefined;
+	const surface = native
+		? native({
+				editorEl,
+				author: currentSnap.localAuthor,
+				ready: () => currentSnap.ready,
+				onSelectionChange: publishSelectionCursor,
+				commit(ops, state, nextSeq) {
+					optimisticState = state;
+					optimisticSeq = nextSeq;
+					void enqueueEdit({ kind: "precomputedOps", ops });
+				},
+			})
+		: createRichTextSurface({
+				editorEl,
+				cursorOverlayEl,
+				onLocalSteps: (steps, anchorState) => {
+					enqueueAnchoredSteps(steps, anchorState);
+				},
+				onSelectionChange: (sel) => {
+					publishSelectionCursor(sel);
+				},
+			});
 
 	const renderArchivePanel = (): void => {
 		const archive = currentSnap.archive;
@@ -588,7 +604,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 
 		const isActiveHost = currentSnap.role === "creator" || currentSnap.hostMigration.localRole === "leader";
 		rolloverBtn.disabled = !currentSnap.ready || !isActiveHost;
-		editorEl.contentEditable = currentSnap.ready ? "true" : "false";
+		editorEl.contentEditable = !native && currentSnap.ready ? "true" : "false";
 		editorEl.classList.toggle("disabled", !currentSnap.ready);
 
 		renderHostMigration();
