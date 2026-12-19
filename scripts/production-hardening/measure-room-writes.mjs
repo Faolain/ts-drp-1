@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/explicit-function-return-type -- Plain JavaScript SQLite write counter helper. */
 import { DatabaseSync } from "node:sqlite";
 
 /** Count committed SQLite row changes on each connection in an isolated native test worker. */

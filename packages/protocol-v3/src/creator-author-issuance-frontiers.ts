@@ -4,11 +4,11 @@ import { canonicalWidth } from "@ts-drp/canonical/exact";
 import { creatorRetirementEncodingWidths } from "./creator-issuance-retirement.js";
 import type { CurrentAnchorTrust } from "./index.js";
 import { decodeCanonicalWithExactness } from "./internal/canonical-exactness.js";
+import { decodeSettlementFrontiers, encodeSettlementFrontiers } from "./internal/compact-settlement.js";
 import {
 	type CreatorIssuanceRetirementSigningRequest,
 	mintCreatorIssuanceRetirementSigningRequest,
 } from "./internal/creator-issuance-retirement-signing-request.js";
-import { decodeSettlementFrontiers, encodeSettlementFrontiers } from "./internal/compact-settlement.js";
 import { CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES } from "./internal/creator-settlement-limits.js";
 import { verifyEd25519 } from "./internal/ed25519-verify.js";
 import { resolveCreatorAnchorTrustMaterial } from "./internal/seal-authority-custody.js";

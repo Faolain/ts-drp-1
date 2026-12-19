@@ -39,8 +39,8 @@ import {
 	roomAuthorSequenceBlocksEnabled,
 } from "@ts-drp/protocol-v3/room-parameters";
 import { creatorQ1SealQcFields, creatorQ1SealVoteFields } from "@ts-drp/seal/creator";
-import { creatorIssuanceUnionBytes } from "./creator-capacity.js";
 
+import { creatorIssuanceUnionBytes } from "./creator-capacity.js";
 import {
 	captureCreatorCloseMembershipSubset,
 	creatorCloseMembershipSubsetFields,
