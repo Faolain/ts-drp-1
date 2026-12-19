@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+
 import { acquireFinalitySigningExclusion } from "../src/finality.js";
 import { Keychain } from "../src/keychain.js";
 import { verifyAuthorRotation } from "../src/rotation.js";

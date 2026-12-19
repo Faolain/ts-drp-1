@@ -298,14 +298,13 @@ import type {
 	CreatorOrdinaryFinishingWindowLimits,
 } from "./internal/runtime-reclamation.js";
 import { v3RoomParametersApplicationStateLimit } from "./internal/v3-room-parameters.js";
+import { type WriterChange, writerChangeEpoch, writerChangeHandler } from "./internal/writer-rotation.js";
 import {
 	captureV3RoomStorageHost,
 	type V3RoomLocalSessionLease,
 	type V3RoomLocalSessionSelector,
 	type V3RoomStorageHost,
 } from "./v3-room-host.js";
-
-import { type WriterChange, writerChangeEpoch, writerChangeHandler } from "./internal/writer-rotation.js";
 
 export type {
 	PeerDurableIngressGuardDiagnostics,

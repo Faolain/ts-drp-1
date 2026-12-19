@@ -1,6 +1,7 @@
 import { encodeCanonical } from "@ts-drp/canonical";
 import { Keychain } from "@ts-drp/keychain";
 import { afterEach, beforeEach, expect, it } from "vitest";
+
 import {
 	type ChatSharesPeer,
 	type ChatSharesRoom,
