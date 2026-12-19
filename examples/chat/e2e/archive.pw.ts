@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+
 import { installGridRoomHeadAuthority } from "../../../tests/fixtures/phase-3a1b/grid-room-head-authority";
 
 test("verified scrollback and local cryptographic erasure preserve later encrypted epochs", async ({

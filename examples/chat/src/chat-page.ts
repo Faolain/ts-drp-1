@@ -3,11 +3,10 @@
  * the main thread with `?mainThread`): the views it renders are chat-room.ts's, and its controls call
  * the room through ChatPageRoom.
  */
-import { chatArchiveMessageKey } from "./v3-chat-message";
-import { attach, createManifest, readAttachment, verifyManifest } from "./attachment";
-import type { PrivacyAction } from "./chat-keys";
 import { V3RoomBusy, V3RoomNotReachingHost, V3RoomReadOnly, V3RoomSuccessorUnavailable } from "@ts-drp/example-v3-room";
 
+import { attach, createManifest, readAttachment, verifyManifest } from "./attachment";
+import type { PrivacyAction } from "./chat-keys";
 import type {
 	ChatHeadFactory,
 	ChatNetworkView,
@@ -21,6 +20,7 @@ import type {
 import { setupCopyButton } from "./util/clipboard";
 import { createPeerNameElement, formatPeerItem, shortenId, styleMessageElement } from "./util/peerIdentity";
 import { initializeToastContainer, showToast, ToastType } from "./util/toast";
+import { chatArchiveMessageKey } from "./v3-chat-message";
 
 /**
  * The page's network session diagnostics. On the main thread it is the modular session itself; with

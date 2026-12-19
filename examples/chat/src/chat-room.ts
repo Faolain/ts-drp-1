@@ -5,7 +5,6 @@
  * (chat-main-thread.ts) and the room worker (chat-worker-app.ts) run this same module; only where it
  * runs differs. It touches no DOM.
  */
-import { ChatKeys, type PrivacyAction } from "./chat-keys";
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import {
 	createV3RoomCreatorInviteMaterial,
@@ -40,6 +39,7 @@ import {
 	openChatCreatorArchive,
 } from "./archive-history";
 import { openShippingChatCatalogs, type ShippingChatCatalog } from "./chat-catalogs";
+import { ChatKeys, type PrivacyAction } from "./chat-keys";
 import { CHAT_GENESIS_PROFILE } from "./profile";
 import { shippingChatRefusalClearedByRollover, shippingChatRolloverBudget } from "./rollover";
 import {

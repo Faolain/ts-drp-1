@@ -1,4 +1,3 @@
-import { createBrowserArchiveStorage } from "@ts-drp/storage-browser/archive";
 import { decodeCanonical } from "@ts-drp/canonical";
 import {
 	type ArchiveContentRecord,
@@ -22,6 +21,7 @@ import {
 	type VerifiedArchivePager,
 	type VerifiedArchivePagerStats,
 } from "@ts-drp/node/v3-room";
+import { createBrowserArchiveStorage } from "@ts-drp/storage-browser/archive";
 
 import { shippingChatDisplayOrder, type ShippingChatHistoryMessage } from "./v3-chat-archive.js";
 import { chatArchiveMessageKey, type ShippingChatMessage } from "./v3-chat-message.js";

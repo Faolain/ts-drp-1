@@ -1,5 +1,6 @@
-import { pack, unpack } from "./chat-bytes";
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+
+import { pack, unpack } from "./chat-bytes";
 
 export interface AttachmentManifest {
 	digest: string;

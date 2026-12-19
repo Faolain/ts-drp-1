@@ -3,10 +3,10 @@
  * `?mainThread` opts out). The only code the page and the worker share; it must stay light: no room,
  * node or network imports.
  */
-import type { PrivacyAction } from "./chat-keys";
 import { call, defineRoomWorkerContract, latest } from "@ts-drp/room-worker";
 import type { RoomWorkerRtcStats } from "@ts-drp/room-worker/worker";
 
+import type { PrivacyAction } from "./chat-keys";
 import type { ChatNetworkView, ChatOpenRole, ChatSendOutcome, ChatStatusState, ChatView } from "./chat-room";
 
 export const CHAT_WORKER_CONTRACT = defineRoomWorkerContract({
