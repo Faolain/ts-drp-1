@@ -1,7 +1,8 @@
 import type { Libp2p, PeerId } from "@libp2p/interface";
 import { expect, test, vi } from "vitest";
+
 import { createConnectionAdmissionController } from "../src/connection-budget.js";
-import { DRPNetworkNode, FanoutRelaySfu, type FanoutLink } from "../src/index.js";
+import { DRPNetworkNode, type FanoutLink, FanoutRelaySfu } from "../src/index.js";
 
 class Channel extends EventTarget {
 	bufferedAmount = 0;

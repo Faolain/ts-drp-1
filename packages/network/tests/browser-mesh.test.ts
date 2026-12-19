@@ -1,13 +1,16 @@
+import type * as GossipsubModule from "@libp2p/gossipsub";
 import { expect, test, vi } from "vitest";
+import type * as WhereAreWe from "wherearewe";
+
 import { DRPNetworkNode } from "../src/node.js";
 
 const runtime = vi.hoisted(() => ({ isBrowser: true, isWebWorker: false }));
 vi.mock("wherearewe", async (original) => ({
-	...(await original<typeof import("wherearewe")>()),
-	get isBrowser() {
+	...(await original<typeof WhereAreWe>()),
+	get isBrowser(): boolean {
 		return runtime.isBrowser;
 	},
-	get isWebWorker() {
+	get isWebWorker(): boolean {
 		return runtime.isWebWorker;
 	},
 }));
@@ -18,13 +21,15 @@ const install = vi.hoisted(() =>
 	})
 );
 vi.mock("@libp2p/gossipsub", async (original) => ({
-	...(await original<typeof import("@libp2p/gossipsub")>()),
+	...(await original<typeof GossipsubModule>()),
 	gossipsub: install,
 }));
 
 async function config(node: DRPNetworkNode): Promise<object> {
 	await expect(node.start()).rejects.toThrow("captured mesh options");
-	return install.mock.calls.at(-1)![0];
+	const call = install.mock.calls.at(-1);
+	if (!call) throw new Error("expected gossipsub install call");
+	return call[0];
 }
 
 test("installs the bounded browser and worker mesh and preserves relay, seed and Node settings", async () => {
