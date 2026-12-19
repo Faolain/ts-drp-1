@@ -18,6 +18,22 @@ export function encodeSettlementFrontiers(
 	return { acl, entries: encodeCompactFrontiers({ acl: opened.acl, frontiers }) };
 }
 
+/** For an unchanged roster the dictionary and bitmap are fixed. Bound each counter by its longest legal varint. */
+export function compactSettlementWidths(
+	current: Readonly<Record<string, unknown>>
+): Readonly<{ acl: number; entries: number }> {
+	const epoch = Number(current.epoch) + 1;
+	if (!Array.isArray(current.members)) throw new TypeError("missing settlement members");
+	const tuples = current.members.map(
+		({ author }): CreatorAuthorSettlementFrontier => [author, epoch, Number.MAX_SAFE_INTEGER]
+	);
+	const encoded = encodeSettlementFrontiers(tuples, encodeCanonical({ ...current, epoch })) as {
+		acl: Uint8Array;
+		entries: Uint8Array;
+	};
+	return { acl: encoded.acl.byteLength, entries: encoded.entries.byteLength };
+}
+
 /** Resolve only the signed dictionary and index vector. Authority still requires the checkpoint opener. */
 export function decodeSettlementFrontiers(
 	record: Readonly<Record<string, unknown>>

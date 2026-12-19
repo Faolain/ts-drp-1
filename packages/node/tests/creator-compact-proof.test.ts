@@ -1,12 +1,20 @@
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { readSettlementFrontiers } from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
+import {
+	compactSettlementWidths,
+	readSettlementFrontiers,
+} from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
 import { AHE_BOUNDED_READ_LIMITS, digestBlob } from "@ts-drp/storage";
 import { expect, it } from "vitest";
 
 import { encodeSettlementFrontiers } from "../../protocol-v3/src/internal/compact-settlement.js";
-import { creatorIssuanceUnionBytes, LARGE_ROOM_ORDINARY_PROOF_BYTES } from "../src/internal/creator-capacity.js";
+import {
+	creatorIssuanceUnionBytes,
+	LARGE_ROOM_MAINTENANCE_PROOF_BYTES,
+	LARGE_ROOM_ORDINARY_PROOF_BYTES,
+} from "../src/internal/creator-capacity.js";
 import {
 	createCreatorClosedRollbackProofAccounting,
+	CREATOR_MAINTENANCE_PROOF_MAX_BYTES,
 	CREATOR_ORDINARY_PROOF_MAX_BYTES,
 } from "../src/internal/creator-closed-rollback-data.js";
 import { compactProofSnapshot } from "../src/internal/creator-proof-snapshot.js";
@@ -40,6 +48,12 @@ it.each([64, 65, 128, 256])("preserves exact settlement and snapshot identity wi
 		{ bytes, ref: { byteLength: bytes.byteLength, digest: blob.value } },
 	]);
 	expect(book.maxBytes).toBe(count > 64 ? LARGE_ROOM_ORDINARY_PROOF_BYTES : CREATOR_ORDINARY_PROOF_MAX_BYTES);
+	const maintenance = createCreatorClosedRollbackProofAccounting([], true, bytes);
+	expect(maintenance.maxBytes).toBe(
+		count > 64 ? LARGE_ROOM_MAINTENANCE_PROOF_BYTES : CREATOR_MAINTENANCE_PROOF_MAX_BYTES
+	);
+	expect(maintenance.chargeUnknownEncodedLength(maintenance.maxBytes)).toBe(true);
+	expect(maintenance.charge(bytes)).toBe(false);
 	expect(book.charge(bytes.slice())).toBe(true);
 	expect(book.chargedBytes).toBe(bytes.length);
 	expect(book.chargeUnknownEncodedLength(book.maxBytes - bytes.length)).toBe(true);
@@ -70,6 +84,9 @@ it.each([64, 65, 128, 256])("preserves exact settlement and snapshot identity wi
 	expect(readSettlementFrontiers({ ...record, successorEpoch: 2 })).toBeUndefined();
 	expect(readSettlementFrontiers({ ...record, successorAclDigest: digest })).toBeUndefined();
 	const { acl: dictionary, entries } = encoded as { acl: Uint8Array; entries: Uint8Array };
+	const bound = compactSettlementWidths({ ...acl, epoch: 0 });
+	expect(bound.acl).toBe(dictionary.byteLength);
+	expect(bound.entries).toBeGreaterThanOrEqual(entries.byteLength);
 	expect(
 		readSettlementFrontiers({ ...record, frontiers: { acl: dictionary, entries: entries.slice(1) } })
 	).toBeUndefined();

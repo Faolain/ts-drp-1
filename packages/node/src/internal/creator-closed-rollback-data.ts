@@ -71,6 +71,7 @@ import {
 } from "@ts-drp/live-journal";
 import { type CurrentAnchorTrust, openCurrentAnchorTrust } from "@ts-drp/protocol-v3";
 import {
+	compactSettlementWidths,
 	CREATOR_AUTHOR_ISSUANCE_FRONTIERS_MAX_RECORD_BYTES,
 	CREATOR_AUTHOR_SETTLEMENT_KIND,
 	CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES,
@@ -258,7 +259,11 @@ import {
 	deriveReceivedCreatorTransitionCandidates,
 	matchesCreatorAdoptionReferences,
 } from "./creator-adoption-references.js";
-import { creatorIssuanceUnionBytes, LARGE_ROOM_ORDINARY_PROOF_BYTES } from "./creator-capacity.js";
+import {
+	creatorIssuanceUnionBytes,
+	LARGE_ROOM_MAINTENANCE_PROOF_BYTES,
+	LARGE_ROOM_ORDINARY_PROOF_BYTES,
+} from "./creator-capacity.js";
 import type {
 	CreatorAcquisitionAuthentication,
 	CreatorCloseAuthenticationReplay,
@@ -767,6 +772,10 @@ function largeSettlementAcl(bytes: Uint8Array): boolean {
 	);
 }
 
+function maintenanceProofLimit(bytes: Uint8Array): number {
+	return largeSettlementAcl(bytes) ? LARGE_ROOM_MAINTENANCE_PROOF_BYTES : CREATOR_MAINTENANCE_PROOF_MAX_BYTES;
+}
+
 function ordinaryProofLimit(bytes: Uint8Array): number {
 	return largeSettlementAcl(bytes) ? LARGE_ROOM_ORDINARY_PROOF_BYTES : CREATOR_ORDINARY_PROOF_MAX_BYTES;
 }
@@ -782,13 +791,15 @@ export function createCreatorClosedRollbackProofAccounting(
 	currentAcl?: Uint8Array
 ): CreatorClosedRollbackProofAccounting {
 	let maxBytes: number = maintenance
-		? CREATOR_MAINTENANCE_PROOF_MAX_BYTES
+		? currentAcl
+			? maintenanceProofLimit(currentAcl)
+			: CREATOR_MAINTENANCE_PROOF_MAX_BYTES
 		: currentAcl
 			? ordinaryProofLimit(currentAcl)
 			: CREATOR_ORDINARY_PROOF_MAX_BYTES;
 	const bindReader = (blobs: AheBoundedActiveRead["blobs"]): void => {
 		if (!blobs.some((blob) => largeSettlementAcl(blob.bytes))) return;
-		if (!maintenance) maxBytes = LARGE_ROOM_ORDINARY_PROOF_BYTES;
+		maxBytes = maintenance ? LARGE_ROOM_MAINTENANCE_PROOF_BYTES : LARGE_ROOM_ORDINARY_PROOF_BYTES;
 		observeRoomRetention({
 			kind: "creator-large-room-union",
 			bytes: blobs.reduce((n, blob) => n + blob.bytes.byteLength, 0),
@@ -905,8 +916,6 @@ export function createCreatorClosedRollbackProofAccounting(
 			if (length > maxBytes - chargedBytes) return false;
 			chargedBytes += length;
 			unknownBytes += length;
-			if (currentAcl !== undefined && maxBytes === LARGE_ROOM_ORDINARY_PROOF_BYTES)
-				observeRoomRetention({ kind: "creator-large-room-ordinary", chargedBytes });
 			return true;
 		},
 	});
@@ -7006,6 +7015,12 @@ export function reserveCreatorOrdinaryFinishingCapacity(
 						if (!proof.accounting.chargeUnknownEncodedLength(length))
 							throw new TypeError("creator incremental proof reserve is exhausted");
 					expectedChargedBytes = proof.accounting.chargedBytes;
+					if (proof.accounting.maxBytes === LARGE_ROOM_ORDINARY_PROOF_BYTES)
+						observeRoomRetention({
+							kind: "creator-large-room-ordinary",
+							chargedBytes: expectedChargedBytes,
+							forecastBytes: Math.max(...derived.capacity.fullFutureProofEnvelopeByteLengths),
+						});
 				}
 			} finally {
 				let checked = false;
@@ -8396,7 +8411,7 @@ export async function captureCreatorOrdinaryIssuanceProofSource(
 		forward.pending !== undefined ||
 		forward.wholeFloor?.pending !== null ||
 		(adoptionFenceUnsignedBytes === undefined
-			? frame.accounting.maxBytes === CREATOR_MAINTENANCE_PROOF_MAX_BYTES
+			? frame.accounting.maxBytes >= CREATOR_MAINTENANCE_PROOF_MAX_BYTES
 			: custody.adoptionFencePurpose !== true || fenceBytes === undefined || readiness !== undefined) ||
 		frame.accounting !== proof.accounting ||
 		ledgers.get(frame.accounting) !== frame ||
@@ -9153,7 +9168,7 @@ export async function prepareCreatorOrdinaryIssuanceProofSourceReadiness(
 		seed.readinessRebased ||
 		facts.runtime.captureReadinessPreparation === undefined ||
 		facts.frame.accounting !== proof.accounting ||
-		proof.accounting.maxBytes === CREATOR_MAINTENANCE_PROOF_MAX_BYTES
+		proof.accounting.maxBytes >= CREATOR_MAINTENANCE_PROOF_MAX_BYTES
 	)
 		return decline(seed?.readinessRebased ? "cold-boundary-required" : "fresh-warm-owner-unavailable");
 	const task = Promise.resolve().then(async () => {
@@ -11864,6 +11879,7 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 				/* Diagnostics never grant custody. */
 			}
 			nativePreparation = Object.freeze({
+				accounting,
 				journal: original.journal.value,
 				...(prepareData === undefined || maintenancePurpose === "archive-close"
 					? {}
@@ -12477,6 +12493,7 @@ async function acquireClosedData(
 	snapshotPreparation?: CapturedSnapshot["snapshotPreparation"],
 	nativePreparation?: Readonly<{
 		journal: LiveJournalRetirementImageObservation;
+		accounting: CreatorClosedRollbackProofAccounting;
 		prepare?(
 			data: Readonly<{
 				facts: ObservationFacts;
@@ -12913,7 +12930,7 @@ async function acquireClosedData(
 			maintenance,
 			parsing,
 			closeHold,
-			issuanceAccounting,
+			nativePreparation?.accounting ?? issuanceAccounting,
 			acquireRoles === undefined
 				? undefined
 				: {
@@ -16773,7 +16790,8 @@ async function classifySourceOwnedClosedJournalDetails(
 }
 
 const CLOSED_RETIREMENT_BYTES = Object.freeze({
-	maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes,
+	// The local carrier includes canonical journal rows. AHE reads retain their separate union limit.
+	maxBytes: LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes,
 	maxItems: 65_536,
 	maxDepth: 128,
 });
@@ -18497,12 +18515,16 @@ function maintenanceVarUintWidth(value: number): number {
 	}
 	return width;
 }
-function maintenanceWidthSum(values: readonly number[], owner = "carrier"): number {
+function maintenanceWidthSum(
+	values: readonly number[],
+	owner = "carrier",
+	ceiling: number = CREATOR_MAINTENANCE_PROOF_MAX_BYTES
+): number {
 	let total = 0;
 	for (const value of values) {
 		if (!Number.isSafeInteger(value) || value < 0)
 			throw new TypeError("creator maintenance carrier exceeds its original proof bound");
-		if (value > CREATOR_MAINTENANCE_PROOF_MAX_BYTES - total) {
+		if (value > ceiling - total) {
 			// Numeric widths only: never retain payloads or an unbounded diagnostic.
 			// This pure refusal still precedes every effect and grants no byte credit.
 			const complete = values.every((width) => Number.isSafeInteger(width) && width >= 0)
@@ -18514,7 +18536,7 @@ function maintenanceWidthSum(values: readonly number[], owner = "carrier"): numb
 				.slice(0, 8);
 			throw new TypeError(
 				`creator maintenance carrier exceeds its original proof bound:${owner}:` +
-					`${Number.isSafeInteger(complete) ? complete : "invalid"}/${CREATOR_MAINTENANCE_PROOF_MAX_BYTES};` +
+					`${Number.isSafeInteger(complete) ? complete : "invalid"}/${ceiling};` +
 					`carriers=${values.length};largest=${largest.join(",")}`
 			);
 		}
@@ -19053,7 +19075,8 @@ type CreatorNoneResourceBackend = Readonly<{
 /** Explicit resource references, never a cold-number alias table. Only the
  * sealed numerical program may enter the existing immutable source cell;
  * compiler maps/sample footprints are invocation local and convey no custody. */
-export function createCreatorNoneResourceProgramCompiler(): CreatorNoneResourceCompiler {
+export function createCreatorNoneResourceProgramCompiler(largeRoom = false): CreatorNoneResourceCompiler {
+	const ceiling = largeRoom ? LARGE_ROOM_MAINTENANCE_PROOF_BYTES : CREATOR_MAINTENANCE_PROOF_MAX_BYTES;
 	const nodes: CreatorNoneResourceNode[] = [],
 		outputs: Record<string, number> = {},
 		constraints: { node: number; maximum: number; minimum: number }[] = [];
@@ -19066,7 +19089,7 @@ export function createCreatorNoneResourceProgramCompiler(): CreatorNoneResourceC
 	const interned = new Map<string, CreatorNoneResourceNumber>();
 	let edges = 0;
 	const checked = (value: number): number => {
-		if (!Number.isSafeInteger(value) || value < 0 || value > CREATOR_MAINTENANCE_PROOF_MAX_BYTES)
+		if (!Number.isSafeInteger(value) || value < 0 || value > ceiling)
 			throw new TypeError("ORDINARY_NONE_PROGRAM_ARITHMETIC_INVALID");
 		return value;
 	};
@@ -19160,10 +19183,11 @@ export function createCreatorNoneResourceProgramCompiler(): CreatorNoneResourceC
 				const term = number(children[i]);
 				nodeIds[i] = term.node;
 				key += i === 0 ? `${term.node}` : `,${term.node}`;
-				if (term.value > CREATOR_MAINTENANCE_PROOF_MAX_BYTES - value) {
+				if (term.value > ceiling - value) {
 					maintenanceWidthSum(
 						children.map((child) => number(child).value),
-						"none-resource-program"
+						"none-resource-program",
+						ceiling
 					);
 				}
 				value += term.value;
@@ -19526,8 +19550,10 @@ export function createCreatorNoneResourceProgramCompiler(): CreatorNoneResourceC
 export function evaluateCreatorNoneResourceProgramForSizing(
 	program: CreatorNoneResourceProgram,
 	parameters: ReadonlyMap<string, number>,
-	throughNode = program.nodes.length - 1
+	throughNode = program.nodes.length - 1,
+	largeRoom = false
 ): ReadonlyMap<string, number> | undefined {
+	const ceiling = largeRoom ? LARGE_ROOM_MAINTENANCE_PROOF_BYTES : CREATOR_MAINTENANCE_PROOF_MAX_BYTES;
 	try {
 		if (
 			program.kind !== "ordinary-resource-program" ||
@@ -19568,7 +19594,7 @@ export function evaluateCreatorNoneResourceProgramForSizing(
 					break;
 				}
 				case "sum":
-					value = maintenanceWidthSum(node.children.map(ref));
+					value = maintenanceWidthSum(node.children.map(ref), "carrier", ceiling);
 					break;
 				case "maximum":
 					value = node.children.length === 0 ? 0 : Math.max(...node.children.map(ref));
@@ -19605,7 +19631,7 @@ export function evaluateCreatorNoneResourceProgramForSizing(
 				default:
 					return undefined;
 			}
-			if (!Number.isSafeInteger(value) || value < 0 || value > CREATOR_MAINTENANCE_PROOF_MAX_BYTES) return undefined;
+			if (!Number.isSafeInteger(value) || value < 0 || value > ceiling) return undefined;
 			values.push(value);
 		}
 		for (const constraint of program.constraints)
@@ -19637,6 +19663,7 @@ type CreatorNoneResourceCompilation = Readonly<{
 }>;
 
 export interface CreatorPlacementFinishingArtifactCapacityInput {
+	readonly compactSettlement?: ReturnType<typeof compactSettlementWidths>;
 	readonly profileId: "creator-trusted-v1" | "creator-trusted-settlement-v1";
 	readonly writerCount: number;
 	readonly objectId: string;
@@ -19928,7 +19955,9 @@ export function readCreatorPlacementFinishingArtifactCapacityForSizing(
 					common,
 					current,
 					successor,
-					array(input.writerCount, tuple([digest, integer, integer]))
+					input.compactSettlement === undefined
+						? array(input.writerCount, tuple([digest, integer, integer]))
+						: record({ acl: bytes(input.compactSettlement.acl), entries: bytes(input.compactSettlement.entries) })
 				),
 				"detachedAuthoritySignature",
 				CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES
@@ -21484,7 +21513,9 @@ function deriveCreatorOrdinarySourceResourceProgramForSizing(
 			parameters.set(`${key}.items`, value.items);
 			parameters.set(`${key}.depth`, value.maxDepth);
 		};
-		const sum = (...values: readonly number[]): number => maintenanceWidthSum(values, "none-program-current-input");
+		const proofCeiling = maintenanceProofLimit(runtime.exactCanonicalLatchedAclBytes);
+		const sum = (...values: readonly number[]): number =>
+			maintenanceWidthSum(values, "none-program-current-input", proofCeiling);
 		if (facts.applicationResource === undefined) return undefined;
 		setResource("application", facts.applicationResource.value);
 		setResource("author", primitive(runtime.issuanceScope.author));
@@ -21813,11 +21844,16 @@ function deriveCreatorOrdinarySourceResourceProgramForSizing(
 			parameters.set("material.priorUnknown", facts.knownResourceTotals.unknownEncodedBytes);
 			parameters.set("material.newKnown", sum(...knownCarriers.map((raw) => raw.byteLength)));
 		}
-		const result = evaluateCreatorNoneResourceProgramForSizing(profile.program, parameters);
+		const result = evaluateCreatorNoneResourceProgramForSizing(
+			profile.program,
+			parameters,
+			undefined,
+			proofCeiling === LARGE_ROOM_MAINTENANCE_PROOF_BYTES
+		);
 		if (result === undefined) return undefined;
 		const envelopes = Object.freeze([0, 1, 2, 3].map((index) => output(result, `envelope.${index}`)));
 
-		if (envelopes.some((value) => value > CREATOR_MAINTENANCE_PROOF_MAX_BYTES)) return undefined;
+		if (envelopes.some((value) => value > proofCeiling)) return undefined;
 		return Object.freeze({ knownCarriers, unknownEncodedLengths, fullFutureProofEnvelopeByteLengths: envelopes });
 	} catch {
 		return undefined;
@@ -21931,7 +21967,9 @@ function prepareCreatorOrdinaryFinishingWindowForSizing(
 		const totalMaximum = localMaximum + receivedMaximum,
 			fence = current.successorFenceCount;
 		const resourceLimits = { maxBytes: CREATOR_MAINTENANCE_PROOF_MAX_BYTES, maxItems: 65_536, maxDepth: 128 };
-		const sum = (...parts: readonly number[]): number => maintenanceWidthSum(parts, "ordinary-boundary-window");
+		const proofCeiling = maintenanceProofLimit(runtime.exactCanonicalLatchedAclBytes);
+		const sum = (...parts: readonly number[]): number =>
+			maintenanceWidthSum(parts, "ordinary-boundary-window", proofCeiling);
 		const bytes = (length: number): number => canonicalBytesResourceForSizing(length, resourceLimits).byteLength;
 		const payloads = (count: number, maximum: number, raw: number): number =>
 			sum(raw, count * (bytes(maximum) - maximum));
@@ -22392,7 +22430,12 @@ function prepareCreatorOrdinaryFinishingWindowForSizing(
 			);
 			creatorOrdinaryAssertCounterHorizon(capture.ahe.control, 3 * episodes + 4, episodes);
 			creatorOrdinaryAssertCounterHorizon(capture.floorImage.control, 2 * episodes + 2, 0);
-			const values = evaluateCreatorNoneResourceProgramForSizing(profile.program, parameters);
+			const values = evaluateCreatorNoneResourceProgramForSizing(
+				profile.program,
+				parameters,
+				undefined,
+				proofCeiling === LARGE_ROOM_MAINTENANCE_PROOF_BYTES
+			);
 			if (values === undefined) return decline(`${stage}:complete-program-constraint`);
 			const ordinary = sum(
 				admission.whole,
@@ -22432,7 +22475,7 @@ function prepareCreatorOrdinaryFinishingWindowForSizing(
 			runtimeUnknownByteLength = Math.max(runtimeUnknownByteLength, currentRuntime.currentClose);
 			for (let index = 0; index < 4; index++) {
 				const envelope = output(values, `envelope.${index}`);
-				if (envelope > CREATOR_MAINTENANCE_PROOF_MAX_BYTES) return decline(`${stage}:finishing-envelope-${index}`);
+				if (envelope > proofCeiling) return decline(`${stage}:finishing-envelope-${index}`);
 				fullFutureProofEnvelopeByteLengths[index] = Math.max(fullFutureProofEnvelopeByteLengths[index], envelope);
 			}
 		}
@@ -22632,7 +22675,9 @@ function creatorOrdinarySuffixCapacityForSizing(
 		const parameters = new Map(profile.preparedParameters),
 			limits = { maxBytes: CREATOR_MAINTENANCE_PROOF_MAX_BYTES, maxItems: 65_536, maxDepth: 128 };
 		const bytes = (length: number): number => canonicalBytesResourceForSizing(length, limits).byteLength;
-		const sum = (...parts: readonly number[]): number => maintenanceWidthSum(parts, "ordinary-whole-suffix");
+		const proofCeiling = maintenanceProofLimit(current.runtime.exactCanonicalLatchedAclBytes);
+		const sum = (...parts: readonly number[]): number =>
+			maintenanceWidthSum(parts, "ordinary-whole-suffix", proofCeiling);
 		const setResource = (key: string, value: CanonicalResourceFootprint): void => {
 			parameters.set(`${key}.bytes`, value.byteLength);
 			parameters.set(`${key}.items`, value.items);
@@ -22849,7 +22894,12 @@ function creatorOrdinarySuffixCapacityForSizing(
 			parameterBytes.byteLength
 		);
 		parameters.set("material.newKnown", newRaw);
-		const values = evaluateCreatorNoneResourceProgramForSizing(profile.program, parameters);
+		const values = evaluateCreatorNoneResourceProgramForSizing(
+			profile.program,
+			parameters,
+			undefined,
+			proofCeiling === LARGE_ROOM_MAINTENANCE_PROOF_BYTES
+		);
 		if (values === undefined) return undefined;
 		const freshJournalObservation = canonicalRecordResourceForSizing(
 			{ ...state.journalObservationFields, canonicalRows: currentJournal.canonicalRows },
@@ -22889,7 +22939,7 @@ function creatorOrdinarySuffixCapacityForSizing(
 				Math.max(actual.capacity.fullFutureProofEnvelopeByteLengths[index], output(values, `envelope.${index}`))
 			)
 		);
-		if (envelopes.some((value) => value > CREATOR_MAINTENANCE_PROOF_MAX_BYTES)) return undefined;
+		if (envelopes.some((value) => value > proofCeiling)) return undefined;
 		const knownCarriers = Object.freeze([...actual.capacity.knownCarriers, encodedOperation.slice()]);
 		if (
 			sum(materialOwner.projectByteLengths(knownCarriers).whole, ...actual.capacity.unknownEncodedLengths) >
@@ -23097,7 +23147,9 @@ function deriveCreatorOrdinaryFinishingCapacityForSizing(
 	}
 	let compiler: ReturnType<typeof createCreatorNoneResourceProgramCompiler>;
 	try {
-		compiler = createCreatorNoneResourceProgramCompiler();
+		compiler = createCreatorNoneResourceProgramCompiler(
+			largeSettlementAcl(facts.current.runtime.exactCanonicalLatchedAclBytes)
+		);
 	} catch {
 		return deriveCreatorOrdinaryFinishingCapacityScalarForSizing(facts, proof, unsignedBytes, options);
 	}
@@ -23400,7 +23452,9 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 			}
 			return Object.freeze(result);
 		};
-		const sum = (...parts: readonly number[]): number => maintenanceWidthSum(parts, "static-none-lifetime");
+		const proofCeiling = maintenanceProofLimit(runtime.exactCanonicalLatchedAclBytes);
+		const sum = (...parts: readonly number[]): number =>
+			maintenanceWidthSum(parts, "static-none-lifetime", proofCeiling);
 		const integer = primitive(Number.MAX_SAFE_INTEGER),
 			digest = bytes(64),
 			bytes32 = bytes(32),
@@ -23478,6 +23532,7 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 			{
 				profileId: runtime.profileId as "creator-trusted-v1" | "creator-trusted-settlement-v1",
 				writerCount,
+				...(writerCount > 64 ? { compactSettlement: compactSettlementWidths(aclValue) } : {}),
 				objectId: runtime.objectId,
 				author: runtime.issuanceScope.author,
 				signerId: members[0].signerId,
@@ -25124,7 +25179,7 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 			});
 		}
 
-		if (envelopes.some((value) => value > CREATOR_MAINTENANCE_PROOF_MAX_BYTES)) return undefined;
+		if (envelopes.some((value) => value > proofCeiling)) return undefined;
 		if (sealedProgram !== undefined)
 			commit = (): void => {
 				const previous = source.capacity.template as CreatorFinishingSourcePrograms | undefined;
@@ -31031,7 +31086,11 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 						{
 							control: closedJournalObservationControl(maintenanceParticipants[1], () => digest),
 							image: journalImage,
-							canonicalRows: maintenanceEncodedWidth(finalJournal.canonicalRowsBytes),
+							canonicalRows: maintenanceEncodedWidth(
+								finalJournal.canonicalRowsBytes,
+								undefined,
+								LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes
+							),
 						},
 						CLOSED_RETIREMENT_BYTES.maxBytes
 					); // The journal observation carrier's encode cap.
@@ -31871,7 +31930,11 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 												rowCount: phaseJournal.rowCount,
 												byteCharge: phaseJournal.nativeImageBytes,
 											},
-											canonicalRows: maintenanceEncodedWidth(phaseJournal.canonicalRowsBytes),
+											canonicalRows: maintenanceEncodedWidth(
+												phaseJournal.canonicalRowsBytes,
+												undefined,
+												LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes
+											),
 										},
 										snapshot: capture.snapshot,
 										ahe: capture.ahe,
@@ -31968,7 +32031,11 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 												rowCount: journal.afterSuccessor.rowCount,
 												byteCharge: journal.afterSuccessor.nativeImageBytes,
 											},
-											canonicalRows: maintenanceEncodedWidth(journal.afterSuccessor.canonicalRowsBytes),
+											canonicalRows: maintenanceEncodedWidth(
+												journal.afterSuccessor.canonicalRowsBytes,
+												undefined,
+												LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes
+											),
 										},
 										snapshot: { control: successorJobControls.snapshot, image: snapshotImage },
 										ahe: {

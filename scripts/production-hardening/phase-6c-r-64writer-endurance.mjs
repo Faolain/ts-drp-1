@@ -692,7 +692,8 @@ async function runWorker() {
 	const singleRollover = process.argv.includes("--single-room-rollover");
 	const writers = config.writers;
 	const writes = singleRollover ? (await import("./measure-room-writes.mjs")).measureRoomWrites() : undefined;
-	let unionBytes = 0,
+	let peakForecastBytes = 0,
+		unionBytes = 0,
 		frontierBytes = 0,
 		snapshotBytes = 0,
 		canonicalSnapshotBytes = 0;
@@ -741,8 +742,10 @@ async function runWorker() {
 	Reflect.set(globalThis, "__warmProofEvent", (event) => {
 		if (event === null || typeof event !== "object") return;
 		const kind = event.kind;
-		if (kind === "creator-large-room-ordinary")
+		if (kind === "creator-large-room-ordinary") {
+			peakForecastBytes = Math.max(peakForecastBytes, event.forecastBytes);
 			peakOrdinaryProofBytes = Math.max(peakOrdinaryProofBytes, event.chargedBytes);
+		}
 		if (kind === "creator-large-room-union") unionBytes = Math.max(unionBytes, event.bytes);
 		if (kind === "creator-compact-settlement") frontierBytes = Math.max(frontierBytes, event.bytes);
 		if (kind === "creator-compact-proof-snapshot") {
@@ -754,7 +757,10 @@ async function runWorker() {
 			if (event.outcome !== "charged") proofExhaustions += 1;
 			const charged = Number(event.chargedBytes ?? 0);
 			const maxBytes = Number(event.maxBytes ?? 0);
-			if (maxBytes === R10_MAINTENANCE_PROOF_LIMIT_BYTES) {
+			if (
+				maxBytes === R10_MAINTENANCE_PROOF_LIMIT_BYTES ||
+				(singleRollover && maxBytes > R10_MAINTENANCE_PROOF_LIMIT_BYTES)
+			) {
 				if (charged > peakMaintenanceProofBytes) {
 					peakMaintenanceProofBytes = charged;
 					peakMaintenanceProofEpoch = Number(event.epoch ?? peakMaintenanceProofEpoch);
@@ -1215,6 +1221,7 @@ async function runWorker() {
 						frontierBytes,
 						snapshotBytes,
 						canonicalSnapshotBytes,
+						peakForecastBytes,
 						peakWrites: writes.peak(),
 					};
 					process.stdout.write(RESULT_MARKER + JSON.stringify(result) + "\n");

@@ -1019,3 +1019,5 @@ export function frontierFor(
 export function frontierCount(capability: VerifiedCreatorAuthorSettlement): number {
 	return verifiedSettlements.get(capability)?.frontiers.length ?? 0;
 }
+
+export { compactSettlementWidths } from "./internal/compact-settlement.js";

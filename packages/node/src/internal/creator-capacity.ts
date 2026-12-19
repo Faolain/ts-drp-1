@@ -11,3 +11,6 @@ export function creatorIssuanceUnionBytes(members: number): number {
 
 /** The largest settlement roster has four times the legacy writer count. */
 export const LARGE_ROOM_ORDINARY_PROOF_BYTES = 3_932_160;
+
+/** Aggregate across the complete rollover lifetime. Native image limits still apply individually. */
+export const LARGE_ROOM_MAINTENANCE_PROOF_BYTES = 8_388_608;

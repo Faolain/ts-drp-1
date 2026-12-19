@@ -16223,6 +16223,10 @@ function prepareCreatorUnchangedHeldCensusRead(
 		// This private vector ends with this one hold; it is never a checkpoint
 		// or authorization grant for another epoch, reader or proof lifetime.
 		let graphVertices: ReturnType<typeof captureCreatorOrdinaryPreparedVertex>[] | undefined;
+		const replayLimit =
+			registration.authorization.writerCount > 64
+				? LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes
+				: AHE_BOUNDED_READ_LIMITS.maxUnionBytes;
 		let retainedGraphBytes = 0;
 		if (journalCurrent !== undefined) {
 			if (registration.closeVertices.size > registration.payload.parameters.maxEpochVertices + 1) return undefined;
@@ -16232,8 +16236,7 @@ function prepareCreatorUnchangedHeldCensusRead(
 				// The existing integrity guard owns an exact encoding and isolated
 				// byte leaves (at most another encoded width), plus the captured key.
 				retainedGraphBytes += canonicalWidth(vertex) * 2 + (captured.authorKey?.bytes.byteLength ?? 0);
-				if (retainedGraphBytes > AHE_BOUNDED_READ_LIMITS.maxUnionBytes)
-					throw new TypeError("held replay graph is over capacity");
+				if (retainedGraphBytes > replayLimit) throw new TypeError("held replay graph is over capacity");
 				return captured;
 			});
 		}
@@ -16368,7 +16371,7 @@ function prepareCreatorUnchangedHeldCensusRead(
 			originalCarriers.reduce((sum, bytes) => sum + bytes.byteLength, 0) +
 			(nativeCurrent === undefined ? captured.pages.reduce((sum, page) => sum + page.bytes.byteLength, 0) : 0) +
 			pendingCopies.reduce((sum, copy) => sum + copy.preimage.byteLength + copy.signature.byteLength, 0);
-		if (retainedBytes > AHE_BOUNDED_READ_LIMITS.maxUnionBytes) return undefined;
+		if (retainedBytes > replayLimit) return undefined;
 		const capturedCarriers = originalCarriers.map((bytes) => new Uint8ArrayConstructor(bytes));
 		const pages = (nativeCurrent === undefined ? captured.pages : []).map((page) =>
 			ObjectFreeze({
@@ -31204,7 +31207,7 @@ export function creatorOrdinaryRuntimeCapacityWidths(
 			![currentGeometry.byteLength, currentGeometry.items, currentGeometry.maxDepth].every(
 				(value) => NumberIsSafeInteger(value) && value >= 0
 			) ||
-			currentGeometry.byteLength > AHE_BOUNDED_READ_LIMITS.maxUnionBytes ||
+			currentGeometry.byteLength > LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes ||
 			currentGeometry.items > 65_536 ||
 			currentGeometry.maxDepth > 128)
 	)
