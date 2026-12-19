@@ -1,3 +1,4 @@
+import { CREATOR_BOOTSTRAP_LIMITS } from "./internal/creator-capacity.js";
 import { publicKeyFromRaw } from "@libp2p/crypto/keys";
 import { CanonicalEncodingError, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
@@ -4758,9 +4759,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	};
 	const exactCanonicalPinnedGenesisBootstrapOperationBytes = encodeCanonical(
 		input.application.bootstrapOperation,
-		APPLICATION_BATCH_LIMITS
+		CREATOR_BOOTSTRAP_LIMITS
 	);
-	decodeCanonical(exactCanonicalPinnedGenesisBootstrapOperationBytes, APPLICATION_BATCH_LIMITS);
+	decodeCanonical(exactCanonicalPinnedGenesisBootstrapOperationBytes, CREATOR_BOOTSTRAP_LIMITS);
 	const { invite, material, settlementProfile } = captureInvite(input.creatorInvite);
 	const ownedSettlementPolicy = localSettlementPolicy(input.application, material);
 	// The room's own application state limit, authenticated in its signed parameters (32,768 when the
@@ -8752,7 +8753,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			Reflect.get(preimage, "epoch") !== 0 ||
 			Reflect.get(preimage, "anchor") !== material.pinnedGenesisAnchorDigest ||
 			!sameBytes(
-				encodeCanonical(Reflect.get(preimage, "operation"), APPLICATION_BATCH_LIMITS),
+				encodeCanonical(Reflect.get(preimage, "operation"), CREATOR_BOOTSTRAP_LIMITS),
 				exactCanonicalPinnedGenesisBootstrapOperationBytes
 			)
 		)
@@ -14655,9 +14656,9 @@ async function prepareDurableRoomState<Projection extends V3RoomProjectionAuthor
 > {
 	const exactCanonicalPinnedGenesisBootstrapOperationBytes = encodeCanonical(
 		input.application.bootstrapOperation,
-		APPLICATION_BATCH_LIMITS
+		CREATOR_BOOTSTRAP_LIMITS
 	);
-	decodeCanonical(exactCanonicalPinnedGenesisBootstrapOperationBytes, APPLICATION_BATCH_LIMITS);
+	decodeCanonical(exactCanonicalPinnedGenesisBootstrapOperationBytes, CREATOR_BOOTSTRAP_LIMITS);
 	const aheStore = ownedStores?.aheStores[0] ?? (await input.storageHost.openAhe(`${input.databaseName}--ahe`));
 	const aheStores = [aheStore];
 	let issuanceStore: Awaited<ReturnType<V3RoomStorageHost["openIssuance"]>> | undefined;

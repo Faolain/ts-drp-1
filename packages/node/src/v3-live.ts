@@ -1,3 +1,4 @@
+import { CREATOR_BOOTSTRAP_LIMITS, creatorIssuanceUnionBytes } from "./internal/creator-capacity.js";
 import type { ResolvedBlueprintBytes, TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
 import { CanonicalEncodingError, compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { openCanonicalDecodeScope } from "@ts-drp/canonical/decode-scope";
@@ -126,6 +127,7 @@ import {
 } from "@ts-drp/protocol-v3/author-authorization";
 import {
 	CREATOR_AUTHOR_SETTLEMENT_KIND,
+	readSettlementFrontiers,
 	openCreatorAuthorSettlement,
 	resolveCreatorAuthorSettlement,
 } from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
@@ -1608,11 +1610,11 @@ function exactCanonicalBootstrapOperationBytes(value: unknown): Uint8Array | und
 	try {
 		const bytes = copyDetachedBytes(value);
 		if (bytes === undefined || bytes.byteLength === 0) return undefined;
-		const decoded = decodeCanonicalExactness(bytes, APPLICATION_BATCH_LIMITS);
+		const decoded = decodeCanonicalExactness(bytes, CREATOR_BOOTSTRAP_LIMITS);
 		const operation = decoded.value;
 		if (!isObject(operation) || ArrayIsArray(operation)) return undefined;
 		if (decoded.exact) return bytes;
-		return sameBytes(encodeCanonical(operation, APPLICATION_BATCH_LIMITS), bytes) ? bytes : undefined;
+		return sameBytes(encodeCanonical(operation, CREATOR_BOOTSTRAP_LIMITS), bytes) ? bytes : undefined;
 	} catch {
 		return undefined;
 	}
@@ -14576,7 +14578,10 @@ async function retainCreatorAcceptedSourceCustody(
 	if (read === undefined) throw new TypeError("creator source custody native census is unavailable");
 	const censusInput = {
 		objectId: scope.objectId,
-		limits: { maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows, maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes },
+		limits: {
+			maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows,
+			maxBytes: creatorIssuanceUnionBytes(registration.authorization.writerCount),
+		},
 	};
 	const before = await read(censusInput);
 	if (!current()) throw new TypeError("creator source custody changed during native read");
@@ -14878,7 +14883,7 @@ async function retainCreatorAcceptedSourceCustody(
 		].sort((a, b) => a.scope.author.localeCompare(b.scope.author)),
 	};
 	const expectedBytes = encodeCanonical(expectedRows, {
-		maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes,
+		maxBytes: censusInput.limits.maxBytes,
 		maxDepth: 32,
 		maxItems: 65536,
 	});
@@ -14889,7 +14894,7 @@ async function retainCreatorAcceptedSourceCustody(
 			current() &&
 			sameBytes(
 				expectedBytes,
-				encodeCanonical(now.rows, { maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes, maxDepth: 32, maxItems: 65536 })
+				encodeCanonical(now.rows, { maxBytes: censusInput.limits.maxBytes, maxDepth: 32, maxItems: 65536 })
 			)
 		);
 	};
@@ -16429,7 +16434,10 @@ function prepareCreatorUnchangedHeldCensusRead(
 			// including hidden/foreign rows, full PRE, plans, image and control.
 			const request = {
 				objectId: runtime.currentTrust.objectId,
-				limits: { maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows, maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes },
+				limits: {
+					maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows,
+					maxBytes: creatorIssuanceUnionBytes(registration.authorization.writerCount),
+				},
 			};
 			const current = await ReflectApply(read, maintenance, [request]);
 			if (!available(held)) return undefined;
@@ -16617,7 +16625,10 @@ async function readCreatorRecoveryDependencyCensus(
 	if (maintenance?.readBoundedRecoveryCensus === undefined) return undefined;
 	const objectCensus = await maintenance.readBoundedRecoveryCensus({
 		objectId: registration.payload.provenance.objectId,
-		limits: { maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows, maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes },
+		limits: {
+			maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows,
+			maxBytes: creatorIssuanceUnionBytes(registration.authorization.writerCount),
+		},
 	});
 	if (!live()) return undefined;
 	if (capturedInputs !== undefined && heldIssuance !== undefined) {
@@ -16628,7 +16639,10 @@ async function readCreatorRecoveryDependencyCensus(
 				producer,
 				{
 					objectId: registration.payload.provenance.objectId,
-					limits: { maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows, maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes },
+					limits: {
+						maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows,
+						maxBytes: creatorIssuanceUnionBytes(registration.authorization.writerCount),
+					},
 				},
 				objectCensus
 			);
@@ -20541,7 +20555,7 @@ function authenticatedPinnedGenesisOutboxRow(
 			extracted.vertex.authorSequence !== row.authorSequence ||
 			lowerHexDigest(extracted.vertex.digest) !== lowerHexDigest(row.digest) ||
 			!sameBytes(
-				encodeCanonical(extracted.vertex.operation, APPLICATION_BATCH_LIMITS),
+				encodeCanonical(extracted.vertex.operation, CREATOR_BOOTSTRAP_LIMITS),
 				exactCanonicalPinnedGenesisBootstrapOperationBytes
 			)
 		) {
@@ -34521,7 +34535,7 @@ function creatorReceivedSettlementTerminalThrough(
 			ownDataValue(settlement, "closedAnchorDigest") !== scope.anchorDigest
 		)
 			return undefined;
-		const frontiers = ownDataValue(settlement, "frontiers");
+		const frontiers = readSettlementFrontiers(settlement as Record<string, unknown>);
 		if (!ArrayIsArray(frontiers)) return undefined;
 		const terminalThrough = new IntrinsicMap<string, number | null>();
 		for (const entry of frontiers as unknown[]) {
@@ -38524,7 +38538,10 @@ async function readCreatorUnresolvedAcceptedWork(
 	if (read === undefined) throw new TypeError("creator source custody census is unavailable");
 	const readInput = {
 		objectId: scope.objectId,
-		limits: { maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows, maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes },
+		limits: {
+			maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows,
+			maxBytes: creatorIssuanceUnionBytes(registration.authorization.writerCount),
+		},
 	};
 	const before = await read(readInput);
 	const plan = before.rows.plans.find((value) => sameScope(value.scope, scope)) ?? null;
@@ -38642,7 +38659,10 @@ export async function inspectV3RetainedWorkFrontier(plane: V3PlaneHandle): Promi
 		if (read === undefined) throw new TypeError("creator source custody census is unavailable");
 		const readInput = {
 			objectId: scope.objectId,
-			limits: { maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows, maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes },
+			limits: {
+				maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows,
+				maxBytes: creatorIssuanceUnionBytes(registration.authorization.writerCount),
+			},
 		};
 		const before = await read(readInput);
 		const plan = before.rows.plans.find((value) => sameScope(value.scope, scope)) ?? null;
@@ -39144,7 +39164,10 @@ async function abandonCreatorUnresolvedSource(
 	if (census === undefined) throw new TypeError("creator source abandonment census is unavailable");
 	const censusInput = {
 		objectId: scope.objectId,
-		limits: { maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows, maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes },
+		limits: {
+			maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows,
+			maxBytes: creatorIssuanceUnionBytes(registration.authorization.writerCount),
+		},
 	};
 	// Fresh native source state. Every caller-visible field is re-derived here.
 	const inspect = async (): Promise<{
@@ -39422,7 +39445,7 @@ async function abandonCreatorUnresolvedSource(
 	if (nativeBytes > censusInput.limits.maxBytes)
 		throw new TypeError("creator source abandonment exceeds reserved native material");
 	const written = await store.transactWriteSettlementPlan({ expectedRevision: prior.revision, plan, scope });
-	const limits = { maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes, maxDepth: 32, maxItems: 65536 };
+	const limits = { maxBytes: censusInput.limits.maxBytes, maxDepth: 32, maxItems: 65536 };
 	const after = await census(censusInput);
 	const stored = after.rows.plans.find((value) => sameScope(value.scope, scope)) ?? null;
 	if (
@@ -39584,7 +39607,10 @@ async function resolveCreatorRetainedSourcesFromFrontier(
 	if (census === undefined) throw new TypeError("creator source frontier resolution census is unavailable");
 	const censusInput = {
 		objectId: scope.objectId,
-		limits: { maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows, maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes },
+		limits: {
+			maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows,
+			maxBytes: creatorIssuanceUnionBytes(registration.authorization.writerCount),
+		},
 	};
 	// Fresh native source state for every selected row: one census, one contract preparation and one
 	// own-fence scan per read (abandonCreatorUnresolvedSource's inspect, for all rows at once).
@@ -39896,7 +39922,7 @@ async function resolveCreatorRetainedSourcesFromFrontier(
 	if (nativeBytes > censusInput.limits.maxBytes)
 		throw new TypeError("creator source frontier resolution exceeds reserved native material");
 	const written = await store.transactWriteSettlementPlan({ expectedRevision: prior.revision, plan, scope });
-	const limits = { maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes, maxDepth: 32, maxItems: 65536 };
+	const limits = { maxBytes: censusInput.limits.maxBytes, maxDepth: 32, maxItems: 65536 };
 	const after = await census(censusInput);
 	const stored = after.rows.plans.find((value) => sameScope(value.scope, scope)) ?? null;
 	if (
@@ -40067,7 +40093,10 @@ async function resolveCreatorReplacedSources(
 	if (census === undefined) throw new TypeError("creator replaced source resolution census is unavailable");
 	const censusInput = {
 		objectId: scope.objectId,
-		limits: { maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows, maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes },
+		limits: {
+			maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows,
+			maxBytes: creatorIssuanceUnionBytes(registration.authorization.writerCount),
+		},
 	};
 	const inspect = async (): Promise<{ read: DurableIssuanceRecoveryCensus; plan: SettlementPlan | null }> => {
 		const read = await census(censusInput);
@@ -40391,7 +40420,7 @@ async function resolveCreatorReplacedSources(
 	if (nativeBytes > censusInput.limits.maxBytes)
 		throw new TypeError("creator replaced source resolution exceeds reserved native material");
 	const written = await store.transactWriteSettlementPlan({ expectedRevision: prior.revision, plan, scope });
-	const limits = { maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes, maxDepth: 32, maxItems: 65536 };
+	const limits = { maxBytes: censusInput.limits.maxBytes, maxDepth: 32, maxItems: 65536 };
 	const after = await census(censusInput);
 	const stored = after.rows.plans.find((value) => sameScope(value.scope, scope)) ?? null;
 	if (

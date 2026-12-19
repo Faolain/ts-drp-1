@@ -1,0 +1,13 @@
+import { ISSUANCE_RETIREMENT_LIMITS } from "@ts-drp/issuance-store/maintenance";
+import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
+
+/** A pinned Grid roster has up to 256 entries. Ordinary application batches retain their smaller item budget. */
+export const CREATOR_BOOTSTRAP_LIMITS = Object.freeze({ maxBytes: 65_536, maxDepth: 8, maxItems: 4_096 });
+
+/** Issuance has its own native reader. AHE blob unions remain subject to their independent storage contract. */
+export function creatorIssuanceUnionBytes(members: number): number {
+	return members > 64 ? ISSUANCE_RETIREMENT_LIMITS.maxBytes : AHE_BOUNDED_READ_LIMITS.maxUnionBytes;
+}
+
+/** The largest settlement roster has four times the legacy writer count. */
+export const LARGE_ROOM_ORDINARY_PROOF_BYTES = 3_932_160;

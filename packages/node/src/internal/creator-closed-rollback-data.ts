@@ -1,3 +1,5 @@
+import { compactProofSnapshot } from "./creator-proof-snapshot.js";
+import { LARGE_ROOM_ORDINARY_PROOF_BYTES, creatorIssuanceUnionBytes } from "./creator-capacity.js";
 import type { TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
 import { CanonicalEncodingError, compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { canonicalValuesEqual, canonicalWidth, scanCanonicalFieldSlices } from "@ts-drp/canonical/exact";
@@ -72,6 +74,7 @@ import {
 import { type CurrentAnchorTrust, openCurrentAnchorTrust } from "@ts-drp/protocol-v3";
 import {
 	CREATOR_AUTHOR_ISSUANCE_FRONTIERS_MAX_RECORD_BYTES,
+	CREATOR_AUTHOR_SETTLEMENT_KIND,
 	CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES,
 	creatorAuthorIssuanceFrontierFields,
 	creatorAuthorSettlementFields,
@@ -682,6 +685,7 @@ const proofMaterialOwners = new WeakMap<
 			  }>
 			| null
 			| undefined;
+		bindReader(blobs: AheBoundedActiveRead["blobs"]): void;
 		captureKnownMaterial(): readonly Uint8Array[];
 		captureKnownProtectedMaterial(): readonly Uint8Array[];
 		/** Synchronous numeric union only; private borrowed bytes never escape. */
@@ -724,6 +728,7 @@ function chargeNativeReaderBlobs(
 	blobs: AheBoundedActiveRead["blobs"]
 ): void {
 	const owner = proofMaterialOwners.get(accounting);
+	owner?.bindReader(blobs);
 	for (const blob of blobs)
 		requireLaw(
 			owner === undefined ? accounting.charge(blob.bytes) : owner.chargeNativeReader(blob),
@@ -750,6 +755,22 @@ function chargeSnapshotTarget(accounting: CreatorClosedRollbackProofAccounting, 
 				owner.chargeSnapshotTarget(target.exactCanonicalPayloadBytes, scope);
 }
 
+function largeSettlementAcl(bytes: Uint8Array): boolean {
+	if (bytes.byteLength < 4096 || bytes.byteLength > 65536) return false;
+	const acl = canonicalCreatorDataRecord(bytes);
+	return (
+		acl?.kind === "drp-v3-latched-acl" &&
+		acl.version === 3 &&
+		Array.isArray(acl.members) &&
+		acl.members.length > 64 &&
+		acl.members.length <= 256
+	);
+}
+
+function ordinaryProofLimit(bytes: Uint8Array): number {
+	return largeSettlementAcl(bytes) ? LARGE_ROOM_ORDINARY_PROOF_BYTES : CREATOR_ORDINARY_PROOF_MAX_BYTES;
+}
+
 /**
  * Owns the fixed whole-proof U, borrowing actual reader bytes only for this operation.
  * @param initialBlobs - Complete verified distinct AHE union, including generic refs.
@@ -759,14 +780,30 @@ export function createCreatorClosedRollbackProofAccounting(
 	initialBlobs: AheBoundedActiveRead["blobs"],
 	maintenance = false
 ): CreatorClosedRollbackProofAccounting {
-	const maxBytes = maintenance ? CREATOR_MAINTENANCE_PROOF_MAX_BYTES : CREATOR_ORDINARY_PROOF_MAX_BYTES;
+	let maxBytes: number = maintenance ? CREATOR_MAINTENANCE_PROOF_MAX_BYTES : CREATOR_ORDINARY_PROOF_MAX_BYTES;
+	const bindReader = (blobs: AheBoundedActiveRead["blobs"]): void => {
+		if (!blobs.some((blob) => largeSettlementAcl(blob.bytes))) return;
+		if (!maintenance) maxBytes = LARGE_ROOM_ORDINARY_PROOF_BYTES;
+		observeRoomRetention({
+			kind: "creator-large-room-union",
+			bytes: blobs.reduce((n, blob) => n + blob.bytes.byteLength, 0),
+		});
+		for (const blob of blobs) {
+			const record = blob.bytes.byteLength > 2048 ? canonicalCreatorDataRecord(blob.bytes) : undefined;
+			if (record?.kind === CREATOR_AUTHOR_SETTLEMENT_KIND && record.version === 2)
+				observeRoomRetention({ kind: "creator-compact-settlement", bytes: blob.bytes.byteLength });
+		}
+	};
+	bindReader(initialBlobs);
+
 	const sequences = initialBlobs.map((blob) => ({
 		bytes: blob.bytes,
+		length: blob.bytes.byteLength,
 		protected: true,
 		snapshotScopes: [] as SnapshotQuarantineScopeKey[],
 		nativeReaderRefs: [] as GenerationRef[],
 	}));
-	let chargedBytes = sequences.reduce((sum, entry) => sum + entry.bytes.byteLength, 0);
+	let chargedBytes = sequences.reduce((sum, entry) => sum + entry.length, 0);
 	let unknownBytes = 0;
 	let observationWidthBytes = 0;
 	let ordinaryJournalCapture:
@@ -795,7 +832,7 @@ export function createCreatorClosedRollbackProofAccounting(
 			examined = 0;
 		for (const entry of sequences) {
 			examined++;
-			if (entry.bytes.byteLength === exactBytes.byteLength && compareBytes(entry.bytes, exactBytes) === 0) {
+			if (entry.length === exactBytes.byteLength && compareBytes(entry.bytes, exactBytes) === 0) {
 				prior = entry;
 				break;
 			}
@@ -820,17 +857,31 @@ export function createCreatorClosedRollbackProofAccounting(
 			return true;
 		}
 		if (exactBytes.byteLength > maxBytes - chargedBytes) return false;
-		sequences.push({
+		const compact =
+			snapshotScope !== undefined && exactBytes.byteLength > 4096 ? compactProofSnapshot(exactBytes) : undefined;
+		const entry = {
 			bytes: exactBytes,
+			length: exactBytes.byteLength,
 			protected: protectedMaterial,
 			snapshotScopes: snapshotScope === undefined ? [] : [snapshotScope],
 			nativeReaderRefs: nativeRef === undefined ? [] : [nativeRef],
-		});
+		};
+		if (compact !== undefined) {
+			Object.defineProperty(entry, "bytes", { get: compact.open, enumerable: true });
+			observeRoomRetention({
+				kind: "creator-compact-proof-snapshot",
+				canonicalBytes: entry.length,
+				compactBytes: compact.byteLength,
+			});
+		}
+		sequences.push(entry);
 		chargedBytes += exactBytes.byteLength;
 		return true;
 	};
 	const accounting = Object.freeze({
-		maxBytes,
+		get maxBytes(): number {
+			return maxBytes;
+		},
 		get chargedBytes(): number {
 			return chargedBytes;
 		},
@@ -848,6 +899,7 @@ export function createCreatorClosedRollbackProofAccounting(
 	proofMaterialOwners.set(
 		accounting,
 		Object.freeze({
+			bindReader,
 			bindOrdinaryJournalCapture: (value) => {
 				if (ordinaryJournalCaptureBound) throw new TypeError("ordinary native journal source already captured");
 				ordinaryJournalCaptureBound = true;
@@ -911,8 +963,8 @@ export function createCreatorClosedRollbackProofAccounting(
 				),
 			captureKnownResourceTotals: () =>
 				Object.freeze({
-					knownBytes: observationWidthBytes + sequences.reduce((sum, entry) => sum + entry.bytes.byteLength, 0),
-					protectedBytes: sequences.reduce((sum, entry) => sum + (entry.protected ? entry.bytes.byteLength : 0), 0),
+					knownBytes: observationWidthBytes + sequences.reduce((sum, entry) => sum + entry.length, 0),
+					protectedBytes: sequences.reduce((sum, entry) => sum + (entry.protected ? entry.length : 0), 0),
 					unknownEncodedBytes: unknownBytes,
 				}),
 			chargeObservation: (bytes: Uint8Array): boolean => charge(bytes, false),
@@ -941,7 +993,7 @@ export function createCreatorClosedRollbackProofAccounting(
 				let index = 0;
 				for (const entry of sequences) {
 					examinedEntries++;
-					if (entry.bytes.byteLength === bytes.byteLength && compareBytes(entry.bytes, bytes) === 0) return index;
+					if (entry.length === bytes.byteLength && compareBytes(entry.bytes, bytes) === 0) return index;
 					index++;
 				}
 				return -1;
@@ -978,7 +1030,7 @@ export function createCreatorClosedRollbackProofAccounting(
 						continue;
 					}
 					const length =
-						target < sequences.length ? sequences[target]?.bytes.byteLength : pushedLengths[target - sequences.length];
+						target < sequences.length ? sequences[target]?.length : pushedLengths[target - sequences.length];
 					if (length !== step.bytes.byteLength) return "inconsistent";
 					at.push(target);
 					placed.push({ step, slot: target });
@@ -990,7 +1042,13 @@ export function createCreatorClosedRollbackProofAccounting(
 				for (const { step, slot } of placed) {
 					let entry = sequences[slot];
 					if (entry === undefined) {
-						entry = { bytes: step.bytes, protected: step.use.protected, snapshotScopes: [], nativeReaderRefs: [] };
+						entry = {
+							bytes: step.bytes,
+							length: step.bytes.byteLength,
+							protected: step.use.protected,
+							snapshotScopes: [],
+							nativeReaderRefs: [],
+						};
 						sequences.push(entry);
 					} else entry.protected ||= step.use.protected;
 					for (const ref of step.use.nativeReaderRefs)
@@ -8322,7 +8380,7 @@ export async function captureCreatorOrdinaryIssuanceProofSource(
 		forward.pending !== undefined ||
 		forward.wholeFloor?.pending !== null ||
 		(adoptionFenceUnsignedBytes === undefined
-			? frame.accounting.maxBytes !== CREATOR_ORDINARY_PROOF_MAX_BYTES
+			? frame.accounting.maxBytes === CREATOR_MAINTENANCE_PROOF_MAX_BYTES
 			: custody.adoptionFencePurpose !== true || fenceBytes === undefined || readiness !== undefined) ||
 		frame.accounting !== proof.accounting ||
 		ledgers.get(frame.accounting) !== frame ||
@@ -8510,7 +8568,7 @@ export async function captureCreatorOrdinaryIssuanceProofSource(
 				knownMaterial.reduce((sum, bytes) => sum + bytes.byteLength, 0) !== frame.accounting.chargedBytes
 			)
 				return decline("known-material-UNKNOWN-mismatch"); // UNKNOWN cannot become known bytes.
-			if (frame.accounting.chargedBytes > CREATOR_ORDINARY_PROOF_MAX_BYTES)
+			if (frame.accounting.chargedBytes > frame.accounting.maxBytes)
 				return decline("ordinary-source-retention-capacity");
 			const knownMaterialUses = materialOwner.captureKnownMaterialUses();
 			if (knownMaterial.length !== knownMaterialUses.length) return decline("known-material-annotation-mismatch");
@@ -9079,7 +9137,7 @@ export async function prepareCreatorOrdinaryIssuanceProofSourceReadiness(
 		seed.readinessRebased ||
 		facts.runtime.captureReadinessPreparation === undefined ||
 		facts.frame.accounting !== proof.accounting ||
-		proof.accounting.maxBytes !== CREATOR_ORDINARY_PROOF_MAX_BYTES
+		proof.accounting.maxBytes === CREATOR_MAINTENANCE_PROOF_MAX_BYTES
 	)
 		return decline(seed?.readinessRebased ? "cold-boundary-required" : "fresh-warm-owner-unavailable");
 	const task = Promise.resolve().then(async () => {
@@ -19610,7 +19668,7 @@ export function readCreatorPlacementFinishingArtifactCapacityForSizing(
 		if (
 			!Number.isSafeInteger(input.writerCount) ||
 			input.writerCount < 1 ||
-			input.writerCount > 64 ||
+			input.writerCount > (input.profileId === "creator-trusted-settlement-v1" ? 256 : 64) ||
 			(input.profileId !== "creator-trusted-v1" && input.profileId !== "creator-trusted-settlement-v1") ||
 			!Number.isSafeInteger(input.profileByteLength) ||
 			input.profileByteLength < 1 ||
@@ -22321,10 +22379,11 @@ function prepareCreatorOrdinaryFinishingWindowForSizing(
 				currentRuntime.currentClose,
 				branch.localCount === 0 ? 0 : 64
 			);
-			if (ordinary > CREATOR_ORDINARY_PROOF_MAX_BYTES)
+			const ordinaryLimit = ordinaryProofLimit(runtime.exactCanonicalLatchedAclBytes);
+			if (ordinary > ordinaryLimit)
 				return decline(`${stage}:ordinary-envelope`, {
 					ordinary,
-					limit: CREATOR_ORDINARY_PROOF_MAX_BYTES,
+					limit: ordinaryLimit,
 					...branch,
 					admission: admission.whole,
 					protectedGrowth: currentProtectedGrowth,
@@ -22793,7 +22852,7 @@ function creatorOrdinarySuffixCapacityForSizing(
 			nativeUnknown,
 			runtimeWidths.currentClose
 		);
-		if (projectedI > CREATOR_ORDINARY_PROOF_MAX_BYTES) return undefined;
+		if (projectedI > proof.accounting.maxBytes) return undefined;
 		if (
 			freshJournalObservation.byteLength > CLOSED_RETIREMENT_BYTES.maxBytes ||
 			finishingJournalObservation.byteLength > CLOSED_RETIREMENT_BYTES.maxBytes
@@ -23348,7 +23407,7 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 		if (
 			!Array.isArray(aclValue.members) ||
 			aclValue.members.length < 1 ||
-			aclValue.members.length > 64 ||
+			aclValue.members.length > (runtime.profileId === "creator-trusted-settlement-v1" ? 256 : 64) ||
 			aclValue.permissionless !== false ||
 			aclValue.epoch !== runtime.epoch ||
 			aclValue.objectId !== runtime.objectId
@@ -24262,8 +24321,9 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 			image: nativeImage,
 			control: participantBounds[2],
 		});
-		if (unionCensus.byteLength > AHE_BOUNDED_READ_LIMITS.maxUnionBytes) return undefined;
-		compiler?.limit(compiler.references(unionCensus).byteLength, AHE_BOUNDED_READ_LIMITS.maxUnionBytes, 1);
+		const issuanceLimit = creatorIssuanceUnionBytes(writerCount);
+		if (unionCensus.byteLength > issuanceLimit) return undefined;
+		compiler?.limit(compiler.references(unionCensus).byteLength, issuanceLimit, 1);
 		// Successor reserved/entered phases hold PENDING successor rows; currentClose
 		// and successorFinal hold FINAL rows (the exact composer's post-adoption census).
 		const phaseCensus = (phase: string): CanonicalResourceFootprint =>
@@ -28544,6 +28604,7 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 		);
 		const currentAnchor = anchorOf(record(unique(currentClosure, "drp-anchor-trust-state", epoch).bytes));
 		const currentAcl = canonicalCreatorDataRecord(input.exactCanonicalCurrentLatchedAclBytes);
+		const issuanceLimit = creatorIssuanceUnionBytes(Array.isArray(currentAcl?.members) ? currentAcl.members.length : 0);
 		const successorAcl = canonicalCreatorDataRecord(input.exactCanonicalSuccessorLatchedAclBytes);
 		if (
 			currentAcl?.kind !== "drp-v3-latched-acl" ||
@@ -30780,11 +30841,14 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 								else add(c);
 							if (index === 2)
 								for (const control of [old, prepared, completed])
-									observe({
-										rows: finalNativeRowsForSizing,
-										image: finalNativeImageForSizing,
-										control,
-									});
+									observe(
+										{
+											rows: finalNativeRowsForSizing,
+											image: finalNativeImageForSizing,
+											control,
+										},
+										issuanceLimit
+									);
 							maintenanceParticipants[index] = completed;
 						}
 					}
@@ -31500,20 +31564,23 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 				// The hash-input carrier for the exact prospective final issuance/source
 				// combination is separate from the caller's already charged native census.
 				if (received === undefined)
-					observe({
-						rows: nativeRowsCapacity("ordinaryFinal", immediateNative.canonicalRowsBytes),
-						image: {
-							...(census.nativeIssuance as Readonly<{ image: Readonly<Record<string, unknown>> }>).image,
-							imageDigest: digest,
-							logicalBytes: issuanceCapacity?.ordinaryFinal.canonicalRowsBytes ?? immediateNative.canonicalRowsBytes,
-							lineageCount:
-								native.rows.lineages.length +
-								(native.rows.lineages.some((row) => row.author === unsigned.author) ? 0 : 1),
-							issuedCount: native.rows.issued.length + 1,
-							outboxCount: native.rows.outbox.length + 1,
-							planCount: native.rows.plans.length,
+					observe(
+						{
+							rows: nativeRowsCapacity("ordinaryFinal", immediateNative.canonicalRowsBytes),
+							image: {
+								...(census.nativeIssuance as Readonly<{ image: Readonly<Record<string, unknown>> }>).image,
+								imageDigest: digest,
+								logicalBytes: issuanceCapacity?.ordinaryFinal.canonicalRowsBytes ?? immediateNative.canonicalRowsBytes,
+								lineageCount:
+									native.rows.lineages.length +
+									(native.rows.lineages.some((row) => row.author === unsigned.author) ? 0 : 1),
+								issuedCount: native.rows.issued.length + 1,
+								outboxCount: native.rows.outbox.length + 1,
+								planCount: native.rows.plans.length,
+							},
 						},
-					});
+						issuanceLimit
+					);
 				// Same accounting owner, different joined lifetimes. Reconstruct raw/auth
 				// ownership positively: every independent ordinary charge remains protected,
 				// including received candidates, signed anchor chains and derived trusts.

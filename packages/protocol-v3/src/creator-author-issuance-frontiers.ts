@@ -8,6 +8,7 @@ import {
 	type CreatorIssuanceRetirementSigningRequest,
 	mintCreatorIssuanceRetirementSigningRequest,
 } from "./internal/creator-issuance-retirement-signing-request.js";
+import { decodeSettlementFrontiers, encodeSettlementFrontiers } from "./internal/compact-settlement.js";
 import { CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES } from "./internal/creator-settlement-limits.js";
 import { verifyEd25519 } from "./internal/ed25519-verify.js";
 import { resolveCreatorAnchorTrustMaterial } from "./internal/seal-authority-custody.js";
@@ -642,11 +643,18 @@ function copiedSettlementFrontiers(value: unknown): readonly CreatorAuthorSettle
 	return Object.freeze(output);
 }
 
+/** Read logical tuples from an already captured record. This performs no signature verification. */
+export function readSettlementFrontiers(
+	record: Readonly<Record<string, unknown>>
+): readonly CreatorAuthorSettlementFrontier[] | undefined {
+	return copiedSettlementFrontiers(record.version === 2 ? decodeSettlementFrontiers(record) : record.frontiers);
+}
+
 function validKnownSettlementRecordFields(record: Readonly<Record<string, unknown>>): boolean {
 	return (
 		record.kind === CREATOR_AUTHOR_SETTLEMENT_KIND &&
 		record.protocolMajor === 3 &&
-		record.version === 1 &&
+		(record.version === 1 || record.version === 2) &&
 		typeof record.objectId === "string" &&
 		OBJECT_ID.test(record.objectId) &&
 		typeof record.genesisAnchorDigest === "string" &&
@@ -672,7 +680,7 @@ function validKnownSettlementRecordFields(record: Readonly<Record<string, unknow
 		typeof record.priorCheckpointDigest === "string" &&
 		DIGEST.test(record.priorCheckpointDigest) &&
 		(record.priorCheckpointKind === "genesis" || record.priorCheckpointKind === "settled-v1") &&
-		copiedSettlementFrontiers(record.frontiers) !== undefined
+		readSettlementFrontiers(record) !== undefined
 	);
 }
 
@@ -688,7 +696,7 @@ function settlementIdentity(record: Readonly<Record<string, unknown>>): CreatorA
 		commitQcRef: Object.freeze({ byteLength: ref.byteLength, digest: ref.digest }),
 		currentAclDigest: record.currentAclDigest as string,
 		cutValueDigest: record.cutValueDigest as string,
-		frontiers: copiedSettlementFrontiers(record.frontiers) as readonly CreatorAuthorSettlementFrontier[],
+		frontiers: readSettlementFrontiers(record) as readonly CreatorAuthorSettlementFrontier[],
 		genesisAnchorDigest: record.genesisAnchorDigest as string,
 		historyRoot: record.historyRoot as string,
 		historySize: record.historySize as number,
@@ -733,7 +741,9 @@ export function creatorAuthorSettlementFields(
 			: input.commitQcRef,
 		currentAclDigest: input.currentAclDigest,
 		cutValueDigest: input.cutValueDigest,
-		frontiers,
+		frontiers: Array.isArray(frontiers)
+			? encodeSettlementFrontiers(frontiers, input.successorExactAclBytes)
+			: frontiers,
 		genesisAnchorDigest: current.genesisAnchorDigest,
 		historyRoot: input.historyRoot,
 		historySize: input.historySize,
@@ -746,7 +756,7 @@ export function creatorAuthorSettlementFields(
 		successorAclDigest: input.successorAclDigest,
 		successorAnchorDigest: successor.currentAnchorDigest,
 		successorEpoch: successor.currentEpoch,
-		version: 1,
+		version: input.successorExactAclBytes !== undefined && Array.isArray(frontiers) && frontiers.length > 64 ? 2 : 1,
 	});
 }
 
@@ -766,7 +776,8 @@ export function readCreatorAuthorSettlementForSizing(
 			"successorAnchorDigest",
 			"commitQcByteLength",
 		];
-		if (!plainRecord(input) || !exactKeys(input, keys)) return failure("MALFORMED_INPUT");
+		if (!plainRecord(input) || (!exactKeys(input, keys) && !exactKeys(input, [...keys, "successorExactAclBytes"])))
+			return failure("MALFORMED_INPUT");
 		const currentTrust = input.currentTrust as CurrentAnchorTrust;
 		const current = resolveCreatorAnchorTrustMaterial(currentTrust);
 		const frontiers = copiedSettlementFrontiers(input.frontiers);
@@ -816,7 +827,12 @@ export function prepareCreatorAuthorSettlement(input: unknown): Readonly<
 	  }
 > {
 	try {
-		if (!plainRecord(input) || !exactKeys(input, SETTLEMENT_PREPARE_KEYS)) return failure("MALFORMED_INPUT");
+		if (
+			!plainRecord(input) ||
+			(!exactKeys(input, SETTLEMENT_PREPARE_KEYS) &&
+				!exactKeys(input, [...SETTLEMENT_PREPARE_KEYS, "successorExactAclBytes"]))
+		)
+			return failure("MALFORMED_INPUT");
 		const currentTrust = input.currentTrust as CurrentAnchorTrust;
 		const successorTrust = input.successorTrust as CurrentAnchorTrust;
 		const current = resolveCreatorAnchorTrustMaterial(currentTrust);

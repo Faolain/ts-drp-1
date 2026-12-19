@@ -39,7 +39,7 @@ import {
 	roomAuthorSequenceBlocksEnabled,
 } from "@ts-drp/protocol-v3/room-parameters";
 import { creatorQ1SealQcFields, creatorQ1SealVoteFields } from "@ts-drp/seal/creator";
-import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
+import { creatorIssuanceUnionBytes } from "./creator-capacity.js";
 
 import {
 	captureCreatorCloseMembershipSubset,
@@ -319,7 +319,7 @@ export function creatorSourceCustodyGeometryForSizing(
 		maxCompletionMemberByteLength,
 		maxExpiryByteLength,
 		...(maxMemberFrontierByteLength === undefined ? {} : { maxMemberFrontierByteLength }),
-		maxNativeReadByteLength: AHE_BOUNDED_READ_LIMITS.maxUnionBytes,
+		maxNativeReadByteLength: creatorIssuanceUnionBytes(acl.snapshot.members.length),
 		// Rule B (issuance-image-capacity.qnt): a plan write for a close adds entries only for own rows
 		// signed in that closed epoch, and the plane of epoch E exists only after the close of E-1 was
 		// applied (retainCreatorAcceptedSourceCustody runs inside that transition). So only rows of the
