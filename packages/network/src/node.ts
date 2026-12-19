@@ -97,6 +97,7 @@ import {
 	LEGACY_MAX_INBOUND_STREAMS,
 	LEGACY_MAX_OUTBOUND_STREAMS,
 } from "./direct-message.js";
+import { receiptLimit, receiptWindows } from "./receipt-window.js";
 import { DirectMessageSessions } from "./direct-sessions.js";
 import { createMetricsRegister, type PrometheusMetricsRegister } from "./metrics/prometheus.js";
 import { PeerSelector } from "./peer-selector.js";
@@ -153,6 +154,7 @@ const BOUND_ERRORS: ReadonlySet<string> = new Set([
 ]);
 
 export * from "./stream.js";
+export { receiptLimit } from "./receipt-window.js";
 export {
 	DirectMessageSendError,
 	type DirectMessageSendErrorCode,
@@ -3096,6 +3098,37 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 		options: { readonly signal?: AbortSignal; readonly acknowledged?: boolean } = {}
 	): Promise<void> {
 		return this.sendEncodedMessage(peerId, message, this.encodeEligibleMessage(message), options);
+	}
+
+	readonly #syncPeers = new Set<string>();
+
+	/** A peer owns one response budget across rooms, including while dialing or draining. */
+	async sendSyncBatches(
+		peerId: string,
+		batches: Iterable<{ message: Message; vertices: number }>,
+		options: { signal: AbortSignal; timeoutMs: number; maxInFlight?: number }
+	): Promise<void> {
+		const limit = receiptLimit(options.maxInFlight);
+		if (this.#syncPeers.has(peerId)) throw new DirectMessageSendError("DIRECT_SEND_QUEUE_FULL", "Peer already syncing");
+		this.#syncPeers.add(peerId);
+		try {
+			const deadline = (): AbortSignal => AbortSignal.any([options.signal, AbortSignal.timeout(options.timeoutMs)]);
+			options.signal.throwIfAborted();
+			const connection = await this.safeDial([multiaddr(`/p2p/${peerId}`)], this._node, deadline());
+			if (!connection) throw new DirectMessageSendError("DIRECT_DIAL_FAILED", "Could not dial sync peer");
+			const encode = this.encodeEligibleMessage.bind(this);
+			function* frames(): Generator<{ bytes: Uint8Array; vertices: number }> {
+				for (const { message, vertices } of batches) {
+					options.signal.throwIfAborted();
+					if (isSyncProtocolMessage(message)) throw new TypeError("Negotiated sync requires its own protocol");
+					yield { bytes: encode(message), vertices };
+				}
+			}
+			const sessions = this._directSessions;
+			for (const window of receiptWindows(frames(), limit)) await sessions.sendWindow(connection, window, deadline());
+		} finally {
+			this.#syncPeers.delete(peerId);
+		}
 	}
 
 	private async sendEncodedMessage(

@@ -5,7 +5,7 @@ import { canonicalWidth } from "@ts-drp/canonical/exact";
 import type { ArchivePageReadMode } from "@ts-drp/compaction";
 import type { EphemeralChannel, EphemeralChannelOptions } from "@ts-drp/ephemeral";
 import { SETTLEMENT_REPLACEMENT_DIGEST_LIMITS } from "@ts-drp/issuance-store";
-import { DRP_ROOM_HISTORY_SUMMARY_PROTOCOL, isDirectMessageProtocol } from "@ts-drp/network";
+import { DRP_ROOM_HISTORY_SUMMARY_PROTOCOL, isDirectMessageProtocol, receiptLimit } from "@ts-drp/network";
 import { type DRPNetworkNode, Message, MessageType } from "@ts-drp/types";
 
 import type { EphemeralAuthorizationProvider, NodeEphemeralAdapter } from "./ephemeral.js";
@@ -358,7 +358,7 @@ interface RoomRegistration {
 	svSync: NodeRoomAuthorSequenceVectorProvider | undefined;
 	readonly svV2Peers: Set<string>;
 	readonly svLastProgressKey: Map<string, string>;
-	readonly svControllers: Set<AbortController>;
+	readonly svControllers: Map<AbortController, string>;
 	readonly svJobs: Set<Promise<void>>;
 	readonly svInflightPeers: Set<string>;
 	readonly svPendingRequests: Map<string, Readonly<{ sv: AuthorSequenceVector; rawData: Uint8Array }>>;
@@ -469,6 +469,7 @@ export class NodeRoomNetworkAdapter {
 	readonly #byIngressId = new Map<string, RoomRegistration>();
 	readonly #byObjectId = new Map<string, RoomRegistration>();
 	readonly #ephemeral: NodeEphemeralAdapter;
+	readonly #maxInFlight: number;
 	readonly #networkNode: DRPNetworkNode;
 	readonly #pendingSelections = new Map<string, PendingSelectionRequest>();
 	readonly #pendingArchiveRequests = new Map<string, PendingArchiveRequest>();
@@ -493,8 +494,9 @@ export class NodeRoomNetworkAdapter {
 	constructor(
 		networkNode: DRPNetworkNode,
 		ephemeral: NodeEphemeralAdapter,
-		options?: Readonly<{ peerIngressGuard?: PeerDurableIngressGuardOptions }>
+		options?: Readonly<{ peerIngressGuard?: PeerDurableIngressGuardOptions; maxInFlight?: number }>
 	) {
+		this.#maxInFlight = receiptLimit(options?.maxInFlight);
 		this.#networkNode = networkNode;
 		this.#ephemeral = ephemeral;
 		this.#peerIngressGuardOptions = options?.peerIngressGuard;
@@ -504,6 +506,7 @@ export class NodeRoomNetworkAdapter {
 				typeof networkNode.subscribeToPeerDisconnects?.((peerId) => {
 					this.#summaryPeers.delete(peerId);
 					for (const registration of this.#byObjectId.values()) {
+						for (const [controller, target] of registration.svControllers) if (target === peerId) controller.abort();
 						registration.svV2Peers.delete(peerId);
 						registration.capabilityAdvertisedPeers.delete(peerId);
 						registration.capabilityAdvertInflightPeers.delete(peerId);
@@ -703,7 +706,7 @@ export class NodeRoomNetworkAdapter {
 		registration.svDeltaOverflowSweepPending = false;
 		registration.svDeltaOverflowSweepCursor = undefined;
 		registration.svDeltaQueuedBytes = 0;
-		for (const controller of registration.svControllers) controller.abort(new Error("room network is closed"));
+		for (const controller of registration.svControllers.keys()) controller.abort(new Error("room network is closed"));
 		for (const controller of registration.selectionControllers) controller.abort(new Error("room network is closed"));
 		for (const controller of registration.archiveControllers) controller.abort(new Error("room network is closed"));
 		registration.unsubscribePeerConnections();
@@ -782,7 +785,7 @@ export class NodeRoomNetworkAdapter {
 			svSync: undefined,
 			svV2Peers: new Set(),
 			svLastProgressKey: new Map(),
-			svControllers: new Set(),
+			svControllers: new Map(),
 			svJobs: new Set(),
 			svInflightPeers: new Set(),
 			svPendingRequests: new Map(),
@@ -2429,30 +2432,43 @@ export class NodeRoomNetworkAdapter {
 					if (shouldReserveAskBack) registration.askBacks.add(sender);
 					let deltaSendFailed = false;
 					try {
-						for (const batch of diff.batches) {
-							if (registration.closed || diff.signal?.aborted) return;
-							const wireMessage = Message.create({
-								data: encodeAuthorSvDeltaBatch(batch),
-								objectId: registration.controlId,
-								sender: this.#networkNode.peerId,
-								type: MessageType.MESSAGE_TYPE_CUSTOM,
-							});
-							const sendController = new AbortController();
-							registration.svControllers.add(sendController);
-							try {
-								const deadline = AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS);
-								const signals: AbortSignal[] = [sendController.signal, deadline];
-								if (diff.signal !== undefined) signals.push(diff.signal);
-								await this.#networkNode.sendMessage(sender, wireMessage, {
-									signal: AbortSignal.any(signals),
-									acknowledged: true,
-								});
-							} catch {
-								deltaSendFailed = true;
-								break;
-							} finally {
-								registration.svControllers.delete(sendController);
+						const controller = new AbortController();
+						registration.svControllers.set(controller, sender);
+						try {
+							const signal = diff.signal ? AbortSignal.any([controller.signal, diff.signal]) : controller.signal;
+							const network = this.#networkNode;
+							const batches = diff.batches;
+							function* messages(): Generator<{ message: Message; vertices: number }> {
+								for (const batch of batches) {
+									signal.throwIfAborted();
+									yield {
+										vertices: batch.envelopes.length,
+										message: Message.create({
+											data: encodeAuthorSvDeltaBatch(batch),
+											objectId: registration.controlId,
+											sender: network.peerId,
+											type: MessageType.MESSAGE_TYPE_CUSTOM,
+										}),
+									};
+								}
 							}
+							if (network.sendSyncBatches) {
+								await network.sendSyncBatches(sender, messages(), {
+									signal,
+									timeoutMs: HISTORY_REQUEST_SEND_DEADLINE_MS,
+									maxInFlight: this.#maxInFlight,
+								});
+							} else {
+								for (const { message } of messages())
+									await network.sendMessage(sender, message, {
+										signal: AbortSignal.any([signal, AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS)]),
+										acknowledged: true,
+									});
+							}
+						} catch {
+							deltaSendFailed = true;
+						} finally {
+							registration.svControllers.delete(controller);
 						}
 						// Capture epoch-retirement cancellation before `releaseDiff()` unregisters `diff.signal`.
 						const epochRetired = diff.signal?.aborted === true;
@@ -2559,7 +2575,7 @@ export class NodeRoomNetworkAdapter {
 			type: MessageType.MESSAGE_TYPE_CUSTOM,
 		});
 		const sendController = new AbortController();
-		registration.svControllers.add(sendController);
+		registration.svControllers.set(sendController, peerId);
 		try {
 			const signals: AbortSignal[] = [sendController.signal, AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS)];
 			if (signal !== undefined) signals.push(signal);

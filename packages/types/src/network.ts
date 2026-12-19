@@ -654,6 +654,13 @@ export interface DRPNetworkNode {
 		options?: { readonly signal?: AbortSignal; readonly acknowledged?: boolean }
 	): Promise<void>;
 
+	/** Ordered SV delta transport. Ports without session support use serial acknowledged sends. */
+	sendSyncBatches?(
+		peerId: string,
+		batches: Iterable<{ message: Message; vertices: number }>,
+		options: { signal: AbortSignal; timeoutMs: number; maxInFlight?: number }
+	): Promise<void>;
+
 	/**
 	 * Sends a message to a random peer in a group
 	 * @param group - The group to select a random peer from
