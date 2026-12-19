@@ -109,6 +109,7 @@ const D108D2_ROOM_INPUT_KEYS = Object.freeze([
 	"receiveOnly",
 	"recoveryPoolAutoMaintenance",
 	"recoveryPoolScheduledLull",
+	"rollbackMaintenance",
 	"roomHeadAuthority",
 	"signRegisteredVertexDigest",
 	"storageHost",
