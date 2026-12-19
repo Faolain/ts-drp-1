@@ -2,9 +2,9 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { createRecoverableFinalitySigner } from "@ts-drp/keychain/finality";
 import {
+	type CertifiedV3RoomSession,
 	createInMemoryMultiSignerMesh,
 	createMultiSignerCloseCoordinator,
-	type CertifiedV3RoomSession,
 	type MultiSignerCloseCoordinatorHandle,
 	type MultiSignerProfileId,
 	type MultiSignerWireMessage,
