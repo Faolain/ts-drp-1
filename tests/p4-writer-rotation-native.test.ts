@@ -15,7 +15,12 @@ import {
 } from "../examples/chat/src/v3-chat-shares.js";
 
 afterEach(async () => expect(await closeChatSharesRooms()).toEqual([]));
-const message = (id: string) => ({ action: "message", clientOperationId: id, displayTimeMs: 1791662400000, text: id });
+const message = (id: string): Readonly<Record<string, unknown>> => ({
+	action: "message",
+	clientOperationId: id,
+	displayTimeMs: 1791662400000,
+	text: id,
+});
 let f: ChatSharesRoom;
 let creator: ChatSharesPeer;
 let old: ChatSharesPeer;
