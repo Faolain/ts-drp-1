@@ -11,9 +11,6 @@
  * 3. Upgrade to `3-of-4` BFT (`attested-bft-v1`, strict `floor(2N/3)+1`)
  * 4. Direct Host Handoff (`1-of-1` transfer of sole authority to a remote peer)
  */
-import { createV3RoomSession } from "@ts-drp/node/v3-room";
-import { createBrowserAheDurableStore } from "@ts-drp/storage-browser";
-import { type AheDurableStore, createMemoryAheDurableStore } from "@ts-drp/storage";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
 	type CertifiedEpochTransition,
@@ -26,8 +23,11 @@ import {
 	type MultiSignerSealResult,
 	type MultiSignerWireMessage,
 } from "@ts-drp/node/multisigner-close";
+import { createV3RoomSession } from "@ts-drp/node/v3-room";
 import { type CertifiedAnchorTrust, installCertifiedAnchorTrustRoot } from "@ts-drp/protocol-v3";
 import { validateCertifiedSignerRotation } from "@ts-drp/protocol-v3/creator-close";
+import { type AheDurableStore, createMemoryAheDurableStore } from "@ts-drp/storage";
+import { createBrowserAheDurableStore } from "@ts-drp/storage-browser";
 import { openBrowserSealVoteStore } from "@ts-drp/storage-browser/seal-vote";
 import { Message, MessageType } from "@ts-drp/types";
 

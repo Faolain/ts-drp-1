@@ -9,6 +9,8 @@ import {
 	type MultiSignerProfileId,
 	type MultiSignerWireMessage,
 } from "@ts-drp/node/multisigner-close";
+import { recoverV3LiveReplica } from "@ts-drp/node/v3-live";
+import { createV3RoomSession } from "@ts-drp/node/v3-room";
 import { type CertifiedAnchorTrust, installCertifiedAnchorTrustRoot } from "@ts-drp/protocol-v3";
 import {
 	buildProposalBundle,
@@ -16,15 +18,13 @@ import {
 	prepareCertifiedClose,
 } from "@ts-drp/protocol-v3/creator-close";
 import { openSealAuthority, prepareSealVote, verifySealQC } from "@ts-drp/protocol-v3/seal";
+import { parseStorageObjectId } from "@ts-drp/storage";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createV3RoomSession } from "@ts-drp/node/v3-room";
-import { recoverV3LiveReplica } from "@ts-drp/node/v3-live";
-import { parseStorageObjectId } from "@ts-drp/storage";
-import { createSqliteAheDurableStore } from "../packages/storage-node/src/index.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createSqliteAheDurableStore } from "../packages/storage-node/src/index.js";
 import { openNodeSealVoteStore } from "../packages/storage-node/src/seal-vote.js";
 
 const ZERO_DIGEST = "0".repeat(64);

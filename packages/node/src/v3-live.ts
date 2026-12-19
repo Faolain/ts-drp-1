@@ -1,8 +1,3 @@
-import {
-	type CreateCertifiedV3RoomSessionInput,
-	openCertifiedLiveRoom,
-	type V3LiveRoom,
-} from "./internal/certified-live.js";
 import type { ResolvedBlueprintBytes, TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
 import { CanonicalEncodingError, compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { openCanonicalDecodeScope } from "@ts-drp/canonical/decode-scope";
@@ -263,6 +258,11 @@ import {
 	diffAuthorSequenceVector,
 	frameAuthorSvDeltaBatches,
 } from "./internal/author-sequence-vector.js";
+import {
+	type CreateCertifiedV3RoomSessionInput,
+	openCertifiedLiveRoom,
+	type V3LiveRoom,
+} from "./internal/certified-live.js";
 import { planClosedEpochCleanup, planClosedEpochRoleCleanup } from "./internal/closed-epoch-cleanup.js";
 import { createWorkCheckpoint, scheduleHostTask, yieldToHost } from "./internal/cooperative-work.js";
 import type { CreatorPendingClassificationCustodyInput } from "./internal/creator-adoption-recover.js";
@@ -20959,7 +20959,7 @@ async function recoverV3LiveReplica(
 	rawInput: RecoverV3LiveReplicaInput | CreateCertifiedV3RoomSessionInput
 ): Promise<RecoverV3LiveReplicaResult | V3LiveRoom> {
 	try {
-		if ("certifiedRoom" in rawInput) return openCertifiedLiveRoom(rawInput);
+		if ("certifiedRoom" in rawInput) return await openCertifiedLiveRoom(rawInput);
 		// These walks prepare an uninstalled capability. Yield only between
 		// completed rows; retain each original native read, authentication, charge
 		// and policy commit. Live registration replacement remains the later
