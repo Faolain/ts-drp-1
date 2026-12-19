@@ -60,15 +60,16 @@ function fixture(delay = 0): {
 	const sender = new DRPNetworkNode({ bootstrap_peers: [], listen_addresses: [], log_config: { level: "silent" } });
 	let state = createRichTextState();
 	const admitted: number[] = [];
-	const inbound = new DirectMessageSessions(async (bytes) => {
+	const inbound = new DirectMessageSessions((bytes) => {
 		const message = Message.decode(bytes);
 		const index = Number(message.objectId);
-		if (index !== admitted.length) throw new Error("missing causal predecessor");
+		if (index !== admitted.length) return Promise.reject(new Error("missing causal predecessor"));
 		state = applyRichTextOperation(state, JSON.parse(new TextDecoder().decode(message.data)));
 		admitted.push(index);
+		return Promise.resolve();
 	});
 	const connections: Connection[] = [];
-	vi.spyOn(sender, "safeDial").mockImplementation(async (addresses) => {
+	vi.spyOn(sender, "safeDial").mockImplementation((addresses) => {
 		const connection = Object.assign(new EventTarget(), {
 			status: "open",
 			remotePeer: String(addresses),
@@ -89,7 +90,7 @@ function fixture(delay = 0): {
 			},
 		});
 		connections.push(connection as unknown as Connection);
-		return connections[connections.length - 1];
+		return Promise.resolve(connections[connections.length - 1]);
 	});
 	const send = (
 		maxInFlight = 4,
@@ -151,9 +152,9 @@ it("a duplicate credit cannot acknowledge a different outstanding frame or a fut
 	const [local, remote] = await streamPair({ delay: 0 });
 	const connection = Object.assign(new EventTarget(), {
 		status: "open",
-		newStream: async () => local,
+		newStream: (): Promise<Stream> => Promise.resolve(local),
 	}) as unknown as Connection;
-	const sessions = new DirectMessageSessions(async () => {});
+	const sessions = new DirectMessageSessions(() => Promise.resolve());
 	const lp = lpStream(remote);
 	const result = sessions.sendWindow(connection, [new Uint8Array(7), new Uint8Array(9)], new AbortController().signal);
 	const failed = expect(result).rejects.toMatchObject({ code: "DIRECT_SESSION_RESET" });

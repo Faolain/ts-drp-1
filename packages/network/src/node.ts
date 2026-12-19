@@ -97,10 +97,10 @@ import {
 	LEGACY_MAX_INBOUND_STREAMS,
 	LEGACY_MAX_OUTBOUND_STREAMS,
 } from "./direct-message.js";
-import { receiptLimit, receiptWindows } from "./receipt-window.js";
 import { DirectMessageSessions } from "./direct-sessions.js";
 import { createMetricsRegister, type PrometheusMetricsRegister } from "./metrics/prometheus.js";
 import { PeerSelector } from "./peer-selector.js";
+import { receiptLimit, receiptWindows } from "./receipt-window.js";
 import { SEAL_EVIDENCE_PROTOCOL, type SealEvidenceProtocolPort } from "./seal.js";
 import {
 	CREATOR_SUCCESSOR_PROTOCOL,
