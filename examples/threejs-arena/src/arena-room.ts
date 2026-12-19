@@ -9,14 +9,6 @@
  * - `createV3RoomRolloverPolicy` + `openV3RoomSuccessorDelivery` + manual Creator rollover
  * - `createV3RoomEphemeralManager` (128 Hz continuous rate limit, automatic rollover rebinding)
  */
-import {
-	applicationMaterial,
-	type ZoneProjection as ArenaProjection,
-	blueprintDigestFromInvite,
-	createV3ZoneApplication,
-	emptyProjection,
-} from "../../grid/src/v3-zone.js";
-import { emptyZoneStateV3 } from "../../grid/src/zone-state.js";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import type { EphemeralChannelOptions, EphemeralStats } from "@ts-drp/ephemeral";
 import {
@@ -44,6 +36,14 @@ import { type BrowserRoomHeadAuthority, createBrowserRoomHeadAuthority } from "@
 import { type ArenaCellInput, arenaCellPlacement, type ArenaVoxelBlock, projectArenaBlocks } from "./arena-blocks";
 import { ARENA_GENESIS_PROFILE } from "./profile";
 import { ARENA_ROLLOVER_BUDGET } from "./rollover";
+import {
+	applicationMaterial,
+	type ZoneProjection as ArenaProjection,
+	blueprintDigestFromInvite,
+	createV3ZoneApplication,
+	emptyProjection,
+} from "../../grid/src/v3-zone.js";
+import { emptyZoneStateV3 } from "../../grid/src/zone-state.js";
 /**
  * Signed room parameters for every new 3D Arena room: enables Reserved Sequence Blocks
  * (`authorSequenceBlocks: 1`) so normal 3D block placements sign in memory and write behind.

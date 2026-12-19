@@ -1,8 +1,9 @@
 import { encodeCanonical } from "@ts-drp/canonical";
 import { expect, it } from "vitest";
-import { createZoneStateKernel, zoneChunkDigest, zoneStateV2ToV3 } from "../examples/grid/src/zone-state.js";
-import { applicationMaterial } from "../examples/grid/src/v3-zone.js";
+
 import { expectMatchingArtifact } from "./fixtures/typed-blueprint-artifact.js";
+import { applicationMaterial } from "../examples/grid/src/v3-zone.js";
+import { createZoneStateKernel, zoneChunkDigest, zoneStateV2ToV3 } from "../examples/grid/src/zone-state.js";
 
 const author = "a".repeat(64);
 const peer = "creator";

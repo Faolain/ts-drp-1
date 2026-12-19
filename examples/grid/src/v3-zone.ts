@@ -42,9 +42,9 @@ import {
 import { fabricAgeOfInformation, fabricPercentile } from "./age-of-information.js";
 import { GRID_GENESIS_PROFILE } from "./profile.js";
 import { GRID_ROLLOVER_BUDGET } from "./rollover.js";
-import spatialMaterial from "./zone-spatial-catalog.json" with { type: "json" };
 import catalogMaterial from "./zone-catalog-material.json" with { type: "json" };
 import predecessorCatalogMaterial from "./zone-catalog-predecessor-material.json" with { type: "json" };
+import spatialMaterial from "./zone-spatial-catalog.json" with { type: "json" };
 import {
 	createZoneStateKernel,
 	emptyZoneState,
@@ -2270,7 +2270,8 @@ function zoneMigrationCodec(
 			const exact = encodeCanonical(verifiedOutcomeCarrier(operation));
 			return decodeZoneState(bytes, kernel).outcomes.some((outcome) => sameBytes(exact, encodeCanonical(outcome)));
 		},
-		canonicalStateBytes: (projection: ZoneProjection): Uint8Array => canonicalZoneStateBytes(projection, !!kernel.spatial),
+		canonicalStateBytes: (projection: ZoneProjection): Uint8Array =>
+			canonicalZoneStateBytes(projection, !!kernel.spatial),
 		prepare(operations: readonly V3RoomAcceptedOperation[], source?: Uint8Array): V3RoomMigrationProjection {
 			const prepared = prepareZoneMigration(operations, kernel, source);
 			if (predecessor && decodeZoneState(prepared.exactCanonicalApplicationStateBytes, kernel).outcomes.length !== 0)

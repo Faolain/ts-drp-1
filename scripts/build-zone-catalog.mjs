@@ -1,4 +1,6 @@
+/* eslint-disable @typescript-eslint/explicit-function-return-type -- Plain JavaScript catalog builder script. */
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+
 import { buildBlueprint, runBlueprintCli } from "../packages/blueprint-toolchain/src/index.js";
 
 const root = "examples/grid";
