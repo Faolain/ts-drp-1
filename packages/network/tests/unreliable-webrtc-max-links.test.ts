@@ -1,7 +1,7 @@
-import { createConnectionAdmissionController } from "../src/connection-budget.js";
 import type { DRPNetworkNodeConfig } from "@ts-drp/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createConnectionAdmissionController } from "../src/connection-budget.js";
 import { DRPNetworkNode } from "../src/node.js";
 import {
 	type AuthenticatedWebRtcConnection,

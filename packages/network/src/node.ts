@@ -98,6 +98,7 @@ import {
 	LEGACY_MAX_OUTBOUND_STREAMS,
 } from "./direct-message.js";
 import { DirectMessageSessions } from "./direct-sessions.js";
+import { type FanoutLink, sendFanoutFrame } from "./fanout-relay-sfu.js";
 import { createMetricsRegister, type PrometheusMetricsRegister } from "./metrics/prometheus.js";
 import { PeerSelector } from "./peer-selector.js";
 import { SEAL_EVIDENCE_PROTOCOL, type SealEvidenceProtocolPort } from "./seal.js";
@@ -143,7 +144,6 @@ import {
 	DRP_UNRELIABLE_WEBRTC_SIGNALING_PROTOCOL,
 	type DRPUnreliableWebRtcOwner,
 } from "./unreliable-webrtc.js";
-import { type FanoutLink, sendFanoutFrame } from "./fanout-relay-sfu.js";
 import { resolveWebRtcConfiguration, type WebRtcConfigurationOwner } from "./webrtc-configuration.js";
 
 const BROWSER_MESH = Object.freeze({ D: 4, Dlo: 3, Dhi: 6, Dout: 2, Dlazy: 4, Dscore: 2 });
