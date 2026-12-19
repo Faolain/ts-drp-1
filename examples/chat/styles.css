@@ -166,6 +166,11 @@ button:hover {
     word-wrap: break-word;
 }
 
+#typing {
+    min-height: 1.6em;
+    font-size: 0.9rem;
+}
+
 .message-form {
     display: flex;
     gap: 10px;

@@ -225,18 +225,18 @@ export function createCanvasPage(): CanvasPage {
 			(document.getElementById("canvasDimensions") as HTMLElement).textContent =
 				`${CANVAS_SIDE} × ${CANVAS_SIDE} live field`;
 			canvas.innerHTML = "";
-			canvas.style.position = "relative";
 			const overlay = document.createElement("span");
-			overlay.style.cssText = "position:absolute;inset:0;pointer-events:none;z-index:1";
 			overlay.id = "cursors";
-			canvas.append(overlay);
+			overlay.setAttribute("aria-hidden", "true");
 			const color = crypto.getRandomValues(new Uint8Array(3));
 			presence = trackPresence(selected.presence, "p", 5, 50, (peers) => {
 				overlay.replaceChildren();
 				for (const [sender, [x, y, r, g, b]] of peers) {
 					const dot = document.createElement("span");
 					dot.dataset.peer = sender;
-					dot.style.cssText = `position:absolute;left:${(x / 255) * 100}%;top:${(y / 255) * 100}%;transform:translate(-50%,-50%);width:12px;height:12px;border-radius:50%;border:2px solid white;box-shadow:0 0 3px black;background:rgb(${r},${g},${b})`;
+					dot.style.left = `${(x / 255) * 100}%`;
+					dot.style.top = `${(y / 255) * 100}%`;
+					dot.style.backgroundColor = `rgb(${r},${g},${b})`;
 					overlay.append(dot);
 				}
 			});
@@ -264,6 +264,7 @@ export function createCanvasPage(): CanvasPage {
 					canvas.appendChild(pixel);
 				}
 			}
+			canvas.append(overlay);
 			(document.getElementById("copyCanvasId") as HTMLButtonElement).addEventListener(
 				"click",
 				() => void copyCanvasInvite()

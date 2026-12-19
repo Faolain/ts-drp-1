@@ -195,6 +195,7 @@
 }
 
 #canvas {
+	position: relative;
 	display: grid;
 	grid-template-columns: repeat(var(--canvas-side), minmax(0, 1fr));
 	grid-template-rows: repeat(var(--canvas-side), minmax(0, 1fr));
@@ -208,6 +209,23 @@
 	box-shadow:
 		0 0 0 1px rgba(255, 255, 255, 0.35),
 		0 14px 28px rgba(25, 31, 38, 0.24);
+}
+
+#cursors {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	z-index: 1;
+}
+
+#cursors > span {
+	position: absolute;
+	transform: translate(-50%, -50%);
+	width: 12px;
+	height: 12px;
+	border-radius: 50%;
+	border: 2px solid white;
+	box-shadow: 0 0 3px black;
 }
 
 #canvas > div {
