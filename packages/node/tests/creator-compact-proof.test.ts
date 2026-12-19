@@ -1,6 +1,6 @@
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { readSettlementFrontiers } from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
-import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
+import { AHE_BOUNDED_READ_LIMITS, digestBlob } from "@ts-drp/storage";
 import { expect, it } from "vitest";
 
 import { encodeSettlementFrontiers } from "../../protocol-v3/src/internal/compact-settlement.js";
@@ -34,7 +34,11 @@ it.each([64, 65, 128, 256])("preserves exact settlement and snapshot identity wi
 		successorAclDigest: Buffer.from(hashDomain("ts-drp/latched-acl/v3", bytes)).toString("hex"),
 	};
 	expect(readSettlementFrontiers(record)).toEqual(frontiers);
-	const book = createCreatorClosedRollbackProofAccounting([{ bytes, ref: { byteLength: bytes.byteLength, digest } }]);
+	const blob = digestBlob(bytes);
+	if (!blob.ok) throw new Error("invalid fixture ACL");
+	const book = createCreatorClosedRollbackProofAccounting([
+		{ bytes, ref: { byteLength: bytes.byteLength, digest: blob.value } },
+	]);
 	expect(book.maxBytes).toBe(count > 64 ? LARGE_ROOM_ORDINARY_PROOF_BYTES : CREATOR_ORDINARY_PROOF_MAX_BYTES);
 	expect(book.charge(bytes.slice())).toBe(true);
 	expect(book.chargedBytes).toBe(bytes.length);

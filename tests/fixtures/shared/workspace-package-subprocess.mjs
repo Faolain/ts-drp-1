@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, parse } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 function deterministicEnvironment() {
 	const environment = {};
@@ -97,7 +97,7 @@ export function workspacePackageImportHook(input) {
 		throw new TypeError("workspace package import hook is malformed");
 	}
 	const expectedImports = input.expectedImports;
-	const resolved = {};
+	const requests = [];
 	for (const [specifier, expectedPath] of Object.entries(expectedImports)) {
 		if (
 			typeof specifier !== "string" ||
@@ -123,22 +123,27 @@ export function workspacePackageImportHook(input) {
 		if (!plainRecord(manifest) || manifest.name !== packageName) {
 			throw new Error(`workspace package target mismatch for ${specifier}`);
 		}
-		let resolvedUrl;
-		try {
-			resolvedUrl = execFileSync(
-				process.execPath,
-				["--input-type=module", "--eval", `process.stdout.write(import.meta.resolve(${JSON.stringify(specifier)}))`],
-				{
-					cwd: packageDirectory,
-					encoding: "utf8",
-					env: deterministicEnvironment(),
-					maxBuffer: 1024 * 1024,
-				}
-			).trim();
-		} catch {
-			throw new Error(`workspace package target mismatch for ${specifier}`);
-		}
-		if (resolvedUrl.length === 0 || fileURLToPath(resolvedUrl) !== expectedPath) {
+		requests.push([specifier, pathToFileURL(`${packageDirectory}/package.json`).href]);
+	}
+	// Resolve every self-reference from its own package in one fresh Node process.
+	// A separate interpreter startup per export can dominate the native room run.
+	const source =
+		`const requests=${JSON.stringify(requests)};` +
+		`process.stdout.write(JSON.stringify(requests.map(([specifier,parent])=>{` +
+		`try{return import.meta.resolve(specifier,parent)}catch{return null}})));`;
+	const urls = JSON.parse(
+		execFileSync(process.execPath, ["--experimental-import-meta-resolve", "--input-type=module", "--eval", source], {
+			encoding: "utf8",
+			env: deterministicEnvironment(),
+			maxBuffer: 1024 * 1024,
+		})
+	);
+	if (!Array.isArray(urls) || urls.length !== requests.length)
+		throw new Error("workspace package resolution count mismatch");
+	const resolved = {};
+	for (const [index, [specifier]] of requests.entries()) {
+		const resolvedUrl = urls[index];
+		if (typeof resolvedUrl !== "string" || fileURLToPath(resolvedUrl) !== expectedImports[specifier]) {
 			throw new Error(`workspace package target mismatch for ${specifier}`);
 		}
 		resolved[specifier] = resolvedUrl;

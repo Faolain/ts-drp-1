@@ -69,6 +69,7 @@ import {
 } from "../../issuance-store/src/retirement.js";
 import { openReceivedCertificate } from "../src/creator-adoption.js";
 import { backgroundCheckpoint, createWorkCheckpoint } from "../src/internal/cooperative-work.js";
+import { creatorIssuanceUnionBytes } from "../src/internal/creator-capacity.js";
 import { encodeCreatorCloseMembership, openCreatorCloseMembership } from "../src/internal/creator-close-membership.js";
 import {
 	createCreatorClosedRollbackProofAccounting,
@@ -4456,6 +4457,7 @@ describe("optional native borrowing describes captured replacement custody", () 
 		return execute<Promise<{ beginWrite(): Promise<void>; release(): Promise<void>; accounting: typeof f.accounting }>>(
 			`${declaration("joinSourceReleases")}\n${declaration("closedRetirementEqual")}\n${declaration("completeSnapshotRecoveryInventoryIsPresent")}\n${declaration("acquireCreatorIssuanceMaintenanceProof").replace(/^export /, "")}\nacquireCreatorIssuanceMaintenanceProof(value,closeHold,currentTrust);`,
 			{
+				createCreatorClosedRollbackProofAccounting,
 				value: input,
 				closeHold: f.hold,
 				currentTrust: f.trust,
@@ -12518,6 +12520,7 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 			ReflectApply: Reflect.apply,
 			SetPrototypeValues: Set.prototype.values,
 			SetIteratorNext: Object.getPrototypeOf(new Set().values()).next,
+			creatorIssuanceUnionBytes,
 			ISSUANCE_RETIREMENT_LIMITS: { maxRows: 4096 },
 			AHE_BOUNDED_READ_LIMITS,
 			preparedMigrationTargetFloors: floors,

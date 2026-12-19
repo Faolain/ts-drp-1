@@ -778,9 +778,14 @@ function ordinaryProofLimit(bytes: Uint8Array): number {
  */
 export function createCreatorClosedRollbackProofAccounting(
 	initialBlobs: AheBoundedActiveRead["blobs"],
-	maintenance = false
+	maintenance = false,
+	currentAcl?: Uint8Array
 ): CreatorClosedRollbackProofAccounting {
-	let maxBytes: number = maintenance ? CREATOR_MAINTENANCE_PROOF_MAX_BYTES : CREATOR_ORDINARY_PROOF_MAX_BYTES;
+	let maxBytes: number = maintenance
+		? CREATOR_MAINTENANCE_PROOF_MAX_BYTES
+		: currentAcl
+			? ordinaryProofLimit(currentAcl)
+			: CREATOR_ORDINARY_PROOF_MAX_BYTES;
 	const bindReader = (blobs: AheBoundedActiveRead["blobs"]): void => {
 		if (!blobs.some((blob) => largeSettlementAcl(blob.bytes))) return;
 		if (!maintenance) maxBytes = LARGE_ROOM_ORDINARY_PROOF_BYTES;
@@ -798,7 +803,9 @@ export function createCreatorClosedRollbackProofAccounting(
 
 	const sequences = initialBlobs.map((blob) => ({
 		bytes: blob.bytes,
-		length: blob.bytes.byteLength,
+		get length(): number {
+			return this.bytes.byteLength;
+		},
 		protected: true,
 		snapshotScopes: [] as SnapshotQuarantineScopeKey[],
 		nativeReaderRefs: [] as GenerationRef[],
@@ -861,13 +868,18 @@ export function createCreatorClosedRollbackProofAccounting(
 			snapshotScope !== undefined && exactBytes.byteLength > 4096 ? compactProofSnapshot(exactBytes) : undefined;
 		const entry = {
 			bytes: exactBytes,
-			length: exactBytes.byteLength,
+			get length(): number {
+				return this.bytes.byteLength;
+			},
 			protected: protectedMaterial,
 			snapshotScopes: snapshotScope === undefined ? [] : [snapshotScope],
 			nativeReaderRefs: nativeRef === undefined ? [] : [nativeRef],
 		};
 		if (compact !== undefined) {
-			Object.defineProperty(entry, "bytes", { get: compact.open, enumerable: true });
+			Object.defineProperties(entry, {
+				bytes: { get: compact.open, enumerable: true },
+				length: { value: exactBytes.byteLength, enumerable: true },
+			});
 			observeRoomRetention({
 				kind: "creator-compact-proof-snapshot",
 				canonicalBytes: entry.length,
@@ -893,6 +905,8 @@ export function createCreatorClosedRollbackProofAccounting(
 			if (length > maxBytes - chargedBytes) return false;
 			chargedBytes += length;
 			unknownBytes += length;
+			if (currentAcl !== undefined && maxBytes === LARGE_ROOM_ORDINARY_PROOF_BYTES)
+				observeRoomRetention({ kind: "creator-large-room-ordinary", chargedBytes });
 			return true;
 		},
 	});
@@ -1044,7 +1058,9 @@ export function createCreatorClosedRollbackProofAccounting(
 					if (entry === undefined) {
 						entry = {
 							bytes: step.bytes,
-							length: step.bytes.byteLength,
+							get length(): number {
+								return this.bytes.byteLength;
+							},
 							protected: step.use.protected,
 							snapshotScopes: [],
 							nativeReaderRefs: [],
@@ -10716,7 +10732,11 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(
 		}
 		if (journalCorrespondence === undefined) throw unavailable;
 		const initialBlobs = reader.blobs;
-		const accounting = createCreatorClosedRollbackProofAccounting(initialBlobs);
+		const accounting = createCreatorClosedRollbackProofAccounting(
+			initialBlobs,
+			false,
+			runtime.readRuntime().exactCanonicalLatchedAclBytes
+		);
 		// Source-bound native append compares the FULL materialized control, not
 		// compact native progress+immutable-plan carriers. Pay its own occurrence
 		// in THIS ordinary book before dimensions/capacity can be captured.
@@ -10857,7 +10877,11 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(
 				if (quoteStateDebug()) {
 					// TS_DRP_DEBUG_QUOTE_STATE=1: the full recomputation into a second fresh book must reach the same
 					// entries, uses, amount and deferred census encoding; any divergence refuses this quote.
-					const crossBook = createCreatorClosedRollbackProofAccounting(initialBlobs),
+					const crossBook = createCreatorClosedRollbackProofAccounting(
+							initialBlobs,
+							false,
+							runtime.readRuntime().exactCanonicalLatchedAclBytes
+						),
 						theirs = proofMaterialOwners.get(crossBook);
 					if (theirs === undefined) throw unavailable;
 					requireLaw(
@@ -11598,7 +11622,8 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 	terminalWithdrawal = false,
 	maintenancePurpose?: "archive-close",
 	prepareData?: (data: CreatorIssuanceMaintenancePreparationData) => Promise<void>,
-	authentication?: CreatorClosedSourceAuthentication
+	authentication?: CreatorClosedSourceAuthentication,
+	currentAcl?: Uint8Array
 ): Promise<CreatorIssuanceMaintenanceProof> {
 	// Purpose selects the existing finite maintenance entitlement, not operation,
 	// fence or retirement authority. Archive close is not an adoption-fence shortcut.
@@ -11792,6 +11817,13 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 		const snapshotInventory = await snapshotCall(() =>
 			snapshotInventoryRead({ objectId: input.objectId }, { signal: input.signal })
 		);
+		// This is the ONE original proof lifetime. authenticate consumes this
+		// same book; it must not create/reset a second preparation allowance.
+		const accounting = createCreatorClosedRollbackProofAccounting(
+			[],
+			mandatoryAdoptionFence || terminalWithdrawal || maintenancePurpose === "archive-close",
+			currentAcl
+		);
 		let nativePreparation: Parameters<typeof acquireClosedData>[12];
 		// The mandatory adoption fence reads its retained closed data ONCE, under
 		// the custody it already holds: the original held path, with complete
@@ -11808,12 +11840,6 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 			snapshotInventory.owner.migration === "ready" &&
 			(snapshotInventory.legacyScopes?.length ?? 0) === 0
 		) {
-			// This is the ONE original proof lifetime. authenticate consumes this
-			// same book; it must not create/reset a second preparation allowance.
-			const accounting = createCreatorClosedRollbackProofAccounting(
-				[],
-				mandatoryAdoptionFence || terminalWithdrawal || maintenancePurpose === "archive-close"
-			);
 			let original: Awaited<ReturnType<typeof captureNativeImages>> | undefined = await captureNativeImages();
 			for (const bytes of creatorIssuanceMaintenanceObservationCarriers({
 				journal: original.journal.value,
@@ -11838,7 +11864,6 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 				/* Diagnostics never grant custody. */
 			}
 			nativePreparation = Object.freeze({
-				accounting,
 				journal: original.journal.value,
 				...(prepareData === undefined || maintenancePurpose === "archive-close"
 					? {}
@@ -12025,7 +12050,8 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 				: Object.freeze({ inventory: snapshotInventory, read: snapshotInventoryRead, targets: [] }),
 			nativePreparation,
 			false,
-			mandatoryAdoptionFence ? authentication : undefined
+			mandatoryAdoptionFence ? authentication : undefined,
+			accounting
 		);
 		nativePreparation = undefined;
 		if (preparationFailed) throw preparationFailure;
@@ -12451,7 +12477,6 @@ async function acquireClosedData(
 	snapshotPreparation?: CapturedSnapshot["snapshotPreparation"],
 	nativePreparation?: Readonly<{
 		journal: LiveJournalRetirementImageObservation;
-		accounting: CreatorClosedRollbackProofAccounting;
 		prepare?(
 			data: Readonly<{
 				facts: ObservationFacts;
@@ -12465,7 +12490,8 @@ async function acquireClosedData(
 		qualify(accounting: CreatorClosedRollbackProofAccounting): Promise<NativeReadReservation>;
 	}>,
 	sealedHostTurns = false,
-	authentication?: CreatorClosedSourceAuthentication
+	authentication?: CreatorClosedSourceAuthentication,
+	issuanceAccounting?: CreatorClosedRollbackProofAccounting
 ): Promise<CreatorClosedRollbackDataResult> {
 	// The maintenance job captured these input bindings before its first pass.
 	// A new observation object still owns every actual read and native lifetime;
@@ -12887,7 +12913,7 @@ async function acquireClosedData(
 			maintenance,
 			parsing,
 			closeHold,
-			nativePreparation?.accounting,
+			issuanceAccounting,
 			acquireRoles === undefined
 				? undefined
 				: {

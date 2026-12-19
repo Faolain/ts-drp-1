@@ -3279,7 +3279,8 @@ async function prepareCreatorIssuanceMaintenanceQuote(
 						prepared = await prepare(data);
 					}
 				: undefined,
-			fenceReplay === undefined ? undefined : Object.freeze({ replay: fenceReplay, lane: "adoption-fence" })
+			fenceReplay === undefined ? undefined : Object.freeze({ replay: fenceReplay, lane: "adoption-fence" }),
+			registration.exactCanonicalLatchedAclBytes
 		);
 	} finally {
 		fenceReplay?.dispose();

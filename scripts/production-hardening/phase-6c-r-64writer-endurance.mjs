@@ -741,6 +741,8 @@ async function runWorker() {
 	Reflect.set(globalThis, "__warmProofEvent", (event) => {
 		if (event === null || typeof event !== "object") return;
 		const kind = event.kind;
+		if (kind === "creator-large-room-ordinary")
+			peakOrdinaryProofBytes = Math.max(peakOrdinaryProofBytes, event.chargedBytes);
 		if (kind === "creator-large-room-union") unionBytes = Math.max(unionBytes, event.bytes);
 		if (kind === "creator-compact-settlement") frontierBytes = Math.max(frontierBytes, event.bytes);
 		if (kind === "creator-compact-proof-snapshot") {
