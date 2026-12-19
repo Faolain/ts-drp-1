@@ -55,7 +55,8 @@ export async function openChatCreatorArchive(
 			maxArtifacts: 65536,
 			maxAppendArtifacts: 1024,
 			maxAppendEncodedBytes: 16777216,
-			maxControlBytes: 1048576,
+			// Creator maintenance reserves 10x maxControlBytes inside AHE_BOUNDED_READ_LIMITS.maxUnionBytes (768 KiB).
+			maxControlBytes: 16384,
 			maxReadPageEntries: 64,
 			maxReadPageBytes: 4194304,
 			maxReadHandles: 4,
