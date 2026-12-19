@@ -12,6 +12,8 @@ import { keymap } from "@tiptap/pm/keymap";
 import { type DOMOutputSpec, Schema } from "@tiptap/pm/model";
 import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { Decoration, DecorationSet, EditorView } from "@tiptap/pm/view";
+
+import type { LocalSelectionRange, RichTextSurfaceController } from "./richtext-editor-surface";
 import {
 	applyRemoteStepsToProseMirrorTransaction,
 	cmOffsetToRawOffset,
@@ -25,7 +27,6 @@ import {
 	type RichTextEditOperation,
 	type RichTextState,
 } from "../../../packages/blueprints/dist/src/richtext/index.js";
-import type { LocalSelectionRange, RichTextSurfaceController } from "./richtext-editor-surface";
 
 interface Host {
 	editorEl: HTMLElement;

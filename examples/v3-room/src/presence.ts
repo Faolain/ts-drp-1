@@ -2,6 +2,7 @@ import { decodeCanonical } from "@ts-drp/canonical";
 import type { DRPNode } from "@ts-drp/node";
 import type { V3RoomSession } from "@ts-drp/node/v3-room";
 import type { RoomWorkerEphemeralFrame, RoomWorkerEphemeralPublishInput } from "@ts-drp/room-worker";
+
 import { createV3RoomEphemeralManager } from "./ephemeral.js";
 
 export interface PresencePort {

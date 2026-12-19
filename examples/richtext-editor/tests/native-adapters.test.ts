@@ -3,7 +3,6 @@ import { closeHistory, history, undo } from "@tiptap/pm/history";
 import { EditorState } from "@tiptap/pm/state";
 import { expect, it, vi } from "vitest";
 
-import { schema } from "../src/native-editors";
 import {
 	applyRemoteStepsToProseMirrorTransaction,
 	applyRichTextOperation,
@@ -13,6 +12,7 @@ import {
 	getRichTextVisibleText,
 	resolveRichTextMarks,
 } from "../../../packages/blueprints/dist/src/richtext/index.js";
+import { schema } from "../src/native-editors";
 
 it("applies native marked transactions and disjoint ChangeSets without echo or remote history", () => {
 	const initialState = createRichTextState();

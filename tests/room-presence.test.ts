@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+
 import { type PresencePort, trackPresence } from "../examples/v3-room/src/presence.js";
 import {
 	cmOffsetToRawOffset,
@@ -68,7 +69,7 @@ it("keeps UTF-16 editor offsets separate from UTF-8 payload bytes and closes cur
 	expect(cmOffsetToRawOffset(text, 3)).toBe(4);
 	const state = createRichTextState(text);
 	const unsubscribe = vi.fn(),
-		publish = vi.fn(async () => true);
+		publish = vi.fn(() => Promise.resolve(true));
 	const sync = createRichTextEphemeralCursorSync(
 		{ subscribe: () => unsubscribe, publish },
 		{ getState: () => state, color: "#abcdef", name: "Zoë" }
