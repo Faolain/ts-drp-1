@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
+
 import type { OperatorOptions, Role } from "../program.js";
 import { mirror } from "./mirror.js";
 import { relay } from "./relay.js";
@@ -55,44 +56,47 @@ export async function startOperator(role: Role, options: OperatorOptions): Promi
 			: role === "signer"
 				? signer(options, identity)
 				: mirror(options, identity);
-	const server = createServer(async (req, res) => {
-		try {
-			const url = new URL(req.url ?? "/", "http://localhost");
-			const chunks: Buffer[] = [];
-			let size = 0;
-			for await (const chunk of req) {
-				size += chunk.length;
-				if (size > 4 * 1024 * 1024) {
-					res.writeHead(413).end();
+	const server = createServer((req, res) => {
+		void (async (): Promise<void> => {
+			try {
+				const url = new URL(req.url ?? "/", "http://localhost");
+				const chunks: Buffer[] = [];
+				let size = 0;
+				for await (const chunk of req) {
+					size += chunk.length;
+					if (size > 4 * 1024 * 1024) {
+						res.writeHead(413).end();
+						return;
+					}
+					chunks.push(chunk);
+				}
+				const result =
+					req.method === "GET" && url.pathname === "/health"
+						? {
+								role,
+								operatorGroup: options.operatorGroup,
+								publicKey: Buffer.from(identity.publicKey).toString("hex"),
+								...service.status(),
+							}
+						: await service.handle?.(req.method ?? "", url, new Uint8Array(Buffer.concat(chunks)));
+				if (!result) {
+					res.writeHead(404).end();
 					return;
 				}
-				chunks.push(chunk);
+				if (result instanceof Uint8Array)
+					res.writeHead(200, { "Content-Type": "application/octet-stream" }).end(result);
+				else
+					res
+						.writeHead(200, { "Content-Type": "application/json" })
+						.end(
+							JSON.stringify(result, (_, value: unknown) =>
+								value instanceof Uint8Array ? Buffer.from(value).toString("base64") : value
+							)
+						);
+			} catch {
+				res.writeHead(400).end("invalid request");
 			}
-			const result =
-				req.method === "GET" && url.pathname === "/health"
-					? {
-							role,
-							operatorGroup: options.operatorGroup,
-							publicKey: Buffer.from(identity.publicKey).toString("hex"),
-							...service.status(),
-						}
-					: await service.handle?.(req.method ?? "", url, new Uint8Array(Buffer.concat(chunks)));
-			if (!result) {
-				res.writeHead(404).end();
-				return;
-			}
-			if (result instanceof Uint8Array) res.writeHead(200, { "Content-Type": "application/octet-stream" }).end(result);
-			else
-				res
-					.writeHead(200, { "Content-Type": "application/json" })
-					.end(
-						JSON.stringify(result, (_, value: unknown) =>
-							value instanceof Uint8Array ? Buffer.from(value).toString("base64") : value
-						)
-					);
-		} catch {
-			res.writeHead(400).end("invalid request");
-		}
+		})();
 	});
 	try {
 		server.listen(port, "127.0.0.1");

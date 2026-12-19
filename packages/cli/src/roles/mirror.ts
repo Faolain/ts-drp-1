@@ -15,6 +15,7 @@ import {
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+
 import type { OperatorOptions } from "../program.js";
 import type { Identity, Service } from "./service.js";
 

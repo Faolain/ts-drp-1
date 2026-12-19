@@ -4,6 +4,7 @@ import {
 	vertexCanonicalBytes,
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 import { generateKeyPairSync, sign } from "node:crypto";
+
 import {
 	appendArchiveIndex,
 	type ArchiveLimits,

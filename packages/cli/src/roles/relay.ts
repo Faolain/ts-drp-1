@@ -7,6 +7,7 @@ import { tcp } from "@libp2p/tcp";
 import { webSockets } from "@libp2p/websockets";
 import { yamux } from "@libp2p/yamux";
 import { createLibp2p, type Libp2pOptions } from "libp2p";
+
 import type { OperatorOptions } from "../program.js";
 import type { Service } from "./service.js";
 

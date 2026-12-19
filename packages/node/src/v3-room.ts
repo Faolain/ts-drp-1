@@ -1,10 +1,3 @@
-import {
-	type ReleaseResult,
-	releaseRollbackGeneration,
-	type RollbackMaintenance,
-	rollbackPolicyBytes,
-	type RollbackReleaseRequest,
-} from "./internal/archive-release.js";
 export type {
 	RollbackMaintenance,
 	RollbackObservation,
@@ -257,6 +250,13 @@ import {
 	createHttpArchiveMirrorTransport,
 	createVerifiedArchivePageSource,
 } from "./internal/archive-live-bridge.js";
+import {
+	type ReleaseResult,
+	releaseRollbackGeneration,
+	type RollbackMaintenance,
+	rollbackPolicyBytes,
+	type RollbackReleaseRequest,
+} from "./internal/archive-release.js";
 import type {
 	AuthorSequenceVector,
 	AuthorSequenceVectorKind,

@@ -1,3 +1,4 @@
+import type { SignedArchiveAvailabilityReceipt } from "@ts-drp/compaction";
 import {
 	ARCHIVE_WIRE_RESPONSE_PREFIX,
 	createHttpArchiveMirrorTransport,
@@ -8,17 +9,17 @@ import {
 	type RollbackObservation,
 	rollbackPolicyDigest,
 } from "@ts-drp/node/v3-room";
-import type { SignedArchiveAvailabilityReceipt } from "@ts-drp/compaction";
-import { DatabaseSync } from "node:sqlite";
-import { createSqliteRollbackMaintenance } from "../packages/storage-node/src/internal/archive-release.js";
 import { once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
-import { buildArchiveFixture, LIMITS, ROOM_ID } from "../packages/compaction/tests/archive-fixture.js";
+
 import { main } from "../packages/cli/src/run.js";
+import { buildArchiveFixture, LIMITS, ROOM_ID } from "../packages/compaction/tests/archive-fixture.js";
+import { createSqliteRollbackMaintenance } from "../packages/storage-node/src/internal/archive-release.js";
 
 it("serves relay discovery over an ephemeral websocket", async () => {
 	const host = await main([

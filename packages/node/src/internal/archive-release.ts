@@ -5,6 +5,7 @@ import {
 	verifyArchiveAvailabilityReceipt,
 	verifyArchiveSegmentBlobAgainstRoot,
 } from "@ts-drp/compaction";
+
 import type { ArchiveManifest, ArchiveSegmentFetchResult, ArchiveSegmentTransport } from "./archive-live-bridge.js";
 
 /** Canonical policy bound by the certified cut. */

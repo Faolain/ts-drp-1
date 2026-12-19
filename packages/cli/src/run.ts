@@ -4,8 +4,8 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { type OperatorHost, startOperator } from "./roles/service.js";
 import { createCliProgram, type OperatorOptions, type Role } from "./program.js";
+import { type OperatorHost, startOperator } from "./roles/service.js";
 import { startConfiguredV3CanvasDaemon } from "./v3-canvas.js";
 
 /**

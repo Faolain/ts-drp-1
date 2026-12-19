@@ -1,4 +1,5 @@
 import { Command } from "commander";
+
 import { VERSION } from "./version.js";
 
 export type Role = "relay" | "mirror" | "signer";

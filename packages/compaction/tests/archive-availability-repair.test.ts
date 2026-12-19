@@ -1,6 +1,7 @@
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { describe, expect, it, vi } from "vitest";
 
+import { buildArchiveFixture, hex, LIMITS, ROOM_ID } from "./archive-fixture.js";
 import {
 	decodeRleAvailabilityBitmap,
 	encodeRleAvailabilityBitmap,
@@ -26,7 +27,6 @@ import {
 	verifyArchiveSegmentBlobAgainstRoot,
 	verifyArchiveSegmentIntegrityFast,
 } from "../src/index.js";
-import { buildArchiveFixture, hex, LIMITS, ROOM_ID } from "./archive-fixture.js";
 
 function requireFixture<T>(value: T | undefined | null): T {
 	if (value == null) throw new Error("Missing test fixture");

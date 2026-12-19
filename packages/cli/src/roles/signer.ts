@@ -4,6 +4,7 @@ import { openCertifiedSuccessorTrust } from "@ts-drp/protocol-v3/creator-close";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+
 import type { OperatorOptions } from "../program.js";
 import type { Identity, Service } from "./service.js";
 
@@ -66,8 +67,9 @@ export function signer(options: OperatorOptions, identity: Identity): Service {
 			const signature = await identity.sign(hashDomain("ts-drp/operator-witness/v1", payload));
 			return { payload, signature: new Uint8Array(signature) };
 		},
-		async close(): Promise<void> {
+		close(): Promise<void> {
 			db.close();
+			return Promise.resolve();
 		},
 	};
 }
