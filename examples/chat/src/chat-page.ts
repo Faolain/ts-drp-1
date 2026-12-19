@@ -3,6 +3,9 @@
  * the main thread with `?mainThread`): the views it renders are chat-room.ts's, and its controls call
  * the room through ChatPageRoom.
  */
+import { chatArchiveMessageKey } from "./v3-chat-message";
+import { attach, createManifest, readAttachment, verifyManifest } from "./attachment";
+import type { PrivacyAction } from "./chat-keys";
 import { V3RoomBusy, V3RoomNotReachingHost, V3RoomReadOnly, V3RoomSuccessorUnavailable } from "@ts-drp/example-v3-room";
 
 import type {
@@ -46,7 +49,9 @@ declare global {
 /** The room as the page's controls reach it. */
 export interface ChatPageRoom {
 	open(operation: "create" | "join", invite: string): Promise<Readonly<{ view: ChatView; role: ChatOpenRole }>>;
-	send(text: string): Promise<ChatSendOutcome>;
+	loadOlderArchivePage(): Promise<string>;
+	privacy(action: PrivacyAction): Promise<string>;
+	send(text: string, encrypted?: boolean): Promise<ChatSendOutcome>;
 	changeWriter(kind: "grant" | "revoke", target: string): Promise<boolean>;
 }
 
@@ -142,6 +147,24 @@ export function createChatPage(): ChatPage {
 	let closing = false;
 	let disposeCopy: (() => void) | undefined;
 
+	const input = (id: string): HTMLInputElement => document.getElementById(id) as HTMLInputElement;
+	const transfer = document.getElementById("transfer") as HTMLTextAreaElement;
+	const privacy = async (action: PrivacyAction): Promise<void> => {
+		const label = document.getElementById("privacyStatus") as HTMLElement;
+		try {
+			if (!room) return;
+			const result = await room.privacy(action);
+			if (action.kind === "request" || action.kind === "grant") {
+				transfer.value = result;
+				label.textContent = "Ready to copy";
+			} else {
+				label.textContent = result;
+				if (action.kind === "import") transfer.value = "";
+			}
+		} catch (error) {
+			label.textContent = String(error);
+		}
+	};
 	const render = (): void => {
 		const roomId = current?.roomId;
 		if (roomId !== renderedRoomId) {
@@ -153,7 +176,14 @@ export function createChatPage(): ChatPage {
 			(document.getElementById("chatInviteRow") as HTMLElement).hidden = roomId === undefined;
 			renderedRoomId = roomId;
 		}
+		const older = document.getElementById("older") as HTMLButtonElement;
+		older.hidden = !roomId;
+		input("privacy").hidden = !roomId;
+		input("rotate").hidden = input("grant").hidden = !current?.admin;
+		(document.getElementById("epoch") as HTMLElement).textContent = "Epoch " + current?.epoch;
 		const chat = document.getElementById("chat") as HTMLElement;
+		const offset = chat.scrollHeight - chat.scrollTop;
+		const pinned = offset <= chat.clientHeight + 2;
 		chat.replaceChildren();
 		// The shared window plus the messages only this device still keeps (each once), each author's messages
 		// in their signed display-time order, authors interleaved by admitted order (shippingChatDisplayOrder).
@@ -182,12 +212,44 @@ export function createChatPage(): ChatPage {
 				sender.appendChild(createPeerNameElement(message.author));
 				const content = document.createElement("div");
 				content.className = "message-content";
-				content.textContent = message.text;
+				const attachment = readAttachment(message.text);
+				content.textContent = attachment.text;
+				const hide = document.createElement("button");
+				hide.textContent = "Hide locally";
+				hide.onclick = (): Promise<void> =>
+					privacy({ kind: "hide", key: chatArchiveMessageKey(message.author, message.clientOperationId) });
+				row.append(hide);
+				if (attachment.manifest && attachment.bytes) {
+					const { manifest, bytes } = attachment;
+					const label = document.createElement("label");
+					label.textContent = "Verify " + manifest.mime + " · " + manifest.size + " bytes · SHA-256 " + manifest.digest;
+					const file = document.createElement("input");
+					file.type = "file";
+					file.onchange = async (): Promise<void> => {
+						const data = file.files?.[0];
+						if (data)
+							(document.getElementById("privacyStatus") as HTMLElement).textContent = (await verifyManifest(
+								bytes,
+								new Uint8Array(await data.arrayBuffer()),
+								data.type || "application/octet-stream"
+							))
+								? "Attachment verified"
+								: "Attachment mismatch";
+					};
+					label.append(file);
+					row.append(label);
+				}
 				row.append(timestamp, sender, content);
+				if (message.verifiedEpoch !== undefined) {
+					const badge = document.createElement("small");
+					badge.textContent = "✓ Merkle verified · epoch " + message.verifiedEpoch;
+					row.append(badge);
+					row.title = "Verified against the certified room archive";
+				}
 				styleMessageElement(row, message.author);
 				chat.appendChild(row);
 			}
-			chat.scrollTop = chat.scrollHeight;
+			chat.scrollTop = pinned ? chat.scrollHeight : chat.scrollHeight - offset;
 		}
 		const blocked = current === undefined ? "" : current.sendBlocked;
 		sendButton.disabled = closing || issueTask !== undefined || blocked !== undefined;
@@ -247,7 +309,15 @@ export function createChatPage(): ChatPage {
 			return;
 		}
 		try {
-			const outcome = await selected.send(text);
+			const file = input("attachment").files?.[0];
+			const body = file
+				? attach(
+						text,
+						await createManifest(new Uint8Array(await file.arrayBuffer()), file.type || "application/octet-stream")
+					)
+				: text;
+			const outcome = await selected.send(body, input("encrypt").checked);
+			if (outcome === "sent" && file === input("attachment").files?.[0]) input("attachment").value = "";
 			if (outcome !== "sent") return;
 			if (messageInput.value === text) messageInput.value = "";
 			status("Message accepted locally; remote delivery follows the room transport.", "ready");
@@ -371,6 +441,25 @@ export function createChatPage(): ChatPage {
 			disposeCopy = setupCopyButton();
 			createButton.addEventListener("click", () => startOpen("create"));
 			joinButton.addEventListener("click", () => startOpen("join"));
+			const older = document.getElementById("older") as HTMLButtonElement;
+			for (const kind of ["request", "grant", "import", "rotate", "erase"] as const)
+				input(kind).onclick = (): void => {
+					const epoch = input("keyEpoch").valueAsNumber;
+					if (kind === "erase" && !confirm("Destroy this device’s key for epoch " + epoch + "? This cannot be undone."))
+						return;
+					void privacy({ kind, epoch, token: transfer.value });
+				};
+			older.onclick = async (): Promise<void> => {
+				older.disabled = true;
+				const label = document.getElementById("archiveStatus") as HTMLElement;
+				try {
+					label.textContent = await selected.loadOlderArchivePage();
+				} catch (error) {
+					label.textContent = String(error);
+				} finally {
+					older.disabled = false;
+				}
+			};
 			sendButton.addEventListener("click", startIssue);
 			grantButton.addEventListener("click", () => startMemberChange("grant"));
 			revokeButton.addEventListener("click", () => startMemberChange("revoke"));
