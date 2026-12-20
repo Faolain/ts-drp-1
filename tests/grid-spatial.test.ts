@@ -83,3 +83,29 @@ it("matches v2 across batches and moves, and folds and encodes a large board fas
 	expect(spatial.encodeCanonicalState(tiled)).toEqual(encodeCanonical(zoneStateV2ToV3(flat, true)));
 	expect(end - middle).toBeLessThan(middle - start);
 });
+
+it("charges shared tile headers once and bounds cross-tile replacements in either order", () => {
+	const kernel = createZoneStateKernel(author, peer, "spatial");
+	const start = spatial.apply(spatial.emptyState(), roster, author).state;
+	const placements = Array.from({ length: 127 }, (_, i) => place(String(i), -1, 1));
+	const base = placements.reduce((state, op) => spatial.apply(state, op).state, start);
+	const growth = kernel.createPlacementGrowthProjection({
+		exactCanonicalBaseStateBytes: [encodeCanonical(base)],
+		currentOperations: [],
+		protectedOperations: [],
+		recoveryOperations: [],
+	});
+	if (!growth) throw new Error("missing spatial growth projection");
+	const sameTile = place("new", -16, 0);
+	const otherTile = place("new", 0, 0);
+	for (const candidate of [otherTile, sameTile]) {
+		const exact = encodeCanonical(spatial.apply(base, candidate).state);
+		expect(growth.quote(candidate)?.byteLength).toBe(exact.byteLength);
+	}
+	expect(growth.advance([sameTile])).toBe(true);
+	const bound = growth.quote(otherTile);
+	if (!bound) throw new Error("missing relocation bound");
+	for (const last of [sameTile, otherTile]) {
+		expect(encodeCanonical(spatial.apply(base, last).state).byteLength).toBeLessThanOrEqual(bound.byteLength);
+	}
+});

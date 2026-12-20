@@ -343,17 +343,32 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 			};
 			return resource;
 		};
-		let rowBytes = 0;
-		const includeBlock = (block) => {
+		const unit = canonicalRecordResourceForSizing({ id: "x", kind: "x", x: 0, y: 0 });
+		const tileCounts = new Map();
+		// Track the framing of each occupied tile separately from the widest block per ID.
+		// A quote only overlays the tiles it touches. If an ID can occur in different
+		// tiles, any replay order is possible, so fall back to singleton framing.
+		const arrayHeader = (n) => canonicalArrayResourceForSizing(n, unit).byteLength - n * unit.byteLength;
+		const totals = { count: 0, sum: 0, tiles: 0, extraHeaderBytes: 0, relocated: false };
+		const addPlacement = (block, changes, counts, next) => {
 			const resource = canonicalRecordResourceForSizing(block);
-			const prior = rows.get(block.id);
-			// The captured block schema always has four primitive fields. Its
-			// item/depth shape is identical; keep the widest actual version per id.
+			const prior = changes.get(block.id) ?? rows.get(block.id);
+			const tile = spatial ? Math.floor(block.x / 16) + "," + Math.floor(block.y / 16) : undefined;
+			if (prior === undefined) {
+				next.count++;
+				if (spatial) {
+					const n = counts.get(tile) ?? tileCounts.get(tile) ?? 0;
+					if (n === 0) next.tiles++;
+					next.extraHeaderBytes += arrayHeader(n + 1) - arrayHeader(n);
+					counts.set(tile, n + 1);
+				}
+			} else if (prior.tile !== tile) next.relocated = true;
 			if (prior === undefined || resource.byteLength > prior.byteLength) {
-				rows.set(block.id, resource);
-				rowBytes += resource.byteLength - (prior?.byteLength ?? 0);
+				changes.set(block.id, { byteLength: resource.byteLength, tile });
+				next.sum += resource.byteLength - (prior?.byteLength ?? 0);
 			}
 		};
+		const includeBlock = (block) => addPlacement(block, rows, tileCounts, totals);
 		const includeHeader = (state) => {
 			headers.push({
 				version: state.version,
@@ -417,7 +432,6 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 			// All captured blocks have the same primitive four-field item/depth
 			// shape. Original ARRAY algebra supplies count/framing; only the sum of
 			// exact child bytes varies. Never rebuild the complete child vector.
-			const unit = canonicalRecordResourceForSizing({ id: "x", kind: "x", x: 0, y: 0 });
 			const minimumPlacementBytes = canonicalRecordResourceForSizing({
 				action: "placeBlock",
 				id: "x",
@@ -426,16 +440,25 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 				y: 0,
 			}).byteLength;
 			const rosterUnit = canonicalRecordResourceForSizing({ author: creatorAuthor, peerId: "x", order: 0 });
-			const bound = (count, sum, roster) => {
+			const bound = ({ count, sum, tiles, extraHeaderBytes, relocated }, roster) => {
 				const uniform = canonicalArrayResourceForSizing(count, unit);
 				const blocks = { ...uniform, byteLength: uniform.byteLength + sum - count * unit.byteLength };
-				// At most one nonempty tile per ID. Singleton framing bounds every grouping.
-				const nested = spatial
-					? canonicalArrayResourceForSizing(count, canonicalArrayResourceForSizing(1, unit))
-					: undefined;
-				const board = nested
-					? { blockChunks: { ...nested, byteLength: nested.byteLength + sum - count * unit.byteLength } }
-					: { blocks };
+				let board = { blocks };
+				if (spatial) {
+					// Each inner array adds its own framing and one slot per block.
+					// Unknown future coordinates also require one possible tile per ID.
+					const empty = canonicalArrayResourceForSizing(0, unit);
+					const outer = canonicalArrayResourceForSizing(relocated ? count : tiles, empty);
+					// The outer resource already includes an empty array header per tile.
+					// A singleton has the same header width as an empty array.
+					board = {
+						blockChunks: {
+							byteLength: outer.byteLength + sum + (relocated ? 0 : extraHeaderBytes),
+							items: outer.items + uniform.items - 1,
+							maxDepth: count === 0 ? 0 : uniform.maxDepth + 1,
+						},
+					};
+				}
 				const resources = headers.map((header) => canonicalRecordResourceForSizing({ ...header, ...board, roster }));
 				const resource = Object.freeze({
 					byteLength: Math.max(...resources.map((row) => row.byteLength)),
@@ -447,23 +470,15 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 				// local planner availability, never a new operation validity limit.
 				return !bounded || (resource.items <= 16_384 && resource.maxDepth <= 16) ? resource : undefined;
 			};
-			if (bound(rows.size, rowBytes, rosterResource) === undefined) return undefined;
+			if (bound(totals, rosterResource) === undefined) return undefined;
 			const prepare = (operations) => {
 				const values = denseDataArray(operations);
 				if (values === undefined) return undefined;
 				const changed = new Map();
-				let count = rows.size,
-					sum = rowBytes,
-					roster = { ...rosterResource };
-				const addBlock = (block) => {
-					const resource = canonicalRecordResourceForSizing(block),
-						prior = changed.get(block.id) ?? rows.get(block.id);
-					if (prior === undefined || resource.byteLength > prior.byteLength) {
-						changed.set(block.id, resource);
-						count += prior === undefined ? 1 : 0;
-						sum += resource.byteLength - (prior?.byteLength ?? 0);
-					}
-				};
+				const counts = new Map();
+				const next = { ...totals };
+				let roster = { ...rosterResource };
+				const addBlock = (block) => addPlacement(block, changed, counts, next);
 				const addRoster = (members) => {
 					const resource = canonicalArrayResourcesForSizing(
 						members.map((member) => canonicalRecordResourceForSizing(member))
@@ -475,8 +490,8 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 					};
 				};
 				for (const operation of values) if (!includeOperation(operation, addBlock, addRoster)) return undefined;
-				const resource = bound(count, sum, roster);
-				return resource === undefined ? undefined : { changed, count, sum, roster, resource };
+				const resource = bound(next, roster);
+				return resource === undefined ? undefined : { changed, counts, totals: next, roster, resource };
 			};
 			return Object.freeze({
 				advance: (operations) => {
@@ -484,7 +499,8 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 						const next = prepare(operations);
 						if (next === undefined) return false;
 						for (const [id, resource] of next.changed) rows.set(id, resource);
-						rowBytes = next.sum;
+						for (const [tile, count] of next.counts) tileCounts.set(tile, count);
+						Object.assign(totals, next.totals);
 						rosterResource = next.roster;
 						return true;
 					} catch {
@@ -502,7 +518,7 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 				// protected material. No candidate, fabricated operation or reducer.
 				quoteWithoutApplicationCandidate: () => {
 					try {
-						return bound(rows.size, rowBytes, rosterResource);
+						return bound(totals, rosterResource);
 					} catch {
 						return undefined;
 					}
@@ -531,7 +547,7 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 						)
 							return undefined;
 						if (actions === 0 || budget === 0) {
-							const resource = bound(rows.size, rowBytes, rosterResource);
+							const resource = bound(totals, rosterResource);
 							return resource === undefined
 								? undefined
 								: Object.freeze({
@@ -557,7 +573,7 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 						// Byte and item maxima need not occur together. This rectangle
 						// uses existing roster bytes plus the aggregate growth budget,
 						// and independently dominates every possible roster item shape.
-						const resource = bound(count, rowBytes, roster);
+						const resource = bound({ ...totals, count, relocated: true }, roster);
 						if (resource === undefined || !Number.isSafeInteger(resource.byteLength + budget)) return undefined;
 						return Object.freeze({
 							byteLength: resource.byteLength + budget,

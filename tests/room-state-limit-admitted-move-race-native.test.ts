@@ -1,5 +1,4 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Native room helpers retain fixture types. */
-import { encodeCanonical } from "@ts-drp/canonical";
 import type { DurableIssuanceOutboxRecord } from "@ts-drp/issuance-store";
 import { afterEach, expect, it } from "vitest";
 
@@ -7,6 +6,7 @@ import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixtu
 import { settlementDelivery, type SettlementRoom } from "./fixtures/track-m/settlement-room.js";
 import { declinedMove, stateLimitDeclineViolation } from "./fixtures/track-m-apps/declined-move.js";
 import type { DeclinedMove } from "./fixtures/track-m-apps/long-room-driver.js";
+import { block, type Block, type Projection, stateBytesWith } from "./fixtures/track-x/grid-state-limit.js";
 import { isControl } from "./fixtures/track-x/outside-rows-room.js";
 import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
 import * as rollover from "../examples/v3-room/src/rollover.js";
@@ -35,42 +35,6 @@ import { ROOM_APPLICATION_STATE_BYTES } from "../packages/node/src/v3-live.js";
 afterEach(async () => {
 	expect(await closeFixtures(), "native admitted work and owners join").toEqual([]);
 });
-
-type Block = { action: "placeBlock"; id: string; kind: string; x: number; y: number };
-type Projection = {
-	creatorAuthor: string;
-	creatorPeerId: string;
-	blocks: readonly Omit<Block, "action">[];
-	outcomes: readonly unknown[];
-	roster: readonly unknown[];
-};
-
-const block = (prefix: string, ordinal: number, idBytes: number): Block => ({
-	action: "placeBlock",
-	id: `${prefix}-${String(ordinal).padStart(5, "0")}-${"b".repeat(idBytes)}`,
-	kind: "stone",
-	x: ordinal % 16,
-	y: Math.floor(ordinal / 16) % 16,
-});
-
-/**
- * The Grid zone's exact canonical state with these placements added (the room's state-limit measure).
- * @param projection - The room's projection.
- * @param added - The placements.
- * @returns The state's canonical bytes.
- */
-function stateBytesWith(projection: Projection, added: readonly Block[]): number {
-	const blocks = new Map(projection.blocks.map((value) => [value.id, value]));
-	for (const { action: _action, ...value } of added) blocks.set(value.id, value);
-	return encodeCanonical({
-		version: 2,
-		creatorAuthor: projection.creatorAuthor,
-		creatorPeerId: projection.creatorPeerId,
-		blocks: [...blocks.values()].sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)),
-		outcomes: projection.outcomes,
-		roster: projection.roster,
-	}).byteLength;
-}
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
