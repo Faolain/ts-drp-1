@@ -466,5 +466,3 @@ export function snapshotChunkDigest(index: number, exactBytes: Uint8Array): stri
 	const bytes = intrinsicReadableView(exactBytes, "snapshot chunk bytes");
 	return hex(hashDomain(CHUNK_DOMAIN, encodeCanonical(index), bytes));
 }
-
-export { decodeColumnarSnapshotV2, transcodeV1SnapshotPayloadToColumnarV2 } from "./columnar-snapshot-v2.js";

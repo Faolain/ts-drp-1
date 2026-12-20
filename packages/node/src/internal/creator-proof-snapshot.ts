@@ -2,7 +2,7 @@ import { compareBytes, decodeCanonical } from "@ts-drp/canonical";
 import {
 	decodeColumnarSnapshotV2,
 	transcodeV1SnapshotPayloadToColumnarV2,
-} from "@ts-drp/protocol-v3/snapshot-transfer";
+} from "@ts-drp/protocol-v3/internal/creator-forward-promotion";
 
 /** Retain only a reversible columnar copy. Equality and prospective charges still use exact signed v1 bytes. */
 export function compactProofSnapshot(
