@@ -1,7 +1,14 @@
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+import { CREATOR_AUTHOR_SETTLEMENT_KIND } from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
 import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
+
+import {
+	LARGE_ROOM_MAINTENANCE_PROOF_BYTES,
+	LARGE_ROOM_ORDINARY_PROOF_BYTES,
+} from "../src/internal/creator-capacity.js";
+import { compactProofSnapshot } from "../src/internal/creator-proof-snapshot.js";
 
 // Controlled lexical owners test the actual private task and derivations. These
 // fixtures confer no nominal proof, signature, native currency or paid credit.
@@ -95,6 +102,7 @@ function fixture(): {
 		}
 	>(
 		`
+		${declaration("largeSettlementAcl").getText(tree)}
 		${declaration("createCreatorClosedRollbackProofAccounting")
 			.getText(tree)
 			.replace(/^export /, "")}
@@ -102,6 +110,12 @@ function fixture(): {
 		{
 			CREATOR_ORDINARY_PROOF_MAX_BYTES: 4096,
 			CREATOR_MAINTENANCE_PROOF_MAX_BYTES: 8192,
+			LARGE_ROOM_ORDINARY_PROOF_BYTES,
+			LARGE_ROOM_MAINTENANCE_PROOF_BYTES,
+			CREATOR_AUTHOR_SETTLEMENT_KIND,
+			compactProofSnapshot,
+			canonicalCreatorDataRecord: (): undefined => undefined,
+			observeRoomRetention: (): void => {},
 			proofMaterialOwners: new WeakMap(),
 			compareBytes: (left: Uint8Array, right: Uint8Array) =>
 				left.length === right.length && left.every((value, index) => value === right[index]) ? 0 : 1,
@@ -278,6 +292,8 @@ function fixture(): {
 				material: { exactCanonicalBaseStateBytes: [], candidateOperation: { action: "placeBlock" } },
 			}),
 			record: decodeCanonical,
+			LARGE_ROOM_ORDINARY_PROOF_BYTES,
+			observeRoomRetention: (): void => {},
 			decodeCanonical,
 			closedRetirementBytes: encodeCanonical,
 			compareBytes: equal,

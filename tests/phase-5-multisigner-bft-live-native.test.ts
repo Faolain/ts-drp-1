@@ -19,11 +19,12 @@ import {
 } from "@ts-drp/protocol-v3/creator-close";
 import { openSealAuthority, prepareSealVote, verifySealQC } from "@ts-drp/protocol-v3/seal";
 import { parseStorageObjectId } from "@ts-drp/storage";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { main } from "../packages/cli/src/run.js";
 import { createSqliteAheDurableStore } from "../packages/storage-node/src/index.js";
 import { openNodeSealVoteStore } from "../packages/storage-node/src/seal-vote.js";
 
@@ -440,6 +441,44 @@ describe("Phase 5 Multi-Signer / BFT live room wiring (delegated-trusted-v1 & at
 			expect(verifiedQc0.round).toBe(0);
 			expect(verifiedQc0.valueDigest).toBe(seal0.valueDigest);
 		}
+
+		const trustFile = join(dir, "genesis.json");
+		const json = (value: unknown): string =>
+			JSON.stringify(value, (_, item: unknown) =>
+				item instanceof Uint8Array ? Buffer.from(item).toString("base64") : item
+			);
+		writeFileSync(trustFile, json(genesis.installInput));
+		const argv = ["node", "drp", "signer", "--data-dir", dir, "--trust", trustFile, "--health-port", "0"];
+		const witness = await main(argv);
+		closers.push(witness.close);
+		const endpoint = "http://127.0.0.1:" + witness.port;
+		const health = (await (await fetch(endpoint + "/health")).json()) as { publicKey: string };
+		expect(
+			(
+				await fetch(endpoint + "/sign", {
+					method: "POST",
+					body: json({ ...epoch0Transition, exactCanonicalCommitQcBytes: new Uint8Array(10) }),
+				})
+			).status
+		).toBe(400);
+		const response = await fetch(endpoint + "/sign", { method: "POST", body: json(epoch0Transition) });
+		expect(response.status).toBe(200);
+		const signed = (await response.json()) as { payload: string; signature: string };
+		expect(
+			ed25519.verify(
+				Buffer.from(signed.signature, "base64"),
+				hashDomain("ts-drp/operator-witness/v1", new Uint8Array(Buffer.from(signed.payload, "base64"))),
+				Buffer.from(health.publicKey, "hex")
+			)
+		).toBe(true);
+		await witness.close();
+		const reopened = await main(argv);
+		closers.push(reopened.close);
+		expect(await (await fetch("http://127.0.0.1:" + reopened.port + "/health")).json()).toMatchObject({
+			epoch: 1,
+			anchor: seal0.successorAnchorDigest,
+		});
+		await reopened.close();
 
 		// All 7 peers converged on Epoch 1 anchor & stateDigest.
 		for (const peer of allPeers) {

@@ -7,6 +7,7 @@
 import { createV3CanvasDescriptor, toCanvasWireOperation } from "@ts-drp/blueprints/v3-canvas";
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import {
+	createRoomPresence,
 	createV3RoomCreatorInviteMaterial,
 	createV3RoomRolloverPolicy,
 	createV3RoomSession,
@@ -73,6 +74,7 @@ export interface CanvasNetworkView {
 }
 
 export interface CanvasRoom {
+	readonly presence: ReturnType<typeof createRoomPresence>;
 	/** Creates a canvas or joins one by invite; rejects (after cleaning up) when it cannot. */
 	open(operation: "create" | "join", invite: string): Promise<CanvasView>;
 	/**
@@ -172,6 +174,7 @@ export function createCanvasRoom(
 ): CanvasRoom {
 	if (node !== undefined) throw new TypeError("this module already hosts a canvas room");
 	node = started;
+	const presence = createRoomPresence(started);
 	// The creator's rollover policy (examples/canvas/src/rollover.ts); observers never seal.
 	let rollover: V3RoomRolloverPolicy | undefined;
 	// Every node's successor delivery: the creator announces offers, observers install them.
@@ -258,6 +261,7 @@ export function createCanvasRoom(
 			policy?.bind(opened);
 			successors.bind(opened);
 			rollover = policy;
+			presence.bind(opened);
 			room = opened;
 			observer = operation === "join";
 			pixels = pixelsOf(opened.projection());
@@ -276,6 +280,7 @@ export function createCanvasRoom(
 	};
 
 	return {
+		presence,
 		open(operation, invite): Promise<CanvasView> {
 			if (opening !== undefined || closing || room !== undefined)
 				return Promise.reject(new TypeError("canvas is already open"));
@@ -300,6 +305,7 @@ export function createCanvasRoom(
 			objectPeers: room?.connectedPeers() ?? [],
 		}),
 		async close(): Promise<void> {
+			await presence.close();
 			closing = true;
 			await opening?.catch(() => undefined);
 			rollover?.close();

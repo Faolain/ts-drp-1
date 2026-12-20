@@ -1,6 +1,5 @@
 import { encodeCompactRichTextOps } from "../compact-ops.js";
 import {
-	type PeritextAnchor,
 	type PeritextExpandPolicy,
 	type RichTextCompactTupleOperation,
 	type RichTextEditOperation,
@@ -20,7 +19,7 @@ import {
 	resolveAnchorToVisibleOffset,
 	resolveRichTextMarks,
 } from "../yata-peritext.js";
-import { captureRelativeCursor } from "./ephemeral-cursors.js";
+import { captureRelativeCursor, hasRelativeAnchorInState } from "./ephemeral-cursors.js";
 
 /** Annotation identifier tagging remote CodeMirror 6 transactions (prevents feedback loops). */
 export const CODEMIRROR_REMOTE_ANNOTATION = "ts-drp-richtext-remote" as const;
@@ -73,7 +72,7 @@ function normalizeCodeMirrorText(text: string): string {
 }
 
 /** Map a CodeMirror 6 normalized offset (`\r\n` counts as 1) to the exact raw UTF-16 offset in `rawText`. */
-function cmOffsetToRawOffset(rawText: string, cmOffset: number): number {
+export function cmOffsetToRawOffset(rawText: string, cmOffset: number): number {
 	const target = Math.max(0, cmOffset);
 	if (!rawText.includes("\r")) return Math.min(target, rawText.length);
 	let rawIdx = 0;
@@ -90,7 +89,7 @@ function cmOffsetToRawOffset(rawText: string, cmOffset: number): number {
 }
 
 /** Map a raw CRDT UTF-16 offset in `rawText` to the exact CodeMirror 6 normalized offset (`\r\n` counts as 1). */
-function rawOffsetToCmOffset(rawText: string, rawOffset: number): number {
+export function rawOffsetToCmOffset(rawText: string, rawOffset: number): number {
 	const target = Math.max(0, Math.min(rawOffset, rawText.length));
 	if (!rawText.includes("\r")) return target;
 	let rawIdx = 0;
@@ -278,20 +277,6 @@ export function codeMirrorChangeSetToRichTextOps(
 	return Object.freeze({ ops: Object.freeze(ops), nextState: state, nextSeq: seq });
 }
 
-/** Check whether a captured Peritext anchor still exists in `state` (false when speculative local items were rolled back!). */
-function hasCursorAnchorInState(state: RichTextState, anchor: PeritextAnchor): boolean {
-	if (anchor.side === "start" || anchor.side === "end" || anchor.itemId === null) return true;
-	const [author, seq] = anchor.itemId;
-	if (author === "") return seq >= 0 && seq < state.base.text.length;
-	for (let i = 0; i < state.runs.length; i += 1) {
-		const run = state.runs[i];
-		if (run.id[0] === author && seq >= run.id[1] && seq < run.id[1] + run.len) {
-			return true;
-		}
-	}
-	return false;
-}
-
 /** Map a single cursor offset across a replacement `[from, to) -> insertedLen`. */
 export function mapOffsetAcrossChange(offset: number, from: number, to: number, insertedLen: number): number {
 	if (offset <= from) return offset;
@@ -320,10 +305,10 @@ export function richTextDeltaToCodeMirrorChanges(
 				cmOffsetToRawOffset(prevRaw, selection.anchor),
 				cmOffsetToRawOffset(prevRaw, selection.head)
 			);
-			const nextAnchor = hasCursorAnchorInState(nextState, rel.anchor)
+			const nextAnchor = hasRelativeAnchorInState(nextState, rel.anchor)
 				? rawOffsetToCmOffset(nextRaw, resolveAnchorToVisibleOffset(nextState, rel.anchor))
 				: Math.max(0, Math.min(selection.anchor, nextText.length));
-			const nextHead = hasCursorAnchorInState(nextState, rel.head)
+			const nextHead = hasRelativeAnchorInState(nextState, rel.head)
 				? rawOffsetToCmOffset(nextRaw, resolveAnchorToVisibleOffset(nextState, rel.head))
 				: Math.max(0, Math.min(selection.head, nextText.length));
 			unchangedMappedSel = Object.freeze({ anchor: nextAnchor, head: nextHead });
@@ -386,10 +371,10 @@ export function richTextDeltaToCodeMirrorChanges(
 				cmOffsetToRawOffset(prevRaw, selection.anchor),
 				cmOffsetToRawOffset(prevRaw, selection.head)
 			);
-			const mappedAnchor = hasCursorAnchorInState(nextState, rel.anchor)
+			const mappedAnchor = hasRelativeAnchorInState(nextState, rel.anchor)
 				? rawOffsetToCmOffset(nextRaw, resolveAnchorToVisibleOffset(nextState, rel.anchor))
 				: Math.max(0, Math.min(mapOffsetAcrossChange(selection.anchor, from, to, insert.length), nextLen));
-			const mappedHead = hasCursorAnchorInState(nextState, rel.head)
+			const mappedHead = hasRelativeAnchorInState(nextState, rel.head)
 				? rawOffsetToCmOffset(nextRaw, resolveAnchorToVisibleOffset(nextState, rel.head))
 				: Math.max(0, Math.min(mapOffsetAcrossChange(selection.head, from, to, insert.length), nextLen));
 			mappedSelection = Object.freeze({ anchor: mappedAnchor, head: mappedHead });

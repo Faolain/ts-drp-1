@@ -21,9 +21,10 @@ import {
 	type VerifiedArchivePager,
 	type VerifiedArchivePagerStats,
 } from "@ts-drp/node/v3-room";
+import { createBrowserArchiveStorage } from "@ts-drp/storage-browser/archive";
 
 import { shippingChatDisplayOrder, type ShippingChatHistoryMessage } from "./v3-chat-archive.js";
-import type { ShippingChatMessage } from "./v3-chat-message.js";
+import { chatArchiveMessageKey, type ShippingChatMessage } from "./v3-chat-message.js";
 
 /** Default bounded segment limits for Chat archive paging. */
 export const CHAT_ARCHIVE_DEFAULT_LIMITS: ArchiveLimits = Object.freeze({
@@ -33,6 +34,37 @@ export const CHAT_ARCHIVE_DEFAULT_LIMITS: ArchiveLimits = Object.freeze({
 	maxChunks: 16,
 	maxSegments: 64,
 });
+
+/** Open the creator's independent, genesis-bound IndexedDB archive. */
+export async function openChatCreatorArchive(
+	scope: Readonly<{ databaseName: string; objectId: string; pinnedGenesisAnchorDigest: string }>
+): Promise<{
+	store: Awaited<ReturnType<typeof createBrowserArchiveStorage>>;
+	limits: ArchiveLimits;
+	schemaVersion: 2;
+}> {
+	const databaseName = scope.databaseName + "-archive";
+	const exists = (await indexedDB.databases()).some((db) => db.name === databaseName);
+	const store = await createBrowserArchiveStorage({
+		...scope,
+		databaseName,
+		initialization: exists ? "reopen" : "create",
+		capacity: {
+			maxArtifactBytes: 1048576,
+			maxTotalEncodedBytes: 134217728,
+			maxArtifacts: 65536,
+			maxAppendArtifacts: 1024,
+			maxAppendEncodedBytes: 16777216,
+			// Creator maintenance reserves 10x maxControlBytes inside AHE_BOUNDED_READ_LIMITS.maxUnionBytes (768 KiB).
+			maxControlBytes: 16384,
+			maxReadPageEntries: 64,
+			maxReadPageBytes: 4194304,
+			maxReadHandles: 4,
+			maxQueuedCalls: 16,
+		},
+	});
+	return { store, limits: CHAT_ARCHIVE_DEFAULT_LIMITS, schemaVersion: 2 as const };
+}
 
 /** Decoded archived vertex value: either a Chat message or a non-message room control operation. */
 export type ArchivedChatRecordValue =
@@ -128,16 +160,7 @@ export interface ChatArchiveHistoryClient<
 	inspect(): ChatArchiveHistoryStats;
 }
 
-/**
- * Computes the stable overlay key for one Chat message identity (`author/clientOperationId`).
- * @param author - Authenticated author hex digest.
- * @param clientOperationId - Author-scoped message operation identifier.
- * @returns Stable overlay key string.
- */
-export function chatArchiveMessageKey(author: string, clientOperationId: string): string {
-	return `${author}/${clientOperationId}`;
-}
-
+export { chatArchiveMessageKey } from "./v3-chat-message.js";
 /**
  * Deterministically extracts a Chat message or non-message control record from a Merkle-verified
  * `ArchiveRecord` (canonical `drp-vertex` preimage bytes).
@@ -277,7 +300,7 @@ export function mergeChatArchiveWithLiveWindow(
 				clientOperationId: message.clientOperationId,
 				displayTimeMs: message.displayTimeMs,
 				text: message.text,
-				inWindow: true,
+				inWindow: !("inWindow" in message && message.inWindow === false),
 			})
 		);
 	}

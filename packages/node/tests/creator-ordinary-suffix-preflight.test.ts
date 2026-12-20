@@ -12,6 +12,7 @@ import { describe, expect, it } from "vitest";
 
 import { expectPresent } from "./helpers/expect-present.js";
 import { prepareJournalOrdinaryFinishingCapacityProjection } from "../../live-journal/src/retirement.js";
+import { LARGE_ROOM_MAINTENANCE_PROOF_BYTES } from "../src/internal/creator-capacity.js";
 import { CREATOR_SETTLEMENT_RETAINED_FENCE_RESERVE } from "../src/internal/creator-source-custody.js";
 
 // Execute the actual suffix/accepted-update bodies. Nominal proof, current
@@ -411,6 +412,8 @@ function fixture(): {
 			settlementProfileFor: () => "v1",
 			CREATOR_MAINTENANCE_PROOF_MAX_BYTES: 4194304,
 			CREATOR_ORDINARY_PROOF_MAX_BYTES: 1310720,
+			LARGE_ROOM_MAINTENANCE_PROOF_BYTES,
+			maintenanceProofLimit: (): number => 4194304,
 			LIVE_JOURNAL_RETIREMENT_LIMITS: { maxRows: 8192 },
 			// The close's per-carrier encode cap (CLOSED_RETIREMENT_BYTES, AHE maxUnionBytes).
 			CLOSED_RETIREMENT_BYTES: { maxBytes: 786_432, maxItems: 65_536, maxDepth: 128 },
@@ -775,6 +778,8 @@ describe("same-proof first-genuine-join resource preflight", () => {
 					settlementProfileFor: () => "v1",
 					CREATOR_MAINTENANCE_PROOF_MAX_BYTES: 4194304,
 					CREATOR_ORDINARY_PROOF_MAX_BYTES: 1310720,
+					LARGE_ROOM_MAINTENANCE_PROOF_BYTES,
+					maintenanceProofLimit: (): number => 4194304,
 					LIVE_JOURNAL_RETIREMENT_LIMITS: { maxRows: 8192 },
 					CLOSED_RETIREMENT_BYTES: { maxBytes: 786_432, maxItems: 65_536, maxDepth: 128 },
 					maintenanceWidthSum: (parts: readonly number[]) => {
