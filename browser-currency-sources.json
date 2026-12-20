@@ -1,10 +1,6 @@
 {
-	"firstObservedBehindAtUtc": {
-		"firefox": "2026-12-05T23:00:06.441Z"
-	},
-	"observedBehindMajors": {
-		"firefox": 159
-	},
+	"firstObservedBehindAtUtc": {},
+	"observedBehindMajors": {},
 	"safariReview": {
 		"currentVersion": "26.6",
 		"indexUrl": "https://developer.apple.com/documentation/safari-release-notes",
@@ -14,44 +10,44 @@
 	},
 	"sources": [
 		{
-			"assertedValue": "158.0.8127.107",
-			"fetchedAtUtc": "2026-12-05T23:00:06.441Z",
+			"assertedValue": "159.0.8154.112",
+			"fetchedAtUtc": "2026-12-20T00:12:42.033Z",
 			"file": "chrome-for-testing-last-known-good-versions.json",
 			"pointer": "/channels/Stable/version",
-			"sha256": "4a21476675277dd2f61c74329a87f3db910c0922afdb0ed034f1ac26185484aa",
+			"sha256": "83b40e3c577b716cf36093a3b0d531e1384bf6ae806cd00fd346410d3430e2a7",
 			"url": "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions.json"
 		},
 		{
-			"assertedValue": "160.0",
-			"fetchedAtUtc": "2026-12-05T23:00:06.441Z",
+			"assertedValue": "161.0",
+			"fetchedAtUtc": "2026-12-20T00:12:42.033Z",
 			"file": "mozilla-firefox-history-major-releases.json",
 			"pointer": "/second-highest-normalized-stable",
-			"sha256": "b9a7e98171882bc33d07e6e24146071e99bd76e1d99f3c23c5b6c5edc451eb4a",
+			"sha256": "24753e496fe90ebd453de5c74021e847fc1c02d5509e8f598131ccaf6f93da63",
 			"url": "https://product-details.mozilla.org/1.0/firefox_history_major_releases.json"
 		},
 		{
-			"assertedValue": "161.0.1",
-			"fetchedAtUtc": "2026-12-05T23:00:06.441Z",
+			"assertedValue": "162.0.1",
+			"fetchedAtUtc": "2026-12-20T00:12:42.033Z",
 			"file": "mozilla-firefox-versions.json",
 			"pointer": "/LATEST_FIREFOX_VERSION",
-			"sha256": "ef3cd62a47568927b5da75892cd3cdf6b4df0169a84dee8193ab1d4d08c18ed6",
+			"sha256": "af1a0c3b635d1a66bf929faa61a1b571d296e3b6221665af73c49319b853c773",
 			"url": "https://product-details.mozilla.org/1.0/firefox_versions.json"
 		},
 		{
-			"assertedValue": "1.65.2",
-			"fetchedAtUtc": "2026-12-05T23:00:06.441Z",
+			"assertedValue": "1.66.1",
+			"fetchedAtUtc": "2026-12-20T00:12:42.033Z",
 			"file": "npm-playwright-test-dist-tags.json",
 			"pointer": "/latest",
-			"sha256": "1e962e57821f1c4513d8f99ebaa161c65204f89f5c7aa4040e42baff7b802766",
+			"sha256": "c2b84234e025396dd6b28987d0f3fc5c9326610daf14769825e6f1d21cef88b9",
 			"url": "https://registry.npmjs.org/-/package/@playwright/test/dist-tags"
 		},
 		{
-			"assertedValue": "{\"chromium\":\"159.0.8154.6\",\"firefox\":\"159.0\",\"webkit\":\"27.2\"}",
-			"fetchedAtUtc": "2026-12-05T23:00:06.441Z",
+			"assertedValue": "{\"chromium\":\"161.0.8219.4\",\"firefox\":\"162.0.1\",\"webkit\":\"27.2\"}",
+			"fetchedAtUtc": "2026-12-20T00:12:42.033Z",
 			"file": "playwright-browsers.json",
 			"pointer": "/browsers[installByDefault=true,name=chromium|firefox|webkit]/browserVersion",
-			"sha256": "38368519e09a8a988fdfdcc5b352d269bee040d4536c1cbd0ede48ffa8dde4a4",
-			"url": "https://raw.githubusercontent.com/microsoft/playwright/v1.65.2/packages/playwright-core/browsers.json"
+			"sha256": "d70d76f8d6962534df5511563dc88340e0e88d47482d525e2dbee2430f9a403a",
+			"url": "https://raw.githubusercontent.com/microsoft/playwright/v1.66.1/packages/playwright-core/browsers.json"
 		}
 	]
 }

@@ -772,6 +772,7 @@ describe("mandatory fence immutable-source handoff", () => {
 				fenceBytes: Uint8Array.of(1),
 				readiness: undefined,
 				CREATOR_ORDINARY_PROOF_MAX_BYTES: 1_310_720,
+				proofMaterialOwners: new Map(),
 				ledgers: new Map([[accounting, frame]]),
 				decline: (x: string) => x,
 			};

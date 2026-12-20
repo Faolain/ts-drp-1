@@ -1888,7 +1888,7 @@ test(
 				samplingIntervalMicroseconds: 4000,
 				windows: captureWindows,
 				errors: criticalErrors,
-				protocolVersion: "playwright-core@1.65.2 CDP",
+				protocolVersion: "playwright-core@1.66.1 CDP",
 				qualifications: [
 					"Original product assertions/limits/deadline unchanged. Diagnostic instrumentation is not unprofiled performance acceptance.",
 					"One renderer/isolate session; four client realms share it. Only execution contexts observed in that isolate are covered; native builtins/backend functions are not JavaScript call-count evidence.",
