@@ -275,13 +275,10 @@ describe("Phase 3f-c real chat and zone batching composition RED", () => {
 		});
 		expect(application.projectAcceptedOperations).toBeTypeOf("function");
 		const initialState = Object.freeze({
-			version: 2,
+			version: 3,
 			creatorAuthor: author,
 			creatorPeerId: "peer:creator",
-			blocks: [
-				{ id: "a", kind: "dirt", x: -1, y: -2 },
-				{ id: "retained", kind: "stone", x: 7, y: 8 },
-			],
+			blockChunks: [[{ id: "a", kind: "dirt", x: -1, y: -2 }], [{ id: "retained", kind: "stone", x: 7, y: 8 }]],
 			outcomes: [],
 			roster: [{ author, order: 0, peerId: "peer:creator" }],
 		});
@@ -302,10 +299,12 @@ describe("Phase 3f-c real chat and zone batching composition RED", () => {
 			],
 			state: {
 				...initialState,
-				blocks: [
-					{ id: "a", kind: "stone", x: 1, y: 2 },
-					{ id: "b", kind: "dirt", x: 3, y: 4 },
-					{ id: "retained", kind: "stone", x: 7, y: 8 },
+				blockChunks: [
+					[
+						{ id: "a", kind: "stone", x: 1, y: 2 },
+						{ id: "b", kind: "dirt", x: 3, y: 4 },
+						{ id: "retained", kind: "stone", x: 7, y: 8 },
+					],
 				],
 			},
 		});
@@ -313,13 +312,17 @@ describe("Phase 3f-c real chat and zone batching composition RED", () => {
 		expect(maximalZone.output).toHaveLength(16);
 		expect(maximalZone.state).toEqual({
 			...initialState,
-			blocks: [
-				...initialState.blocks,
-				...maximalEntries("zone").map(({ operation }) => {
-					const { id, kind, x, y } = operation;
-					return { id, kind, x, y };
-				}),
-			].sort((left, right) => (String(left.id) < String(right.id) ? -1 : String(left.id) > String(right.id) ? 1 : 0)),
+			blockChunks: [
+				initialState.blockChunks[0],
+				maximalEntries("zone")
+					.slice(1)
+					.map(({ operation: { id, kind, x, y } }) => ({ id, kind, x, y }))
+					.sort((left, right) => (String(left.id) < String(right.id) ? -1 : 1)),
+				[
+					{ id: "block-0", kind: "stone", x: 0, y: 0 },
+					{ id: "retained", kind: "stone", x: 7, y: 8 },
+				],
+			],
 		});
 		for (const operation of [
 			Object.freeze({

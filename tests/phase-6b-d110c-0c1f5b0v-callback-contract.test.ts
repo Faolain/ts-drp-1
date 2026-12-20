@@ -121,8 +121,8 @@ describe("D.110c-0c1f5b0v replayable callback contract", () => {
 					"onAcceptedVertex: (vertex): Promise<void> => { owner.assertCurrent(); return lease.admit(async () => { owner.assertCurrent(); await accept(vertex); owner.assertCurrent(); }); }",
 					"onAcceptedVertex: (vertex: AdmittedReceivedVertexView): void | Promise<void> => { if (callbacksReady) return input.onAcceptedVertex(vertex); acceptedVertices.push(vertex); }",
 					"onAcceptedVertex: acceptTarget",
-					"onAcceptedVertex: (vertex: V3RoomAcceptedVertex): void => { for (const row of acceptedOperationsForVertex(input.application, vertex, targetRecordAuthority) ?? []) { reopenedAccepted.push(row); } }",
-					'onAcceptedVertex: (vertex: V3RoomAcceptedVertex): void => { for (const row of acceptedOperationsForVertex(input.application, vertex, targetRecordAuthority) ?? []) { if (Reflect.get(row.operation, "action") === "migrationRecord") recoveredRecords.push(row); } }',
+					"onAcceptedVertex: (vertex: V3RoomAcceptedVertex): void => { for (const row of acceptedOperationsForVertex(targetApplication, vertex, targetRecordAuthority) ?? []) { reopenedAccepted.push(row); } }",
+					'onAcceptedVertex: (vertex: V3RoomAcceptedVertex): void => { for (const row of acceptedOperationsForVertex(targetApplication, vertex, targetRecordAuthority) ?? []) { if (Reflect.get(row.operation, "action") === "migrationRecord") recoveredRecords.push(row); } }',
 				],
 			},
 		]);
@@ -135,7 +135,7 @@ describe("D.110c-0c1f5b0v replayable callback contract", () => {
 		}
 		visit(room);
 		expect(collectors).toEqual([
-			'(vertex: V3RoomAcceptedVertex): void => { for (const row of acceptedOperationsForVertex(input.application, vertex, targetRecordAuthority) ?? []) { targetAccepted.push(row); if (Reflect.get(row.operation, "action") === "migrationRecord") recordVertexDigest = row.vertexDigest; } }',
+			'(vertex: V3RoomAcceptedVertex): void => { for (const row of acceptedOperationsForVertex(targetApplication, vertex, targetRecordAuthority) ?? []) { targetAccepted.push(row); if (Reflect.get(row.operation, "action") === "migrationRecord") recordVertexDigest = row.vertexDigest; } }',
 		]);
 		expect(room.text).toContain("const targetAccepted: V3RoomAcceptedOperation[] = [];");
 		expect(room.text).toContain("const reopenedAccepted: V3RoomAcceptedOperation[] = [];");

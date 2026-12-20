@@ -63,6 +63,9 @@ interface ExpectedMigrationProjection {
 
 interface ExpectedMigrationCapability {
 	readonly inheritAuthenticatedState?: true;
+	readonly upgradeTarget?: V3RoomApplication<ExpectedProjection>;
+	readonly upgradeSource?: Readonly<{ blueprintDigest: string }> &
+		Pick<ExpectedMigrationCapability, "canonicalStateBytes" | "containsInheritedOperation" | "prepare">;
 	containsInheritedOperation?(
 		operation: Readonly<Record<string, unknown>>,
 		exactCanonicalStateBytes: Uint8Array,

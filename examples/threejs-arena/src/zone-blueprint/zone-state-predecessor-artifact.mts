@@ -1,4 +1,4 @@
-import type { ZoneState } from "./zone-state.js";
+import type { ZoneState } from "../../../grid/src/zone-state.js";
 
 // The host captures state before reduction. Operation fields remain untrusted
 // until checked against the canonical input domain of this catalog generation.

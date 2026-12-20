@@ -71,8 +71,11 @@ const movesOf = (operation: unknown): string[] => {
 // blocks are kept sorted by id, one per id). The reopened projection is rebuilt from the role's durable
 // stores, so this is the durable record of every admitted move.
 const creatorBlocks = async (role: RoleEndpoint): Promise<string[]> => {
-	const state = decodeCanonical(Buffer.from(await role.state(), "hex")) as { blocks?: { id?: unknown }[] };
-	return (state.blocks ?? []).map((block) => String(block.id));
+	const state = decodeCanonical(Buffer.from(await role.state(), "hex")) as { blockChunks: { id?: unknown }[][] };
+	return state.blockChunks
+		.flat()
+		.map((block) => String(block.id))
+		.sort();
 };
 // The member's ("recipient", tests/fixtures/track-m-apps/long-room-core.ts) snapshot store
 // (tests/fixtures/track-m-apps/app-long-room.ts sqliteFile: "<sha256([family, name])>.sqlite<suffix>").

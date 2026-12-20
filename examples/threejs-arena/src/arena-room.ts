@@ -9,9 +9,7 @@
  * - `createV3RoomRolloverPolicy` + `openV3RoomSuccessorDelivery` + manual Creator rollover
  * - `createV3RoomEphemeralManager` (128 Hz continuous rate limit, automatic rollover rebinding)
  */
-import { openTrustedBlueprintCatalogBytes } from "@ts-drp/blueprint-catalog/bytes";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import type { CanonicalResourceFootprint } from "@ts-drp/canonical/resource";
 import type { EphemeralChannelOptions, EphemeralStats } from "@ts-drp/ephemeral";
 import {
 	createV3RoomCreatorInviteMaterial,
@@ -23,48 +21,29 @@ import {
 	openV3RoomHostMigration,
 	openV3RoomSuccessorDelivery,
 	prepareV3RoomPlayerDatabase,
-	type V3RoomAcceptedOperation,
 	type V3RoomCreatorInviteMaterial,
 	type V3RoomEphemeralManager,
 	type V3RoomHeadAuthority,
 	type V3RoomHostMigrationController,
-	type V3RoomMigrationProjection,
-	type V3RoomProjectionFoldInput,
-	type V3RoomProjectionInput,
 	type V3RoomRolloverPolicy,
 	type V3RoomSession,
 	type V3RoomSuccessorDelivery,
 } from "@ts-drp/example-v3-room";
 import type { DRPNode } from "@ts-drp/node";
-import {
-	createOutcomeCommitAdmissionOperation,
-	createOutcomeCommitAdmissionPolicy,
-	type OutcomeCommitAdmissionOperation,
-	type PreparedOutcomeIntent,
-	prepareOutcomeIntent,
-	verifyOutcomeCommitAdmissionOperation,
-} from "@ts-drp/outcome-commit";
+import { createOutcomeCommitAdmissionPolicy } from "@ts-drp/outcome-commit";
 import { type BrowserRoomHeadAuthority, createBrowserRoomHeadAuthority } from "@ts-drp/storage-browser/room-head";
 
-import {
-	type ArenaCellInput,
-	arenaCellPlacement,
-	type ArenaVoxelBlock,
-	projectArenaBlocks,
-	type RawZoneBlock,
-} from "./arena-blocks";
+import { type ArenaCellInput, arenaCellPlacement, type ArenaVoxelBlock, projectArenaBlocks } from "./arena-blocks";
 import { ARENA_GENESIS_PROFILE } from "./profile";
 import { ARENA_ROLLOVER_BUDGET } from "./rollover";
-import catalogMaterial from "./zone-blueprint/zone-catalog-material.json" with { type: "json" };
 import {
-	createZoneStateKernel,
-	emptyZoneState,
-	type ZonePlacementGrowthMaterial,
-	type ZonePlacementGrowthProjection,
-	type ZoneState,
-	type ZoneStateKernel,
-} from "./zone-blueprint/zone-state.js";
-
+	applicationMaterial,
+	type ZoneProjection as ArenaProjection,
+	blueprintDigestFromInvite,
+	createV3ZoneApplication,
+	emptyProjection,
+} from "../../grid/src/v3-zone.js";
+import { emptyZoneStateV3 } from "../../grid/src/zone-state.js";
 /**
  * Signed room parameters for every new 3D Arena room: enables Reserved Sequence Blocks
  * (`authorSequenceBlocks: 1`) so normal 3D block placements sign in memory and write behind.
@@ -101,17 +80,6 @@ const ARENA_INVITE_KEYS = ["arenaId", "kind", "roomInvite", "version"] as const;
 interface Enrollment {
 	readonly author: string;
 	readonly peerId: string;
-}
-
-interface ArenaProjection {
-	readonly creatorAuthor: string;
-	readonly creatorPeerId: string;
-	readonly acceptedDigests: readonly string[];
-	readonly blocks: readonly RawZoneBlock[];
-	readonly outcomes: readonly OutcomeCommitAdmissionOperation[];
-	readonly roster: readonly Readonly<Enrollment & { readonly order: number }>[];
-	readonly transportPeerAuthors: readonly Readonly<{ readonly author: string; readonly peerId: string }>[];
-	readonly writerAuthors: readonly string[];
 }
 
 export interface ArenaRoomHeadOpenContext {
@@ -170,29 +138,6 @@ export interface ArenaRoomApi {
 	hostMigrationSeal(): Promise<HostMigrationState>;
 	snapshot(): ArenaSnapshot;
 	close(): Promise<void>;
-}
-
-const ARENA_CATALOG = openTrustedBlueprintCatalogBytes({
-	catalogBytes: bytes(catalogMaterial.catalogBytes),
-	assets: Object.fromEntries(
-		Object.entries(catalogMaterial.assets).map(([filename, value]) => [filename, bytes(value)])
-	),
-});
-
-function arenaApplicationMaterial(): Readonly<{
-	readonly blueprintDigest: string;
-	readonly canonicalBlueprintPackageBytes: Uint8Array;
-	readonly catalog: Parameters<typeof createV3RoomSession<ArenaProjection>>[0]["application"]["catalog"];
-}> {
-	const blueprintDigest = ARENA_CATALOG.blueprintDigests[0];
-	if (blueprintDigest === undefined || ARENA_CATALOG.blueprintDigests.length !== 1) {
-		throw new TypeError("arena requires its exact single-entry blueprint catalog");
-	}
-	return Object.freeze({
-		blueprintDigest,
-		canonicalBlueprintPackageBytes: ARENA_CATALOG.resolve(blueprintDigest).canonicalBlueprintPackageBytes,
-		catalog: ARENA_CATALOG,
-	});
 }
 
 async function indexedDbExists(databaseName: string): Promise<boolean> {
@@ -390,7 +335,12 @@ export function createArenaRoom(
 			const creatorFinalitySigner = isCreator ? await node.keychain.acquireLocalAuthorFinalitySigner() : undefined;
 			if (closeRequested) throw new Error("arena closed during open");
 
-			const application = createArenaZoneApplication(bootstrapMembers, creatorPeerId, creatorAuthor);
+			const application = createV3ZoneApplication(
+				bootstrapMembers,
+				creatorPeerId,
+				creatorAuthor,
+				blueprintDigestFromInvite(creatorInvite)
+			);
 
 			const successorDeliveryHooks = ephemeralManager.wrapSuccessorDeliveryHooks({
 				onError: (error) => console.warn("Arena successor delivery error; retrying", error),
@@ -713,413 +663,6 @@ export function createArenaRoom(
 	});
 }
 
-function canonicalArenaStateBytes(projection: ArenaProjection): Uint8Array {
-	return encodeCanonical({
-		version: 2,
-		creatorAuthor: projection.creatorAuthor,
-		creatorPeerId: projection.creatorPeerId,
-		blocks: projection.blocks,
-		outcomes: projection.outcomes,
-		roster: projection.roster,
-	});
-}
-
-function createArenaZoneApplication(
-	members: readonly Readonly<Enrollment & { readonly order: number }>[],
-	creatorPeerId: string,
-	creatorAuthor: string
-): Parameters<typeof createV3RoomSession<ArenaProjection>>[0]["application"] {
-	const material = arenaApplicationMaterial();
-	const kernel = createZoneStateKernel(creatorAuthor, creatorPeerId, "current");
-	let lastFold: ZoneFold | undefined;
-	const folds = new WeakMap<ArenaProjection, ZoneFold>();
-	const resolved = material.catalog.resolve(material.blueprintDigest);
-	const expectedResourceCatalog = Object.freeze({
-		blueprintDigest: resolved.blueprintDigest,
-		artifactId: resolved.artifactId,
-		artifactDigest: resolved.artifactDigest,
-		catalogDigest: resolved.evidence.catalogDigest,
-		runtimeProfile: resolved.runtimeProfile,
-		exactArtifactBytes: resolved.exactArtifactBytes.slice(),
-		canonicalBlueprintPackageBytes: resolved.canonicalBlueprintPackageBytes.slice(),
-	});
-	type ResourceReader = NonNullable<
-		Parameters<typeof createV3RoomSession<ArenaProjection>>[0]["application"]["readOrdinaryApplicationResourceBound"]
-	>;
-	type ResourceInput<Material> = Readonly<{ catalog: Parameters<ResourceReader>[0]["catalog"]; material: Material }>;
-	const captureResourceMaterial = <Material>(input: ResourceInput<Material>): Material | undefined => {
-		if (input === null || typeof input !== "object" || Reflect.ownKeys(input).length !== 2) return undefined;
-		const descriptors = Object.getOwnPropertyDescriptors(input);
-		if (
-			descriptors.catalog === undefined ||
-			!Object.hasOwn(descriptors.catalog, "value") ||
-			descriptors.material === undefined ||
-			!Object.hasOwn(descriptors.material, "value")
-		) {
-			return undefined;
-		}
-		const catalog = descriptors.catalog.value;
-		if (catalog === null || typeof catalog !== "object" || Reflect.ownKeys(catalog).length !== 7) return undefined;
-		const fields = Object.getOwnPropertyDescriptors(catalog);
-		const identityKeys = [
-			"blueprintDigest",
-			"artifactId",
-			"artifactDigest",
-			"catalogDigest",
-			"runtimeProfile",
-		] as const;
-		if (
-			identityKeys.some(
-				(key) =>
-					fields[key] === undefined ||
-					!Object.hasOwn(fields[key], "value") ||
-					fields[key].value !== expectedResourceCatalog[key]
-			)
-		) {
-			return undefined;
-		}
-		for (const key of ["exactArtifactBytes", "canonicalBlueprintPackageBytes"] as const) {
-			const field = fields[key];
-			if (
-				field === undefined ||
-				!Object.hasOwn(field, "value") ||
-				!(field.value instanceof Uint8Array) ||
-				!sameBytes(expectedResourceCatalog[key], field.value)
-			) {
-				return undefined;
-			}
-		}
-		return descriptors.material.value as Material | undefined;
-	};
-	const resourceFootprint = (bound: CanonicalResourceFootprint | undefined): CanonicalResourceFootprint | undefined =>
-		bound === undefined
-			? undefined
-			: Object.freeze({ byteLength: bound.byteLength, items: bound.items, maxDepth: bound.maxDepth });
-	const projectionFacade = (
-		projection: ZonePlacementGrowthProjection | undefined
-	):
-		| Readonly<{
-				advance(operations: readonly unknown[]): boolean;
-				quote(candidateOperation: unknown): CanonicalResourceFootprint | undefined;
-				quoteWithoutApplicationCandidate(): CanonicalResourceFootprint | undefined;
-				quoteWindow(
-					declaration: Parameters<ZonePlacementGrowthProjection["quoteWindow"]>[0]
-				): CanonicalResourceFootprint | undefined;
-		  }>
-		| undefined =>
-		projection === undefined
-			? undefined
-			: Object.freeze({
-					advance: (operations: readonly unknown[]) => projection.advance(operations),
-					quote: (candidateOperation: unknown) => resourceFootprint(projection.quote(candidateOperation)),
-					quoteWithoutApplicationCandidate: () => resourceFootprint(projection.quoteWithoutApplicationCandidate()),
-					quoteWindow: (declaration: Parameters<typeof projection.quoteWindow>[0]) =>
-						resourceFootprint(projection.quoteWindow(declaration)),
-				});
-	const resourceBoundReader = Object.assign(
-		(input: ResourceInput<ZonePlacementGrowthMaterial>): CanonicalResourceFootprint | undefined => {
-			try {
-				const captured = captureResourceMaterial(input);
-				return captured === undefined ? undefined : resourceFootprint(kernel.readPlacementGrowthBound(captured));
-			} catch {
-				return undefined;
-			}
-		},
-		{
-			createIncrementalProjection: (input: ResourceInput<Omit<ZonePlacementGrowthMaterial, "candidateOperation">>) => {
-				try {
-					const captured = captureResourceMaterial(input);
-					return projectionFacade(
-						captured === undefined ? undefined : kernel.createPlacementGrowthProjection(captured)
-					);
-				} catch {
-					return undefined;
-				}
-			},
-			beginIncrementalProjection: (input: ResourceInput<Omit<ZonePlacementGrowthMaterial, "candidateOperation">>) => {
-				try {
-					const captured = captureResourceMaterial(input);
-					const seed = captured === undefined ? undefined : kernel.beginPlacementGrowthProjection(captured);
-					return seed === undefined
-						? undefined
-						: Object.freeze({
-								step: (byteBudget: number) => seed.step(byteBudget),
-								finish: () => projectionFacade(seed.finish()),
-							});
-				} catch {
-					return undefined;
-				}
-			},
-		}
-	);
-	return Object.freeze({
-		batchableOperationActions: Object.freeze(["placeBlock"]),
-		writeBehindOperationActions: Object.freeze(["placeBlock"]),
-		bootstrapOperation: Object.freeze({
-			action: "installRoster",
-			roster: Object.freeze({ entries: Object.freeze(members.map((entry) => Object.freeze({ ...entry }))) }),
-		}),
-		canonicalBlueprintPackageBytes: material.canonicalBlueprintPackageBytes,
-		catalog: material.catalog,
-		readOrdinaryApplicationResourceBound: resourceBoundReader,
-		displacedOperationIdentity: (operation: Readonly<Record<string, unknown>>) => {
-			const identity = Reflect.get(operation, "id");
-			if (typeof identity !== "string" || identity.length === 0) {
-				throw new TypeError("arena block identity is invalid");
-			}
-			return identity;
-		},
-		displacementPolicies: Object.freeze({ placeBlock: "rebase" as const }),
-		migration: Object.freeze({
-			inheritAuthenticatedState: true as const,
-			containsInheritedOperation: (
-				operation: Readonly<Record<string, unknown>>,
-				exactCanonicalStateBytes: Uint8Array
-			) => {
-				if (operation.action !== "commit-outcome-v1") return false;
-				const exact = encodeCanonical(verifiedOutcomeCarrier(operation));
-				const decoded = decodeArenaState(exactCanonicalStateBytes, kernel);
-				return decoded.outcomes.some((outcome) => sameBytes(exact, encodeCanonical(outcome)));
-			},
-			canonicalStateBytes: canonicalArenaStateBytes,
-			prepare: (operations: readonly V3RoomAcceptedOperation[], exactCanonicalSourceStateBytes?: Uint8Array) =>
-				prepareArenaMigration(operations, kernel, exactCanonicalSourceStateBytes),
-		}),
-		projectAcceptedOperations: (input: V3RoomProjectionInput) => {
-			const baseBytes = input.authenticatedBase?.exactCanonicalApplicationStateBytes;
-			const prior = continuableFold(lastFold, baseBytes, input.currentEpochOperations);
-			const base = prior !== undefined || baseBytes === undefined ? undefined : decodeArenaState(baseBytes, kernel);
-			const fold = foldZone(input.currentEpochOperations, kernel, base, prior, baseBytes);
-			lastFold = fold;
-			const projected = toArenaProjection([...fold.acceptedDigests], fold.state);
-			folds.set(projected, fold);
-			return projected;
-		},
-		foldAcceptedOperations: (input: V3RoomProjectionFoldInput<ArenaProjection>) => {
-			const kept = folds.get(input.projection);
-			const prior = kept ?? carriedFold(input.projection);
-			const operations = Object.freeze(prior.operations.concat(input.operations));
-			const continued = foldZone(operations, kernel, undefined, prior, prior.baseBytes);
-			const fold = prior.continuable ? continued : Object.freeze({ ...continued, continuable: false });
-			if (kept !== undefined) lastFold = fold;
-			const projected = toArenaProjection([...fold.acceptedDigests], fold.state);
-			folds.set(projected, fold);
-			return projected;
-		},
-	});
-}
-
-type ZoneFold = Readonly<{
-	baseBytes: Uint8Array | undefined;
-	operations: readonly V3RoomAcceptedOperation[];
-	acceptedDigests: ReadonlySet<string>;
-	state: ZoneState;
-	continuable: boolean;
-}>;
-
-function carriedFold(projection: ArenaProjection): ZoneFold {
-	return Object.freeze({
-		baseBytes: undefined,
-		operations: Object.freeze([]),
-		acceptedDigests: new Set(projection.acceptedDigests),
-		state: {
-			version: 2 as const,
-			creatorAuthor: projection.creatorAuthor,
-			creatorPeerId: projection.creatorPeerId,
-			blocks: projection.blocks,
-			outcomes: projection.outcomes,
-			roster: projection.roster,
-		},
-		continuable: false,
-	});
-}
-
-function continuableFold(
-	prior: ZoneFold | undefined,
-	baseBytes: Uint8Array | undefined,
-	operations: readonly V3RoomAcceptedOperation[]
-): ZoneFold | undefined {
-	if (prior === undefined || !prior.continuable || prior.operations.length > operations.length) return undefined;
-	const sameBase =
-		baseBytes === undefined
-			? prior.baseBytes === undefined
-			: prior.baseBytes !== undefined && sameBytes(prior.baseBytes, baseBytes);
-	if (!sameBase) return undefined;
-	for (let index = 0; index < prior.operations.length; index += 1) {
-		if (prior.operations[index] !== operations[index]) return undefined;
-	}
-	return prior;
-}
-
-function foldZone(
-	operations: readonly V3RoomAcceptedOperation[],
-	kernel: ZoneStateKernel,
-	base?: ArenaProjection,
-	prior?: ZoneFold,
-	baseBytes?: Uint8Array
-): ZoneFold {
-	let state: ZoneState =
-		prior !== undefined
-			? prior.state
-			: base === undefined
-				? kernel.emptyState()
-				: {
-						version: 2,
-						creatorAuthor: base.creatorAuthor,
-						creatorPeerId: base.creatorPeerId,
-						blocks: base.blocks,
-						outcomes: base.outcomes,
-						roster: base.roster,
-					};
-	const acceptedDigests = new Set<string>(prior?.acceptedDigests);
-	const start = prior?.operations.length ?? 0;
-	for (const accepted of operations.slice(start)) {
-		acceptedDigests.add(accepted.vertexDigest);
-		const operation =
-			accepted.operation.action === "commit-outcome-v1"
-				? verifiedOutcomeCarrier(accepted.operation)
-				: accepted.operation;
-		state = kernel.apply(state, operation, accepted.author).state;
-	}
-	let continuable = Object.isFrozen(state);
-	for (let index = start; continuable && index < operations.length; index += 1) {
-		const record = operations[index];
-		continuable = Object.isFrozen(record) && Object.isFrozen(record?.operation);
-	}
-	return Object.freeze({
-		baseBytes: prior !== undefined ? prior.baseBytes : baseBytes === undefined ? undefined : baseBytes.slice(),
-		operations: Object.isFrozen(operations) ? operations : Object.freeze([...operations]),
-		acceptedDigests,
-		state,
-		continuable,
-	});
-}
-
-function toArenaProjection(acceptedDigests: readonly string[], state: ZoneState): ArenaProjection {
-	return Object.freeze({
-		acceptedDigests: Object.freeze([...acceptedDigests]),
-		creatorAuthor: state.creatorAuthor,
-		creatorPeerId: state.creatorPeerId,
-		blocks: state.blocks,
-		outcomes: state.outcomes,
-		roster: state.roster,
-		transportPeerAuthors: Object.freeze(state.roster.map(({ author, peerId }) => Object.freeze({ author, peerId }))),
-		writerAuthors: Object.freeze(state.roster.map(({ author }) => author)),
-	});
-}
-
-function emptyProjection(creatorAuthor: string, creatorPeerId: string): ArenaProjection {
-	return toArenaProjection([], emptyZoneState(creatorAuthor, creatorPeerId));
-}
-
-function decodeArenaState(stateBytes: Uint8Array, kernel: ZoneStateKernel): ArenaProjection {
-	let value: unknown;
-	try {
-		value = decodeCanonical(stateBytes, {
-			maxBytes: ARENA_ROOM_PARAMETERS.maxSnapshotBytes,
-			maxDepth: 32,
-			maxItems: ARENA_ROOM_PARAMETERS.maxSnapshotBytes,
-		});
-	} catch {
-		throw new TypeError("arena authenticated projection state is invalid");
-	}
-	const state = kernel.captureState(value);
-	for (const outcome of state.outcomes) verifiedOutcomeCarrier(outcome);
-	const projection = toArenaProjection([], state);
-	if (!sameBytes(canonicalArenaStateBytes(projection), stateBytes)) {
-		throw new TypeError("arena authenticated projection state bytes differ");
-	}
-	return projection;
-}
-
-function prepareArenaMigration(
-	operations: readonly V3RoomAcceptedOperation[],
-	kernel: ZoneStateKernel,
-	exactCanonicalSourceStateBytes?: Uint8Array
-): V3RoomMigrationProjection {
-	const blocks = new Map<string, RawZoneBlock>();
-	for (const row of operations) {
-		const action = Reflect.get(row.operation, "action");
-		if (action === "commit-outcome-v1") {
-			verifiedOutcomeCarrier(row.operation);
-			continue;
-		}
-		if (action !== "placeBlock") continue;
-		const block = kernel.blockForOperation(row.operation);
-		if (block === undefined) throw new TypeError("arena migration block is invalid");
-		if (blocks.has(block.id)) throw new TypeError("arena migration identity conflicts");
-		blocks.set(block.id, block);
-	}
-	const projection =
-		exactCanonicalSourceStateBytes === undefined
-			? toArenaProjection([], foldZone(operations, kernel).state)
-			: decodeArenaState(exactCanonicalSourceStateBytes, kernel);
-	return Object.freeze({
-		exactCanonicalApplicationStateBytes: canonicalArenaStateBytes(projection),
-		importOperations: Object.freeze(
-			projection.blocks.map((block) => Object.freeze({ action: "placeBlock", ...block }))
-		),
-	});
-}
-
-function preparedOutcomeCarrier(operation: Readonly<Record<string, unknown>>): PreparedOutcomeIntent {
-	const proof = Reflect.get(operation, "proof");
-	if (proof === null || typeof proof !== "object" || Array.isArray(proof)) {
-		throw new TypeError("arena outcome proof is invalid");
-	}
-	const intentBytes = Reflect.get(proof, "exactCanonicalIntentBytes");
-	const payloadBytes = Reflect.get(proof, "exactCanonicalPayloadBytes");
-	if (!(intentBytes instanceof Uint8Array) || !(payloadBytes instanceof Uint8Array)) {
-		throw new TypeError("arena outcome proof bytes are invalid");
-	}
-	const decoded = decodeCanonical(intentBytes);
-	if (decoded === null || typeof decoded !== "object" || Array.isArray(decoded)) {
-		throw new TypeError("arena outcome intent is invalid");
-	}
-	const aclDigest = Reflect.get(decoded, "aclDigest");
-	const anchorDigest = Reflect.get(decoded, "anchorDigest");
-	const clientOperationId = Reflect.get(decoded, "clientOperationId");
-	const counterparties = Reflect.get(decoded, "counterparties");
-	const epoch = Reflect.get(decoded, "epoch");
-	const objectId = Reflect.get(decoded, "objectId");
-	const outcomeKind = Reflect.get(decoded, "outcomeKind");
-	if (
-		typeof aclDigest !== "string" ||
-		typeof anchorDigest !== "string" ||
-		typeof clientOperationId !== "string" ||
-		!Array.isArray(counterparties) ||
-		counterparties.some((entry) => typeof entry !== "string") ||
-		typeof epoch !== "number" ||
-		typeof objectId !== "string" ||
-		typeof outcomeKind !== "string"
-	) {
-		throw new TypeError("arena outcome intent fields are invalid");
-	}
-	return prepareOutcomeIntent({
-		aclDigest,
-		anchorDigest,
-		clientOperationId,
-		counterparties: counterparties as string[],
-		epoch,
-		exactCanonicalPayloadBytes: payloadBytes,
-		objectId,
-		outcomeKind,
-	});
-}
-
-function verifiedOutcomeCarrier(operation: Readonly<Record<string, unknown>>): OutcomeCommitAdmissionOperation {
-	const prepared = preparedOutcomeCarrier(operation);
-	const verified = verifyOutcomeCommitAdmissionOperation({
-		expectedAclDigest: prepared.intent.aclDigest,
-		expectedAnchorDigest: prepared.intent.anchorDigest,
-		expectedEpoch: prepared.intent.epoch,
-		expectedObjectId: prepared.intent.objectId,
-		operation,
-	});
-	if (!verified.ok) throw new TypeError(`arena outcome projection rejected: ${verified.reason}`);
-	return createOutcomeCommitAdmissionOperation(verified.verified.operation);
-}
-
 function createArenaCreatorInviteMaterial(
 	node: DRPNode,
 	objectId: string,
@@ -1127,7 +670,7 @@ function createArenaCreatorInviteMaterial(
 ): Promise<V3RoomCreatorInviteMaterial> {
 	const creator = members.find(({ author, order }) => author === node.keychain.localAuthorId && order === 0);
 	if (creator === undefined) throw new TypeError("arena creator enrollment is unavailable");
-	const application = arenaApplicationMaterial();
+	const application = applicationMaterial();
 	const exactCanonicalLatchedAclBytes = encodeCanonical({
 		epoch: 0,
 		kind: "drp-v3-latched-acl",
@@ -1155,9 +698,7 @@ function createArenaCreatorInviteMaterial(
 	const exactCanonicalParametersCarrierBytes = encodeCanonical(ARENA_ROOM_PARAMETERS);
 	return createV3RoomCreatorInviteMaterial({
 		blueprintDigest: application.blueprintDigest,
-		exactCanonicalApplicationStateBytes: canonicalArenaStateBytes(
-			emptyProjection(node.keychain.localAuthorId, creator.peerId)
-		),
+		exactCanonicalApplicationStateBytes: encodeCanonical(emptyZoneStateV3(node.keychain.localAuthorId, creator.peerId)),
 		exactCanonicalLatchedAclBytes,
 		exactCanonicalParametersCarrierBytes,
 		exactCanonicalProfileBytes,
@@ -1242,10 +783,6 @@ function decodeArenaInvite(value: string): Readonly<{ arenaId: string; roomInvit
 		throw new TypeError("arena invite is invalid");
 	}
 	return Object.freeze({ arenaId, roomInvite });
-}
-
-function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
-	return left.byteLength === right.byteLength && left.every((byte, index) => byte === right[index]);
 }
 
 function digest(domain: string, value: Uint8Array): string {

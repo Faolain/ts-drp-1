@@ -256,10 +256,10 @@ describe("Phase 3h chat and zone migration composition RED", () => {
 		const current = migrationCapability(application).prepare(accepted);
 		expect(current.importOperations).toEqual(historical.importOperations);
 		expect(decodeCanonical(current.exactCanonicalApplicationStateBytes)).toEqual({
-			version: 2,
+			version: 3,
 			creatorAuthor: "a".repeat(64),
 			creatorPeerId: "creator",
-			blocks: decodeCanonical(historical.exactCanonicalApplicationStateBytes),
+			blockChunks: [decodeCanonical(historical.exactCanonicalApplicationStateBytes)],
 			outcomes: [],
 			roster: [],
 		});
@@ -283,10 +283,10 @@ describe("Phase 3h chat and zone migration composition RED", () => {
 		]);
 		expect(withRoster.importOperations).toEqual(historical.importOperations);
 		expect(decodeCanonical(withRoster.exactCanonicalApplicationStateBytes)).toEqual({
-			version: 2,
+			version: 3,
 			creatorAuthor: "a".repeat(64),
 			creatorPeerId: "creator",
-			blocks: decodeCanonical(historical.exactCanonicalApplicationStateBytes),
+			blockChunks: [decodeCanonical(historical.exactCanonicalApplicationStateBytes)],
 			outcomes: [],
 			roster,
 		});
@@ -323,17 +323,17 @@ describe("Phase 3h chat and zone migration composition RED", () => {
 		const roster = [{ author, order: 0, peerId: "creator" }];
 		const application = createV3ZoneApplication(roster, "creator", author);
 		const state = {
-			version: 2,
+			version: 3,
 			creatorAuthor: author,
 			creatorPeerId: "creator",
-			blocks: [{ id: "inherited", kind: "stone", x: 1, y: 2 }],
+			blockChunks: [[{ id: "inherited", kind: "stone", x: 1, y: 2 }]],
 			outcomes: [],
 			roster,
 		};
 		const source = encodeCanonical(state);
 		const prepared = migrationCapability(application).prepare([], source);
 		expect(prepared.exactCanonicalApplicationStateBytes).toEqual(source);
-		expect(prepared.importOperations).toEqual([{ action: "placeBlock", ...state.blocks[0] }]);
+		expect(prepared.importOperations).toEqual([{ action: "placeBlock", ...state.blockChunks[0]?.[0] }]);
 		expect(() =>
 			migrationCapability(application).prepare([], encodeCanonical({ ...state, creatorAuthor: "b".repeat(64) }))
 		).toThrow();

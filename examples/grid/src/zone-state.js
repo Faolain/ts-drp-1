@@ -1,7 +1,7 @@
 /* eslint @typescript-eslint/explicit-function-return-type: "off" -- Executable JavaScript host boundary; public types are declared in zone-state.d.ts. */
 // Raw host boundary. Arithmetic and application authority transitions delegate
 // to the exact toolchain artifact used by the genuine catalog.
-import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { createCanonicalWalker } from "@ts-drp/canonical/exact";
 import {
 	canonicalArrayResourceForSizing,
@@ -10,9 +10,15 @@ import {
 	canonicalRecordResourceForSizing,
 } from "@ts-drp/canonical/resource";
 
+import { blueprint as spatialBlueprint } from "./zone-spatial.mts";
 import { blueprint } from "./zone-state-artifact.mts";
 import { blueprint as predecessorBlueprint } from "./zone-state-predecessor-artifact.mts";
 import { blueprint as blueprintV3 } from "./zone-state-v3-artifact.mts";
+
+// Independently validate the reducer's implicit tile keys on snapshot ingress.
+function compareTile(a, b) {
+	return Math.floor(a.y / 16) - Math.floor(b.y / 16) || Math.floor(a.x / 16) - Math.floor(b.x / 16);
+}
 
 function exactKeys(value, keys) {
 	if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
@@ -44,6 +50,7 @@ function denseDataArray(value) {
 // These are the existing captured outcome fields, not a new proof codec or an
 // assertion that its signatures are valid. Inner BYTES remain opaque here.
 function outcomeResource(outcome) {
+	const binary = (value) => (typeof value === "string" ? value : canonicalBytesResourceForSizing(value.byteLength));
 	return canonicalRecordResourceForSizing({
 		action: outcome.action,
 		proof: canonicalRecordResourceForSizing({
@@ -51,14 +58,14 @@ function outcomeResource(outcome) {
 			approvals: canonicalArrayResourcesForSizing(
 				outcome.proof.approvals.map((approval) =>
 					canonicalRecordResourceForSizing({
-						signature: canonicalBytesResourceForSizing(approval.signature.byteLength),
+						signature: binary(approval.signature),
 						signer: approval.signer,
 					})
 				)
 			),
 			clientOperationId: outcome.proof.clientOperationId,
-			exactCanonicalIntentBytes: canonicalBytesResourceForSizing(outcome.proof.exactCanonicalIntentBytes.byteLength),
-			exactCanonicalPayloadBytes: canonicalBytesResourceForSizing(outcome.proof.exactCanonicalPayloadBytes.byteLength),
+			exactCanonicalIntentBytes: binary(outcome.proof.exactCanonicalIntentBytes),
+			exactCanonicalPayloadBytes: binary(outcome.proof.exactCanonicalPayloadBytes),
 		}),
 	});
 }
@@ -149,7 +156,9 @@ function outcomeValue(value) {
  * @returns Pure transition and strict snapshot capture facade.
  */
 function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "current") {
-	if (artifactVersion !== "current" && artifactVersion !== "predecessor")
+	const spatial =
+		artifactVersion === "spatial" ? createChunkedZoneStateKernel(creatorAuthor, creatorPeerId, true) : undefined;
+	if (!spatial && artifactVersion !== "current" && artifactVersion !== "predecessor")
 		throw new TypeError("v3 zone artifact generation is unsupported");
 	// Keep the genuine predecessor read/continuation owner until authenticated
 	// recovery and retirement discharge every supported predecessor dependency.
@@ -334,17 +343,32 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 			};
 			return resource;
 		};
-		let rowBytes = 0;
-		const includeBlock = (block) => {
+		const unit = canonicalRecordResourceForSizing({ id: "x", kind: "x", x: 0, y: 0 });
+		const tileCounts = new Map();
+		// Track the framing of each occupied tile separately from the widest block per ID.
+		// A quote only overlays the tiles it touches. If an ID can occur in different
+		// tiles, any replay order is possible, so fall back to singleton framing.
+		const arrayHeader = (n) => canonicalArrayResourceForSizing(n, unit).byteLength - n * unit.byteLength;
+		const totals = { count: 0, sum: 0, tiles: 0, extraHeaderBytes: 0, relocated: false };
+		const addPlacement = (block, changes, counts, next) => {
 			const resource = canonicalRecordResourceForSizing(block);
-			const prior = rows.get(block.id);
-			// The captured block schema always has four primitive fields. Its
-			// item/depth shape is identical; keep the widest actual version per id.
+			const prior = changes.get(block.id) ?? rows.get(block.id);
+			const tile = spatial ? Math.floor(block.x / 16) + "," + Math.floor(block.y / 16) : undefined;
+			if (prior === undefined) {
+				next.count++;
+				if (spatial) {
+					const n = counts.get(tile) ?? tileCounts.get(tile) ?? 0;
+					if (n === 0) next.tiles++;
+					next.extraHeaderBytes += arrayHeader(n + 1) - arrayHeader(n);
+					counts.set(tile, n + 1);
+				}
+			} else if (prior.tile !== tile) next.relocated = true;
 			if (prior === undefined || resource.byteLength > prior.byteLength) {
-				rows.set(block.id, resource);
-				rowBytes += resource.byteLength - (prior?.byteLength ?? 0);
+				changes.set(block.id, { byteLength: resource.byteLength, tile });
+				next.sum += resource.byteLength - (prior?.byteLength ?? 0);
 			}
 		};
+		const includeBlock = (block) => addPlacement(block, rows, tileCounts, totals);
 		const includeHeader = (state) => {
 			headers.push({
 				version: state.version,
@@ -408,7 +432,6 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 			// All captured blocks have the same primitive four-field item/depth
 			// shape. Original ARRAY algebra supplies count/framing; only the sum of
 			// exact child bytes varies. Never rebuild the complete child vector.
-			const unit = canonicalRecordResourceForSizing({ id: "x", kind: "x", x: 0, y: 0 });
 			const minimumPlacementBytes = canonicalRecordResourceForSizing({
 				action: "placeBlock",
 				id: "x",
@@ -417,10 +440,26 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 				y: 0,
 			}).byteLength;
 			const rosterUnit = canonicalRecordResourceForSizing({ author: creatorAuthor, peerId: "x", order: 0 });
-			const bound = (count, sum, roster) => {
+			const bound = ({ count, sum, tiles, extraHeaderBytes, relocated }, roster) => {
 				const uniform = canonicalArrayResourceForSizing(count, unit);
 				const blocks = { ...uniform, byteLength: uniform.byteLength + sum - count * unit.byteLength };
-				const resources = headers.map((header) => canonicalRecordResourceForSizing({ ...header, blocks, roster }));
+				let board = { blocks };
+				if (spatial) {
+					// Each inner array adds its own framing and one slot per block.
+					// Unknown future coordinates also require one possible tile per ID.
+					const empty = canonicalArrayResourceForSizing(0, unit);
+					const outer = canonicalArrayResourceForSizing(relocated ? count : tiles, empty);
+					// The outer resource already includes an empty array header per tile.
+					// A singleton has the same header width as an empty array.
+					board = {
+						blockChunks: {
+							byteLength: outer.byteLength + sum + (relocated ? 0 : extraHeaderBytes),
+							items: outer.items + uniform.items - 1,
+							maxDepth: count === 0 ? 0 : uniform.maxDepth + 1,
+						},
+					};
+				}
+				const resources = headers.map((header) => canonicalRecordResourceForSizing({ ...header, ...board, roster }));
 				const resource = Object.freeze({
 					byteLength: Math.max(...resources.map((row) => row.byteLength)),
 					items: Math.max(...resources.map((row) => row.items)),
@@ -431,23 +470,15 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 				// local planner availability, never a new operation validity limit.
 				return !bounded || (resource.items <= 16_384 && resource.maxDepth <= 16) ? resource : undefined;
 			};
-			if (bound(rows.size, rowBytes, rosterResource) === undefined) return undefined;
+			if (bound(totals, rosterResource) === undefined) return undefined;
 			const prepare = (operations) => {
 				const values = denseDataArray(operations);
 				if (values === undefined) return undefined;
 				const changed = new Map();
-				let count = rows.size,
-					sum = rowBytes,
-					roster = { ...rosterResource };
-				const addBlock = (block) => {
-					const resource = canonicalRecordResourceForSizing(block),
-						prior = changed.get(block.id) ?? rows.get(block.id);
-					if (prior === undefined || resource.byteLength > prior.byteLength) {
-						changed.set(block.id, resource);
-						count += prior === undefined ? 1 : 0;
-						sum += resource.byteLength - (prior?.byteLength ?? 0);
-					}
-				};
+				const counts = new Map();
+				const next = { ...totals };
+				let roster = { ...rosterResource };
+				const addBlock = (block) => addPlacement(block, changed, counts, next);
 				const addRoster = (members) => {
 					const resource = canonicalArrayResourcesForSizing(
 						members.map((member) => canonicalRecordResourceForSizing(member))
@@ -459,8 +490,8 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 					};
 				};
 				for (const operation of values) if (!includeOperation(operation, addBlock, addRoster)) return undefined;
-				const resource = bound(count, sum, roster);
-				return resource === undefined ? undefined : { changed, count, sum, roster, resource };
+				const resource = bound(next, roster);
+				return resource === undefined ? undefined : { changed, counts, totals: next, roster, resource };
 			};
 			return Object.freeze({
 				advance: (operations) => {
@@ -468,7 +499,8 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 						const next = prepare(operations);
 						if (next === undefined) return false;
 						for (const [id, resource] of next.changed) rows.set(id, resource);
-						rowBytes = next.sum;
+						for (const [tile, count] of next.counts) tileCounts.set(tile, count);
+						Object.assign(totals, next.totals);
 						rosterResource = next.roster;
 						return true;
 					} catch {
@@ -486,7 +518,7 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 				// protected material. No candidate, fabricated operation or reducer.
 				quoteWithoutApplicationCandidate: () => {
 					try {
-						return bound(rows.size, rowBytes, rosterResource);
+						return bound(totals, rosterResource);
 					} catch {
 						return undefined;
 					}
@@ -515,7 +547,7 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 						)
 							return undefined;
 						if (actions === 0 || budget === 0) {
-							const resource = bound(rows.size, rowBytes, rosterResource);
+							const resource = bound(totals, rosterResource);
 							return resource === undefined
 								? undefined
 								: Object.freeze({
@@ -541,7 +573,7 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 						// Byte and item maxima need not occur together. This rectangle
 						// uses existing roster bytes plus the aggregate growth budget,
 						// and independently dominates every possible roster item shape.
-						const resource = bound(count, rowBytes, roster);
+						const resource = bound({ ...totals, count, relocated: true }, roster);
 						if (resource === undefined || !Number.isSafeInteger(resource.byteLength + budget)) return undefined;
 						return Object.freeze({
 							byteLength: resource.byteLength + budget,
@@ -562,11 +594,11 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 			if (captured === undefined) return undefined;
 			const growth = placementGrowthAccumulator(captured.groups, bounded);
 			for (const bytes of captured.bases) {
-				const state = captureState(decodeCanonical(bytes, PLACEMENT_BASE_LIMITS));
+				const state = (spatial?.captureState ?? captureState)(decodeCanonical(bytes, PLACEMENT_BASE_LIMITS));
 				const exact = encodeCanonical(state);
 				if (exact.byteLength !== bytes.byteLength || !exact.every((byte, index) => byte === bytes[index]))
 					return undefined;
-				state.blocks.forEach(growth.includeBlock);
+				materializeZoneBlocks(state).forEach(growth.includeBlock);
 				growth.includeHeader(state);
 			}
 			return growth.complete();
@@ -575,7 +607,8 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 			return undefined;
 		}
 	}
-	const STATE_FIELDS = Object.freeze(["version", "creatorAuthor", "creatorPeerId", "blocks", "outcomes", "roster"]);
+	const boardField = spatial ? "blockChunks" : "blocks";
+	const STATE_FIELDS = Object.freeze(["version", "creatorAuthor", "creatorPeerId", boardField, "outcomes", "roster"]);
 	/** The resumable form of createPlacementGrowthProjection over the SAME material and the SAME result:
 	 * each base is walked in bounded byte steps (createCanonicalWalker accepts exactly the exact canonical
 	 * bytes, so the sync form's re-encode comparison holds without a re-encode), every block, outcome and
@@ -612,13 +645,13 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 				if (!STATE_FIELDS.includes(field)) invalid();
 				base.fields.add(field);
 				if (event.type === "enter") {
-					if (event.kind !== "array" || (field !== "blocks" && field !== "outcomes" && field !== "roster")) invalid();
+					if (event.kind !== "array" || (field !== boardField && field !== "outcomes" && field !== "roster")) invalid();
 					base.field = field;
 					return;
 				}
 				if (
 					field === "version"
-						? event.value !== 2
+						? event.value !== (spatial ? 3 : 2)
 						: field === "creatorAuthor"
 							? event.value !== creatorAuthor
 							: field === "creatorPeerId"
@@ -629,7 +662,26 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 				return;
 			}
 			if (event.type !== "value" || event.depth !== 2) invalid();
-			if (base.field === "blocks") {
+			if (base.field === "blockChunks") {
+				if (!Array.isArray(event.value) || !event.value.length) invalid();
+				let last;
+				for (const item of event.value) {
+					const block = blockValue(item, false);
+					if (
+						!block ||
+						base.ids.has(block.id) ||
+						(last
+							? compareTile(last, block) !== 0 || compareText(last.id, block.id) >= 0
+							: base.tile && compareTile(base.tile, block) >= 0)
+					)
+						invalid();
+					base.ids.add(block.id);
+					last = block;
+					growth.includeBlock(block);
+					base.blockCount++;
+				}
+				base.tile = last;
+			} else if (base.field === "blocks") {
 				const block = blockValue(event.value, false);
 				if (block === undefined || (base.lastBlockId !== undefined && compareText(base.lastBlockId, block.id) >= 0))
 					invalid();
@@ -637,7 +689,7 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 				base.blockCount++;
 				growth.includeBlock(block);
 			} else if (base.field === "outcomes") {
-				const outcome = outcomeValue(event.value);
+				const outcome = spatial ? outcomePlainValueV3(event.value) : outcomeValue(event.value);
 				if (
 					outcome === undefined ||
 					base.outcomeIds.has(outcome.proof.clientOperationId) ||
@@ -657,7 +709,7 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 				roster = rosterValue(base.roster);
 				if (roster === undefined || roster.some((entry, at) => entry.order !== base.roster[at].order)) invalid();
 			}
-			growth.includeHeader({ version: 2, creatorAuthor, creatorPeerId, outcomes: base.outcomes, roster });
+			growth.includeHeader({ version: spatial ? 3 : 2, creatorAuthor, creatorPeerId, outcomes: base.outcomes, roster });
 		};
 		return Object.freeze({
 			step(byteBudget) {
@@ -667,6 +719,7 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 					if (walker === undefined) {
 						walker = createCanonicalWalker(captured.bases[index], { splitDepth: 2, limits: PLACEMENT_BASE_LIMITS });
 						base = {
+							ids: new Set(),
 							fields: new Set(),
 							field: undefined,
 							lastBlockId: undefined,
@@ -718,6 +771,7 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 	const reduce = (input) => apply(input.state, input.operation, input.executionContext?.author);
 	return Object.freeze({
 		emptyState: () => emptyZoneState(creatorAuthor, creatorPeerId),
+		...(spatial ? { spatial } : {}),
 		apply,
 		captureState,
 		blockForOperation: (operation) => blockValue(operation, true),
@@ -755,6 +809,21 @@ const V3_KEY_CREATOR_AUTHOR = encodeCanonical("creatorAuthor");
 const V3_KEY_CREATOR_PEER_ID = encodeCanonical("creatorPeerId");
 
 const v3CanonicalChunkCache = new WeakMap();
+function zoneChunkEncoding(chunk) {
+	let entry = v3CanonicalChunkCache.get(chunk);
+	if (!entry) {
+		entry = { bytes: encodeCanonical(chunk) };
+		if (v3DeeplyImmutableChunks.has(chunk)) v3CanonicalChunkCache.set(chunk, entry);
+	}
+	return entry;
+}
+// Content identity for comparing chunks across checkpoints. The signed room
+// digest continues to cover the complete canonical state.
+function zoneChunkDigest(chunk) {
+	const entry = zoneChunkEncoding(chunk);
+	entry.digest ??= bytesToHexV3(hashDomain("ts-drp/zone-chunk/v3", entry.bytes));
+	return entry.digest;
+}
 const v3CanonicalAuxCache = new WeakMap();
 // Brand sets populated ONLY for recursively frozen values created/validated by this module.
 // External shallowly-frozen objects are never branded and always encode via uncached encodeCanonical.
@@ -942,7 +1011,7 @@ function materializeZoneBlocks(state) {
 	throw new TypeError("v3 zone state is invalid");
 }
 
-function zoneStateV2ToV3(v2State) {
+function zoneStateV2ToV3(v2State, spatial = false) {
 	if (
 		!isPlainCanonicalObject(v2State) ||
 		!exactKeys(v2State, ["version", "creatorAuthor", "creatorPeerId", "blocks", "outcomes", "roster"]) ||
@@ -975,8 +1044,14 @@ function zoneStateV2ToV3(v2State) {
 		);
 	}
 	const blockChunks = [];
-	for (let i = 0; i < validatedBlocks.length; i += ZONE_STATE_V3_CHUNK_MAX) {
-		const slice = validatedBlocks.slice(i, Math.min(i + ZONE_STATE_V3_CHUNK_MAX, validatedBlocks.length));
+	if (spatial) validatedBlocks.sort((a, b) => compareTile(a, b) || compareText(a.id, b.id));
+	for (let i = 0; i < validatedBlocks.length; ) {
+		let end = i + 1;
+		if (spatial)
+			while (end < validatedBlocks.length && compareTile(validatedBlocks[i], validatedBlocks[end]) === 0) end++;
+		else end = i + ZONE_STATE_V3_CHUNK_MAX;
+		const slice = validatedBlocks.slice(i, end);
+		i = end;
 		const frozenChunk = Object.freeze(slice);
 		v3DeeplyImmutableChunks.add(frozenChunk);
 		blockChunks.push(frozenChunk);
@@ -1060,6 +1135,32 @@ function zoneStateV2ToV3(v2State) {
 	return converted;
 }
 
+function zoneBinaryOutcomes(values) {
+	const outcomeIds = new Set();
+	const outcomes = [];
+	for (const candidate of values) {
+		const o = outcomePlainValueV3(candidate);
+		if (o === undefined || outcomeIds.has(o.proof.clientOperationId)) {
+			throw new TypeError("v3 zone v3 state is invalid");
+		}
+		outcomeIds.add(o.proof.clientOperationId);
+		outcomes.push(
+			Object.freeze({
+				action: "commit-outcome-v1",
+				proof: Object.freeze({
+					action: "commit-outcome-v1",
+					approvals: Object.freeze(
+						o.proof.approvals.map((a) => Object.freeze({ signer: a.signer, signature: hexToBytesV3(a.signature) }))
+					),
+					clientOperationId: o.proof.clientOperationId,
+					exactCanonicalIntentBytes: hexToBytesV3(o.proof.exactCanonicalIntentBytes),
+					exactCanonicalPayloadBytes: hexToBytesV3(o.proof.exactCanonicalPayloadBytes),
+				}),
+			})
+		);
+	}
+	return Object.freeze(outcomes);
+}
 function zoneStateV3ToV2(v3State) {
 	if (
 		!isPlainCanonicalObject(v3State) ||
@@ -1101,29 +1202,7 @@ function zoneStateV3ToV2(v3State) {
 			);
 		}
 	}
-	const outcomeIds = new Set();
-	const outcomes = [];
-	for (const candidate of v3State.outcomes) {
-		const o = outcomePlainValueV3(candidate);
-		if (o === undefined || outcomeIds.has(o.proof.clientOperationId)) {
-			throw new TypeError("v3 zone v3 state is invalid");
-		}
-		outcomeIds.add(o.proof.clientOperationId);
-		outcomes.push(
-			Object.freeze({
-				action: "commit-outcome-v1",
-				proof: Object.freeze({
-					action: "commit-outcome-v1",
-					approvals: Object.freeze(
-						o.proof.approvals.map((a) => Object.freeze({ signer: a.signer, signature: hexToBytesV3(a.signature) }))
-					),
-					clientOperationId: o.proof.clientOperationId,
-					exactCanonicalIntentBytes: hexToBytesV3(o.proof.exactCanonicalIntentBytes),
-					exactCanonicalPayloadBytes: hexToBytesV3(o.proof.exactCanonicalPayloadBytes),
-				}),
-			})
-		);
-	}
+	const outcomes = zoneBinaryOutcomes(v3State.outcomes);
 	const rosterAuthors = new Set();
 	const rosterPeers = new Set();
 	const rosterOrders = new Set();
@@ -1199,12 +1278,7 @@ function encodeZoneStateV3Canonical(state) {
 	for (let i = 0; i < chunkCount; i += 1) {
 		const chunk = chunks[i];
 		totalBlockCount += chunk.length;
-		const immutableChunk = v3DeeplyImmutableChunks.has(chunk);
-		let bytes = immutableChunk ? v3CanonicalChunkCache.get(chunk) : undefined;
-		if (bytes === undefined) {
-			bytes = encodeCanonical(chunk);
-			if (immutableChunk) v3CanonicalChunkCache.set(chunk, bytes);
-		}
+		const { bytes } = zoneChunkEncoding(chunk);
 		encodedChunks[i] = bytes;
 		chunksPayloadBytes += bytes.byteLength;
 	}
@@ -1284,7 +1358,8 @@ function encodeZoneStateV3Canonical(state) {
  * under `ecmascript-2024-sync-shared-state-v1`. Untouched 16-block chunks are structurally shared
  * across transitions and their canonical byte encodings are cached via WeakMap.
  */
-function createChunkedZoneStateKernel(creatorAuthor, creatorPeerId) {
+function createChunkedZoneStateKernel(creatorAuthor, creatorPeerId, spatial = false) {
+	const selected = spatial ? spatialBlueprint : blueprintV3;
 	if (
 		typeof creatorAuthor !== "string" ||
 		!/^[0-9a-f]{64}$/u.test(creatorAuthor) ||
@@ -1335,7 +1410,7 @@ function createChunkedZoneStateKernel(creatorAuthor, creatorPeerId) {
 	const capturedRosters = new WeakSet();
 	const capturedOutcomes = new WeakSet();
 
-	function captureState(value, allowUninstalledRoster = false) {
+	function captureState(value, allowUninstalledRoster = false, trusted = false) {
 		const prior = capturedStates.get(value);
 		if (prior !== undefined && (prior === false || allowUninstalledRoster)) return value;
 		if (
@@ -1368,9 +1443,11 @@ function createChunkedZoneStateKernel(creatorAuthor, creatorPeerId) {
 		const chunkCount = rawChunks.length;
 		const blockChunks = new Array(chunkCount);
 		let prevMaxId = undefined;
+		const ids = spatial && !trusted ? new Set() : undefined;
 		for (let c = 0; c < chunkCount; c += 1) {
 			const candidateChunk = rawChunks[c];
-			if (capturedChunks.has(candidateChunk)) {
+			if (spatial) prevMaxId = undefined;
+			if (capturedChunks.has(candidateChunk) && !ids) {
 				const firstId = candidateChunk[0].id;
 				if (prevMaxId !== undefined && compareText(prevMaxId, firstId) >= 0) {
 					throw new TypeError("v3 zone authenticated projection state is invalid");
@@ -1382,7 +1459,7 @@ function createChunkedZoneStateKernel(creatorAuthor, creatorPeerId) {
 			if (
 				!Array.isArray(candidateChunk) ||
 				candidateChunk.length === 0 ||
-				candidateChunk.length > ZONE_STATE_V3_CHUNK_MAX
+				(!spatial && candidateChunk.length > ZONE_STATE_V3_CHUNK_MAX)
 			) {
 				throw new TypeError("v3 zone authenticated projection state is invalid");
 			}
@@ -1404,6 +1481,14 @@ function createChunkedZoneStateKernel(creatorAuthor, creatorPeerId) {
 							});
 				if (prevMaxId !== undefined && compareText(prevMaxId, normalizedBlock.id) >= 0) {
 					throw new TypeError("v3 zone authenticated projection state is invalid");
+				}
+				if (ids) {
+					if (
+						ids.has(block.id) ||
+						(i === 0 ? c > 0 && compareTile(blockChunks[c - 1][0], block) >= 0 : compareTile(chunk[0], block) !== 0)
+					)
+						throw new TypeError("invalid spatial chunk");
+					ids.add(block.id);
 				}
 				prevMaxId = normalizedBlock.id;
 				capturedBlocks.add(normalizedBlock);
@@ -1455,7 +1540,7 @@ function createChunkedZoneStateKernel(creatorAuthor, creatorPeerId) {
 		if (fastPlace !== undefined) {
 			let result;
 			try {
-				result = blueprintV3.reducers.placeBlock({
+				result = selected.reducers.placeBlock({
 					state: capturedState,
 					operation: fastPlace,
 					...(author === undefined ? {} : { executionContext: { author } }),
@@ -1465,7 +1550,7 @@ function createChunkedZoneStateKernel(creatorAuthor, creatorPeerId) {
 				throw error;
 			}
 			return Object.freeze({
-				state: result.state === capturedState ? capturedState : captureState(result.state, true),
+				state: result.state === capturedState ? capturedState : captureState(result.state, true, true),
 				output: Object.freeze({ ...fastPlace }),
 			});
 		}
@@ -1474,7 +1559,7 @@ function createChunkedZoneStateKernel(creatorAuthor, creatorPeerId) {
 		if (action === "join" || action === "$drp.author-fence.v1") {
 			return Object.freeze({ state: capturedState, output: null });
 		}
-		const reducer = blueprintV3.reducers[action];
+		const reducer = selected.reducers[action];
 		if (typeof reducer !== "function") throw new TypeError("v3 zone operation is invalid");
 		let result;
 		try {
@@ -1493,7 +1578,7 @@ function createChunkedZoneStateKernel(creatorAuthor, creatorPeerId) {
 			return Object.freeze(value);
 		};
 		return Object.freeze({
-			state: result.state === capturedState ? capturedState : captureState(result.state, true),
+			state: result.state === capturedState ? capturedState : captureState(result.state, true, true),
 			output: freezeOutput(decodeCanonical(encodeCanonical(result.output))),
 		});
 	}
@@ -1502,11 +1587,11 @@ function createChunkedZoneStateKernel(creatorAuthor, creatorPeerId) {
 	return Object.freeze({
 		emptyState: () => emptyZoneStateV3(creatorAuthor, creatorPeerId),
 		apply,
-		captureState,
+		captureState: (value, allow) => captureState(value, allow),
 		encodeCanonicalState: encodeZoneStateV3Canonical,
 		materializeBlocks: materializeZoneBlocks,
 		blockForOperation: (operation) => blockValue(operation, true),
-		blueprint: blueprintV3,
+		blueprint: selected,
 		reducers: Object.freeze({
 			"acl": reduce,
 			"applicationBatch": reduce,
@@ -1521,6 +1606,8 @@ function createChunkedZoneStateKernel(creatorAuthor, creatorPeerId) {
 }
 
 export {
+	zoneChunkDigest,
+	zoneBinaryOutcomes,
 	createChunkedZoneStateKernel,
 	createZoneStateKernel,
 	emptyZoneState,

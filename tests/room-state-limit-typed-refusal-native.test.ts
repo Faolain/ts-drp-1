@@ -1,7 +1,7 @@
-import { encodeCanonical } from "@ts-drp/canonical";
 import { afterEach, expect, it } from "vitest";
 
 import { closeFixtures } from "./fixtures/track-m/room-retention-fixture.js";
+import { block, type Projection, stateBytesWith } from "./fixtures/track-x/grid-state-limit.js";
 import { type ReadinessHoldPeer, readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
 import { ROOM_APPLICATION_STATE_BYTES } from "../packages/node/src/v3-live.js";
 
@@ -15,37 +15,6 @@ import { ROOM_APPLICATION_STATE_BYTES } from "../packages/node/src/v3-live.js";
 afterEach(async () => {
 	expect(await closeFixtures(), "native admitted work and owners join").toEqual([]);
 });
-
-type Block = { action: "placeBlock"; id: string; kind: string; x: number; y: number };
-type Projection = {
-	creatorAuthor: string;
-	creatorPeerId: string;
-	blocks: readonly Omit<Block, "action">[];
-	outcomes: readonly unknown[];
-	roster: readonly unknown[];
-};
-
-const block = (prefix: string, ordinal: number, idBytes: number): Block => ({
-	action: "placeBlock",
-	id: `${prefix}-${String(ordinal).padStart(5, "0")}-${"b".repeat(idBytes)}`,
-	kind: "stone",
-	x: ordinal % 16,
-	y: Math.floor(ordinal / 16) % 16,
-});
-
-/** The Grid zone's exact canonical state with these placements added (the room's state-limit measure). */
-function stateBytesWith(projection: Projection, added: readonly Block[]): number {
-	const blocks = new Map(projection.blocks.map((value) => [value.id, value]));
-	for (const { action: _action, ...value } of added) blocks.set(value.id, value);
-	return encodeCanonical({
-		version: 2,
-		creatorAuthor: projection.creatorAuthor,
-		creatorPeerId: projection.creatorPeerId,
-		blocks: [...blocks.values()].sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)),
-		outcomes: projection.outcomes,
-		roster: projection.roster,
-	}).byteLength;
-}
 
 /** The typed state-limit refusal's observable fields (name, kind, limit), or the plain error's message. */
 const refusalOf = (error: unknown): { name: string; kind: unknown; limitBytes: unknown; message: string } =>

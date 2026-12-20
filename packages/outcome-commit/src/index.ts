@@ -184,6 +184,38 @@ function bytes(value: string): Uint8Array {
 	return Uint8Array.from(value.match(/.{2}/gu) ?? [], (pair) => Number.parseInt(pair, 16));
 }
 
+// Shared-state reducers persist binary proof fields as canonical lowercase hex.
+// Decode only inherited state. Live operation admission still requires bytes.
+function inheritedBinaryOperation(value: unknown): Readonly<Record<string, unknown>> {
+	const carrier = exactRecord(value, ADMISSION_OPERATION_KEYS);
+	const proof = exactRecord(carrier?.proof, OPERATION_KEYS);
+	if (!carrier || !proof) throw new TypeError("outcome inherited intent is invalid");
+	if (typeof proof.exactCanonicalIntentBytes !== "string") return carrier;
+	const decode = (encoded: unknown): Uint8Array => {
+		if (
+			typeof encoded !== "string" ||
+			encoded.length > 2 * OUTCOME_COMMIT_MAX_PROOF_BYTES ||
+			!/^(?:[0-9a-f]{2})+$/u.test(encoded)
+		)
+			throw new TypeError("invalid inherited proof encoding");
+		return bytes(encoded);
+	};
+	const approvals = exactDenseArray(proof.approvals)?.map((item) => {
+		const approval = exactRecord(item, APPROVAL_KEYS);
+		if (!approval) throw new TypeError("invalid inherited approval");
+		return { ...approval, signature: decode(approval.signature) };
+	});
+	return {
+		...carrier,
+		proof: {
+			...proof,
+			approvals,
+			exactCanonicalIntentBytes: decode(proof.exactCanonicalIntentBytes),
+			exactCanonicalPayloadBytes: decode(proof.exactCanonicalPayloadBytes),
+		},
+	};
+}
+
 function exactRecord(value: unknown, keys: readonly string[]): Record<string, unknown> | undefined {
 	if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
 	const prototype = INTRINSIC_GET_PROTOTYPE_OF(value);
@@ -916,7 +948,8 @@ export function createOutcomeCommitAdmissionPolicy(
 		if (!Array.isArray(values) || values.length > (record.maxEntries as number))
 			throw new TypeError("outcome inherited state is invalid");
 		const ids = new Set<string>();
-		return values.map((operation) => {
+		return values.map((value) => {
+			const operation = inheritedBinaryOperation(value);
 			const proof = operation !== null && typeof operation === "object" ? Reflect.get(operation, "proof") : undefined;
 			const intentBytes =
 				proof !== null && typeof proof === "object" ? Reflect.get(proof, "exactCanonicalIntentBytes") : undefined;

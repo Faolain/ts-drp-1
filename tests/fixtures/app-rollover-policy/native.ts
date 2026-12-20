@@ -337,7 +337,7 @@ export async function playPastCeiling(
 	const stateBytes = Uint8Array.from(Buffer.from(left, "hex"));
 	const state = decodeCanonical(stateBytes) as {
 		counters?: number[][];
-		blocks?: { id: string; x: number }[];
+		blockChunks?: { id: string; x: number }[][];
 	};
 	// A move the app was told was accepted and then declined at the state limit (and only such a move) leaves
 	// the accepted moves: the app was told it did not happen. Grid only (the hot writer).
@@ -361,9 +361,12 @@ export async function playPastCeiling(
 			accepted.reduce((sum, row) => sum + 1 + row.role, 0)
 		);
 	else if (app === "grid")
-		expect(state.blocks?.map((block) => block.id).sort()).toEqual(
-			accepted.map((row) => `block-${row.role}-${row.ordinal}`).sort()
-		);
+		expect(
+			state.blockChunks
+				?.flat()
+				.map((block) => block.id)
+				.sort()
+		).toEqual(accepted.map((row) => `block-${row.role}-${row.ordinal}`).sort());
 	else {
 		// The shared v6 state stores compact wire rows. Compare all restored IDs, including multiplicity.
 		const { messages } = restoreShippingChatSharesState(stateBytes, 6);
@@ -383,13 +386,21 @@ export async function playPastCeiling(
  */
 export function gridStateBytesWith(stateHex: string): (operation: Readonly<Record<string, unknown>>) => number {
 	const bytes = Uint8Array.from(Buffer.from(stateHex, "hex"));
-	const state = decodeCanonical(bytes) as Record<string, unknown> & { blocks: { id: string }[] };
+	const state = decodeCanonical(bytes) as Record<string, unknown> & {
+		blockChunks: { id: string; x: number; y: number }[][];
+	};
 	if (encodeCanonical(state).byteLength !== bytes.byteLength) throw new TypeError("grid state does not round-trip");
 	return (operation) => {
-		const { action: _action, ...block } = operation as { action: unknown; id: string };
-		const blocks = new Map(state.blocks.map((value) => [value.id, value]));
+		const { action: _action, ...block } = operation as { action: unknown; id: string; x: number; y: number };
+		const blocks = new Map(state.blockChunks.flat().map((value) => [value.id, value]));
 		blocks.set(block.id, block);
-		const sorted = [...blocks.values()].sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
-		return encodeCanonical({ ...state, blocks: sorted }).byteLength;
+		const tiles = new Map<string, (typeof block)[]>();
+		for (const value of blocks.values()) {
+			const key = Math.floor(value.x / 16) + "," + Math.floor(value.y / 16);
+			const chunk = tiles.get(key) ?? [];
+			chunk.push(value);
+			tiles.set(key, chunk);
+		}
+		return encodeCanonical({ ...state, blockChunks: [...tiles.values()] }).byteLength;
 	};
 }
