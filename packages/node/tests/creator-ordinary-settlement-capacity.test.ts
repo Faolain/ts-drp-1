@@ -28,6 +28,10 @@ import {
 	LIVE_JOURNAL_RETIREMENT_LIMITS,
 } from "../../live-journal/src/retirement.js";
 import {
+	LARGE_ROOM_MAINTENANCE_PROOF_BYTES,
+	LARGE_ROOM_ORDINARY_PROOF_BYTES,
+} from "../src/internal/creator-capacity.js";
+import {
 	captureCreatorOrdinaryFinishingWindowLimitsForSizing,
 	createCreatorClosedRollbackProofAccounting,
 	createCreatorNoneResourceProgramCompiler,
@@ -2561,6 +2565,10 @@ describe("candidate-free complete ordinary window certificate", () => {
 				snapshotQuarantineContract: { recoveryContentBytes: (payload: number, manifest: number) => payload + manifest },
 				CREATOR_ORDINARY_PROOF_MAX_BYTES: 1_310_720,
 				CREATOR_MAINTENANCE_PROOF_MAX_BYTES: limits.maxBytes,
+				LARGE_ROOM_ORDINARY_PROOF_BYTES,
+				LARGE_ROOM_MAINTENANCE_PROOF_BYTES,
+				maintenanceProofLimit: (): number => limits.maxBytes,
+				ordinaryProofLimit: (): number => 1_310_720,
 				CLOSED_RETIREMENT_BYTES: { maxBytes: CLOSED_OBSERVATION_CARRIER_CAP, maxItems: 65_536, maxDepth: 128 },
 			}
 		);

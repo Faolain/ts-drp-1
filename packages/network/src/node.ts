@@ -98,6 +98,7 @@ import {
 	LEGACY_MAX_OUTBOUND_STREAMS,
 } from "./direct-message.js";
 import { DirectMessageSessions } from "./direct-sessions.js";
+import { type FanoutLink, sendFanoutFrame } from "./fanout-relay-sfu.js";
 import { createMetricsRegister, type PrometheusMetricsRegister } from "./metrics/prometheus.js";
 import { PeerSelector } from "./peer-selector.js";
 import { receiptLimit, receiptWindows } from "./receipt-window.js";
@@ -145,6 +146,8 @@ import {
 	type DRPUnreliableWebRtcOwner,
 } from "./unreliable-webrtc.js";
 import { resolveWebRtcConfiguration, type WebRtcConfigurationOwner } from "./webrtc-configuration.js";
+
+const BROWSER_MESH = Object.freeze({ D: 4, Dlo: 3, Dhi: 6, Dout: 2, Dlazy: 4, Dscore: 2 });
 
 /** The length-prefixed stream decoder's refusals of a frame outside its byte bound. */
 const BOUND_ERRORS: ReadonlySet<string> = new Set([
@@ -1255,7 +1258,9 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 			read: (stream, maxBytes): Promise<Uint8Array> => readUint8ArrayFrame(stream, maxBytes),
 			write: (stream, bytes): Promise<void> => writeUint8ArrayFrame(stream, bytes),
 		});
+		const admission = this._connectionAdmission;
 		this._activeUnreliableWebRtcOwner = createDRPUnreliableWebRtcOwner({
+			reserveRawLink: () => admission?.reserveRawLink(),
 			createPeerConnection: (): RTCPeerConnection => {
 				if (typeof RTCPeerConnection === "undefined") throw new Error("RTCPeerConnection is unavailable");
 				if (this._webRtcConfiguration !== configuration) throw new Error("WebRTC ICE configuration is unavailable");
@@ -1277,6 +1282,19 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 		if (this._node?.status === "started" && this._webRtcConfiguration !== undefined) {
 			this._activateUnreliableWebRtcOwner();
 		}
+	}
+
+	/** Upload once over the channel bound by signaling to an active T4 reservation. */
+	sendFanout(link: FanoutLink, topic: number, payload: Uint8Array): boolean {
+		if (!link.connectionId || !this._connectionAdmission?.hasActiveRelayPeer(link.peerId, link.connectionId))
+			return false;
+		return sendFanoutFrame(link.channel, topic, payload);
+	}
+
+	/** @returns Physical links and total commitments including pending authorizations. */
+	getPhysicalConnectionSnapshot(): ReturnType<ConnectionAdmissionController["getPhysicalSnapshot"]> {
+		if (!this._connectionAdmission) throw new Error("peer selection is not attached to a running host");
+		return this._connectionAdmission.getPhysicalSnapshot();
 	}
 
 	/** @returns Detached exact T1/T3 occupancy and deployment evidence. */
@@ -1336,12 +1354,13 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 			);
 		}
 
+		const connectionBudget = this._resolveConnectionBudget();
 		let _node_services: ServiceFactoryMap = {
 			ping: ping(),
 			dcutr: dcutr(),
 			identify: identify(),
 			identifyPush: identifyPush(),
-			pubsub: gossipsub(this.getGossipSubConfig(gossipSubPeerExchange, globalDiscovery)),
+			pubsub: gossipsub(this.getGossipSubConfig(connectionBudget.role, gossipSubPeerExchange, globalDiscovery)),
 		};
 
 		if (this._config?.autonat) {
@@ -1355,7 +1374,6 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 		) {
 			throw new Error("relay_service.max_reservations must be a non-negative safe integer");
 		}
-		const connectionBudget = this._resolveConnectionBudget();
 		const relayPolicyConfiguration = this._resolveRelayPolicyConfiguration();
 		const prioritySlots = relayPolicyConfiguration?.targetReservations ?? 0;
 		if (
@@ -2450,8 +2468,13 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 		return addr.getComponents().find((component) => component.name === "p2p")?.value;
 	}
 
-	private getGossipSubConfig(doPX = true, globalDiscovery = false): Partial<GossipsubOpts> {
+	private getGossipSubConfig(
+		role: DRPConnectionBudget["role"],
+		doPX: boolean,
+		globalDiscovery: boolean
+	): Partial<GossipsubOpts> {
 		const baseConfig: Partial<GossipsubOpts> = {
+			...(role === "browser" || role === "worker" ? BROWSER_MESH : {}),
 			doPX,
 			fallbackToFloodsub: false,
 			globalSignaturePolicy: StrictSign,

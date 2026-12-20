@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 
 import { assertPresent, expectPresent } from "./helpers/expect-present.js";
 import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
+import { creatorIssuanceUnionBytes } from "../src/internal/creator-capacity.js";
 
 // cand/int7 at 5c0e1d465, tests/app-rollover-delivery-grid-migrated-native.test.ts: the redirected Writer
 // refuses every offer from about epoch 3 on (APP_ROLLOVER_MIGRATED_TIMEOUT); each receive throws
@@ -293,6 +294,7 @@ async function custody(): Promise<{ plan?: Plan; error?: unknown }> {
 		}),
 		ISSUANCE_RETIREMENT_LIMITS: { maxRows: 4096 },
 		AHE_BOUNDED_READ_LIMITS: { maxUnionBytes: 1 << 24 },
+		creatorIssuanceUnionBytes,
 		sameScope: (left: typeof scope, right: typeof scope): boolean =>
 			left.author === right.author && left.objectId === right.objectId,
 		captureCreatorSourceContext: (): Readonly<{
