@@ -1,6 +1,7 @@
 import type { DRPNetworkNodeConfig } from "@ts-drp/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createConnectionAdmissionController } from "../src/connection-budget.js";
 import { DRPNetworkNode } from "../src/node.js";
 import {
 	type AuthenticatedWebRtcConnection,
@@ -233,7 +234,8 @@ class FakeSignalingBus {
 function makeOwner(
 	bus: FakeSignalingBus,
 	peerId: string,
-	maxLinks?: number
+	maxLinks?: number,
+	reserveRawLink?: () => (() => void) | undefined
 ): { owner: ReturnType<typeof createDRPUnreliableWebRtcOwner>; peerConnections: FakePeerConnection[] } {
 	const peerConnections: FakePeerConnection[] = [];
 	const signaling = bus.createPort(peerId);
@@ -243,6 +245,7 @@ function makeOwner(
 			peerConnections.push(pc);
 			return pc as unknown as RTCPeerConnection;
 		},
+		...(reserveRawLink && { reserveRawLink }),
 		...(maxLinks === undefined ? {} : { maxLinks }),
 		signaling,
 	});
@@ -256,6 +259,44 @@ afterEach(() => {
 });
 
 describe("configurable unreliable WebRTC maxLinks (Track 7b)", () => {
+	it("charges both ends once per physical link, reserves the priority tail and releases on close", async () => {
+		const bus = new FakeSignalingBus();
+		const budget = createConnectionAdmissionController(
+			{ role: "browser", maxConnections: 3, maxParallelDials: 1 },
+			{ prioritySlots: 1 }
+		);
+		const remoteBudget = createConnectionAdmissionController({
+			role: "browser",
+			maxConnections: 3,
+			maxParallelDials: 1,
+		});
+		const ticket = budget.createExplicitTicket("other");
+		const a = makeOwner(bus, "a", 64, budget.reserveRawLink);
+		const b = makeOwner(bus, "b", 64, remoteBudget.reserveRawLink);
+		const c = makeOwner(bus, "c");
+		bus.connect("a", "b");
+		bus.connect("a", "c");
+		b.owner.openUnreliableWebRtcRoute("arena");
+		c.owner.openUnreliableWebRtcRoute("arena");
+		const route = a.owner.openUnreliableWebRtcRoute("arena");
+		await route.reconcile(["b", "c"]);
+		await tick();
+		expect(a.peerConnections).toHaveLength(1);
+		expect(route.snapshot().activeLinks).toBe(1);
+		expect(budget.getPhysicalSnapshot()).toEqual({ libp2p: 0, rawWebRtc: 1, occupancy: 2 });
+		expect(remoteBudget.getSnapshot(0, undefined, false).live).toBe(1);
+		expect(budget.createExplicitTicket("overflow")).toBeUndefined();
+		ticket?.release();
+		await route.reconcile(["b", "c"]);
+		await tick();
+		expect(budget.getSnapshot(0, undefined, false).live).toBe(2);
+		a.owner.close();
+		b.owner.close();
+		c.owner.close();
+		expect(budget.getPhysicalSnapshot().occupancy).toBe(0);
+		expect(remoteBudget.getPhysicalSnapshot().occupancy).toBe(0);
+	});
+
 	it("defaults to 8 links for backwards compatibility and strictly caps admissions at 8", async () => {
 		expect(DRP_UNRELIABLE_WEBRTC_DEFAULT_MAX_LINKS).toBe(8);
 		expect(DRP_UNRELIABLE_WEBRTC_MAX_LINKS_CEILING).toBe(64);

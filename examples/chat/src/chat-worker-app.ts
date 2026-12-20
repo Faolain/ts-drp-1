@@ -9,7 +9,11 @@ import {
 	isModularNetworkEnv,
 	readBrowserNetworkEnv,
 } from "@ts-drp/example-browser-network";
-import { V3_ROOM_WORKER_ERROR_CODECS, v3RoomWorkerNodeConfig } from "@ts-drp/example-v3-room";
+import {
+	bindV3RoomWorkerEphemeral,
+	V3_ROOM_WORKER_ERROR_CODECS,
+	v3RoomWorkerNodeConfig,
+} from "@ts-drp/example-v3-room";
 import { DRPNode } from "@ts-drp/node";
 import { defineRoomWorkerApp, roomWorkerRtcStats } from "@ts-drp/room-worker/worker";
 
@@ -130,7 +134,9 @@ export default defineRoomWorkerApp<ChatWorkerInit>({
 		const ready: ChatWorkerReady = { peerId: node.networkNode.peerId, view: room.view(), session: summary() };
 		const commands: ChatWorkerCommands = {
 			open: (operation, invite) => room.open(operation, invite),
-			send: (text) => room.send(text),
+			loadOlderArchivePage: room.loadOlderArchivePage,
+			privacy: room.privacy,
+			send: room.send,
 			changeWriter: (kind, target) => room.changeWriter(kind, target),
 			close: () => room.close(),
 			session: () => modular?.snapshot() ?? summary(),
@@ -138,6 +144,7 @@ export default defineRoomWorkerApp<ChatWorkerInit>({
 		};
 		return {
 			info: ready,
+			ephemeral: bindV3RoomWorkerEphemeral(context, room.presence.manager),
 			commands,
 			async close(): Promise<void> {
 				// As the main-thread page unloads: the room joins admitted work before the node stops.

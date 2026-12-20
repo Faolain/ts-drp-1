@@ -7,6 +7,8 @@ import { type LoggerOptions } from "./logger.js";
 import { type DRPNetworkNode, type DRPNetworkNodeConfig } from "./network.js";
 
 export interface DRPNodeConfig {
+	/** Maximum outstanding SV delta receipts per peer (1..4, default 4). */
+	sync?: { readonly maxInFlight?: number };
 	log_config?: LoggerOptions;
 	network_config?: DRPNetworkNodeConfig;
 	keychain_config?: KeychainOptions;

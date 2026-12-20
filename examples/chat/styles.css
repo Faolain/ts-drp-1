@@ -166,6 +166,11 @@ button:hover {
     word-wrap: break-word;
 }
 
+#typing {
+    min-height: 1.6em;
+    font-size: 0.9rem;
+}
+
 .message-form {
     display: flex;
     gap: 10px;
@@ -614,4 +619,36 @@ button:hover {
         width: 35px;
         height: 35px;
     }
+}
+#privacy {
+    padding: 0.75rem;
+    margin-bottom: 1rem;
+    background: var(--chat-bg);
+    border-radius: 8px;
+}
+
+#privacy summary {
+    cursor: pointer;
+    font-weight: bold;
+}
+
+#privacy input[type="number"] {
+    width: 5rem;
+}
+
+#transfer {
+    display: block;
+    width: 95%;
+}
+
+.message > button {
+    float: right;
+    padding: 4px 8px;
+    font-size: 12px;
+}
+
+.message label, .message small {
+    display: block;
+    overflow-wrap: anywhere;
+    margin-top: 0.5rem;
 }

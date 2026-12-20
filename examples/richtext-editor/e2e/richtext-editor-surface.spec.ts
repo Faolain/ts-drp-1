@@ -45,7 +45,10 @@ test.beforeEach(async ({ page }) => {
 		const surface = window.surfaceModule.createRichTextSurface({
 			editorEl: editor,
 			cursorOverlayEl: overlay,
-			onLocalSteps: (batch) => steps.push(...batch),
+			onLocalSteps: (batch) => {
+				steps.push(...batch);
+				return undefined;
+			},
 			onSelectionChange: () => {},
 		});
 		window.fixture = {
@@ -316,4 +319,64 @@ test("remote ranges paint in one overlay replacement with geometry matching a fr
 	});
 	expect(result).toMatchObject({ writes: 1, carets: ["alice", "bob", "carol"], sameGeometry: true, cleared: true });
 	expect(result.selections).toBeGreaterThanOrEqual(2);
+});
+
+for (const [draft, commit] of [
+	["に", "日本"],
+	["´", "é"],
+	["한", "한글"],
+] as const) {
+	test(`Chromium IME commits ${commit} once against the displayed range`, async ({ page }) => {
+		const cdp = await page.context().newCDPSession(page);
+		await page.evaluate(() => {
+			const { editor, render, surface } = window.fixture;
+			render("A🙂B");
+			surface.setSelection(1, 3);
+			for (const type of ["compositionstart", "compositionupdate", "compositionend"])
+				editor.addEventListener(type, (event) => {
+					editor.dataset.events = (editor.dataset.events ?? "") + event.type + ",";
+				});
+		});
+		await cdp.send("Input.imeSetComposition", {
+			text: draft,
+			selectionStart: draft.length,
+			selectionEnd: draft.length,
+		});
+		expect(
+			await page.evaluate(() => {
+				const { render, editor, steps } = window.fixture;
+				render("A🙂B!");
+				return [editor.textContent, steps.length];
+			})
+		).toEqual([`A${draft}B`, 0]);
+		await cdp.send("Input.insertText", { text: commit });
+		expect(await page.evaluate(() => window.fixture.steps)).toEqual([
+			{ stepType: "replace", from: 1, to: 3, text: commit },
+		]);
+		await expect(page.locator(".editor-surface")).toHaveAttribute(
+			"data-events",
+			/^compositionstart,(compositionupdate,)+compositionend,$/u
+		);
+		expect(await page.evaluate(() => window.fixture.surface.getSelection())).toMatchObject({
+			anchor: 1 + commit.length,
+			head: 1 + commit.length,
+		});
+	});
+}
+
+test("cancel Chromium composition restores the latest remote render and caret", async ({ page }) => {
+	const cdp = await page.context().newCDPSession(page);
+	await page.evaluate(() => {
+		window.fixture.render("ab");
+		window.fixture.surface.setSelection(1);
+	});
+	await cdp.send("Input.imeSetComposition", { text: "拼", selectionStart: 1, selectionEnd: 1 });
+	await page.evaluate(() => {
+		window.fixture.render("ab1");
+		window.fixture.render("ab12");
+	});
+	await cdp.send("Input.imeSetComposition", { text: "", selectionStart: 0, selectionEnd: 0 });
+	await expect(page.locator(".editor-surface")).toHaveText("ab12");
+	expect(await page.evaluate(() => window.fixture.steps)).toEqual([]);
+	expect(await page.evaluate(() => window.fixture.surface.getSelection())).toMatchObject({ anchor: 1, head: 1 });
 });
