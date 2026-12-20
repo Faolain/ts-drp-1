@@ -1,3 +1,20 @@
+export type {
+	RollbackMaintenance,
+	RollbackObservation,
+	RollbackReleaseRequest,
+	ReleaseResult,
+} from "./internal/archive-release.js";
+export { verifiedSegmentBytes, releaseRollbackGeneration, rollbackPolicyDigest } from "./internal/archive-release.js";
+export {
+	decodeArchiveWireRequest,
+	decodeArchiveWireResponse,
+	encodeArchiveWireResponse,
+	encodeArchiveWireRequest,
+	ARCHIVE_WIRE_REQUEST_PREFIX,
+	ARCHIVE_WIRE_RESPONSE_PREFIX,
+	type ArchiveWireRequest,
+	type ArchiveWireResponse,
+} from "./internal/archive-live-bridge.js";
 import { publicKeyFromRaw } from "@libp2p/crypto/keys";
 import { CanonicalEncodingError, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
@@ -233,13 +250,22 @@ import {
 	createHttpArchiveMirrorTransport,
 	createVerifiedArchivePageSource,
 } from "./internal/archive-live-bridge.js";
+import {
+	type ReleaseResult,
+	releaseRollbackGeneration,
+	type RollbackMaintenance,
+	rollbackPolicyBytes,
+	type RollbackReleaseRequest,
+} from "./internal/archive-release.js";
 import type {
 	AuthorSequenceVector,
 	AuthorSequenceVectorKind,
 	AuthorSvDiffResult,
 } from "./internal/author-sequence-vector.js";
+import type { CertifiedV3RoomSession, CreateCertifiedV3RoomSessionInput } from "./internal/certified-live.js";
 import { beginForegroundWork, createWorkCheckpoint, yieldToHost } from "./internal/cooperative-work.js";
 import { permitsStagedCreatorCheckpointFloorAdvance } from "./internal/creator-adoption-intent.js";
+import { CREATOR_BOOTSTRAP_LIMITS } from "./internal/creator-capacity.js";
 import {
 	createCreatorClosedRollbackProofAccounting,
 	CREATOR_MAINTENANCE_PROOF_MAX_BYTES,
@@ -298,6 +324,7 @@ import type {
 	CreatorOrdinaryFinishingWindowLimits,
 } from "./internal/runtime-reclamation.js";
 import { v3RoomParametersApplicationStateLimit } from "./internal/v3-room-parameters.js";
+import { type WriterChange, writerChangeEpoch, writerChangeHandler } from "./internal/writer-rotation.js";
 import {
 	captureV3RoomStorageHost,
 	type V3RoomLocalSessionLease,
@@ -1005,6 +1032,8 @@ export interface CreateV3RoomSessionInput<Projection extends V3RoomProjectionAut
 	readonly application: V3RoomApplication<Projection>;
 	readonly author: string;
 	readonly creatorFinalitySigner?: BindCreatorLiveCloseInput["signer"];
+	/** Trusted companion supplying the committed mirror floor and logical release transaction. */
+	readonly rollbackMaintenance?: RollbackMaintenance;
 	/** Exclusive local archive custody for this exact session scope; not portable authority.
 	 * The room joins admitted work and closes the returned store at shutdown. */
 	openCreatorArchive?(
@@ -1184,6 +1213,7 @@ export interface V3RoomSession<Projection extends V3RoomProjectionAuthority = V3
 	 * epoch anchor (empty Merkle root at epoch 0; advances monotonically on archived epoch closes).
 	 */
 	archiveRootDigest?(): string;
+	releaseRollbackGeneration?(request: Omit<RollbackReleaseRequest, "maintenance">): Promise<ReleaseResult>;
 	/**
 	 * Phase 7a: reads the bounded archive manifest (0 segment bytes) from local archive custody
 	 * or connected peers/mirror, verifying that its root matches `archiveRootDigest()`.
@@ -1250,6 +1280,8 @@ export interface V3RoomSession<Projection extends V3RoomProjectionAuthority = V3
 	 * settlement plan. It never publishes, fences, or grants Writer.
 	 */
 	abandonUnresolvedAcceptedWork(input: V3SourceAbandonmentRequest): Promise<V3SourceAbandonment>;
+	/** Admin-only. Stage writer replacement or emergency removal for the next epoch. */
+	stageWriterChange(change: WriterChange): Promise<void>;
 	previewLatchedAcl(): Readonly<Record<string, unknown>>;
 	projection(): Projection;
 	/**
@@ -1360,13 +1392,6 @@ async function waitForRoomStartup(session: V3RoomSession): Promise<void> {
 	if (wait === undefined) throw new TypeError("v3 room diagnostic session is unknown");
 	await wait();
 }
-
-const CREATOR_LOCAL_AVAILABILITY_POLICY_BYTES = encodeCanonical({
-	minLocalCopies: 1,
-	minMirrorReceipts: 0,
-	minRollbackGenerations: 2,
-	mode: "local-only",
-});
 
 function unavailableCreatorCloseStatus(
 	trustProfile: V3LiveDescriptor["trustProfile"],
@@ -4440,9 +4465,20 @@ export function consumeOwnedLocalRoomBindingRequest(
  *
  * @param input
  */
-export async function createV3RoomSession<Projection extends V3RoomProjectionAuthority>(
+export function createV3RoomSession(input: CreateCertifiedV3RoomSessionInput): Promise<CertifiedV3RoomSession>;
+export function createV3RoomSession<Projection extends V3RoomProjectionAuthority>(
 	input: CreateV3RoomSessionInput<Projection> | CreateV3LocalRoomSessionInput<Projection>
-): Promise<V3RoomSession<Projection>> {
+): Promise<V3RoomSession<Projection>>;
+export async function createV3RoomSession<Projection extends V3RoomProjectionAuthority>(
+	input:
+		| CreateV3RoomSessionInput<Projection>
+		| CreateV3LocalRoomSessionInput<Projection>
+		| CreateCertifiedV3RoomSessionInput
+): Promise<V3RoomSession<Projection> | CertifiedV3RoomSession> {
+	if ("certifiedRoom" in input) {
+		const live = await recoverV3LiveReplica(input);
+		return Object.freeze({ ...live, objectId: live.currentTrust().objectId, authority: live.currentTrust });
+	}
 	if (!("localSession" in input)) {
 		const browserWriterLock = await acquireBrowserRoomWriterLock({
 			author: input.author,
@@ -4806,9 +4842,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	};
 	const exactCanonicalPinnedGenesisBootstrapOperationBytes = encodeCanonical(
 		input.application.bootstrapOperation,
-		APPLICATION_BATCH_LIMITS
+		CREATOR_BOOTSTRAP_LIMITS
 	);
-	decodeCanonical(exactCanonicalPinnedGenesisBootstrapOperationBytes, APPLICATION_BATCH_LIMITS);
+	decodeCanonical(exactCanonicalPinnedGenesisBootstrapOperationBytes, CREATOR_BOOTSTRAP_LIMITS);
 	const { invite, material, settlementProfile } = captureInvite(input.creatorInvite);
 	const ownedSettlementPolicy = localSettlementPolicy(input.application, material);
 	// The room's own application state limit, authenticated in its signed parameters (32,768 when the
@@ -7295,6 +7331,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		epoch: number;
 	}>;
 	type PendingIssue = Readonly<{
+		writerEpoch?: number | undefined;
 		// Minted only by private public-issue or authenticated-rebase owners, never operation data.
 		source: "public-new" | "authenticated-historical";
 		group?: string;
@@ -8144,7 +8181,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						}),
 					},
 					evidenceStore: evidenceStore.store,
-					exactCanonicalAvailabilityPolicyBytes: CREATOR_LOCAL_AVAILABILITY_POLICY_BYTES,
+					exactCanonicalAvailabilityPolicyBytes: rollbackPolicyBytes(input.rollbackMaintenance?.minMirrorReceipts ?? 0),
 					onObservation: () => undefined,
 					plane,
 					signer: creatorFinalitySigner,
@@ -8811,7 +8848,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			Reflect.get(preimage, "epoch") !== 0 ||
 			Reflect.get(preimage, "anchor") !== material.pinnedGenesisAnchorDigest ||
 			!sameBytes(
-				encodeCanonical(Reflect.get(preimage, "operation"), APPLICATION_BATCH_LIMITS),
+				encodeCanonical(Reflect.get(preimage, "operation"), CREATOR_BOOTSTRAP_LIMITS),
 				exactCanonicalPinnedGenesisBootstrapOperationBytes
 			)
 		)
@@ -8854,6 +8891,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		const plane = activeHandle;
 		for (const request of owned) {
 			if (request.source !== "public-new") continue;
+			if (request.writerEpoch !== undefined && request.writerEpoch !== plane.epoch) {
+				rejectOwned(owned, new Error("writer change crossed epoch"));
+				return;
+			}
 			const authorized = authorizeV3NewLocalOperation({ plane, operation: request.operation });
 			if (!authorized.ok) {
 				rejectOwned(
@@ -13338,6 +13379,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			})
 		);
 	const session: V3RoomSession<Projection> = Object.freeze({
+		stageWriterChange: writerChangeHandler(() => session, input.author, input.objectId),
 		...(localOwner === undefined ? {} : { localSession: localOwner.control }),
 		activateMigration,
 		authorizeSettlementSourceSelection(request: V3SettlementSourceSelectionRequest): Promise<Uint8Array> {
@@ -13808,6 +13850,30 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					: [...transport.networkNode.getGroupPeers(activeHandle.topic)]
 			);
 		},
+		async releaseRollbackGeneration(request: Omit<RollbackReleaseRequest, "maintenance">): Promise<ReleaseResult> {
+			assertSessionOpen();
+			if (redirectedSession) return redirectedSession.releaseRollbackGeneration?.(request) ?? "ROLLBACK_PINNED";
+			if (!input.rollbackMaintenance || !localArchiveProvider || !creatorArchiveTask) return "ROLLBACK_PINNED";
+			const archive = await creatorArchiveTask;
+			if (!archive) return "ROLLBACK_PINNED";
+			const task = releaseRollbackGeneration(
+				{
+					local: localArchiveProvider,
+					limits: archive.limits,
+					current: () =>
+						closed || redirectedSession || !activeHandle
+							? undefined
+							: { objectId: input.objectId, root: session.archiveRootDigest?.() ?? "", epoch: currentEpoch() },
+				},
+				{ ...request, maintenance: input.rollbackMaintenance }
+			);
+			creatorArchiveRecoveryTasks.add(task);
+			try {
+				return await task;
+			} finally {
+				creatorArchiveRecoveryTasks.delete(task);
+			}
+		},
 		archiveRootDigest(): string {
 			if (redirectedSession?.archiveRootDigest !== undefined) return redirectedSession.archiveRootDigest();
 			if (activeHandle !== undefined) {
@@ -14076,8 +14142,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				byteCharge = capture.byteCharge;
 				pendingInputBytes += byteCharge;
 				const captured = capture.operation;
+				const writerEpoch = writerChangeEpoch(operation);
 				if (redirectPromise !== undefined) await redirectPromise;
 				if (redirectedSession !== undefined) {
+					if (writerEpoch !== undefined) throw new Error("writer change crossed migration");
 					if (recoveredActivation !== undefined) return await redirectedSession.issue(captured, options);
 					throw new TypeError("v3 room terminal source cannot issue operations");
 				}
@@ -14150,6 +14218,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					const promise = new Promise<PendingIssueResolution | undefined>((resolve, reject) => {
 						const request: PendingIssue = Object.freeze({
 							source: "public-new",
+							writerEpoch,
 							// A given-back move is its own row: its issuance transaction consumes the record.
 							...(handBack === undefined
 								? {}
@@ -14724,9 +14793,9 @@ async function prepareDurableRoomState<Projection extends V3RoomProjectionAuthor
 > {
 	const exactCanonicalPinnedGenesisBootstrapOperationBytes = encodeCanonical(
 		input.application.bootstrapOperation,
-		APPLICATION_BATCH_LIMITS
+		CREATOR_BOOTSTRAP_LIMITS
 	);
-	decodeCanonical(exactCanonicalPinnedGenesisBootstrapOperationBytes, APPLICATION_BATCH_LIMITS);
+	decodeCanonical(exactCanonicalPinnedGenesisBootstrapOperationBytes, CREATOR_BOOTSTRAP_LIMITS);
 	const aheStore = ownedStores?.aheStores[0] ?? (await input.storageHost.openAhe(`${input.databaseName}--ahe`));
 	const aheStores = [aheStore];
 	let issuanceStore: Awaited<ReturnType<V3RoomStorageHost["openIssuance"]>> | undefined;

@@ -648,7 +648,7 @@ function parseConfig() {
 	if (!R10_MODES.includes(mode)) {
 		throw new TypeError(`R10_MODE_INVALID:${String(mode)}`);
 	}
-	if (mode === "single" && writers !== R10_WRITERS) {
+	if (mode === "single" && writers !== R10_WRITERS && !argv.includes("--single-room-rollover")) {
 		throw new TypeError(`R10_SINGLE_MODE_WRITERS_UNSUPPORTED:${String(writers)}`);
 	}
 	if (!Number.isSafeInteger(writerShards) || writerShards < zoneCount || writerShards > writers - zoneCount) {
@@ -689,6 +689,14 @@ async function runPool(items, concurrency, task) {
 
 async function runWorker() {
 	const config = parseConfig();
+	const singleRollover = process.argv.includes("--single-room-rollover");
+	const writers = config.writers;
+	const writes = singleRollover ? (await import("./measure-room-writes.mjs")).measureRoomWrites() : undefined;
+	let peakForecastBytes = 0,
+		unionBytes = 0,
+		frontierBytes = 0,
+		snapshotBytes = 0,
+		canonicalSnapshotBytes = 0;
 	const startedAt = performance.now();
 	const cpuStart = process.cpuUsage();
 
@@ -738,17 +746,30 @@ async function runWorker() {
 	Reflect.set(globalThis, "__warmProofEvent", (event) => {
 		if (event === null || typeof event !== "object") return;
 		const kind = event.kind;
+		if (kind === "creator-large-room-ordinary") {
+			peakForecastBytes = Math.max(peakForecastBytes, event.forecastBytes);
+			peakOrdinaryProofBytes = Math.max(peakOrdinaryProofBytes, event.chargedBytes);
+		}
+		if (kind === "creator-large-room-union") unionBytes = Math.max(unionBytes, event.bytes);
+		if (kind === "creator-compact-settlement") frontierBytes = Math.max(frontierBytes, event.bytes);
+		if (kind === "creator-compact-proof-snapshot") {
+			snapshotBytes = Math.max(snapshotBytes, event.compactBytes);
+			canonicalSnapshotBytes = Math.max(canonicalSnapshotBytes, event.canonicalBytes);
+		}
 		if (kind === "creator-issuance-maintenance-book") {
 			issuanceBookObservations += 1;
 			if (event.outcome !== "charged") proofExhaustions += 1;
 			const charged = Number(event.chargedBytes ?? 0);
 			const maxBytes = Number(event.maxBytes ?? 0);
-			if (maxBytes === R10_MAINTENANCE_PROOF_LIMIT_BYTES) {
+			if (
+				maxBytes === R10_MAINTENANCE_PROOF_LIMIT_BYTES ||
+				(singleRollover && maxBytes > R10_MAINTENANCE_PROOF_LIMIT_BYTES)
+			) {
 				if (charged > peakMaintenanceProofBytes) {
 					peakMaintenanceProofBytes = charged;
 					peakMaintenanceProofEpoch = Number(event.epoch ?? peakMaintenanceProofEpoch);
 				}
-			} else if (maxBytes === R10_ORDINARY_PROOF_LIMIT_BYTES) {
+			} else if (singleRollover || maxBytes === R10_ORDINARY_PROOF_LIMIT_BYTES) {
 				if (charged > peakOrdinaryProofBytes) {
 					peakOrdinaryProofBytes = charged;
 					peakOrdinaryProofEpoch = Number(event.epoch ?? peakOrdinaryProofEpoch);
@@ -776,7 +797,7 @@ async function runWorker() {
 
 	const objectId = `creator:${hex(hashDomain("ts-drp-r10-64writer-object/v1", new TextEncoder().encode(runDirectory))).slice(0, 32)}`;
 
-	const identities = Array.from({ length: R10_WRITERS }, (_, index) => {
+	const identities = Array.from({ length: writers }, (_, index) => {
 		const seed = new Uint8Array(32);
 		seed[0] = 0x52;
 		seed[1] = 0x10;
@@ -1037,7 +1058,7 @@ async function runWorker() {
 	try {
 		// Open creator first so its ingress handler is ready for all 63 writers' genesis startup.
 		peers.push(await openPeer(creatorId, false));
-		for (let index = 1; index < R10_WRITERS; index += 1) {
+		for (let index = 1; index < writers; index += 1) {
 			peers.push(await openPeer(required(identities[index]), false));
 		}
 
@@ -1053,7 +1074,7 @@ async function runWorker() {
 			// durable issuance, publication, and creator admission are verified deterministically.
 			await creator.room.issue({ action: "placeBlock", ...blockFor(0, epoch) });
 			totalMovesAdmitted += 1;
-			for (let index = 1; index < R10_WRITERS; index += 1) {
+			for (let index = 1; index < writers; index += 1) {
 				const peer = required(peers[index]);
 				await peer.room.issue({ action: "placeBlock", ...blockFor(index, epoch) });
 				totalMovesAdmitted += 1;
@@ -1079,10 +1100,10 @@ async function runWorker() {
 			}
 			const decodedWorld = decodeCanonical(creatorStateBytes);
 			const blocks = materializeZoneBlocks(decodedWorld);
-			if (blocks.length !== R10_WRITERS) {
+			if (blocks.length !== writers) {
 				throw new TypeError(`R10_WORLD_BLOCKS_COUNT_INVALID:${blocks.length}`);
 			}
-			for (let index = 0; index < R10_WRITERS; index += 1) {
+			for (let index = 0; index < writers; index += 1) {
 				const expected = blockFor(index, epoch);
 				const actual = blocks.find((entry) => entry.id === expected.id);
 				if (
@@ -1100,7 +1121,7 @@ async function runWorker() {
 
 			epochRecords.push(
 				Object.freeze({
-					admittedMoves: R10_WRITERS,
+					admittedMoves: writers,
 					anchorDigest: currentAnchorDigest,
 					epoch,
 					recoveredDisplaced: recoveredThisEpoch,
@@ -1120,16 +1141,18 @@ async function runWorker() {
 
 			if (epoch < config.targetEpochs) {
 				// 2. Deterministic rotating offline cohort (8 writers) goes offline across close/adopt/lull.
-				const cohortIndices = Array.from(
-					{ length: R10_OFFLINE_COHORT_SIZE },
-					(_, offset) => 1 + ((epoch * R10_OFFLINE_COHORT_SIZE + offset) % (R10_WRITERS - 1))
-				);
+				const cohortIndices = singleRollover
+					? []
+					: Array.from(
+							{ length: R10_OFFLINE_COHORT_SIZE },
+							(_, offset) => 1 + ((epoch * R10_OFFLINE_COHORT_SIZE + offset) % (writers - 1))
+						);
 				const cohortSet = new Set(cohortIndices);
 
 				// 2 writers in the offline cohort issue displaced moves (1 held-published, 1 publication-failed pending)
 				// so their return in epoch + 1 exercises the real plan -> fence -> replacement rebase path.
 				const displacedByWriter = new Map();
-				for (let offset = 0; offset < R10_DISPLACED_PER_EPOCH; offset += 1) {
+				for (let offset = 0; offset < (singleRollover ? 0 : R10_DISPLACED_PER_EPOCH); offset += 1) {
 					const writerIndex = required(cohortIndices[offset]);
 					const peer = required(peers[writerIndex]);
 					const displacedBlock = {
@@ -1182,6 +1205,33 @@ async function runWorker() {
 					throw new TypeError(`R10_CREATOR_POST_ADOPT_DIGEST_MISMATCH:epoch=${epoch}`);
 				}
 
+				if (singleRollover) {
+					await closePeer(creator);
+					const reopened = await openPeer(creatorId, true);
+					peers[0] = reopened;
+					if (
+						reopened.room.authority()?.anchorDigest !== adoptedAuthority.anchorDigest ||
+						worldDigestOf(reopened) !== worldDigest
+					)
+						throw new Error("single-room SQLite reopen diverged");
+					await reopened.room.issue({ action: "placeBlock", ...blockFor(0, 1) });
+					const result = {
+						writers,
+						totalMovesAdmitted,
+						epoch: adoptedAuthority.epoch,
+						peakOrdinaryProofBytes,
+						peakMaintenanceProofBytes,
+						proofExhaustions,
+						unionBytes,
+						frontierBytes,
+						snapshotBytes,
+						canonicalSnapshotBytes,
+						peakForecastBytes,
+						peakWrites: writes.peak(),
+					};
+					process.stdout.write(RESULT_MARKER + JSON.stringify(result) + "\n");
+					return;
+				}
 				const lullStarted = performance.now();
 				const lullResult = await creator.room.maintainRecoveryPool();
 				lullMs = performance.now() - lullStarted;
@@ -1225,7 +1275,7 @@ async function runWorker() {
 				// 4. Online writers install successor + maintain recovery pool + verify exact digest convergence.
 				const installWaveStarted = performance.now();
 				const onlineIndices = [];
-				for (let index = 1; index < R10_WRITERS; index += 1) {
+				for (let index = 1; index < writers; index += 1) {
 					if (!cohortSet.has(index)) onlineIndices.push(index);
 				}
 
@@ -1423,7 +1473,7 @@ async function runWorker() {
 			totalDisplacedRecovered,
 			totalMovesAdmitted,
 			totalOfflineCohortReturns,
-			writers: R10_WRITERS,
+			writers: writers,
 		});
 
 		const evaluation = evaluateR10Report(rawReport);
@@ -1434,6 +1484,7 @@ async function runWorker() {
 		}
 		process.stdout.write(`${RESULT_MARKER}${JSON.stringify(summary)}\n`);
 	} finally {
+		writes?.restore();
 		eld.disable();
 		Reflect.set(globalThis, "__warmProofEvent", previousObserver);
 		const results = await Promise.allSettled(peers.map((peer) => closePeer(peer)));
@@ -2021,7 +2072,8 @@ export async function runR10Subprocess(options = {}) {
 		return runR10Sharded(options);
 	}
 	const writers = options.writers ?? Number(process.env.R10_WRITERS ?? R10_WRITERS);
-	if (writers !== R10_WRITERS) {
+	const singleRollover = options.singleRoomRollover === true;
+	if (writers !== R10_WRITERS && !singleRollover) {
 		throw new TypeError(`R10_SINGLE_MODE_WRITERS_UNSUPPORTED:${String(writers)}`);
 	}
 	const epochs = options.epochs ?? options.targetEpochs ?? Number(process.env.R10_EPOCHS ?? R10_DEFAULT_CI_EPOCHS);
@@ -2035,6 +2087,7 @@ export async function runR10Subprocess(options = {}) {
 		importHook,
 		fileURLToPath(import.meta.url),
 		"worker",
+		...(singleRollover ? ["--single-room-rollover"] : []),
 		"--writers",
 		String(writers),
 		"--epochs",
@@ -2073,6 +2126,7 @@ export async function runR10Subprocess(options = {}) {
 		throw new Error("R10_RESULT_MARKER_MISSING");
 	}
 	const parsed = JSON.parse(markerLine.slice(RESULT_MARKER.length));
+	if (singleRollover) return Object.freeze(parsed);
 	return Object.freeze({ ...parsed, evaluation: evaluateR10Report(parsed) });
 }
 

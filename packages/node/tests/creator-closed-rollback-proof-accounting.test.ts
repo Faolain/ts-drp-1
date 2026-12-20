@@ -69,6 +69,7 @@ import {
 } from "../../issuance-store/src/retirement.js";
 import { openReceivedCertificate } from "../src/creator-adoption.js";
 import { backgroundCheckpoint, createWorkCheckpoint } from "../src/internal/cooperative-work.js";
+import { creatorIssuanceUnionBytes } from "../src/internal/creator-capacity.js";
 import { encodeCreatorCloseMembership, openCreatorCloseMembership } from "../src/internal/creator-close-membership.js";
 import {
 	createCreatorClosedRollbackProofAccounting,
@@ -4456,6 +4457,7 @@ describe("optional native borrowing describes captured replacement custody", () 
 		return execute<Promise<{ beginWrite(): Promise<void>; release(): Promise<void>; accounting: typeof f.accounting }>>(
 			`${declaration("joinSourceReleases")}\n${declaration("closedRetirementEqual")}\n${declaration("completeSnapshotRecoveryInventoryIsPresent")}\n${declaration("acquireCreatorIssuanceMaintenanceProof").replace(/^export /, "")}\nacquireCreatorIssuanceMaintenanceProof(value,closeHold,currentTrust);`,
 			{
+				createCreatorClosedRollbackProofAccounting,
 				value: input,
 				closeHold: f.hold,
 				currentTrust: f.trust,
@@ -7850,7 +7852,9 @@ describe("CURRENT job phases reuse only identical same-schedule journal widths",
 					currentContinuationAppends,
 					nativeObservations,
 					AHE_BOUNDED_READ_LIMITS,
+					ISSUANCE_RETIREMENT_LIMITS,
 					LIVE_JOURNAL_RETIREMENT_LIMITS,
+					largeRoom: false,
 					CLOSED_RETIREMENT_BYTES: { maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes, maxItems: 65_536, maxDepth: 128 },
 					capture: {
 						journal: { canonicalRows: Uint8Array.of(seed), control: { revision: seed } },
@@ -8595,6 +8599,7 @@ describe("issuance journal postimages stay native-point bounds, not current proo
 			maintenanceEncodedWidth: (width: number) => new Uint8Array(width),
 			maintenanceCanonicalWidth: (value: unknown) => encodeCanonical(value).byteLength,
 			LIVE_JOURNAL_RETIREMENT_LIMITS,
+			largeRoom: false,
 			CLOSED_RETIREMENT_BYTES: { maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes, maxItems: 65_536, maxDepth: 128 },
 		});
 		expect(immediate).toEqual([101]);
@@ -10085,6 +10090,7 @@ describe("R8 FUTURE snapshot turnover affected controls", () => {
 				finalJournalCapacity: undefined,
 				AHE_BOUNDED_READ_LIMITS,
 				LIVE_JOURNAL_RETIREMENT_LIMITS,
+				largeRoom: false,
 				CLOSED_RETIREMENT_BYTES: { maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes, maxItems: 65_536, maxDepth: 128 },
 				objectId: "room",
 				futureSnapshotTurnover: { retiringScopes: [snapshotScope75(3)] },
@@ -12518,6 +12524,7 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 			ReflectApply: Reflect.apply,
 			SetPrototypeValues: Set.prototype.values,
 			SetIteratorNext: Object.getPrototypeOf(new Set().values()).next,
+			creatorIssuanceUnionBytes,
 			ISSUANCE_RETIREMENT_LIMITS: { maxRows: 4096 },
 			AHE_BOUNDED_READ_LIMITS,
 			preparedMigrationTargetFloors: floors,

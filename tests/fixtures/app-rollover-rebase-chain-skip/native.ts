@@ -514,7 +514,14 @@ export async function retainedResolutionCost(count: number) {
 			}
 			for (let k = 0; k < count; k++) await writer.issue(epoch, k);
 			await wire.pause();
-			for (let roll = 0; roll < 3; roll++) epoch = await rollCreator(creator, () => Promise.resolve(), ordinal);
+			for (let roll = 0; roll < 3; roll++) {
+				// A waiting seal can preempt the previous epoch's recovery passes. Finish each
+				// setup lull before issuing the next epoch's moves so the final lull inherits
+				// the same work in both samples. The final adoption's lull still runs alongside
+				// the skip install.
+				await creator.lull();
+				epoch = await rollCreator(creator, () => Promise.resolve(), ordinal);
+			}
 			const before = readV3SettlementWorkCounts();
 			const censusBefore = nodeRecoveryCensusCounts();
 			const issuanceReads = () =>

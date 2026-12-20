@@ -512,3 +512,11 @@ button:disabled {
 .mono {
 	font-family: var(--font-mono);
 }
+
+.ProseMirror { white-space: pre-wrap; outline: none; }
+.cm-content .rt-bold { font-weight: bold; }
+.cm-content .rt-italic { font-style: italic; }
+.cm-content .rt-strike { text-decoration: line-through; }
+.cm-content .rt-underline, .rt-link { text-decoration: underline; }
+.cm-content .rt-code { font-family: var(--font-mono); background: var(--surface-2); }
+.cm-content .rt-comment { background: #854d0e; }

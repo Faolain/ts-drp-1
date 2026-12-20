@@ -10,6 +10,7 @@
 import type { HostMigrationState } from "@ts-drp/example-v3-room";
 import type { RoomWorkerEphemeralFrame, RoomWorkerEphemeralPublishInput } from "@ts-drp/room-worker";
 
+import { codeMirrorSurface, prosemirrorSurface } from "./native-editors";
 import type { ArchivedEpochReadResult } from "./richtext-archive";
 import { createRichTextSurface, type LocalSelectionRange } from "./richtext-editor-surface";
 import type { RichTextLocalEditInput, RichTextRoomSnapshot } from "./richtext-room";
@@ -95,6 +96,8 @@ export interface RichTextPageTelemetry {
 }
 
 export interface RichTextDebugApi {
+	undo(): boolean;
+	redo(): boolean;
 	snapshot(): RichTextRoomSnapshot;
 	refresh(): Promise<RichTextRoomSnapshot>;
 	create(memberEnrollments?: string | readonly string[]): Promise<RichTextRoomSnapshot>;
@@ -363,7 +366,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	const enqueueAnchoredSteps = (
 		steps: readonly ProseMirrorStepLike[],
 		displayedState: RichTextState | null = null
-	): void => {
+	): RichTextState | undefined => {
 		if (steps.length === 0) return;
 		if (!currentSnap.ready) {
 			renderEditorView();
@@ -399,6 +402,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 		optimisticSeq = Math.max(converted.nextSeq, deriveNextAuthorSeq(optimisticState, currentSnap.localAuthor));
 		void enqueueEdit({ kind: "precomputedOps", ops: converted.ops });
 		renderEditorView();
+		return converted.nextState;
 	};
 
 	const publishSelectionCursor = (sel: LocalSelectionRange): void => {
@@ -409,16 +413,29 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 		void cursorSync.publishCursor(viewState, sel.anchor, sel.head);
 	};
 
-	const surface = createRichTextSurface({
-		editorEl,
-		cursorOverlayEl,
-		onLocalSteps: (steps, anchorState) => {
-			enqueueAnchoredSteps(steps, anchorState);
-		},
-		onSelectionChange: (sel) => {
-			publishSelectionCursor(sel);
-		},
-	});
+	const editor = new URLSearchParams(location.search).get("editor");
+	const native =
+		editor === "prosemirror" ? prosemirrorSurface : editor === "codemirror" ? codeMirrorSurface : undefined;
+	const surface = native
+		? native({
+				editorEl,
+				author: currentSnap.localAuthor,
+				ready: () => currentSnap.ready,
+				onSelectionChange: publishSelectionCursor,
+				commit(ops, state, nextSeq) {
+					optimisticState = state;
+					optimisticSeq = nextSeq;
+					void enqueueEdit({ kind: "precomputedOps", ops });
+				},
+			})
+		: createRichTextSurface({
+				editorEl,
+				cursorOverlayEl,
+				onLocalSteps: enqueueAnchoredSteps,
+				onSelectionChange: (sel) => {
+					publishSelectionCursor(sel);
+				},
+			});
 
 	const renderArchivePanel = (): void => {
 		const archive = currentSnap.archive;
@@ -588,7 +605,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 
 		const isActiveHost = currentSnap.role === "creator" || currentSnap.hostMigration.localRole === "leader";
 		rolloverBtn.disabled = !currentSnap.ready || !isActiveHost;
-		editorEl.contentEditable = currentSnap.ready ? "true" : "false";
+		editorEl.contentEditable = !native && currentSnap.ready ? "true" : "false";
 		editorEl.classList.toggle("disabled", !currentSnap.ready);
 
 		renderHostMigration();
@@ -814,6 +831,8 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	};
 
 	window.__richtextDebug = Object.freeze({
+		undo: surface.undo,
+		redo: surface.redo,
 		snapshot: () => currentSnap,
 		refresh: async () => {
 			const next = await bridge.refresh();

@@ -2017,6 +2017,7 @@ async function authorSettlementCandidate(
 ): Promise<Readonly<{ bytes: Uint8Array; ref: GenerationRef; priorRef?: GenerationRef }>> {
 	const { frontiers, previous } = derived ?? deriveAuthorSettlement(input);
 	const prepared = prepareCreatorAuthorSettlement({
+		successorExactAclBytes: input.successorExactAclBytes,
 		commitQcRef: input.qcRef,
 		currentAclDigest: input.currentAclDigest,
 		currentTrust: input.currentTrust,
@@ -2528,6 +2529,7 @@ async function prospectiveCreatorMetadataWidths(
 			historySize: material.commitment.historySize,
 		});
 		const sized = readCreatorAuthorSettlementForSizing({
+			successorExactAclBytes: successorAclBytes,
 			...codec,
 			currentAclDigest: aclDigest,
 			frontiers: derived.frontiers,
@@ -2739,7 +2741,8 @@ function creatorOrdinaryFinishingCapacityDimensions(
 			census.currentJournal.scope.epoch !== registration.currentTrust.currentEpoch ||
 			census.currentJournal.scope.anchorDigest !== registration.currentTrust.currentAnchorDigest ||
 			!Array.isArray(census.currentJournal.rows) ||
-			census.currentJournal.rows.length > 256 ||
+			census.currentJournal.rows.length >
+				(registration.currentTrust.profileId === "creator-trusted-settlement-v1" ? 1024 : 256) ||
 			!closed(census.activeUnsettled, [
 				"sources",
 				"cursor",
@@ -3276,7 +3279,8 @@ async function prepareCreatorIssuanceMaintenanceQuote(
 						prepared = await prepare(data);
 					}
 				: undefined,
-			fenceReplay === undefined ? undefined : Object.freeze({ replay: fenceReplay, lane: "adoption-fence" })
+			fenceReplay === undefined ? undefined : Object.freeze({ replay: fenceReplay, lane: "adoption-fence" }),
+			registration.exactCanonicalLatchedAclBytes
 		);
 	} finally {
 		fenceReplay?.dispose();
@@ -3548,7 +3552,13 @@ async function captureCreatorOrdinarySourceWithoutForecast(
 				liveJournalStore: registration.liveJournalStore,
 			},
 			hold,
-			registration.currentTrust
+			registration.currentTrust,
+			false,
+			false,
+			undefined,
+			undefined,
+			undefined,
+			registration.exactCanonicalLatchedAclBytes
 		);
 	} catch (primary) {
 		// Optional priming cannot strand already-admitted recovery at reopen when
@@ -4027,7 +4037,10 @@ async function prepareCreatorOrdinaryIssuanceMaintenanceQuote(
 				frame[1][2] === actualRuntime.anchorDigest
 			);
 		}).length;
-		if (nativeRows.outbox.length > 256 || currentJournalRowCount > 256)
+		if (
+			nativeRows.outbox.length > 256 ||
+			currentJournalRowCount > (registration.currentTrust.profileId === "creator-trusted-settlement-v1" ? 1024 : 256)
+		)
 			throw new TypeError("creator ordinary source count is outside the local capacity domain");
 		const runtimeWidths = proof.readCapacityWidths({
 			scope: actualRuntime.issuanceScope,
@@ -5782,7 +5795,10 @@ export async function bindCreatorLiveClose(
 							registration.currentTrust,
 							false,
 							false,
-							"archive-close"
+							"archive-close",
+							undefined,
+							undefined,
+							registration.exactCanonicalLatchedAclBytes
 						);
 						archiveAccounting = proof.accounting;
 						const sourceFloorBytes = encodeCanonical(proof.floor);

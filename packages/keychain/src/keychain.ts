@@ -11,8 +11,11 @@ import { fromString as uint8ArrayFromString } from "uint8arrays/from-string";
 import { toString as uint8ArrayToString } from "uint8arrays/to-string";
 
 import { createRecoverableFinalitySigner, type FinalitySigner, retireRecoverableFinalitySigner } from "./finality.js";
+import { type AuthorRotation, rotationDigest, type RotationScope } from "./rotation.js";
 
 export interface KeychainConfig {
+	/** Independently escrowed Ed25519 seed for reopening a rotated author. */
+	local_author_seed?: Uint8Array;
 	private_key_seed?: string;
 }
 
@@ -150,11 +153,87 @@ function bytesToLowerHex(bytes: Uint8Array): string {
 	return result;
 }
 
+async function prepareAuthor(
+	seed: Uint8Array
+): Promise<{ key: Ed25519PrivateKey; id: string; web: CryptoKey | undefined }> {
+	let key: Ed25519PrivateKey | undefined;
+	try {
+		key = await generateKeyPairFromSeed("Ed25519", seed);
+		const web = ed25519NeedsAsyncWebCryptoPrewarm()
+			? ((await importWebCryptoEd25519PrivateKey(seed)) ?? undefined)
+			: undefined;
+		return {
+			key,
+			web,
+			id: bytesToLowerHex(
+				copyExactOrdinaryBytes(key.publicKey.raw, 32, "local author public key must be a 32-byte Uint8Array")
+			),
+		};
+	} catch (error) {
+		key?.raw.fill(0);
+		throw error;
+	} finally {
+		seed.fill(0);
+	}
+}
+
 /**
  * Keychain is a class that provides a keychain for the DRPNode.
  * It provides methods to sign data with Ed25519 (local author) and Secp256k1.
  */
 export class Keychain {
+	readonly #history: AuthorRotation[] = [];
+	readonly rotation = Object.freeze({
+		history: (): readonly AuthorRotation[] => Object.freeze([...this.#history]),
+		/** Supply fresh host-vault randomness for durable recovery. Otherwise custody is memory-only. */
+		rotate: async (
+			{ objectId, epoch }: RotationScope,
+			successorSeed: Uint8Array = crypto.getRandomValues(new Uint8Array(32))
+		): Promise<AuthorRotation> => {
+			const oldPublicKey = this.localAuthorId;
+			const generation = ++this._lifecycleGeneration;
+			const seed = copyExactOrdinaryBytes(successorSeed, 32, "expected 32-byte successor seed");
+			const successor = await prepareAuthor(seed);
+			try {
+				const body = {
+					objectId,
+					epoch,
+					oldPublicKey,
+					newPublicKey: successor.id,
+					timestamp: Date.now(),
+					nonce: bytesToLowerHex(crypto.getRandomValues(new Uint8Array(32))),
+				};
+				if (this.#history.some((entry) => entry.oldPublicKey === successor.id)) throw new Error("retired author");
+				const digest = rotationDigest(body);
+				if (generation !== this._lifecycleGeneration) throw new Error("stale rotation");
+				const signature = bytesToLowerHex(await this.signWithLocalAuthor(digest));
+				if (generation !== this._lifecycleGeneration) throw new Error("stale rotation");
+				const record = Object.freeze({ ...body, signature });
+				this.#history.push(record);
+				this._config = undefined;
+				await this.#replaceAuthor(successor);
+				return record;
+			} finally {
+				if (this._localAuthorPrivateKey !== successor.key) successor.key.raw.fill(0);
+			}
+		},
+	});
+
+	async #replaceAuthor(next?: Awaited<ReturnType<typeof prepareAuthor>>): Promise<void> {
+		const previous = this._localAuthorPrivateKey;
+		const retired = this.#retireLocalAuthorSigner();
+		const work = Promise.allSettled([...this._localAuthorPending]);
+		this._localAuthorPrivateKey = next?.key;
+		this._localAuthorWebCryptoKey = next?.web;
+		this._localAuthorId = next?.id;
+		try {
+			await Promise.all([retired, work]);
+		} finally {
+			await work;
+			previous?.raw.fill(0);
+		}
+	}
+
 	private _config?: KeychainConfig;
 	// if you are to change the private key type, you need to change the peerId's of the bootstrap nodes
 	// and any peerId's that are generated from the private key see e.g: https://github.com/drp-tech/ts-drp/pull/492
@@ -180,7 +259,9 @@ export class Keychain {
 	 * Start the keychain
 	 */
 	async start(): Promise<void> {
+		if (this.#history.length) throw new Error("reopen rotated author from successor custody");
 		const configuredSeed = this._config?.private_key_seed;
+		const override = this._config?.local_author_seed;
 		const generation = ++this._lifecycleGeneration;
 		if (configuredSeed) {
 			if (!isWellFormedUtf16Text(configuredSeed)) throw new TypeError("private_key_seed must be well-formed UTF-16");
@@ -192,37 +273,31 @@ export class Keychain {
 			localAuthorPreimage.set(LOCAL_AUTHOR_DOMAIN, 0);
 			localAuthorPreimage[LOCAL_AUTHOR_DOMAIN.byteLength] = 0;
 			localAuthorPreimage.set(seed, LOCAL_AUTHOR_DOMAIN.byteLength + 1);
-			const localAuthorSeed = sha256(localAuthorPreimage);
-			const localAuthorKey = await generateKeyPairFromSeed("Ed25519", localAuthorSeed);
-			if (localAuthorKey.type !== "Ed25519") throw new Error("Expected Ed25519 key");
-			const localAuthorWebCryptoKey = ed25519NeedsAsyncWebCryptoPrewarm()
-				? ((await importWebCryptoEd25519PrivateKey(localAuthorSeed)) ?? undefined)
-				: undefined;
-			const localAuthorPublicKey = copyExactOrdinaryBytes(
-				localAuthorKey.publicKey.raw,
-				32,
-				"local author public key must be a 32-byte Uint8Array"
-			);
-			if (generation !== this._lifecycleGeneration) throw new Error("keychain lifecycle changed during start");
-			const retired = this.#retireLocalAuthorSigner();
-			const previousWork = [...this._localAuthorPending];
-
+			const localAuthorSeed =
+				override === undefined
+					? sha256(localAuthorPreimage)
+					: copyExactOrdinaryBytes(override, 32, "expected 32-byte author seed");
+			localAuthorPreimage.fill(0);
+			seed.fill(0);
+			const author = await prepareAuthor(localAuthorSeed);
+			if (generation !== this._lifecycleGeneration) {
+				author.key.raw.fill(0);
+				throw new Error("keychain lifecycle changed during start");
+			}
 			this._secp256k1PrivateKey = key;
-			this._localAuthorPrivateKey = localAuthorKey;
-			this._localAuthorWebCryptoKey = localAuthorWebCryptoKey;
-			this._localAuthorId = bytesToLowerHex(localAuthorPublicKey);
-			await Promise.all([retired, Promise.allSettled(previousWork)]);
+			await this.#replaceAuthor(author);
 		} else {
+			const author =
+				override === undefined
+					? undefined
+					: await prepareAuthor(copyExactOrdinaryBytes(override, 32, "expected 32-byte author seed"));
 			const key = await generateKeyPair("secp256k1");
-			if (generation !== this._lifecycleGeneration) throw new Error("keychain lifecycle changed during start");
-			const retired = this.#retireLocalAuthorSigner();
-			const previousWork = [...this._localAuthorPending];
-
+			if (generation !== this._lifecycleGeneration) {
+				author?.key.raw.fill(0);
+				throw new Error("keychain lifecycle changed during start");
+			}
 			this._secp256k1PrivateKey = key;
-			this._localAuthorPrivateKey = undefined;
-			this._localAuthorWebCryptoKey = undefined;
-			this._localAuthorId = undefined;
-			await Promise.all([retired, Promise.allSettled(previousWork)]);
+			await this.#replaceAuthor(author);
 		}
 	}
 
@@ -278,13 +353,8 @@ export class Keychain {
 	 */
 	async stop(): Promise<void> {
 		this._lifecycleGeneration += 1;
-		const retired = this.#retireLocalAuthorSigner();
-		const previousWork = [...this._localAuthorPending];
-		this._localAuthorPrivateKey = undefined;
-		this._localAuthorWebCryptoKey = undefined;
-		this._localAuthorId = undefined;
 		this._secp256k1PrivateKey = undefined;
-		await Promise.all([retired, Promise.allSettled(previousWork)]);
+		await this.#replaceAuthor();
 	}
 
 	/**
