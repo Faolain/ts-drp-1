@@ -4,13 +4,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import globalSetup from "./phase-2h-a-global-setup.js";
 
-const CURRENT_PLAYWRIGHT_VERSION = "1.65.2";
+const CURRENT_PLAYWRIGHT_VERSION = "1.66.1";
 const HISTORICAL_PLAYWRIGHT_VERSION = "1.61.1";
 const FIRST_RUN_SIDE_EFFECT = "phase-2h-ci-metadata:first-run-side-effect";
 const CI_COMMIT_HASH = "a".repeat(40);
 const CURRENT_BROWSER_VERSIONS = Object.freeze({
-	chromium: "159.0.8154.6",
-	firefox: "159.0",
+	chromium: "161.0.8219.4",
+	firefox: "162.0.1",
 	webkit: "27.2",
 } as const);
 const PLAYWRIGHT_CI_METADATA = Object.freeze({
@@ -68,7 +68,7 @@ describe("Phase 2h Playwright-owned CI metadata", () => {
 
 	it.each([
 		["missing", undefined],
-		["malformed", "^1.65.2"],
+		["malformed", "^1.66.1"],
 		["forged historical", HISTORICAL_PLAYWRIGHT_VERSION],
 	] as const)("rejects a %s trusted-version claim before every run side effect", async (_label, version) => {
 		const mkdirSync = vi.spyOn(fs, "mkdirSync");
