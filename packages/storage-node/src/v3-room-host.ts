@@ -879,3 +879,5 @@ export function createNodeV3RoomStorageHost(options: NodeV3RoomStorageHostOption
 }
 
 export type NodeV3RoomStorageHost = ReturnType<typeof createNodeV3RoomStorageHost>;
+
+export { createSqliteRollbackMaintenance } from "./internal/archive-release.js";

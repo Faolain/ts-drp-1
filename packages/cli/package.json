@@ -9,7 +9,8 @@
 	},
 	"type": "module",
 	"bin": {
-		"ts-drp-node": "./dist/src/run.js"
+		"ts-drp-node": "./dist/src/run.js",
+		"drp": "./dist/src/run.js"
 	},
 	"types": "./dist/src/run.d.ts",
 	"files": [
@@ -40,11 +41,24 @@
 	},
 	"dependencies": {
 		"@grpc/grpc-js": "^1.12.2",
+		"@libp2p/circuit-relay-v2": "^4.2.20",
+		"@libp2p/crypto": "^5.2.1",
+		"@libp2p/gossipsub": "^17.2.7",
+		"@libp2p/identify": "^4.1.21",
+		"@libp2p/noise": "^17.0.13",
+		"@libp2p/pubsub-peer-discovery": "^12.0.0",
+		"@libp2p/tcp": "11.0.35",
+		"@libp2p/websockets": "^10.1.29",
+		"@libp2p/yamux": "^8.0.13",
+		"@ts-drp/canonical": "0.11.0",
+		"@ts-drp/compaction": "0.11.0",
 		"@ts-drp/node": "0.11.0",
+		"@ts-drp/protocol-v3": "0.11.0",
 		"@ts-drp/storage": "0.11.0",
 		"@ts-drp/storage-node": "0.11.0",
 		"@ts-drp/types": "0.11.0",
-		"commander": "^14.0.0"
+		"commander": "^14.0.0",
+		"libp2p": "^3.5.6"
 	},
 	"devDependencies": {
 		"tsx": "4.19.1",

@@ -25,7 +25,8 @@ export interface LocalSelectionRange {
 export interface RichTextSurfaceOptions {
 	readonly editorEl: HTMLElement;
 	readonly cursorOverlayEl: HTMLElement;
-	onLocalSteps(steps: readonly ProseMirrorStepLike[], anchorState: RichTextState | null): void;
+	/** Return the local projection before merging concurrent operations, for item-relative history. */
+	onLocalSteps(steps: readonly ProseMirrorStepLike[], anchorState: RichTextState | null): RichTextState | undefined;
 	onSelectionChange(selection: LocalSelectionRange): void;
 }
 
@@ -37,6 +38,8 @@ export interface RichTextSurfaceController {
 		cursors?: ReadonlyMap<string, RemotePeerCursor>
 	): void;
 	renderRemoteCursors(cursors: ReadonlyMap<string, RemotePeerCursor>): void;
+	undo(): boolean;
+	redo(): boolean;
 	getSelection(): LocalSelectionRange;
 	setSelection(anchor: number, head?: number): void;
 	destroy(): void;
@@ -163,12 +166,27 @@ function createMarkedNode(segment: TextSegment, text: Text): Node {
 	return node;
 }
 
+interface Replacement {
+	readonly stepType: "replace";
+	readonly from: number;
+	readonly to: number;
+	readonly text: string;
+}
+
+interface HistoryEntry {
+	readonly state: RichTextState;
+	readonly step: Replacement;
+	readonly removed: string;
+	readonly before: LocalSelectionRange;
+	readonly after: LocalSelectionRange;
+}
+
 function computeMinimalReplaceStep(
 	prevText: string,
 	nextText: string,
 	preSelection?: LocalSelectionRange | null,
 	postSelection?: LocalSelectionRange | null
-): ProseMirrorStepLike | null {
+): Replacement | null {
 	if (prevText === nextText) return null;
 	const minLen = Math.min(prevText.length, nextText.length);
 	// Anchor the diff to the browser's pre-mutation and post-mutation caret/selection range so
@@ -525,8 +543,68 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 	let preInputRange: LocalSelectionRange | null = null;
 	let composing = false;
 
+	// Replaying against the projection targets the original item IDs even if a
+	// peer has inserted text inside the range. Never diff a stale DOM snapshot.
+	const undoStack: HistoryEntry[] = [];
+	const redoStack: HistoryEntry[] = [];
+	const submit = (
+		state: RichTextState | null,
+		step: Replacement,
+		removed: string,
+		before: LocalSelectionRange,
+		after: LocalSelectionRange,
+		target: HistoryEntry[]
+	): boolean => {
+		const projection = onLocalSteps([step], state);
+		if (!projection || !lastState || projection.epoch !== lastState.epoch) return false;
+		target.push({
+			state: projection,
+			step: { stepType: "replace", from: step.from, to: step.from + step.text.length, text: removed },
+			removed: step.text,
+			before: after,
+			after: before,
+		});
+		if (target.length > 64) target.shift();
+		const selection = resolveRelativeCursor(lastState, captureRelativeCursor(projection, after.anchor, after.head));
+		applyDomSelection(selection.anchor, selection.head);
+		return true;
+	};
+	const replay = (source: HistoryEntry[], target: HistoryEntry[]): boolean => {
+		if (composing || rendering) return false;
+		const entry = source.at(-1);
+		if (!entry || !submit(entry.state, entry.step, entry.removed, entry.before, entry.after, target)) return false;
+		source.pop();
+		preInputRange = null;
+		onSelectionChange(lastSelection);
+		return true;
+	};
+	const undo = (): boolean => replay(undoStack, redoStack);
+	const redo = (): boolean => replay(redoStack, undoStack);
+	const edit = (
+		step: Replacement,
+		expectedText: string,
+		before: LocalSelectionRange,
+		after: LocalSelectionRange
+	): void => {
+		const removed = lastRenderedText.slice(step.from, step.to);
+		if (domDirty) lastRenderedText = expectedText;
+		lastSelection = after;
+		pendingLocalSelection = { expectedText, selection: after, fallbackSelection: before };
+		try {
+			if (submit(lastState, step, removed, before, after, undoStack)) redoStack.length = 0;
+		} finally {
+			pendingLocalSelection = null;
+		}
+	};
+
 	const handleBeforeInput = (event: InputEvent): void => {
 		if (rendering || composing || event.isComposing) return;
+		if (event.inputType === "historyUndo" || event.inputType === "historyRedo") {
+			event.preventDefault();
+			if (event.inputType === "historyUndo") undo();
+			else redo();
+			return;
+		}
 		if (event.inputType.startsWith("format")) {
 			event.preventDefault();
 			return;
@@ -626,6 +704,7 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 	};
 
 	const renderState = (state: RichTextState, visibleText: string, marks: readonly CompactedMarkSpan[]): void => {
+		if (lastState && state.epoch !== lastState.epoch) undoStack.length = redoStack.length = 0;
 		if (composing) {
 			deferredRender = { state, visibleText, marks };
 			return;
@@ -687,18 +766,7 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 		const pendingDeferred = deferredRender;
 		deferredRender = null;
 		if (step !== null) {
-			const anchorState = lastState;
-			lastRenderedText = domText;
-			pendingLocalSelection = {
-				expectedText: domText,
-				selection: postSelection,
-				fallbackSelection: prevSelection,
-			};
-			try {
-				onLocalSteps([step], anchorState);
-			} finally {
-				pendingLocalSelection = null;
-			}
+			edit(step, domText, prevSelection, postSelection);
 		} else if (pendingDeferred !== null) {
 			renderState(pendingDeferred.state, pendingDeferred.visibleText, pendingDeferred.marks);
 		} else if (lastState !== null) {
@@ -717,10 +785,18 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 	};
 
 	const handleKeyDown = (event: KeyboardEvent): void => {
-		if (event.key === "Enter" && !composing && !event.isComposing) {
+		if (composing || event.isComposing) return;
+		const key = event.key.toLowerCase();
+		if ((event.metaKey || event.ctrlKey) && !event.altKey && (key === "z" || key === "y")) {
+			event.preventDefault();
+			if (key === "y" || event.shiftKey) redo();
+			else undo();
+			return;
+		}
+		if (event.key === "Enter") {
 			event.preventDefault();
 			const sel = readDomSelection();
-			const step: ProseMirrorStepLike = Object.freeze({
+			const step: Replacement = Object.freeze({
 				stepType: "replace" as const,
 				from: sel.start,
 				to: sel.end,
@@ -728,18 +804,7 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 			});
 			const nextPos = sel.start + 1;
 			const nextSelection: LocalSelectionRange = { anchor: nextPos, head: nextPos, start: nextPos, end: nextPos };
-			pendingLocalSelection = {
-				expectedText: `${lastRenderedText.slice(0, sel.start)}\n${lastRenderedText.slice(sel.end)}`,
-				selection: nextSelection,
-				fallbackSelection: sel,
-			};
-			const anchorState = lastState;
-			lastSelection = nextSelection;
-			try {
-				onLocalSteps([step], anchorState);
-			} finally {
-				pendingLocalSelection = null;
-			}
+			edit(step, `${lastRenderedText.slice(0, sel.start)}\n${lastRenderedText.slice(sel.end)}`, sel, nextSelection);
 			onSelectionChange(lastSelection);
 		}
 	};
@@ -767,6 +832,8 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 			latestCursors = cursors;
 			paintRemoteCursors();
 		},
+		undo,
+		redo,
 		getSelection(): LocalSelectionRange {
 			return lastSelection;
 		},

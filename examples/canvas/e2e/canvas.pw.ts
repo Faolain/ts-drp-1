@@ -51,6 +51,13 @@ test("two modular peers join a canvas and converge on a painted pixel", async ({
 		await expect(creator.locator("#object_peers")).not.toHaveText("[]");
 		await expect(joiner.locator("#object_peers")).not.toHaveText("[]");
 
+		await expect
+			.poll(async () => {
+				await joiner.locator("#canvas").dispatchEvent("pointermove", { clientX: 400, clientY: 300 });
+				return creator.locator("#cursors [data-peer]").count();
+			})
+			.toBe(1);
+		await expect(creator.locator("#cursors [data-peer]")).toHaveCount(0);
 		const creatorPixel = creator.locator('[id="9-9"]');
 		const joinerPixel = joiner.locator('[id="9-9"]');
 		await expect(creatorPixel).toHaveCSS("background-color", "rgb(0, 0, 0)");

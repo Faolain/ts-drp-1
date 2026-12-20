@@ -90,3 +90,13 @@ export function captureShippingChatOperation(
 	canonicalWidth(operation, SHIPPING_CHAT_OPERATION_LIMITS);
 	return operation;
 }
+
+/**
+ * Computes the stable overlay key for one Chat message identity (`author/clientOperationId`).
+ * @param author - Authenticated author hex digest.
+ * @param clientOperationId - Author-scoped message operation identifier.
+ * @returns Stable overlay key string.
+ */
+export function chatArchiveMessageKey(author: string, clientOperationId: string): string {
+	return `${author}/${clientOperationId}`;
+}

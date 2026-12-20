@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import { expectPresent } from "./helpers/expect-present.js";
 import { createZoneStateKernel } from "../../../examples/grid/src/zone-state.js";
 import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
+import { LARGE_ROOM_ORDINARY_PROOF_BYTES } from "../src/internal/creator-capacity.js";
 
 // Actual original kernel and private numerical/delivery bodies, controlled
 // nominal/native responses only. These fixtures confer no signature, proof,
@@ -367,6 +368,8 @@ function fixture(
 			LIVE_JOURNAL_RETIREMENT_LIMITS: { maxRows: 24576 },
 			AHE_BOUNDED_READ_LIMITS: { maxBlobBytes: 65536, maxUnionBytes: 786432 },
 			CREATOR_MAINTENANCE_PROOF_MAX_BYTES: 4194304,
+			LARGE_ROOM_ORDINARY_PROOF_BYTES,
+			observeRoomRetention: (): void => {},
 			creatorOrdinaryApplicationResourceInput: () => ({
 				catalog: {},
 				material: { ...structuredClone(seed), candidateOperation: structuredClone(fence) },
@@ -494,6 +497,8 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 				LIVE_JOURNAL_RETIREMENT_LIMITS: { maxRows: 24576 },
 				AHE_BOUNDED_READ_LIMITS: { maxBlobBytes: 65536, maxUnionBytes: 786432 },
 				CREATOR_MAINTENANCE_PROOF_MAX_BYTES: 4194304,
+				LARGE_ROOM_ORDINARY_PROOF_BYTES,
+				observeRoomRetention: (): void => {},
 				creatorOrdinaryPreimageResourceGeometryForSizing: () => ({
 					canonicalPreimageByteLength: 512,
 					canonicalEpochVertexByteLength: 384,

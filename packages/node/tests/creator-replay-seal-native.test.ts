@@ -19,6 +19,7 @@ import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-in
 import { createBrowserDurableIssuanceStore } from "../../storage-browser/src/issuance.js";
 import { AuthorSvMemo } from "../src/internal/author-sequence-vector.js";
 import { createWorkCheckpoint } from "../src/internal/cooperative-work.js";
+import { creatorIssuanceUnionBytes } from "../src/internal/creator-capacity.js";
 
 const staticSourceTexts = new Map<string, string>();
 const staticSourceTrees = new Map<string, ts.SourceFile>();
@@ -1489,6 +1490,7 @@ describe("same-held census immutable input reuse", () => {
 				SetIteratorNext: Object.getPrototypeOf(new Set().values()).next,
 				ISSUANCE_RETIREMENT_LIMITS: { maxRows: 4096 },
 				AHE_BOUNDED_READ_LIMITS,
+				creatorIssuanceUnionBytes,
 				preparedMigrationTargetFloors: floors,
 				creatorOriginalIssuanceStore: () => store,
 				durableIssuancePruningMaintenanceForStore: (value: unknown) => (value === store ? maintenance : undefined),

@@ -95,6 +95,9 @@ export async function mainWithRoomWorker(fallback: () => Promise<void>): Promise
 	let handle: RoomWorkerHandle<CanvasWorkerCommands> | undefined;
 	let session: CanvasWorkerSessionSummary | undefined;
 	const room: CanvasPageRoom = {
+		get presence() {
+			return handle as RoomWorkerHandle<CanvasWorkerCommands>;
+		},
 		open: (operation, invite) => (handle as RoomWorkerHandle<CanvasWorkerCommands>).call("open", operation, invite),
 		paint: (x, y, rgb) => (handle as RoomWorkerHandle<CanvasWorkerCommands>).call("paint", x, y, rgb),
 		close: () => (handle as RoomWorkerHandle<CanvasWorkerCommands>).call("close"),

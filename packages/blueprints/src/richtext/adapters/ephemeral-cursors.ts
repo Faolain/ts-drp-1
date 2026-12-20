@@ -390,7 +390,7 @@ export function captureRelativeCursor(
 	});
 }
 
-function hasRelativeAnchorInState(state: RichTextState, anchor: PeritextAnchor): boolean {
+export function hasRelativeAnchorInState(state: RichTextState, anchor: PeritextAnchor): boolean {
 	if (anchor.side === "start" || anchor.side === "end" || anchor.itemId === null) return true;
 	const [author, seq] = anchor.itemId;
 	if (author === "") return seq >= 0 && seq < state.base.text.length;
@@ -485,10 +485,11 @@ export function createRichTextEphemeralCursorSync(
 	}>
 ): RichTextEphemeralCursorSync {
 	const key = options.key ?? RICHTEXT_CURSOR_EPHEMERAL_KEY;
+	let closed = false;
 	const peerCursors = new Map<string, RichTextCursorPresence>();
 
 	const unsubscribe = channel.subscribe((frame) => {
-		if (frame.key !== key) return;
+		if (closed || frame.class !== "unreliable-sequenced" || frame.key !== key) return;
 		let decoded: RichTextCursorPresence;
 		try {
 			decoded = decodeRichTextCursorPayload(frame.payload);
@@ -510,6 +511,7 @@ export function createRichTextEphemeralCursorSync(
 
 	return {
 		async publishCursor(state: RichTextState, anchor: number, head: number): Promise<boolean> {
+			if (closed) return false;
 			const visLen = getRichTextVisibleLength(state);
 			const clampedAnchor = Math.max(0, Math.min(anchor, visLen));
 			const clampedHead = Math.max(0, Math.min(head, visLen));
@@ -548,6 +550,8 @@ export function createRichTextEphemeralCursorSync(
 			peerCursors.delete(sender);
 		},
 		close(): void {
+			if (closed) return;
+			closed = true;
 			unsubscribe();
 			peerCursors.clear();
 		},

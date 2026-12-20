@@ -19,7 +19,7 @@ export type RoomRetentionOwner = (typeof ROOM_RETENTION_OWNERS)[number];
  * budget is the existing `maintenanceProofBytes`. Neither is an eligibility rule.
  */
 export const ROOM_RETENTION_LIMITS = Object.freeze({
-	maxWrites: 512,
+	maxWrites: 2048,
 	maxChargedBytes: LOCAL_WORKLOAD_CAPACITY.maintenanceProofBytes,
 });
 
