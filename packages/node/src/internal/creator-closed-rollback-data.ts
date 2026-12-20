@@ -825,7 +825,7 @@ export function createCreatorClosedRollbackProofAccounting(
 		snapshotScopes: [] as SnapshotQuarantineScopeKey[],
 		nativeReaderRefs: [] as GenerationRef[],
 	}));
-	let chargedBytes = sequences.reduce((sum, entry) => sum + entry.length, 0);
+	let chargedBytes = sequences.reduce((sum, entry) => sum + entry.bytes.byteLength, 0);
 	let unknownBytes = 0;
 	let observationWidthBytes = 0;
 	let ordinaryJournalCapture:
