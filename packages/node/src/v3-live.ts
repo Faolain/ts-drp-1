@@ -169,6 +169,7 @@ import {
 	type LatchedAclOperation,
 	type LatchedAclSnapshot,
 	openCanonicalLatchedAclSnapshot,
+	preflightLargeRoomAcl,
 	stageLatchedAclOperations,
 } from "@ts-drp/protocol-v3/latched-acl";
 import parameterRegistry from "@ts-drp/protocol-v3/registry/registry-v1.json" with { type: "json" };
@@ -1606,15 +1607,18 @@ function copyDetachedBytes(value: unknown): Uint8Array | undefined {
 	}
 }
 
-function exactCanonicalBootstrapOperationBytes(value: unknown): Uint8Array | undefined {
+function exactCanonicalBootstrapOperationBytes(
+	value: unknown,
+	limits: typeof APPLICATION_BATCH_LIMITS | typeof CREATOR_BOOTSTRAP_LIMITS
+): Uint8Array | undefined {
 	try {
 		const bytes = copyDetachedBytes(value);
 		if (bytes === undefined || bytes.byteLength === 0) return undefined;
-		const decoded = decodeCanonicalExactness(bytes, CREATOR_BOOTSTRAP_LIMITS);
+		const decoded = decodeCanonicalExactness(bytes, limits);
 		const operation = decoded.value;
 		if (!isObject(operation) || ArrayIsArray(operation)) return undefined;
 		if (decoded.exact) return bytes;
-		return sameBytes(encodeCanonical(operation, CREATOR_BOOTSTRAP_LIMITS), bytes) ? bytes : undefined;
+		return sameBytes(encodeCanonical(operation, limits), bytes) ? bytes : undefined;
 	} catch {
 		return undefined;
 	}
@@ -20527,7 +20531,10 @@ function authenticatedPinnedGenesisOutboxRow(
 	try {
 		if (
 			row.authorSequence !== 0 ||
-			exactCanonicalBootstrapOperationBytes(exactCanonicalPinnedGenesisBootstrapOperationBytes) === undefined
+			exactCanonicalBootstrapOperationBytes(
+				exactCanonicalPinnedGenesisBootstrapOperationBytes,
+				CREATOR_BOOTSTRAP_LIMITS
+			) === undefined
 		) {
 			return undefined;
 		}
@@ -20990,14 +20997,6 @@ export async function recoverV3LiveReplica(rawInput: RecoverV3LiveReplicaInput):
 		if (rawOperationAdmissionPolicy !== undefined && selectedOperationAdmissionPolicy === undefined) {
 			return recoveryFailure("malformed-input", "v3 operation admission policy is invalid");
 		}
-		const rawBootstrapOperationBytes = Reflect.get(input, PINNED_GENESIS_BOOTSTRAP_OPERATION_KEY);
-		const selectedBootstrapOperationBytes =
-			rawBootstrapOperationBytes === undefined
-				? undefined
-				: exactCanonicalBootstrapOperationBytes(rawBootstrapOperationBytes);
-		if (rawBootstrapOperationBytes !== undefined && selectedBootstrapOperationBytes === undefined) {
-			return recoveryFailure("malformed-input", "v3 pinned genesis bootstrap operation is invalid");
-		}
 		const terminalClassifier = Reflect.get(input, "classifyTerminalVertex");
 		if (terminalClassifier !== undefined && typeof terminalClassifier !== "function") {
 			return recoveryFailure("malformed-input", "v3 terminal classifier is invalid");
@@ -21016,6 +21015,27 @@ export async function recoverV3LiveReplica(rawInput: RecoverV3LiveReplicaInput):
 			!isObject(input.liveJournalStore)
 		) {
 			return recoveryFailure("malformed-input", "v3 recovery binding is invalid");
+		}
+		const rawBootstrapOperationBytes = Reflect.get(input, PINNED_GENESIS_BOOTSTRAP_OPERATION_KEY);
+		let selectedBootstrapOperationBytes =
+			rawBootstrapOperationBytes === undefined
+				? undefined
+				: exactCanonicalBootstrapOperationBytes(rawBootstrapOperationBytes, APPLICATION_BATCH_LIMITS);
+		// Size only the decoder here. Recovery still authenticates these same
+		// detached ACL bytes against the prepared anchor before using the policy.
+		if (
+			rawBootstrapOperationBytes !== undefined &&
+			selectedBootstrapOperationBytes === undefined &&
+			latchedInput !== undefined &&
+			preflightLargeRoomAcl(exactAuthorizationBytes)
+		) {
+			selectedBootstrapOperationBytes = exactCanonicalBootstrapOperationBytes(
+				rawBootstrapOperationBytes,
+				CREATOR_BOOTSTRAP_LIMITS
+			);
+		}
+		if (rawBootstrapOperationBytes !== undefined && selectedBootstrapOperationBytes === undefined) {
+			return recoveryFailure("malformed-input", "v3 pinned genesis bootstrap operation is invalid");
 		}
 		const successorRecovery = creatorSuccessorRecovery.get(input.capability as object);
 		if (successorRecovery !== undefined) creatorSuccessorRecovery.delete(input.capability as object);
