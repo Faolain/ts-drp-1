@@ -395,3 +395,6 @@ export function creatorCutEffectiveState(cut: Readonly<Record<string, unknown>>)
 		? captureForwardPromotion(cut.forwardPromotion)?.source.stateDigest
 		: cut.stateDigest;
 }
+
+// Reversible snapshot carriers for retained creator proofs.
+export { decodeColumnarSnapshotV2, transcodeV1SnapshotPayloadToColumnarV2 } from "../columnar-snapshot-v2.js";

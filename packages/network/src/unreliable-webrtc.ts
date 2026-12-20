@@ -683,9 +683,18 @@ export function resolveUnreliableWebRtcMaxLinks(
 	return maxLinks;
 }
 
+interface UnreliableOwnerOptions {
+	createPeerConnection(): RTCPeerConnection;
+	readonly maxLinks?: number;
+	reserveRawLink?(): (() => void) | undefined;
+	readonly signaling: AuthenticatedWebRtcSignalingPort;
+}
+
 class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 	readonly #activatedPeers = new Set<string>();
-	readonly #createPeerConnection: () => RTCPeerConnection;
+	readonly #options: UnreliableOwnerOptions;
+	readonly #leases = new Map<RTCPeerConnection, (() => void) | undefined>();
+
 	readonly #maxLinks: number;
 	readonly #links = new Map<string, ActiveLink>();
 	readonly #pendingReplacementLinks = new Map<string, ActiveLink>();
@@ -716,15 +725,9 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 	#sent = 0;
 	#unknownRouteDrops = 0;
 
-	constructor(
-		input: Readonly<{
-			createPeerConnection(): RTCPeerConnection;
-			maxLinks?: number;
-			signaling: AuthenticatedWebRtcSignalingPort;
-		}>
-	) {
+	constructor(input: UnreliableOwnerOptions) {
 		this.#maxLinks = resolveUnreliableWebRtcMaxLinks(input.maxLinks);
-		this.#createPeerConnection = input.createPeerConnection;
+		this.#options = input;
 		this.#signaling = input.signaling;
 		this.#unsubscribeRequest = this.#signaling.onRequest((connection, request) =>
 			this.#handleSignalingRequest(connection, request)
@@ -937,7 +940,7 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 		this.#pruneReplacementAdmissions();
 		if (
 			this.#signaling.localPeerId >= peerId ||
-			this.#physicalPeerConnectionCount() >= this.#maxLinks ||
+			this.#leases.size >= this.#maxLinks ||
 			(!this.#hasAdmission(peerId) &&
 				this.#logicalAdmissionCount() + this.#pendingPeerConnections.size >= this.#maxLinks)
 		) {
@@ -982,6 +985,31 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 			.sort((left, right) => left.id.localeCompare(right.id))[0];
 	}
 
+	#createPeerConnection(): RTCPeerConnection {
+		const release = this.#options.reserveRawLink?.();
+		if (this.#options.reserveRawLink !== undefined && release === undefined) {
+			throw new Error("raw WebRTC connection budget exhausted");
+		}
+		try {
+			const pc = this.#options.createPeerConnection();
+			this.#leases.set(pc, release);
+			return pc;
+		} catch (error) {
+			release?.();
+			throw error;
+		}
+	}
+
+	#closePhysical(pc: RTCPeerConnection): void {
+		const release = this.#leases.get(pc);
+		if (!this.#leases.delete(pc)) return;
+		try {
+			pc.close();
+		} finally {
+			release?.();
+		}
+	}
+
 	async #initiate(
 		connection: AuthenticatedWebRtcConnection,
 		signal: AbortSignal,
@@ -994,7 +1022,7 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 		const unsubscribeConnection = connection.onClose(() => {
 			if (!established) {
 				authenticatedClosed = true;
-				pc.close();
+				this.#closePhysical(pc);
 				return;
 			}
 			this.#authenticatedConnectionLosses += 1;
@@ -1043,7 +1071,7 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 		} catch (error) {
 			this.#pendingPeerConnections.delete(pc);
 			unsubscribeConnection();
-			pc.close();
+			this.#closePhysical(pc);
 			throw error;
 		}
 	}
@@ -1073,7 +1101,7 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 		this.#pruneReplacementAdmissions();
 		if (
 			this.#hasPendingPeerConnection(connection.remotePeerId) ||
-			this.#physicalPeerConnectionCount() >= this.#maxLinks ||
+			this.#leases.size >= this.#maxLinks ||
 			(!this.#hasAdmission(connection.remotePeerId) &&
 				this.#logicalAdmissionCount() + this.#pendingPeerConnections.size >= this.#maxLinks)
 		) {
@@ -1465,7 +1493,7 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 		this.#pendingPeerConnections.delete(link.pc);
 		link.unsubscribeConnection();
 		link.channel.close();
-		link.pc.close();
+		this.#closePhysical(link.pc);
 		const selected = this.#links.get(peerId);
 		if (selected === undefined || !this.#isCurrent(selected.connection)) this.#scheduleLinkRetry(peerId);
 	}
@@ -1749,7 +1777,7 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 		if (this.#links.get(peerId) === link) this.#links.delete(peerId);
 		link.unsubscribeConnection();
 		link.channel.close();
-		if (this.#retiringLinks.get(peerId) !== link) link.pc.close();
+		if (this.#retiringLinks.get(peerId) !== link) this.#closePhysical(link.pc);
 		if (!this.#links.has(peerId) && !this.#promotePendingReplacement(peerId)) this.#scheduleLinkRetry(peerId);
 	}
 
@@ -1760,7 +1788,7 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 		this.#readiness.delete(link);
 		this.#clearReadinessTimers(readiness);
 		this.#removeDecisionRecord(link);
-		link.pc.close();
+		this.#closePhysical(link.pc);
 	}
 
 	#closeAllLinks(): void {
@@ -1779,6 +1807,7 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 		for (const [peerId, link] of [...this.#retiringLinks]) this.#finishRetiringLink(peerId, link);
 		for (const [peerId, link] of [...this.#links]) this.#dropLink(peerId, link, "owner-close");
 		for (const record of [...this.#replacementDecisions.values()]) this.#removeDecisionRecord(record.link);
+		for (const pc of this.#leases.keys()) this.#closePhysical(pc);
 		this.#readiness.clear();
 	}
 
@@ -1874,7 +1903,7 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 		if (pending?.token !== token) return false;
 		this.#pendingPeerConnections.delete(pc);
 		pending.unsubscribeConnection();
-		pc.close();
+		this.#closePhysical(pc);
 		return true;
 	}
 
@@ -1890,15 +1919,6 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 
 	#hasPendingPeerConnection(peerId: string): boolean {
 		return [...this.#pendingPeerConnections.values()].some((pending) => pending.peerId === peerId);
-	}
-
-	#physicalPeerConnectionCount(): number {
-		const peerConnections = new Set<RTCPeerConnection>();
-		for (const link of this.#links.values()) peerConnections.add(link.pc);
-		for (const link of this.#pendingReplacementLinks.values()) peerConnections.add(link.pc);
-		for (const pc of this.#pendingPeerConnections.keys()) peerConnections.add(pc);
-		for (const link of this.#retiringLinks.values()) peerConnections.add(link.pc);
-		return [...peerConnections].filter(({ connectionState }) => connectionState !== "closed").length;
 	}
 
 	#snapshot(): DRPUnreliableWebRtcSnapshot {
@@ -1936,13 +1956,7 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
  * @param input Peer-connection factory and authenticated signaling port.
  * @returns One route-multiplexing owner.
  */
-export function createDRPUnreliableWebRtcOwner(
-	input: Readonly<{
-		createPeerConnection(): RTCPeerConnection;
-		maxLinks?: number;
-		signaling: AuthenticatedWebRtcSignalingPort;
-	}>
-): DRPUnreliableWebRtcOwner {
+export function createDRPUnreliableWebRtcOwner(input: UnreliableOwnerOptions): DRPUnreliableWebRtcOwner {
 	return new UnreliableWebRtcOwner(input);
 }
 

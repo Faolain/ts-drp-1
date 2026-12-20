@@ -430,7 +430,7 @@ export class DRPNode extends TypedEventEmitter<NodeEvents> implements IDRPNode {
 			this.networkNode,
 			this.networkNode instanceof DefaultDRPNetworkNode ? this.networkNode.unreliableWebRtcOwner : null
 		);
-		this._roomNetwork = new NodeRoomNetworkAdapter(this.networkNode, this._ephemeral);
+		this._roomNetwork = new NodeRoomNetworkAdapter(this.networkNode, this._ephemeral, config?.sync);
 		this.keychain = new Keychain(config?.keychain_config);
 		this.config = { ...config };
 		this.messageQueueManager = new MessageQueueManager<Message>({
