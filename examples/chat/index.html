@@ -105,6 +105,33 @@
 			<button id="revokeWriter" disabled>Revoke Writer</button>
 		</div>
 
+		<div>
+			<button id="older" hidden>Load older archive</button> <span id="epoch"></span>
+			<output id="archiveStatus"></output>
+		</div>
+		<details id="privacy" hidden>
+			<summary>Privacy &amp; data retention</summary>
+			<p>
+				Hide creates a local tombstone. It does not delete the message. Cryptographic erasure destroys this device’s
+				wrapped DEK for a closed epoch. Plain messages remain readable. Peers who already downloaded plaintext or keys
+				may still hold local copies.
+			</p>
+			<label><input type="checkbox" id="encrypt" /> Encrypt my next messages and their archives</label>
+			<label>Epoch <input type="number" min="0" id="keyEpoch" value="0" /></label>
+			<button id="erase">Erase epoch key</button>
+			<button id="rotate">Rotate room KEK</button>
+			<p>
+				Writers send a signed request to the admin privately. The admin grants the selected epoch. Paste the reply and
+				import it. Request again for each new epoch.
+			</p>
+			<textarea id="transfer" aria-label="Signed key request or grant"></textarea>
+			<button id="request">Create request</button><button id="grant">Grant epoch</button
+			><button id="import">Import grant</button>
+			<p>
+				<label>Attach file manifest only <input type="file" id="attachment" /></label> Share file bytes separately.
+			</p>
+		</details>
+		<output id="privacyStatus"></output>
 		<div id="chat">
 			<!-- Messages will appear here -->
 		</div>

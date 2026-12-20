@@ -96,6 +96,8 @@ export interface RichTextPageTelemetry {
 }
 
 export interface RichTextDebugApi {
+	undo(): boolean;
+	redo(): boolean;
 	snapshot(): RichTextRoomSnapshot;
 	refresh(): Promise<RichTextRoomSnapshot>;
 	create(memberEnrollments?: string | readonly string[]): Promise<RichTextRoomSnapshot>;
@@ -364,7 +366,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	const enqueueAnchoredSteps = (
 		steps: readonly ProseMirrorStepLike[],
 		displayedState: RichTextState | null = null
-	): void => {
+	): RichTextState | undefined => {
 		if (steps.length === 0) return;
 		if (!currentSnap.ready) {
 			renderEditorView();
@@ -400,6 +402,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 		optimisticSeq = Math.max(converted.nextSeq, deriveNextAuthorSeq(optimisticState, currentSnap.localAuthor));
 		void enqueueEdit({ kind: "precomputedOps", ops: converted.ops });
 		renderEditorView();
+		return converted.nextState;
 	};
 
 	const publishSelectionCursor = (sel: LocalSelectionRange): void => {
@@ -428,9 +431,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 		: createRichTextSurface({
 				editorEl,
 				cursorOverlayEl,
-				onLocalSteps: (steps, anchorState) => {
-					enqueueAnchoredSteps(steps, anchorState);
-				},
+				onLocalSteps: enqueueAnchoredSteps,
 				onSelectionChange: (sel) => {
 					publishSelectionCursor(sel);
 				},
@@ -830,6 +831,8 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	};
 
 	window.__richtextDebug = Object.freeze({
+		undo: surface.undo,
+		redo: surface.redo,
 		snapshot: () => currentSnap,
 		refresh: async () => {
 			const next = await bridge.refresh();

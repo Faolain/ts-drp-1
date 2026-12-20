@@ -34,11 +34,13 @@ import { DRP_DISCOVERY_TOPIC } from "@ts-drp/types";
 
 import {
 	type ChatArchiveHistoryClient,
-	type ChatArchivePageLoadResult,
+	chatArchiveMessageKey,
 	createChatArchiveHistoryClient,
 	mergeChatArchiveWithLiveWindow,
+	openChatCreatorArchive,
 } from "./archive-history";
 import { openShippingChatCatalogs, type ShippingChatCatalog } from "./chat-catalogs";
+import { ChatKeys, type PrivacyAction } from "./chat-keys";
 import { CHAT_GENESIS_PROFILE } from "./profile";
 import { shippingChatRefusalClearedByRollover, shippingChatRolloverBudget } from "./rollover";
 import {
@@ -107,7 +109,8 @@ export interface ChatView {
 	readonly author: string;
 	readonly observer: boolean;
 	/** The shared window plus the messages only this device still keeps, in display order. */
-	readonly messages: readonly ShippingChatHistoryMessage[];
+	readonly epoch: number;
+	readonly messages: readonly (ShippingChatHistoryMessage & { verifiedEpoch?: number })[];
 	/** `undefined` when sending is open, else the reason shown beside the message box. */
 	readonly sendBlocked: string | undefined;
 	readonly admin: boolean;
@@ -145,15 +148,16 @@ export interface ChatRoom {
 	 * Rejects with the room's typed refusals; a refusal the room's policy keeps (V3RoomNotReachingHost,
 	 * V3RoomReadOnly, V3RoomBusy, V3RoomSuccessorUnavailable) is sent once its cause clears.
 	 */
-	send(text: string): Promise<ChatSendOutcome>;
+	privacy(action: PrivacyAction): Promise<string>;
+	send(text: string, encrypted?: boolean): Promise<ChatSendOutcome>;
 	/** The admin's grant or revoke of `writer` for one author; false when this device is not an admin. */
 	changeWriter(kind: "grant" | "revoke", target: string): Promise<boolean>;
 	view(): ChatView;
 	network(): ChatNetworkView;
 	/** Re-renders (the archive writes in later tasks) and lets an admin issue a due share update. */
 	refresh(): void;
-	/** Optional (Phase 7a): pages one older Merkle-verified content-only archive segment on demand (0 bootstrap bytes). */
-	loadOlderArchivePage?(): Promise<ChatArchivePageLoadResult<VerifiedArchiveContentPage>>;
+	/** Pages one older Merkle-verified content-only archive segment on demand (0 bootstrap bytes). */
+	loadOlderArchivePage(): Promise<string>;
 	/** Optional (Phase 7a): returns the verified content-only archive paging client for the open room, if initialized. */
 	archiveHistory?(): ChatArchiveHistoryClient<VerifiedArchiveContentPage> | undefined;
 	/** Closes the chat (it joins admitted work); waits for the operations in progress first. */
@@ -259,6 +263,18 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 	let archive: ShippingChatLocalArchive | undefined;
 	// Phase 7a: bounded Merkle-verified demand-paging client (0 bootstrap archive bytes on open).
 	let verifiedArchiveHistory: ChatArchiveHistoryClient<VerifiedArchiveContentPage> | undefined;
+	const bindHistory = (opened: V3RoomSession<ShippingChatProjection>): void => {
+		const mirror = host.archiveMirror?.();
+		const segmentTransport = opened.createArchiveSegmentTransport?.(mirror === undefined ? {} : { mirror });
+		verifiedArchiveHistory =
+			segmentTransport === undefined
+				? undefined
+				: createChatArchiveHistoryClient({
+						objectId: opened.objectId,
+						transport: segmentTransport,
+						readMode: "content-only",
+					});
+	};
 	let openContext: ChatOpenContext | undefined;
 	// The room-head authority the open room's replica was opened with (its account floor).
 	let roomAuthority: V3RoomHeadAuthority | undefined;
@@ -268,7 +284,10 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 	let shareRetryAt = 0;
 	let closing = false;
 	let observer = true;
-	let pendingSend: Readonly<{ author: string; operation: ShippingChatMessageOperation }> | undefined;
+	let vault: ChatKeys | undefined;
+	let pendingSend:
+		| Readonly<{ draft: string; encrypted: boolean; author: string; operation: ShippingChatMessageOperation }>
+		| undefined;
 	// The operations in progress (close waits for them).
 	const operations = new Set<Promise<unknown>>();
 	const track = <T>(task: Promise<T>): Promise<T> => {
@@ -336,20 +355,17 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 						projection.epoch === undefined ? "identity" : "admitted"
 					);
 		const pagedArchived = verifiedArchiveHistory?.loadedMessages() ?? [];
-		const messages =
-			pagedArchived.length === 0
-				? baseMessages
-				: mergeChatArchiveWithLiveWindow(
-						baseMessages.map((msg) => ({
-							author: msg.author,
-							clientOperationId: msg.clientOperationId,
-							displayTimeMs: msg.displayTimeMs,
-							text: msg.text,
-						})),
-						pagedArchived
-					);
+		const verified = new Map(pagedArchived.filter((m) => !m.edited).map((m) => [m.key, m]));
+		const combined = pagedArchived.length ? mergeChatArchiveWithLiveWindow(baseMessages, pagedArchived) : baseMessages;
+		const messages = combined.map((m) => {
+			const match = verified.get(chatArchiveMessageKey(m.author, m.clientOperationId));
+			return match && match.text === m.text && match.displayTimeMs === m.displayTimeMs
+				? { ...m, verifiedEpoch: match.epoch }
+				: m;
+		});
 		return {
 			roomId: room?.objectId,
+			epoch: projection?.epoch ?? 0,
 			invite: room?.invite ?? "",
 			author,
 			observer,
@@ -358,7 +374,18 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 			admin: room !== undefined && isAdmin(),
 		};
 	};
-	const render = (): void => listeners.view(view());
+	let revision = 0;
+	const publish = async (): Promise<ChatView> => {
+		const generation = ++revision;
+		const snapshot = view();
+		const messages = vault ? await vault.display(snapshot.messages) : [];
+		const result = { ...snapshot, messages };
+		if (generation === revision && !closing) listeners.view(result);
+		return result;
+	};
+	const render = (): void => {
+		void publish().catch((error) => listeners.status(String(error), "error"));
+	};
 
 	/**
 	 * An admin's room keeps the room's share rows matching its current ACL: once per checkpoint whose
@@ -478,7 +505,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 						onError: (error) => console.warn("Chat rollover failed; it is retried", error),
 					},
 				});
-		const openCreatorArchive = host.openCreatorArchive?.();
+		const openCreatorArchive = host.openCreatorArchive?.() ?? openChatCreatorArchive;
 		let session: V3RoomSession<ShippingChatProjection>;
 		try {
 			session = await createV3RoomSession<ShippingChatProjection>({
@@ -496,7 +523,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 							creatorFinalitySigner: await started.keychain.acquireLocalAuthorFinalitySigner(),
 							// Creator restore currency: a creator reopened from storage asks the members first.
 							creatorMemberView: successors.creatorMemberView,
-							...(openCreatorArchive === undefined ? {} : { openCreatorArchive }),
+							openCreatorArchive,
 						}
 					: {}),
 				roomHeadAuthority: authority,
@@ -557,6 +584,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 				return false;
 			}
 			room = opened;
+			bindHistory(opened);
 			observer = false;
 			markWriterReplica(context, true);
 			projection = opened.projection();
@@ -574,6 +602,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 				return false;
 			}
 			room = reopened;
+			bindHistory(reopened);
 			observer = true;
 			projection = reopened.projection();
 			listeners.status(
@@ -739,27 +768,30 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 			}
 			if (closing) throw new TypeError("Chat closed during open");
 			room = opened;
+			bindHistory(opened);
 			archive = openedArchive;
-			const mirror = host.archiveMirror?.();
-			const segmentTransport = opened.createArchiveSegmentTransport?.(mirror === undefined ? {} : { mirror });
-			verifiedArchiveHistory =
-				segmentTransport === undefined
-					? undefined
-					: createChatArchiveHistoryClient({
-							objectId: context.objectId,
-							transport: segmentTransport,
-							readMode: "content-only",
-						});
 			openContext = context;
 			observer = receiveOnly;
 			projection = opened.projection();
 			openedArchive?.observe(projection);
-			const current = view();
-			listeners.view(current);
+			vault = new ChatKeys(
+				{
+					room: objectId,
+					author,
+					writer: (id): boolean => isWriter(currentAcl(), id),
+					admin: (id): boolean => inGroup(currentAcl(), id, "admin"),
+					sign: (digest): Promise<Uint8Array> => started.keychain.signWithLocalAuthor(digest),
+				},
+				bytes
+			);
+			const current = await publish();
 			updateShares();
 			return { view: current, role: observer ? "observer" : enrolledWriter ? "enrolledWriter" : "writer" };
 		} catch (error) {
 			await closeSession(opened);
+			room = undefined;
+			vault = undefined;
+			verifiedArchiveHistory = undefined;
 			await openedArchive?.close();
 			archive = undefined;
 			openContext = undefined;
@@ -768,17 +800,32 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 		}
 	};
 
-	const send = async (text: string): Promise<ChatSendOutcome> => {
+	const send = async (text: string, encrypted = false): Promise<ChatSendOutcome> => {
 		if (room === undefined || closing || sendBlocked() !== undefined) return "skipped";
 		// A joiner's first Send in a shares room: reopen as a Writer, then issue at once.
 		if (observer && !(await promoteToWriter())) return "skipped";
 		const selected = room;
 		if (selected === undefined || closing) return "skipped";
-		if (pendingSend === undefined || pendingSend.author !== author || pendingSend.operation.text !== text) {
+		if (
+			pendingSend === undefined ||
+			pendingSend.author !== author ||
+			pendingSend.draft !== text ||
+			pendingSend.encrypted !== encrypted
+		) {
+			const message = { author, clientOperationId: crypto.randomUUID(), displayTimeMs: Date.now(), text };
+			if (!vault) throw new Error("Room keys unavailable");
+			const body = encrypted ? await vault.seal(projection?.epoch ?? 0, message) : text;
 			pendingSend = Object.freeze({
+				draft: text,
+				encrypted,
 				author,
 				operation: captureShippingChatOperation(
-					{ action: "message", clientOperationId: crypto.randomUUID(), displayTimeMs: Date.now(), text },
+					{
+						action: "message",
+						clientOperationId: message.clientOperationId,
+						displayTimeMs: message.displayTimeMs,
+						text: body,
+					},
 					author
 				),
 			});
@@ -804,10 +851,40 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 		return "sent";
 	};
 
+	const loadOlderArchivePage = async (): Promise<string> => {
+		const selected = room;
+		const history = verifiedArchiveHistory;
+		if (selected === undefined || history === undefined) {
+			return "Archive unavailable";
+		}
+		const mirror = host.archiveMirror?.();
+		const currentRoot = selected.archiveRootDigest?.();
+		const stats = history.inspect();
+		if (!stats.bootstrapped || (currentRoot !== undefined && stats.pin?.archiveIndexRoot !== currentRoot)) {
+			const boot = await history.bootstrapFromSession(selected, mirror === undefined ? {} : { mirror });
+			if (!boot.ok) {
+				return boot.detail;
+			}
+		}
+		const loaded = await history.loadOlderPage();
+		if (!loaded.ok) return loaded.code === "ARCHIVE_NO_OLDER_PAGES" ? "No older pages" : loaded.detail;
+		if (room !== selected || closing) return "Room closed";
+		await publish();
+		return "Merkle verified · page " + loaded.leafIndex;
+	};
 	return {
 		presence,
 		open: (operation, invite) => track(open(operation, invite)),
-		send: (text) => track(send(text)),
+		send: (text, encrypted) => track(send(text, encrypted)),
+		privacy: (action) =>
+			track(
+				(async (): Promise<string> => {
+					if (!room || !vault || closing) throw new Error("Open a room");
+					const result = await vault.act(action, projection?.epoch ?? 0);
+					await publish();
+					return result;
+				})()
+			),
 		changeWriter: (kind, target) =>
 			track(
 				(async (): Promise<boolean> => {
@@ -829,33 +906,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 			render();
 			updateShares();
 		},
-		async loadOlderArchivePage(): Promise<ChatArchivePageLoadResult<VerifiedArchiveContentPage>> {
-			const selected = room;
-			const history = verifiedArchiveHistory;
-			if (selected === undefined || history === undefined) {
-				return Object.freeze({
-					ok: false as const,
-					code: "ARCHIVE_NOT_BOOTSTRAPPED" as const,
-					detail: "verified archive paging is not available on this chat session",
-				});
-			}
-			const mirror = host.archiveMirror?.();
-			const currentRoot = selected.archiveRootDigest?.();
-			const stats = history.inspect();
-			if (!stats.bootstrapped || (currentRoot !== undefined && stats.pin?.archiveIndexRoot !== currentRoot)) {
-				const boot = await history.bootstrapFromSession(selected, mirror === undefined ? {} : { mirror });
-				if (!boot.ok) {
-					return Object.freeze({
-						ok: false as const,
-						code: "ARCHIVE_NOT_BOOTSTRAPPED" as const,
-						detail: boot.detail,
-					});
-				}
-			}
-			const loaded = await history.loadOlderPage();
-			if (loaded.ok) render();
-			return loaded;
-		},
+		loadOlderArchivePage: () => track(loadOlderArchivePage()),
 		archiveHistory(): ChatArchiveHistoryClient<VerifiedArchiveContentPage> | undefined {
 			return verifiedArchiveHistory;
 		},

@@ -205,6 +205,32 @@ function copySnapshot(value: unknown): LatchedAclSnapshot | undefined {
 }
 
 /**
+ * Checks the bounded settlement ACL shape for bootstrap decoder sizing only.
+ * This does not establish authority or return an authenticated snapshot.
+ * @param bytes - Detached ACL carrier to be authenticated during recovery.
+ * @returns Whether the carrier describes more than 64 writers.
+ */
+export function preflightLargeRoomAcl(bytes: Uint8Array): boolean {
+	try {
+		const { value, exact } = decodeCanonicalWithExactness(bytes, {
+			maxBytes: SETTLEMENT_MAX_CANONICAL_BYTES,
+			maxDepth: 4,
+			maxItems: SETTLEMENT_MAX_CANONICAL_ITEMS,
+		});
+		if (!exact && !sameBytes(encodeCanonical(value), bytes)) return false;
+		const snapshot = copySnapshot(value);
+		if (snapshot === undefined || snapshot.version !== 3) return false;
+		let writers = 0;
+		for (const member of snapshot.members) {
+			if (snapshot.permissionless || member.groups.includes("writer")) writers += 1;
+		}
+		return writers > 64;
+	} catch {
+		return false;
+	}
+}
+
+/**
  * Opens one canonical current-epoch ACL snapshot against anchor-bound identity.
  * @param input - Exact carrier bytes and the authenticated anchor expectations.
  * @returns A detached snapshot or a closed fail-closed result.

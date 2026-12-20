@@ -274,6 +274,9 @@ importers:
       '@ts-drp/canonical':
         specifier: 0.11.0
         version: link:../../packages/canonical
+      '@ts-drp/compaction':
+        specifier: workspace:*
+        version: link:../../packages/compaction
       '@ts-drp/example-browser-network':
         specifier: workspace:*
         version: link:../browser-network
@@ -289,6 +292,9 @@ importers:
       '@ts-drp/room-worker':
         specifier: workspace:*
         version: link:../../packages/room-worker
+      '@ts-drp/storage-browser':
+        specifier: workspace:*
+        version: link:../../packages/storage-browser
       '@ts-drp/types':
         specifier: 0.11.0
         version: link:../../packages/types

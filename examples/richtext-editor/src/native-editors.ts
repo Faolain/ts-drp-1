@@ -1,4 +1,4 @@
-import { history as cmHistory, historyKeymap } from "@codemirror/commands";
+import { history as cmHistory, redo as cmRedo, undo as cmUndo, historyKeymap } from "@codemirror/commands";
 import { Annotation, StateEffect, StateField, Transaction } from "@codemirror/state";
 import {
 	Decoration as CMDecoration,
@@ -123,6 +123,8 @@ export function prosemirrorSurface(host: Host): RichTextSurfaceController {
 	}
 	return {
 		getSelection,
+		undo: () => undo(view.state, view.dispatch),
+		redo: () => redo(view.state, view.dispatch),
 		renderRemoteCursors,
 		setSelection(anchor, head = anchor): void {
 			view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, anchor + 1, head + 1)));
@@ -206,6 +208,8 @@ export function codeMirrorSurface(host: Host): RichTextSurfaceController {
 	}
 	return {
 		getSelection,
+		undo: () => cmUndo(view),
+		redo: () => cmRedo(view),
 		renderRemoteCursors,
 		setSelection(anchor, head = anchor): void {
 			view.dispatch({ selection: { anchor: pos(anchor), head: pos(head) } });

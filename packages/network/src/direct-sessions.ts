@@ -57,15 +57,18 @@ export interface DirectSendOptions {
 	 * receiver's credit covers it; on the legacy protocol, when the receiver closed the stream.
 	 */
 	readonly acknowledged?: boolean;
-	/** Measurement hook: the frame starts its write (after queueing and credit). */
-	onWriteStart?(): void;
+	/** Refuse migration after a partial ordered window. */
+	readonly pinned?: Stream;
+	/** The frame starts its write after queueing and credit. */
+	onWriteStart?(stream?: Stream): void;
 }
 
 interface Pending {
 	readonly bytes: Uint8Array;
 	readonly signal?: AbortSignal;
 	readonly acknowledged: boolean;
-	onWriteStart?(): void;
+	readonly pinned?: Stream;
+	onWriteStart?(stream?: Stream): void;
 	resolve(): void;
 	reject(error: unknown): void;
 	started: boolean;
@@ -177,6 +180,8 @@ class ConnectionDirect {
 			this.close(new DirectMessageSendError("DIRECT_CONNECTION_CLOSED", "Direct-message connection is closed"));
 			return settle(pending, this.#closed);
 		}
+		if (pending.pinned && this.useLegacy())
+			return settle(pending, new DirectMessageSendError("DIRECT_SESSION_RESET", RESET_BEFORE_RECEIPT));
 		if (legacyOnly || this.useLegacy()) return this.legacy.enqueue(pending);
 		const cls: DirectSessionClass = pending.bytes.byteLength <= DIRECT_SESSION_LIMITS.rt.maxFrameBytes ? "rt" : "bulk";
 		let session = this.#sessions[cls];
@@ -244,6 +249,7 @@ class OutboundSession {
 	/** Frames written on the current stream, and frames the receiver's credit has covered. */
 	#written = 0;
 	#granted = 0;
+	readonly #uncreditedSizes: number[] = [];
 	/** Acknowledged frames written and not yet covered by credit, in write order. */
 	readonly #receipts: { readonly seq: number; readonly pending: Pending }[] = [];
 
@@ -283,6 +289,13 @@ class OutboundSession {
 
 	#pump(): void {
 		if (this.#closed !== undefined || this.#queue.length === 0) return;
+		while (this.#queue[0]?.pinned && this.#queue[0].pinned !== this.#stream) {
+			const stale = this.#queue.shift();
+			if (!stale) break;
+			this.#queuedBytes -= stale.bytes.byteLength;
+			settle(stale, new DirectMessageSendError("DIRECT_SESSION_RESET", RESET_BEFORE_RECEIPT));
+		}
+		if (!this.#queue.length) return;
 		if (this.#state === "idle") {
 			void this.#open();
 			return;
@@ -330,6 +343,7 @@ class OutboundSession {
 		this.#creditBytes = this.#limits.windowBytes;
 		this.#written = 0;
 		this.#granted = 0;
+		this.#uncreditedSizes.length = 0;
 		this.#state = "open";
 		void this.#readCredit(stream, this.#lp);
 		this.#pump();
@@ -338,7 +352,10 @@ class OutboundSession {
 	#handOffToLegacy(): void {
 		const waiting = this.#queue.splice(0);
 		this.#queuedBytes = 0;
-		for (const pending of waiting) this.owner.legacy.enqueue(pending);
+		for (const pending of waiting) {
+			if (pending.pinned) settle(pending, new DirectMessageSendError("DIRECT_SESSION_RESET", RESET_BEFORE_RECEIPT));
+			else this.owner.legacy.enqueue(pending);
+		}
 	}
 
 	async #readCredit(stream: Stream, lp: ReturnType<typeof lpStream>): Promise<void> {
@@ -346,6 +363,13 @@ class OutboundSession {
 			for (;;) {
 				const credit = decodeCredit((await lp.read()).subarray());
 				if (this.#stream !== stream) return;
+				// Credit is incremental. Never bank duplicate or mismatched grants for future writes.
+				if (
+					credit.frames < 1 ||
+					credit.frames > this.#uncreditedSizes.length ||
+					this.#uncreditedSizes.splice(0, credit.frames).reduce((total, size) => total + size, 0) !== credit.bytes
+				)
+					throw new RangeError("Unexpected direct session credit");
 				this.#creditFrames = Math.min(this.#limits.windowFrames, this.#creditFrames + credit.frames);
 				this.#creditBytes = Math.min(this.#limits.windowBytes, this.#creditBytes + credit.bytes);
 				// The receiver admits in order, so its credit is a cumulative receipt for written frames.
@@ -373,7 +397,8 @@ class OutboundSession {
 		this.#creditBytes -= pending.bytes.byteLength;
 		this.#writing = true;
 		const seq = ++this.#written;
-		pending.onWriteStart?.();
+		this.#uncreditedSizes.push(pending.bytes.byteLength);
+		pending.onWriteStart?.(stream);
 		try {
 			await lp.write(pending.bytes);
 			pending.written = true;
@@ -546,6 +571,38 @@ export class DirectMessageSessions {
 
 	constructor(private readonly admit: DirectFrameAdmission) {}
 
+	/** Only fan out after negotiation, on the very stream that accepted the first write. */
+	async sendWindow(connection: Connection, frames: readonly Uint8Array[], signal: AbortSignal): Promise<void> {
+		const stop = new AbortController();
+		const options = { acknowledged: true, signal: AbortSignal.any([signal, stop.signal]) };
+		const pending: Promise<void>[] = [];
+		let pinned: Stream | undefined;
+		for (const frame of frames) {
+			if (options.signal.aborted) break;
+			// A legacy write supplies no stream, so only its receipt can advance the loop.
+			let started!: () => void;
+			const writing = new Promise<void>((resolve) => {
+				started = resolve;
+			});
+			const receipt = this.send(connection, frame, {
+				...options,
+				pinned,
+				onWriteStart(stream) {
+					if (stream) {
+						pinned = stream;
+						started();
+					}
+				},
+			}).catch((error: unknown) => {
+				stop.abort(error);
+			});
+			pending.push(receipt);
+			await Promise.race([writing, receipt]);
+		}
+		await Promise.all(pending);
+		options.signal.throwIfAborted();
+	}
+
 	/**
 	 * Send one encoded Message to the peer at the other end of a connection.
 	 * @param connection - An open connection to the peer.
@@ -570,6 +627,7 @@ export class DirectMessageSessions {
 				bytes,
 				signal,
 				acknowledged: options.acknowledged === true,
+				pinned: options.pinned,
 				onWriteStart: options.onWriteStart,
 				resolve,
 				reject,

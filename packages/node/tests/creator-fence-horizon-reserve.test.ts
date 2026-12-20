@@ -77,6 +77,7 @@ it("an ordinary admission whose own phases fit but whose successor fence's horiz
 		maintenanceCanonicalWidth: (value: unknown): number =>
 			encodeCanonical(value, { maxBytes: 4 * 1024 * 1024 }).byteLength,
 		LIVE_JOURNAL_RETIREMENT_LIMITS: { maxImageBytes: 2_097_152 },
+		largeRoom: false,
 		CLOSED_RETIREMENT_BYTES: { maxBytes: CARRIER_CAP, maxItems: 65_536, maxDepth: 128 },
 	};
 	const code = ts.transpile(`const ${capacity.getText(parsed)};\n${phases.getText(parsed)}`, {
