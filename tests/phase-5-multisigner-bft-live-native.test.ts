@@ -2,12 +2,15 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { createRecoverableFinalitySigner } from "@ts-drp/keychain/finality";
 import {
+	type CertifiedV3RoomSession,
 	createInMemoryMultiSignerMesh,
 	createMultiSignerCloseCoordinator,
 	type MultiSignerCloseCoordinatorHandle,
 	type MultiSignerProfileId,
 	type MultiSignerWireMessage,
 } from "@ts-drp/node/multisigner-close";
+import { recoverV3LiveReplica } from "@ts-drp/node/v3-live";
+import { createV3RoomSession } from "@ts-drp/node/v3-room";
 import { type CertifiedAnchorTrust, installCertifiedAnchorTrustRoot } from "@ts-drp/protocol-v3";
 import {
 	buildProposalBundle,
@@ -15,12 +18,14 @@ import {
 	prepareCertifiedClose,
 } from "@ts-drp/protocol-v3/creator-close";
 import { openSealAuthority, prepareSealVote, verifySealQC } from "@ts-drp/protocol-v3/seal";
+import { parseStorageObjectId } from "@ts-drp/storage";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { main } from "../packages/cli/src/run.js";
+import { createSqliteAheDurableStore } from "../packages/storage-node/src/index.js";
 import { openNodeSealVoteStore } from "../packages/storage-node/src/seal-vote.js";
 
 const ZERO_DIGEST = "0".repeat(64);
@@ -181,6 +186,129 @@ describe("Phase 5 Multi-Signer / BFT live room wiring (delegated-trusted-v1 & at
 		}
 	});
 
+	it.each(["delegated-trusted-v1", "attested-bft-v1"] as const)(
+		"core %s adopts, settles and reclaims SQLite generations across reopen",
+		async (profileId) => {
+			const dir = mkdtempSync(join(tmpdir(), "cert-live-"));
+			tempDirs.push(dir);
+			const bft = profileId === "attested-bft-v1";
+			const quorum = bft ? 3 : 2;
+			const keys = Array.from({ length: quorum + 1 }, (_, i) => deterministicKeyPair("s" + i, i + 1));
+			const writer = deterministicKeyPair("writer", 21);
+			const genesis = buildCertifiedGenesis({ objectId: "core:" + "a".repeat(32), profileId, quorum, signers: keys });
+			const mesh = createInMemoryMultiSignerMesh();
+			const options = {
+				initialTrust: genesis.trust,
+				authorizedAuthors: new Map([[writer.publicKeyHex, writer.publicKey]]),
+				exactCanonicalAvailabilityPolicyBytes: AVAILABILITY_POLICY_BYTES,
+				exactCanonicalParametersBytes: PARAMETERS_BYTES,
+			};
+			const sessions: CertifiedV3RoomSession[] = [];
+			// Leave round zero's leader offline in the BFT case.
+			for (const key of keys.slice(bft ? 1 : 0, bft ? undefined : quorum)) {
+				const vote = await openNodeSealVoteStore({ filename: join(dir, key.id + ".sqlite"), initialization: "create" });
+				const finality = await createRecoverableFinalitySigner({ seed: key.seed });
+				const store = createSqliteAheDurableStore({ filename: join(dir, key.id + "-head.sqlite") });
+				closers.push(
+					() => vote.close(),
+					() => store.close()
+				);
+				const session = await createV3RoomSession({
+					store,
+					certifiedRoom: {
+						...options,
+						transport: mesh.connect(key.id),
+						localSigner: {
+							expectedStorageIncarnation: vote.observation.incarnation,
+							signer: finality.signer,
+							signerPublicKey: finality.publicKey,
+							store: vote.store,
+						},
+					},
+				});
+				closers.push(() => session.close());
+				sessions.push(session);
+			}
+			const filename = join(dir, "writer.sqlite");
+			const store = createSqliteAheDurableStore({ filename });
+			const localAuthor = {
+				authorId: writer.publicKeyHex,
+				signRegisteredVertexDigest: (digest: Uint8Array): Uint8Array => ed25519.sign(digest, writer.seed),
+			};
+			const live = await recoverV3LiveReplica({
+				store,
+				certifiedRoom: { ...options, localAuthor, transport: mesh.connect("writer") },
+			});
+			const leader = sessions[0];
+			if (!leader) throw new Error("missing signer");
+			const objectId = parseStorageObjectId(leader.objectId);
+			if (!objectId.ok) throw new Error("bad id");
+			try {
+				for (let i = 0; i < 4; i++) {
+					const vertex = await live.issueOperation({ type: "set", key: "value", value: i });
+					expect(vertex.authorSequence).toBe(i);
+					expect(live.settledSequences()[writer.publicKeyHex]).toBe(i === 0 ? undefined : i - 1);
+					await vi.waitFor(() =>
+						expect(sessions.every((peer) => peer.stateDigest() === live.stateDigest())).toBe(true)
+					);
+					const sealed = await leader.sealEpoch();
+					expect(sealed.signerIds).toHaveLength(quorum);
+					expect(sealed.failoverOccurred).toBe(bft);
+					await vi.waitFor(() =>
+						expect(
+							[...sessions, live].every(
+								(peer) => peer.currentTrust().currentAnchorDigest === sealed.successorAnchorDigest
+							)
+						).toBe(true)
+					);
+					expect(leader.authority().currentEpoch).toBe(i + 1);
+					expect(live.settledSequences()[writer.publicKeyHex]).toBe(i);
+				}
+				expect(live.rejections()).toEqual([]);
+				// A late replica must reject a valid QC paired with a substituted snapshot,
+				// without moving its head or publishing the writer frontier.
+				const replicaStore = createSqliteAheDurableStore({ filename: join(dir, "late.sqlite") });
+				closers.push(() => replicaStore.close());
+				const late = await createV3RoomSession({
+					store: replicaStore,
+					certifiedRoom: { ...options, transport: createInMemoryMultiSignerMesh().connect("late") },
+				});
+				closers.push(() => late.close());
+				const first = live.transitions()[0];
+				if (!first) throw new Error("missing first commit");
+				await late.ingestMessage({
+					kind: "ms-epoch-commit",
+					transition: { ...first, snapshotBytes: encodeCanonical({}) },
+				});
+				expect(late.rejections()).toContainEqual({ kind: "ms-epoch-commit", reason: "SNAPSHOT_STATE_DIGEST_MISMATCH" });
+				expect(late.authority().currentEpoch).toBe(0);
+				expect(late.settledSequences()).toEqual({});
+				expect(await replicaStore.readHead(objectId.value)).toMatchObject({ ok: true, value: { kind: "none" } });
+				await late.ingestMessage({ kind: "ms-epoch-commit", transition: first });
+				expect(late.authority().currentAnchorDigest).toBe(first.successorAnchorDigest);
+				expect(late.settledSequences()[writer.publicKeyHex]).toBe(0);
+				const page = await store.readGenerationPage({ objectId: objectId.value, limit: 16 });
+				if (!page.ok) throw new Error(page.reason);
+				expect(page.value.generations).toHaveLength(3);
+				expect(page.value.generations.map((row) => row.generationId)).not.toContain(
+					live.transitions()[0]?.successorAnchorDigest
+				);
+			} finally {
+				await live.close();
+				await store.close();
+			}
+			const reopened = createSqliteAheDurableStore({ filename, initialization: "reopen" });
+			closers.push(() => reopened.close());
+			const recovered = await createV3RoomSession({
+				store: reopened,
+				certifiedRoom: { ...options, localAuthor, transport: createInMemoryMultiSignerMesh().connect("isolated") },
+			});
+			closers.push(() => recovered.close());
+			expect(recovered.authority().currentAnchorDigest).toBe(leader.authority().currentAnchorDigest);
+			expect(recovered.foldedState()).toEqual({ value: 3 });
+			expect((await recovered.issueOperation({ type: "delete", key: "value" })).authorSequence).toBe(4);
+		}
+	);
 	it("Test 1 (delegated-trusted-v1, 3-of-4 signers): normal multi-epoch rollover (Epoch 0 -> 1 -> 2) with real Ed25519 QCs & full peer state convergence", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "ts-drp-ms-delegated-"));
 		tempDirs.push(dir);

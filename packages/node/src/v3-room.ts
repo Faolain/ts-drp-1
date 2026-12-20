@@ -262,6 +262,7 @@ import type {
 	AuthorSequenceVectorKind,
 	AuthorSvDiffResult,
 } from "./internal/author-sequence-vector.js";
+import type { CertifiedV3RoomSession, CreateCertifiedV3RoomSessionInput } from "./internal/certified-live.js";
 import { beginForegroundWork, createWorkCheckpoint, yieldToHost } from "./internal/cooperative-work.js";
 import { permitsStagedCreatorCheckpointFloorAdvance } from "./internal/creator-adoption-intent.js";
 import { CREATOR_BOOTSTRAP_LIMITS } from "./internal/creator-capacity.js";
@@ -4416,9 +4417,20 @@ export function consumeOwnedLocalRoomBindingRequest(
  *
  * @param input
  */
-export async function createV3RoomSession<Projection extends V3RoomProjectionAuthority>(
+export function createV3RoomSession(input: CreateCertifiedV3RoomSessionInput): Promise<CertifiedV3RoomSession>;
+export function createV3RoomSession<Projection extends V3RoomProjectionAuthority>(
 	input: CreateV3RoomSessionInput<Projection> | CreateV3LocalRoomSessionInput<Projection>
-): Promise<V3RoomSession<Projection>> {
+): Promise<V3RoomSession<Projection>>;
+export async function createV3RoomSession<Projection extends V3RoomProjectionAuthority>(
+	input:
+		| CreateV3RoomSessionInput<Projection>
+		| CreateV3LocalRoomSessionInput<Projection>
+		| CreateCertifiedV3RoomSessionInput
+): Promise<V3RoomSession<Projection> | CertifiedV3RoomSession> {
+	if ("certifiedRoom" in input) {
+		const live = await recoverV3LiveReplica(input);
+		return Object.freeze({ ...live, objectId: live.currentTrust().objectId, authority: live.currentTrust });
+	}
 	if (!("localSession" in input)) {
 		const browserWriterLock = await acquireBrowserRoomWriterLock({
 			author: input.author,
