@@ -546,3 +546,64 @@ test("Test 3: Live Phase 7a/7c version history browse + cryptographic DEK key er
 		await Promise.allSettled([creatorContext.close(), memberContext.close()]);
 	}
 });
+
+test("a composition and its local history survive edits by a live peer", async ({ browser }) => {
+	const local = await browser.newPage();
+	const remote = await browser.newPage();
+	const errors: string[] = [];
+	try {
+		await openEditorPage(local, errors);
+		await waitForPeerReady(local);
+		await openEditorPage(remote, errors);
+		await connectCreatorAndMember(local, remote);
+		const editor = local.getByTestId("editor-surface");
+		const insert = async (offset: number, text: string): Promise<void> => {
+			await remote.evaluate(({ offset, text }) => window.__richtextDebug?.applyEdit({ kind: "insert", offset, text }), {
+				offset,
+				text,
+			});
+		};
+		const converged = async (text: string): Promise<void> => {
+			await expect(editor).toHaveText(text);
+			await expect.poll(async () => (await readSnapshot(remote, true)).visibleText).toBe(text);
+		};
+		await insert(0, "ab");
+		await converged("ab");
+		await editor.focus();
+		await local.evaluate(() => window.__richtextDebug?.setCursor(1));
+		const cdp = await local.context().newCDPSession(local);
+		await cdp.send("Input.imeSetComposition", { text: "ni", selectionStart: 2, selectionEnd: 2 });
+		await insert(2, "!");
+		await expect.poll(async () => (await readSnapshot(local, true)).visibleText).toBe("ab!");
+		await expect(editor).toHaveText("anib");
+		await cdp.send("Input.insertText", { text: "你" });
+		await converged("a你b!");
+		await insert(0, "R");
+		await converged("Ra你b!");
+		await local.keyboard.press("ControlOrMeta+z");
+		await converged("Rab!");
+		expect(await local.evaluate(() => window.getSelection()?.focusOffset)).toBe(2);
+		await insert(4, "?");
+		await converged("Rab!?");
+		expect(await local.evaluate(() => window.__richtextDebug?.redo())).toBe(true);
+		await converged("Ra你b!?");
+		expect(await local.evaluate(() => window.getSelection()?.focusOffset)).toBe(3);
+		expect(await local.evaluate(() => window.__richtextDebug?.undo())).toBe(true);
+		await converged("Rab!?");
+		await local.keyboard.press("ControlOrMeta+Shift+z");
+		await converged("Ra你b!?");
+		for (const inputType of ["historyUndo", "historyRedo"]) {
+			expect(
+				await editor.evaluate(
+					(el, inputType) =>
+						el.dispatchEvent(new InputEvent("beforeinput", { inputType, cancelable: true, bubbles: true })),
+					inputType
+				)
+			).toBe(false);
+			await converged(inputType === "historyUndo" ? "Rab!?" : "Ra你b!?");
+		}
+		expect(errors).toEqual([]);
+	} finally {
+		await Promise.all([local.close(), remote.close()]);
+	}
+});
