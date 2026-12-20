@@ -98,6 +98,9 @@ export async function mainWithRoomWorker(fallback: (page: ChatPage) => Promise<v
 	let handle: RoomWorkerHandle<ChatWorkerCommands> | undefined;
 	let session: ChatWorkerSessionSummary | undefined;
 	const room: ChatPageRoom = {
+		get presence() {
+			return handle as RoomWorkerHandle<ChatWorkerCommands>;
+		},
 		open: (operation, invite) => (handle as RoomWorkerHandle<ChatWorkerCommands>).call("open", operation, invite),
 		loadOlderArchivePage: () => (handle as RoomWorkerHandle<ChatWorkerCommands>).call("loadOlderArchivePage"),
 		privacy: (action) => (handle as RoomWorkerHandle<ChatWorkerCommands>).call("privacy", action),

@@ -21,3 +21,17 @@ Open `http://127.0.0.1:4183` in two browser tabs, enroll Tab 2 in Tab 1, and col
 ```bash
 pnpm --filter ts-drp-example-richtext-editor e2e
 ```
+
+## Native editor harness
+
+Start the example with the network configuration above. Open `/?editor=prosemirror` and
+`/?editor=codemirror` in separate browser profiles. Copy the second peer's enrollment into
+the first before creating the room, then join from the second using the invite.
+The default URL retains the contenteditable surface.
+
+Both editors use the same room, optimistic operation queue, formatting toolbar and v4
+cursor stream. TipTap's ProseMirror packages use one paragraph with inline hard breaks.
+CodeMirror normalizes line endings and displays the seven Peritext marks as decorations.
+Selections use UTF-16 positions. The adapter maps CRLF offsets before sharing them.
+Native undo applies to local editor transactions. The shared toolbar issues room operations
+directly, outside native history. Remote changes and cursor widgets never enter undo history.

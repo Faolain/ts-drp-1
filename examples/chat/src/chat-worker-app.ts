@@ -9,7 +9,11 @@ import {
 	isModularNetworkEnv,
 	readBrowserNetworkEnv,
 } from "@ts-drp/example-browser-network";
-import { V3_ROOM_WORKER_ERROR_CODECS, v3RoomWorkerNodeConfig } from "@ts-drp/example-v3-room";
+import {
+	bindV3RoomWorkerEphemeral,
+	V3_ROOM_WORKER_ERROR_CODECS,
+	v3RoomWorkerNodeConfig,
+} from "@ts-drp/example-v3-room";
 import { DRPNode } from "@ts-drp/node";
 import { defineRoomWorkerApp, roomWorkerRtcStats } from "@ts-drp/room-worker/worker";
 
@@ -140,6 +144,7 @@ export default defineRoomWorkerApp<ChatWorkerInit>({
 		};
 		return {
 			info: ready,
+			ephemeral: bindV3RoomWorkerEphemeral(context, room.presence.manager),
 			commands,
 			async close(): Promise<void> {
 				// As the main-thread page unloads: the room joins admitted work before the node stops.

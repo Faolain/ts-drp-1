@@ -48,6 +48,14 @@ test("two modular peers join a room and exchange a message", async ({ browser })
 		await expect(joiner.locator("#messageInput")).toBeDisabled();
 		await expect(joiner.locator("#sendMessage")).toBeDisabled();
 
+		await expect
+			.poll(async () => {
+				await creator.locator("#messageInput").fill("draft");
+				return joiner.locator("#typing").textContent();
+			})
+			.toContain("is typing");
+		await expect(joiner.locator("#typing")).toBeEmpty();
+		await expect(joiner.locator(".message")).toHaveCount(0);
 		await creator.locator("#messageInput").fill("hello from the creator");
 		await creator.locator("#messageInput").press("Enter");
 		await expect(joiner.locator(".message-content")).toContainText("hello from the creator");
