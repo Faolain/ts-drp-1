@@ -709,15 +709,19 @@ async function runWorker() {
 	const bundledZonePath = join(runDirectory, "grid-v3-zone.mjs");
 	await esbuild.build({
 		bundle: true,
-		entryPoints: [resolve(REPOSITORY_ROOT, "examples/grid/src/v3-zone.ts")],
+		entryPoints: [resolve(REPOSITORY_ROOT, "scripts/production-hardening/r10-grid.ts")],
 		format: "esm",
 		outfile: bundledZonePath,
 		packages: "external",
 		platform: "node",
 	});
-	const { createV3ZoneApplication, GRID_ZONE_ROOM_PARAMETERS, GRID_ZONE_STATE_LIMIT_BYTES } = await import(
-		pathToFileURL(bundledZonePath).href
-	);
+	const {
+		createV3ZoneApplication,
+		GRID_ZONE_ROOM_PARAMETERS,
+		GRID_ZONE_STATE_LIMIT_BYTES,
+		materializeZoneBlocks,
+		worldWithDisplacedBlock,
+	} = await import(pathToFileURL(bundledZonePath).href);
 
 	// Observe proof byte charges through the read-only __warmProofEvent hook without holding arrays.
 	let peakMaintenanceProofBytes = 0;
@@ -1074,12 +1078,13 @@ async function runWorker() {
 				throw new TypeError(`R10_STATE_BYTES_EXCEEDED:${creatorStateBytes.byteLength}`);
 			}
 			const decodedWorld = decodeCanonical(creatorStateBytes);
-			if (!Array.isArray(decodedWorld?.blocks) || decodedWorld.blocks.length !== R10_WRITERS) {
-				throw new TypeError(`R10_WORLD_BLOCKS_COUNT_INVALID:${String(decodedWorld?.blocks?.length)}`);
+			const blocks = materializeZoneBlocks(decodedWorld);
+			if (blocks.length !== R10_WRITERS) {
+				throw new TypeError(`R10_WORLD_BLOCKS_COUNT_INVALID:${blocks.length}`);
 			}
 			for (let index = 0; index < R10_WRITERS; index += 1) {
 				const expected = blockFor(index, epoch);
-				const actual = decodedWorld.blocks.find((entry) => entry.id === expected.id);
+				const actual = blocks.find((entry) => entry.id === expected.id);
 				if (
 					actual === undefined ||
 					actual.x !== expected.x ||
@@ -1269,15 +1274,7 @@ async function runWorker() {
 						displacedBlock === undefined
 							? worldDigest
 							: hex(
-									hashDomain(
-										"ts-drp/state/v3",
-										encodeCanonical({
-											...decodedWorld,
-											blocks: decodedWorld.blocks.map((entry) =>
-												entry.id === displacedBlock.id ? { ...entry, ...displacedBlock } : entry
-											),
-										})
-									)
+									hashDomain("ts-drp/state/v3", encodeCanonical(worldWithDisplacedBlock(decodedWorld, displacedBlock)))
 								);
 					if (worldDigestOf(peer) !== expectedDigest) {
 						digestMismatches += 1;
