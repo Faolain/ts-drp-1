@@ -90,7 +90,7 @@
 		"@multiformats/multiaddr": "13.0.3",
 		"@noble/curves": "2.2.0",
 		"@noble/hashes": "1.7.1",
-		"@playwright/test": "1.65.2",
+		"@playwright/test": "1.66.1",
 		"@release-it-plugins/workspaces": "^5.0.3",
 		"@ts-drp/blueprint-catalog": "workspace:*",
 		"@ts-drp/blueprints": "workspace:*",
