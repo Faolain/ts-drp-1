@@ -1,3 +1,20 @@
+export type {
+	RollbackMaintenance,
+	RollbackObservation,
+	RollbackReleaseRequest,
+	ReleaseResult,
+} from "./internal/archive-release.js";
+export { verifiedSegmentBytes, releaseRollbackGeneration, rollbackPolicyDigest } from "./internal/archive-release.js";
+export {
+	decodeArchiveWireRequest,
+	decodeArchiveWireResponse,
+	encodeArchiveWireResponse,
+	encodeArchiveWireRequest,
+	ARCHIVE_WIRE_REQUEST_PREFIX,
+	ARCHIVE_WIRE_RESPONSE_PREFIX,
+	type ArchiveWireRequest,
+	type ArchiveWireResponse,
+} from "./internal/archive-live-bridge.js";
 import { publicKeyFromRaw } from "@libp2p/crypto/keys";
 import { CanonicalEncodingError, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
@@ -233,6 +250,13 @@ import {
 	createHttpArchiveMirrorTransport,
 	createVerifiedArchivePageSource,
 } from "./internal/archive-live-bridge.js";
+import {
+	type ReleaseResult,
+	releaseRollbackGeneration,
+	type RollbackMaintenance,
+	rollbackPolicyBytes,
+	type RollbackReleaseRequest,
+} from "./internal/archive-release.js";
 import type {
 	AuthorSequenceVector,
 	AuthorSequenceVectorKind,
@@ -1002,6 +1026,8 @@ export interface CreateV3RoomSessionInput<Projection extends V3RoomProjectionAut
 	readonly application: V3RoomApplication<Projection>;
 	readonly author: string;
 	readonly creatorFinalitySigner?: BindCreatorLiveCloseInput["signer"];
+	/** Trusted companion supplying the committed mirror floor and logical release transaction. */
+	readonly rollbackMaintenance?: RollbackMaintenance;
 	/** Exclusive local archive custody for this exact session scope; not portable authority.
 	 * The room joins admitted work and closes the returned store at shutdown. */
 	openCreatorArchive?(
@@ -1181,6 +1207,7 @@ export interface V3RoomSession<Projection extends V3RoomProjectionAuthority = V3
 	 * epoch anchor (empty Merkle root at epoch 0; advances monotonically on archived epoch closes).
 	 */
 	archiveRootDigest?(): string;
+	releaseRollbackGeneration?(request: Omit<RollbackReleaseRequest, "maintenance">): Promise<ReleaseResult>;
 	/**
 	 * Phase 7a: reads the bounded archive manifest (0 segment bytes) from local archive custody
 	 * or connected peers/mirror, verifying that its root matches `archiveRootDigest()`.
@@ -1357,13 +1384,6 @@ async function waitForRoomStartup(session: V3RoomSession): Promise<void> {
 	if (wait === undefined) throw new TypeError("v3 room diagnostic session is unknown");
 	await wait();
 }
-
-const CREATOR_LOCAL_AVAILABILITY_POLICY_BYTES = encodeCanonical({
-	minLocalCopies: 1,
-	minMirrorReceipts: 0,
-	minRollbackGenerations: 2,
-	mode: "local-only",
-});
 
 function unavailableCreatorCloseStatus(
 	trustProfile: V3LiveDescriptor["trustProfile"],
@@ -8086,7 +8106,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						}),
 					},
 					evidenceStore: evidenceStore.store,
-					exactCanonicalAvailabilityPolicyBytes: CREATOR_LOCAL_AVAILABILITY_POLICY_BYTES,
+					exactCanonicalAvailabilityPolicyBytes: rollbackPolicyBytes(input.rollbackMaintenance?.minMirrorReceipts ?? 0),
 					onObservation: () => undefined,
 					plane,
 					signer: creatorFinalitySigner,
@@ -13739,6 +13759,30 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					? []
 					: [...transport.networkNode.getGroupPeers(activeHandle.topic)]
 			);
+		},
+		async releaseRollbackGeneration(request: Omit<RollbackReleaseRequest, "maintenance">): Promise<ReleaseResult> {
+			assertSessionOpen();
+			if (redirectedSession) return redirectedSession.releaseRollbackGeneration?.(request) ?? "ROLLBACK_PINNED";
+			if (!input.rollbackMaintenance || !localArchiveProvider || !creatorArchiveTask) return "ROLLBACK_PINNED";
+			const archive = await creatorArchiveTask;
+			if (!archive) return "ROLLBACK_PINNED";
+			const task = releaseRollbackGeneration(
+				{
+					local: localArchiveProvider,
+					limits: archive.limits,
+					current: () =>
+						closed || redirectedSession || !activeHandle
+							? undefined
+							: { objectId: input.objectId, root: session.archiveRootDigest?.() ?? "", epoch: currentEpoch() },
+				},
+				{ ...request, maintenance: input.rollbackMaintenance }
+			);
+			creatorArchiveRecoveryTasks.add(task);
+			try {
+				return await task;
+			} finally {
+				creatorArchiveRecoveryTasks.delete(task);
+			}
 		},
 		archiveRootDigest(): string {
 			if (redirectedSession?.archiveRootDigest !== undefined) return redirectedSession.archiveRootDigest();

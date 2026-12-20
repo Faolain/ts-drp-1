@@ -685,6 +685,45 @@ importers:
       '@grpc/grpc-js':
         specifier: ^1.12.2
         version: 1.13.2
+      libp2p:
+        specifier: ^3.5.6
+        version: 3.5.6(patch_hash=2daba778e0871ffa2650d78671191cf6ea4de7f8b01567dc634054e4c5afb8c3)
+      '@libp2p/circuit-relay-v2':
+        specifier: ^4.2.20
+        version: 4.2.20
+      '@libp2p/crypto':
+        specifier: ^5.2.1
+        version: 5.2.1
+      '@libp2p/gossipsub':
+        specifier: ^17.2.7
+        version: 17.2.7
+      '@libp2p/identify':
+        specifier: ^4.1.21
+        version: 4.1.21
+      '@libp2p/noise':
+        specifier: ^17.0.13
+        version: 17.0.13
+      '@libp2p/pubsub-peer-discovery':
+        specifier: ^12.0.0
+        version: 12.0.0
+      '@libp2p/tcp':
+        specifier: 11.0.35
+        version: 11.0.35
+      '@libp2p/websockets':
+        specifier: ^10.1.29
+        version: 10.1.29
+      '@libp2p/yamux':
+        specifier: ^8.0.13
+        version: 8.0.13
+      '@ts-drp/canonical':
+        specifier: 0.11.0
+        version: link:../canonical
+      '@ts-drp/compaction':
+        specifier: 0.11.0
+        version: link:../compaction
+      '@ts-drp/protocol-v3':
+        specifier: 0.11.0
+        version: link:../protocol-v3
       '@ts-drp/node':
         specifier: 0.11.0
         version: link:../node
