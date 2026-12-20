@@ -197,7 +197,7 @@ export async function acquireFinalitySigningExclusion(
 /**
  * Permanently revokes this local signer, joins admitted work and drops retained key custody.
  * @param input - Exact genuine signer selector.
- * @returns Joined local retirement; not zeroization or a fence against reconstructing the seed elsewhere.
+ * @returns Joined local retirement with owned raw bytes cleared. External seed copies remain usable.
  */
 export async function retireRecoverableFinalitySigner(input: Readonly<{ signer: FinalitySigner }>): Promise<void> {
 	const state = executionState(input);
@@ -205,6 +205,7 @@ export async function retireRecoverableFinalitySigner(input: Readonly<{ signer: 
 	state.execution.exclusion = undefined;
 	return (state.execution.retirement ??= (async (): Promise<void> => {
 		await Promise.allSettled([...state.execution.pending]);
+		state.privateKey?.raw.fill(0);
 		state.privateKey = undefined;
 		state.webCryptoKey = undefined;
 	})());

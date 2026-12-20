@@ -323,6 +323,7 @@ import type {
 	CreatorOrdinaryFinishingWindowLimits,
 } from "./internal/runtime-reclamation.js";
 import { v3RoomParametersApplicationStateLimit } from "./internal/v3-room-parameters.js";
+import { type WriterChange, writerChangeEpoch, writerChangeHandler } from "./internal/writer-rotation.js";
 import {
 	captureV3RoomStorageHost,
 	type V3RoomLocalSessionLease,
@@ -1274,6 +1275,8 @@ export interface V3RoomSession<Projection extends V3RoomProjectionAuthority = V3
 	 * settlement plan. It never publishes, fences, or grants Writer.
 	 */
 	abandonUnresolvedAcceptedWork(input: V3SourceAbandonmentRequest): Promise<V3SourceAbandonment>;
+	/** Admin-only. Stage writer replacement or emergency removal for the next epoch. */
+	stageWriterChange(change: WriterChange): Promise<void>;
 	previewLatchedAcl(): Readonly<Record<string, unknown>>;
 	projection(): Projection;
 	/**
@@ -7257,6 +7260,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		epoch: number;
 	}>;
 	type PendingIssue = Readonly<{
+		writerEpoch?: number | undefined;
 		// Minted only by private public-issue or authenticated-rebase owners, never operation data.
 		source: "public-new" | "authenticated-historical";
 		group?: string;
@@ -8816,6 +8820,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		const plane = activeHandle;
 		for (const request of owned) {
 			if (request.source !== "public-new") continue;
+			if (request.writerEpoch !== undefined && request.writerEpoch !== plane.epoch) {
+				rejectOwned(owned, new Error("writer change crossed epoch"));
+				return;
+			}
 			const authorized = authorizeV3NewLocalOperation({ plane, operation: request.operation });
 			if (!authorized.ok) {
 				rejectOwned(
@@ -13290,6 +13298,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			})
 		);
 	const session: V3RoomSession<Projection> = Object.freeze({
+		stageWriterChange: writerChangeHandler(() => session, input.author, input.objectId),
 		...(localOwner === undefined ? {} : { localSession: localOwner.control }),
 		activateMigration,
 		authorizeSettlementSourceSelection(request: V3SettlementSourceSelectionRequest): Promise<Uint8Array> {
@@ -14052,8 +14061,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				byteCharge = capture.byteCharge;
 				pendingInputBytes += byteCharge;
 				const captured = capture.operation;
+				const writerEpoch = writerChangeEpoch(operation);
 				if (redirectPromise !== undefined) await redirectPromise;
 				if (redirectedSession !== undefined) {
+					if (writerEpoch !== undefined) throw new Error("writer change crossed migration");
 					if (recoveredActivation !== undefined) return await redirectedSession.issue(captured, options);
 					throw new TypeError("v3 room terminal source cannot issue operations");
 				}
@@ -14126,6 +14137,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					const promise = new Promise<PendingIssueResolution | undefined>((resolve, reject) => {
 						const request: PendingIssue = Object.freeze({
 							source: "public-new",
+							writerEpoch,
 							// A given-back move is its own row: its issuance transaction consumes the record.
 							...(handBack === undefined
 								? {}
