@@ -474,7 +474,19 @@ function buildJobs(): Job[] {
 			});
 		}
 	}
-	return shard.n === 1 ? list : list.filter((_, i) => i % shard.n === shard.k - 1);
+	if (shard.n === 1) return list;
+	if (tier === "pr") return list.filter((_, i) => i % shard.n === shard.k - 1);
+
+	// Pack the largest timeout budgets first. Stable ties make assignment reproducible
+	// across runners. Preserve manifest order within each shard for the scheduler.
+	const budgets = Array<number>(Math.min(shard.n, list.length)).fill(0);
+	const selected = new Set<Job>();
+	for (const job of [...list].sort((a, b) => b.timeout - a.timeout)) {
+		const index = budgets.indexOf(Math.min(...budgets));
+		budgets[index] += job.timeout;
+		if (index === shard.k - 1) selected.add(job);
+	}
+	return list.filter((job) => selected.has(job));
 }
 
 // ---- judgement ----------------------------------------------------------------------------------------

@@ -1,109 +1,60 @@
 import { createMemoryBenchmarkResult, type MemoryBenchmarkResult } from "@ts-drp/utils/memory-benchmark";
-import { spawn } from "child_process";
-import path from "path";
+import { fork } from "node:child_process";
 
-const DIR_NAME = path.dirname(new URL(import.meta.url).pathname);
-const TEST_FILE_DIR = "memory-tests";
-
-const ITERATIONS_PER_TEST = 2; // each test gives 2 results from 2 nodes
+const ITERATIONS_PER_TEST = 2;
 const NUM_MESSAGES = [5];
 
-async function runBootstrapNode(): Promise<void> {
-	return new Promise((resolve, reject) => {
-		const bootstrap = spawn("tsx", [
-			path.resolve(DIR_NAME, TEST_FILE_DIR, "bootstrap.ts"),
-			"--seed",
-			"bootstrap",
-			"--stop",
-			"20000",
-		]);
-
-		let bootstrapStarted = false;
-
-		bootstrap.stdout.on("data", (data) => {
-			const output = data.toString();
-			if (output.includes("INFO: drp::network ::start: Successfuly started DRP network")) {
-				bootstrapStarted = true;
-				// Give additional time for the node to fully initialize and start listening
-				setTimeout(() => resolve(), 5000);
-			}
-		});
-
-		bootstrap.on("close", (code) => {
-			if (code !== 0 && !bootstrapStarted) {
-				reject(new Error(`Bootstrap process exited with code ${code}`));
-			}
-		});
-
-		// Set a timeout in case the bootstrap node doesn't start
-		setTimeout(() => {
-			if (!bootstrapStarted) {
-				reject(new Error("Bootstrap node failed to start within timeout"));
-				bootstrap.kill();
-			}
-		}, 30000);
+// Separate processes keep peak RSS attributable to each peer.
+async function runPair(rate: number): Promise<number[]> {
+	const children = [];
+	const results: Promise<number>[] = [];
+	let announce!: (address: string) => void;
+	const ready = new Promise<string>((resolve) => {
+		announce = resolve;
 	});
-}
+	try {
+		for (const seed of ["peer1", "peer2"]) {
+			const args = [seed, String(rate)];
+			if (seed === "peer2")
+				args.push(
+					await Promise.race([
+						ready,
+						results[0].then((): never => {
+							throw new Error("Missing peer address");
+						}),
+					])
+				);
+			const child = fork(new URL("./memory-tests/node.ts", import.meta.url), args, {
+				stdio: ["ignore", "ignore", "inherit", "ipc"],
+				timeout: 45000,
+			});
+			children.push(child);
+			const result = new Promise<number>((resolve, reject) => {
+				let rss = 0;
+				child.on("message", (value) => {
+					if (typeof value === "string") announce(value);
+					if (typeof value === "number") rss = value;
+				});
+				child.once("error", reject);
+				child.once("close", (code) => {
+					if (code === 0 && rss > 0) resolve(rss);
+					else reject(new Error(`${seed} failed to report peak RSS (exit ${code})`));
+				});
+			});
 
-async function runNodeProcess(seed: string, numMessages: number): Promise<number> {
-	return new Promise((resolve, reject) => {
-		const node = spawn("tsx", [
-			path.resolve(DIR_NAME, TEST_FILE_DIR, "node.ts"),
-			"--seed",
-			seed,
-			"--topic",
-			"test",
-			"--stop",
-			"20000",
-			"--messages",
-			numMessages.toString(),
-		]);
-
-		let stdout = "";
-		let stderr = "";
-		node.stdout.on("data", (data) => {
-			stdout += data.toString();
-		});
-		node.stderr.on("data", (data) => {
-			stderr += data.toString();
-		});
-
-		node.on("close", (code) => {
-			if (code !== 0) {
-				reject(new Error(`Node ${seed} process exited with code ${code}: ${stderr.trim()}`));
-				return;
-			}
-			const match = stdout.match(/MAX_RSS_KB=(\d+)/);
-			if (!match) {
-				reject(new Error(`Node ${seed} did not report MAX_RSS_KB`));
-				return;
-			}
-			resolve(Number.parseInt(match[1], 10));
-		});
-	});
-}
-
-async function runProcessMemoryScript(numTests: number, numMessages: number): Promise<number[]> {
-	const results = [];
-	for (let i = 0; i < numTests; i++) {
-		// Start bootstrap node and wait for it to be ready
-		await runBootstrapNode();
-
-		// Run both nodes in parallel
-		const [node1Result, node2Result] = await Promise.all([
-			runNodeProcess("peer1", numMessages),
-			runNodeProcess("peer2", numMessages),
-		]);
-
-		results.push(node1Result, node2Result);
+			results.push(result);
+		}
+		return await Promise.all(results);
+	} finally {
+		for (const child of children) if (child.exitCode === null) child.kill();
 	}
-	return results;
 }
 
 async function main(): Promise<void> {
 	const benchmarkResults: MemoryBenchmarkResult[] = [];
 	for (const numMessages of NUM_MESSAGES) {
-		const memoryResults = await runProcessMemoryScript(ITERATIONS_PER_TEST, numMessages);
+		const memoryResults: number[] = [];
+		for (let i = 0; i < ITERATIONS_PER_TEST; i++) memoryResults.push(...(await runPair(numMessages)));
 
 		if (memoryResults.length > 0) {
 			benchmarkResults.push(
