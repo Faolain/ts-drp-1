@@ -42,7 +42,7 @@
 // Every simulation is single-threaded (--n-threads 1) with a fixed seed, so a result reproduces
 // with the printed command and --jobs is the only parallelism knob on one host.
 //
-// --shard K/N runs only the checks whose index in the tier's check list is K-1 modulo N, so N hosts
+// --shard K/N uses round robin for PRs and balances timeout budgets for nightly, so N hosts
 // (a CI matrix) together run every check exactly once with the same arguments: sharding changes where
 // a check runs, never what it checks. Coverage problems are reported by every shard.
 import { resolve } from "node:path";

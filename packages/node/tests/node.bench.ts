@@ -1,226 +1,56 @@
-import { type GossipsubMessage } from "@libp2p/gossipsub";
-import { type Libp2p, type Libp2pEvents } from "@libp2p/interface";
-import { type DRPNetworkNodeConfig, type DRPNodeConfig, type KeychainOptions, type LoggerOptions } from "@ts-drp/types";
 import Benchmark from "benchmark";
-import { promisify } from "util";
 
-import { gossipSubOf, libp2pOf } from "./default-network.js";
-import { DRPNode } from "../src/index.js";
+import { createPeer, publish, startPeer, waitForPeers } from "./benchmark-peer.js";
 
-interface createNodeOptions {
-	isBootstrap?: boolean;
-	id: number;
-}
-
-let btNode: DRPNode | undefined;
-
-function waitForLibp2pEvent<K extends keyof Libp2pEvents>(
-	libp2p: Libp2p,
-	type: K,
-	filter: (event: Libp2pEvents[K]) => boolean,
-	callback: (error: Error | null, event: Libp2pEvents[K]) => void
-): void {
-	const listener = (event: Libp2pEvents[K]): void => {
-		if (filter(event)) {
-			libp2p.removeEventListener(type, listener);
-			callback(null, event);
-		}
-	};
-
-	libp2p.addEventListener(type, listener);
-}
-
-async function getBootstrapNode(): Promise<DRPNode> {
-	if (!btNode) {
-		btNode = await createNode({ id: -1, isBootstrap: true });
-	}
-	return btNode;
-}
-
-async function getNetworkConfiguration(logConfig: LoggerOptions, isBootstrap = false): Promise<DRPNetworkNodeConfig> {
-	if (isBootstrap) {
-		return {
-			listen_addresses: ["/ip4/0.0.0.0/tcp/0/ws", "/ip4/0.0.0.0/tcp/0"],
-			bootstrap_peers: [],
-			log_config: logConfig,
-			relay_service: { enabled: true },
-			seed: true,
-			pubsub: {
-				peer_discovery_interval: 30_000,
-			},
-		};
-	}
-
-	const bootstrapNode = await getBootstrapNode();
-	const bootstrapPeers = bootstrapNode.networkNode.getMultiaddrs();
-	return {
-		listen_addresses: ["/p2p-circuit", "/webrtc"],
-		bootstrap_peers: bootstrapPeers,
-		log_config: logConfig,
-		pubsub: {
-			peer_discovery_interval: 30_000,
-		},
-	};
-}
-
-async function getNodeConfiguration({ isBootstrap = false, id }: createNodeOptions): Promise<DRPNodeConfig> {
-	const keychainConfig: KeychainOptions = { private_key_seed: `seed-${id}` };
-	const logConfig: LoggerOptions = {
-		level: "silent",
-	};
-	const networkConfig = await getNetworkConfiguration(logConfig, isBootstrap);
-
-	return {
-		log_config: logConfig,
-		network_config: networkConfig,
-		keychain_config: keychainConfig,
-	};
-}
-
-async function createNode(options: createNodeOptions): Promise<DRPNode> {
-	const config = await getNodeConfiguration(options);
-	const node = new DRPNode(config);
-	if (options.isBootstrap) {
-		await node.start();
-		return node;
-	}
-	const btLibp2p = libp2pOf((await getBootstrapNode()).networkNode);
-	await Promise.all([
-		node.start(),
-		promisify(waitForLibp2pEvent)(
-			btLibp2p,
-			"peer:identify",
-			(event) => event.detail.peerId.toString() === node.networkNode.peerId && event.detail.listenAddrs.length > 0
-		),
-	]);
-	return node;
-}
-
-async function createNodes(count: number): Promise<DRPNode[]> {
-	const nodes: DRPNode[] = [];
-	for (let i = 0; i < count; i++) {
-		const node = await createNode({ id: i });
-		nodes.push(node);
-	}
-	return nodes;
-}
-
-// Define a topic for message exchange
-const TOPIC = "benchmark-topic";
-const MESSAGE_SIZE = 1024; // 1KB message
-
-function createMessage(size: number): Uint8Array {
-	const buffer = new Uint8Array(size);
-	for (let i = 0; i < size; i++) {
-		buffer[i] = Math.floor(Math.random() * 256);
-	}
-	return buffer;
-}
-
-async function setupMessageHandlers(nodes: DRPNode[], topic: string): Promise<void> {
-	for (const node of nodes) {
-		const pubsub = gossipSubOf(node.networkNode);
-		pubsub.subscribe(topic);
-	}
-
-	// Wait a bit for subscription propagation
-	await new Promise((resolve) => setTimeout(resolve, 1000));
-}
-
-// Benchmark for sending messages between nodes
-async function runMessageBenchmark(numberOfMessages: number, numberOfNodes: number, time: number): Promise<void> {
-	const suite = new Benchmark.Suite();
-	const nodes = await createNodes(numberOfNodes);
-	await setupMessageHandlers(nodes, TOPIC);
-
-	const message = createMessage(MESSAGE_SIZE);
-	const totalMessages = numberOfMessages * (nodes.length - 1);
-
-	let index = 0;
-	suite.add(`Send ${numberOfMessages} messages for ${numberOfNodes} nodes in ${time} seconds`, {
-		defer: true,
-		minTime: time,
-		maxTime: time,
-		fn: async (deferred: Benchmark.Deferred) => {
-			let receivedCount = 0;
-			const promises: { resolver(value: unknown): void; promise: Promise<unknown> }[] = Array(totalMessages)
-				.fill(null)
-				.map(() => {
-					let resolver: (value: unknown) => void;
-					const promise = new Promise((resolve) => {
-						resolver = resolve;
-					});
-					// @ts-expect-error -- resolver is not used
-					return { resolver, promise };
-				});
-
-			let promiseIdx = 0;
-			const onMessage = (msg: CustomEvent<GossipsubMessage>): void => {
-				if (msg.detail.msg.topic !== TOPIC) return;
-				receivedCount++;
-				promises[promiseIdx++].resolver(true);
-				if (receivedCount >= totalMessages) {
-					deferred.resolve();
-				}
-			};
-
-			// Set up message handlers
-			for (let i = 0; i < nodes.length; i++) {
-				const pubsub = gossipSubOf(nodes[i].networkNode);
-				pubsub.addEventListener("gossipsub:message", onMessage);
-			}
-
-			// Send messages
-			const pubsubSender = gossipSubOf(nodes[index % nodes.length].networkNode);
-			for (let i = 0; i < numberOfMessages; i++) {
-				await pubsubSender.publish(TOPIC, message);
-			}
-			await Promise.all(promises.map((p) => p.promise));
-
-			// Clean up listeners
-			for (let i = 0; i < nodes.length; i++) {
-				const pubsub = gossipSubOf(nodes[i].networkNode);
-				pubsub.removeEventListener("gossipsub:message", onMessage);
-			}
-			index++;
-		},
-	});
-
-	return new Promise<void>((resolve) => {
-		suite
-			.on("cycle", (event: Benchmark.Event) => {
-				console.log(String(event.target));
-			})
-			.on("complete", async function (this: Benchmark.Suite) {
-				//const benchmark = this.pop() as unknown as Benchmark.Target;
-				//const totalOps = benchmark.count ?? 0;
-				//const opsPerSec = benchmark.hz ?? 0;
-
-				//console.log("=== Benchmark Result ===");
-				//console.log(`Total Operations: ${totalOps}`);
-				//console.log(`Operations per second: ${opsPerSec.toFixed(2)}`);
-				//console.log(`Benchmark duration: ${(totalOps / opsPerSec).toFixed(2)} seconds`);
-
-				// Cleanup nodes
-				await Promise.all(nodes.map((node): Promise<void> => node.stop().catch(console.error)));
-				if (btNode) {
-					await btNode.stop().catch(console.error);
-					btNode = undefined;
-				}
-				resolve();
-			})
-			.run({ async: true });
-	});
-}
-
-async function runBenchmarks(): Promise<void> {
+async function run(): Promise<void> {
+	const nodes = [0, 1, 2].map((i) => createPeer(`peer${i}`));
+	let sequence = 0;
+	const pending = new Set<number>();
+	let delivered: (() => void) | undefined;
 	try {
-		await runMessageBenchmark(1, 3, 10);
-		process.exit(0);
-	} catch (error) {
-		console.error("run benchmark error", error);
-		process.exit(-1);
+		const addresses: string[] = [];
+		for (const [index, node] of nodes.entries()) {
+			const address = await startPeer(node, (message) => {
+				if (message.data.length !== 1024 || Buffer.from(message.data).readUInt32BE() !== sequence) return;
+				if (pending.delete(index) && pending.size === 0) delivered?.();
+			});
+			for (const peer of addresses) await node.networkNode.connect(peer);
+			addresses.push(address);
+		}
+		await Promise.all(nodes.map((node) => waitForPeers(node, nodes.length - 1)));
+		await new Promise<void>((resolve, reject) => {
+			const suite = new Benchmark.Suite();
+			suite
+				.add("Send 1 KiB to two other DRP nodes", {
+					defer: true,
+					maxTime: 10,
+					fn(deferred: Benchmark.Deferred) {
+						const sender = sequence++ % nodes.length;
+						for (const i of nodes.keys()) if (i !== sender) pending.add(i);
+						const timer = setTimeout(() => reject(new Error(`Delivery timeout for message ${sequence}`)), 5000);
+						const received = new Promise<void>((done) => {
+							delivered = done;
+						});
+						Promise.all([publish(nodes[sender], sequence, 1024), received]).then(
+							() => {
+								clearTimeout(timer);
+								deferred.resolve();
+							},
+							(error) => {
+								clearTimeout(timer);
+								reject(error);
+							}
+						);
+					},
+				})
+				.on("error", (event: Benchmark.Event) => reject(new Error(String(event.target))))
+				.on("cycle", (event: Benchmark.Event) => console.log(String(event.target)))
+				.on("complete", () => resolve())
+				.run({ async: true });
+		});
+	} finally {
+		await Promise.all(nodes.map((node) => node.stop()));
 	}
 }
 
-runBenchmarks().catch(console.error);
+void run();
