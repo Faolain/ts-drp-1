@@ -133,7 +133,7 @@ export function parsedWorkflow(): Readonly<Record<string, unknown>> | undefined 
 
 export function ledgerExists(): boolean {
 	try {
-		return readFileSync(LEDGER_PATH, "utf8").trim() === "[]";
+		return Array.isArray(JSON.parse(readFileSync(LEDGER_PATH, "utf8")));
 	} catch {
 		return false;
 	}

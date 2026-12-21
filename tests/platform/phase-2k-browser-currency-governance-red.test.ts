@@ -14,6 +14,7 @@ import {
 	PHASE_2K_UUID,
 	sourceSnapshot,
 } from "./fixtures/phase-2k-browser-currency-red-controls.js";
+import { refreshDiffArgs } from "../../scripts/phase-2k-browser-currency-refresh.mjs";
 import currentShippingManifest from "../fixtures/phase-0j-d-v3/current-inactive-shipping-targets.json" with { type: "json" };
 import syntheticShippingManifest from "../fixtures/phase-0j-d-v3/synthetic-shipped-electron-target.json" with { type: "json" };
 
@@ -101,6 +102,22 @@ function workflowFixture(): Record<string, unknown> {
 		},
 	};
 }
+
+describe("Phase 2k refresh diff", () => {
+	const expected = ["browser-currency-sources.json", "package.json", "pnpm-lock.yaml"];
+
+	it("diffs only the changed subset", () => {
+		expect(refreshDiffArgs(["package.json"], expected)).toEqual(["diff", "--binary", "--", "package.json"]);
+	});
+
+	it("requests no patch when nothing changed", () => {
+		expect(refreshDiffArgs([], expected)).toBeNull();
+	});
+
+	it("rejects even one unexpected path alongside permitted changes", () => {
+		expect(() => refreshDiffArgs(["package.json", "README.md"], expected)).toThrow(/unexpected paths: README.md/u);
+	});
+});
 
 describe("Phase 2k artifact, launch and Electron governance RED", () => {
 	it("accepts only the closed ordered sixteen-field current-invocation artifact", async () => {

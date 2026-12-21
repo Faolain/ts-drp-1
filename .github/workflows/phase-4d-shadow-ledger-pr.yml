@@ -60,6 +60,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_RUN_ID: ${{ github.event.inputs.run_id }}
           INPUT_RUN_ATTEMPT: ${{ github.event.inputs.run_attempt }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
           WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
           WORKFLOW_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -67,7 +68,9 @@ jobs:
           set -euo pipefail
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             run_id="$INPUT_RUN_ID"
+            [[ "$run_id" =~ ^[0-9]+$ ]]
             run_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}")"
+            RUN_SHA="$(jq -r '.head_sha' <<< "$run_json")"
             run_name="$(node -e 'const r = JSON.parse(process.argv[1]); process.stdout.write(String(r.name ?? ""));' "$run_json")"
             run_conclusion="$(node -e 'const r = JSON.parse(process.argv[1]); process.stdout.write(String(r.conclusion ?? ""));' "$run_json")"
             run_event="$(node -e 'const r = JSON.parse(process.argv[1]); process.stdout.write(String(r.event ?? ""));' "$run_json")"
@@ -93,6 +96,8 @@ jobs:
             run_id="$WORKFLOW_RUN_ID"
             run_attempt="$WORKFLOW_RUN_ATTEMPT"
           fi
+          [[ "$run_attempt" =~ ^[0-9]+$ && "$RUN_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git show "${RUN_SHA}:docs/production-hardening/shadow-soak-ledger.json" > "$RUNNER_TEMP/run-ledger.json"
           echo "run_id=${run_id}" >> "$GITHUB_OUTPUT"
           echo "run_attempt=${run_attempt}" >> "$GITHUB_OUTPUT"
           echo "artifact_name=phase-4d-shadow-${run_id}-${run_attempt}" >> "$GITHUB_OUTPUT"
@@ -118,7 +123,7 @@ jobs:
           dest="$RUNNER_TEMP/shadow-ledger-artifact"
           result_json="$RUNNER_TEMP/shadow-ledger-verification.json"
           node scripts/production-hardening/verify-shadow-soak-ledger.mjs verify-candidate \
-            --base docs/production-hardening/shadow-soak-ledger.json \
+            --base "$RUNNER_TEMP/run-ledger.json" \
             --report "$dest/shadow-run-report.json" \
             --proposed "$dest/proposed-shadow-soak-ledger.json" \
             --allow-non-nightly-skip \
@@ -132,12 +137,7 @@ jobs:
               lines.push(
                 `report_date=${r.reportDate}`,
                 `report_sha=${r.reportSha}`,
-                `report_seed=${r.reportSeed}`,
-                `distinct_days=${r.summary.distinctDays}`,
-                `min_days=${r.summary.exitBar.minDays}`,
-                `total_epochs=${r.summary.totalEpochs}`,
-                `min_epochs=${r.summary.exitBar.minEpochs}`,
-                `exit_bar_met=${r.summary.exitBar.met}`
+                `report_seed=${r.reportSeed}`
               );
             }
             fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.join("\n") + "\n");
@@ -152,44 +152,77 @@ jobs:
           REPORT_DATE: ${{ steps.verify.outputs.report_date }}
           REPORT_SHA: ${{ steps.verify.outputs.report_sha }}
           REPORT_SEED: ${{ steps.verify.outputs.report_seed }}
-          DISTINCT_DAYS: ${{ steps.verify.outputs.distinct_days }}
-          MIN_DAYS: ${{ steps.verify.outputs.min_days }}
-          TOTAL_EPOCHS: ${{ steps.verify.outputs.total_epochs }}
-          MIN_EPOCHS: ${{ steps.verify.outputs.min_epochs }}
-          EXIT_BAR_MET: ${{ steps.verify.outputs.exit_bar_met }}
         run: |
           set -euo pipefail
-          branch="chore/shadow-soak-ledger-${REPORT_DATE}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          branch="chore/shadow-soak-ledger"
+          ledger="docs/production-hardening/shadow-soak-ledger.json"
+          rolling="$RUNNER_TEMP/rolling-ledger.json"
+          report="$RUNNER_TEMP/shadow-ledger-artifact/shadow-run-report.json"
+
+          # Rebuild on the trusted default branch. Only import ledger data from the rolling ref.
+          # Checkout fetched all branches. Lease the exact ref we read, including an absent ref.
+          previous=""
+          if git show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+            previous="$(git rev-parse "refs/remotes/origin/$branch")"
+            git show "${previous}:${ledger}" > "$rolling"
+          else
+            cp "$ledger" "$rolling"
+          fi
           git checkout -B "$branch"
+          node scripts/production-hardening/verify-shadow-soak-ledger.mjs verify-ledger "$rolling"
+          node - "$ledger" "$rolling" "$report" <<'NODE'
+          const fs = require("node:fs");
+          const assert = require("node:assert/strict");
+          const [file, prior, candidate] = process.argv.slice(2);
+          const read = path => JSON.parse(fs.readFileSync(path, "utf8"));
+          const main = read(file);
+          const rolling = read(prior);
+          const report = read(candidate);
+          assert.ok(Array.isArray(main), "Default branch ledger must be an array");
+          const common = Math.min(main.length, rolling.length);
+          assert.deepStrictEqual(rolling.slice(0, common), main.slice(0, common), "Ledger histories diverged");
+          const rows = rolling.length > main.length ? rolling : main;
+          if (rows.some(row => row.date === process.env.REPORT_DATE)) {
+            console.log("UTC date already recorded");
+          } else {
+            rows.push(report);
+          }
+          fs.writeFileSync(file, JSON.stringify(rows, null, 2) + "\n");
+          NODE
 
-          cp "$RUNNER_TEMP/shadow-ledger-artifact/proposed-shadow-soak-ledger.json" \
-            docs/production-hardening/shadow-soak-ledger.json
-
-          node scripts/production-hardening/verify-shadow-soak-ledger.mjs verify-ledger \
-            docs/production-hardening/shadow-soak-ledger.json
-
+          summary="$(node scripts/production-hardening/verify-shadow-soak-ledger.mjs verify-ledger "$ledger" --json)"
+          echo "$summary"
           changed="$(git diff --name-only)"
-          if [ "$changed" != "docs/production-hardening/shadow-soak-ledger.json" ]; then
-            echo "Unexpected modified files: ${changed}" >&2
+          if [ -z "$changed" ]; then
+            exit 0
+          fi
+          if [ "$changed" != "$ledger" ]; then
+            echo "Unexpected modified files: $changed" >&2
             exit 1
           fi
+          DISTINCT_DAYS="$(jq -r '.distinctDays' <<< "$summary")"
+          MIN_DAYS="$(jq -r '.exitBar.minDays' <<< "$summary")"
+          TOTAL_EPOCHS="$(jq -r '.totalEpochs' <<< "$summary")"
+          MIN_EPOCHS="$(jq -r '.exitBar.minEpochs' <<< "$summary")"
+          EXIT_BAR_MET="$(jq -r '.exitBar.met' <<< "$summary")"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -z "$previous" ] || ! cmp -s "$ledger" "$rolling" || ! git merge-base --is-ancestor HEAD "$previous"; then
+            git add -- "$ledger"
+            git commit -m "chore(soak): accumulate nightly shadow runs (${DISTINCT_DAYS}/${MIN_DAYS} days)"
+            git push --force-with-lease="refs/heads/${branch}:${previous}" origin "HEAD:refs/heads/${branch}"
+          fi
 
-          git add docs/production-hardening/shadow-soak-ledger.json
-          git commit -m "chore(soak): record nightly shadow run for ${REPORT_DATE} (${DISTINCT_DAYS}/${MIN_DAYS} days)"
-          git push --force-with-lease origin "HEAD:refs/heads/${branch}"
-
-          pr_title="chore(soak): record nightly shadow run ${REPORT_DATE} (${DISTINCT_DAYS}/${MIN_DAYS} days)"
+          pr_title="chore(soak): accumulate nightly shadow runs (${DISTINCT_DAYS}/${MIN_DAYS} days)"
           pr_body="$(cat <<EOF
           Automated nightly Phase 4d shadow soak ledger update verified by \`scripts/production-hardening/verify-shadow-soak-ledger.mjs\`.
 
-          - **Source run:** \`${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}\`
+          - **Latest verification run:** \`${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}\`
           - **UTC date:** \`${REPORT_DATE}\`
           - **Evaluated SHA:** \`${REPORT_SHA}\`
           - **Derived seed:** \`${REPORT_SEED}\`
           - **Mismatches:** \`0\`
-          - **Phase 6 exit bar progress:** \`${DISTINCT_DAYS}/${MIN_DAYS}\` distinct UTC days, \`${TOTAL_EPOCHS}/${MIN_EPOCHS}\` completed epochs (\`exitBarMet=${EXIT_BAR_MET}\`)
+          - **Phase 6 exit bar progress:** \`${DISTINCT_DAYS}/${MIN_DAYS} days\` (distinct UTC dates), \`${TOTAL_EPOCHS}/${MIN_EPOCHS}\` completed epochs (\`exitBarMet=${EXIT_BAR_MET}\`)
           EOF
           )"
 
