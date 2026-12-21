@@ -113,8 +113,10 @@ describe("Phase 4d shadow soak ledger verifier and daily PR accumulation workflo
 		});
 	});
 
-	it("validates the committed repository ledger as empty and reports exact exit bar distance", () => {
-		const result = spawnSync(process.execPath, [VERIFIER_SCRIPT, "verify-ledger", REPO_LEDGER_PATH, "--json"], {
+	it("reports exact exit bar distance for an empty ledger", () => {
+		const empty = join(createTempDir(), "empty.json");
+		writeFileSync(empty, "[]");
+		const result = spawnSync(process.execPath, [VERIFIER_SCRIPT, "verify-ledger", empty, "--json"], {
 			encoding: "utf8",
 		});
 		expect(result.status, result.stderr).toBe(0);
@@ -132,6 +134,28 @@ describe("Phase 4d shadow soak ledger verifier and daily PR accumulation workflo
 				met: false,
 			},
 			totalEpochs: 0,
+			valid: true,
+		});
+	});
+
+	it("verifies the committed ledger including the first eight nightly reports", () => {
+		const rows = JSON.parse(readFileSync(REPO_LEDGER_PATH, "utf8")) as { date: string }[];
+		expect(rows.slice(0, 8).map((row) => row.date)).toEqual(
+			Array.from({ length: 8 }, (_, index) => `2026-12-${14 + index}`)
+		);
+		const result = spawnSync(process.execPath, [VERIFIER_SCRIPT, "verify-ledger", REPO_LEDGER_PATH, "--json"], {
+			encoding: "utf8",
+		});
+		expect(result.status, result.stderr).toBe(0);
+		const epochs = rows.length * SHADOW_NIGHTLY_EPOCHS;
+		expect(JSON.parse(result.stdout)).toMatchObject({
+			distinctDays: rows.length,
+			exitBar: {
+				daysRemaining: Math.max(0, 30 - rows.length),
+				epochsRemaining: Math.max(0, 100_000 - epochs),
+				met: rows.length >= 30 && epochs >= 100_000,
+			},
+			totalEpochs: epochs,
 			valid: true,
 		});
 	});
@@ -286,7 +310,9 @@ describe("Phase 4d shadow soak ledger verifier and daily PR accumulation workflo
 		const combinedSteps = prWorkflow.jobs["open-ledger-pr"].steps.map((step) => step.run ?? "").join("\n");
 		expect(combinedSteps).toContain("verify-shadow-soak-ledger.mjs verify-candidate");
 		expect(combinedSteps).toContain("verify-shadow-soak-ledger.mjs verify-ledger");
-		expect(combinedSteps).toContain("chore/shadow-soak-ledger-");
+		expect(combinedSteps).toContain('branch="chore/shadow-soak-ledger"');
+		expect(combinedSteps).not.toContain("chore/shadow-soak-ledger-");
+		expect(combinedSteps).toContain("gh pr edit");
 		expect(combinedSteps).toContain("gh pr create");
 		// Never push directly to default branch.
 		expect(combinedSteps).not.toMatch(/git push[^\n]*(?:refs\/heads\/main|origin main)/u);

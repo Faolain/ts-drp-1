@@ -116,6 +116,13 @@ function sourceSnapshot(rawSources, values, previous, fetchedAtUtc) {
 	};
 }
 
+export function refreshDiffArgs(changed, expected) {
+	const expectedSet = new Set(expected);
+	const unexpected = changed.filter((file) => !expectedSet.has(file));
+	if (unexpected.length > 0) throw new TypeError(`refresh changed unexpected paths: ${unexpected.join(",")}`);
+	return changed.length === 0 ? null : ["diff", "--binary", "--", ...changed];
+}
+
 async function main() {
 	if (process.argv.length !== 4 || process.argv[2] !== "--branch" || process.argv[3] !== FIXED_BRANCH)
 		throw new TypeError(`only --branch ${FIXED_BRANCH} is accepted`);
@@ -155,15 +162,18 @@ async function main() {
 		packageManifest.devDependencies["@playwright/test"] = values.playwright;
 		writeAtomic(path.join(worktree, "package.json"), `${JSON.stringify(packageManifest, null, "\t")}\n`);
 		execFileSync("pnpm", ["install", "--lockfile-only", "--ignore-scripts"], { cwd: worktree, stdio: "inherit" });
-		const changed = execFileSync("git", ["diff", "--name-only"], { cwd: worktree, encoding: "utf8" })
-			.trim()
-			.split("\n")
-			.filter(Boolean)
-			.sort();
-		const expected = plan.changes.map((change) => change.path).sort();
-		if (JSON.stringify(changed) !== JSON.stringify(expected))
-			throw new TypeError(`refresh changed unexpected paths: ${changed.join(",")}`);
-		const patch = execFileSync("git", ["diff", "--binary", "--", ...expected], {
+		const changed = execFileSync("git", ["diff", "--name-only", "-z", "--no-renames"], {
+			cwd: worktree,
+			encoding: "utf8",
+		})
+			.split("\0")
+			.filter(Boolean);
+		const args = refreshDiffArgs(
+			changed,
+			plan.changes.map((change) => change.path)
+		);
+		if (args === null) return;
+		const patch = execFileSync("git", args, {
 			cwd: worktree,
 			encoding: "utf8",
 			maxBuffer: 10 * 1024 * 1024,
@@ -182,4 +192,4 @@ async function main() {
 	}
 }
 
-await main();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

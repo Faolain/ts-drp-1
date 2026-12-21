@@ -381,7 +381,8 @@ describe("Phase 4d-b bounded recurring shadow runner RED", () => {
 					completedShards: 1,
 					mismatches: [{ kind: "state-mismatch" }],
 				});
-				expect(JSON.parse(readFileSync(ledgerPath, "utf8"))).toEqual([]);
+				const committed = path.resolve(import.meta.dirname, "../docs/production-hardening/shadow-soak-ledger.json");
+				expect(readFileSync(ledgerPath, "utf8")).toBe(readFileSync(committed, "utf8"));
 				expect(append).not.toHaveBeenCalled();
 			} finally {
 				rmSync(temporary, { force: true, recursive: true });

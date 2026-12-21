@@ -15,6 +15,7 @@
 	"entryPoints": ["packages/*"],
 	"exclude": ["**/packages/object", "**/packages/object/**"],
 	"entryPointStrategy": "packages",
+	"packageOptions": { "tsconfig": "tsconfig.build.json" },
 	"includeVersion": true,
 	"name": "Distributed Real-Time Programs",
 	"readme": "README.md"
