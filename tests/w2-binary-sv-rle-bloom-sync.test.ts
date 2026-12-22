@@ -1,5 +1,5 @@
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
-import { type DRPNetworkNode, Message, MessageType, Sync } from "@ts-drp/types";
+import { type DRPNetworkNode, Message, MessageType } from "@ts-drp/types";
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
@@ -9,15 +9,6 @@ import {
 	decodeRleAvailabilityBitmap,
 	encodeRleAvailabilityBitmap,
 } from "../packages/compaction/src/archive-availability.js";
-import {
-	createSaltedHeadBloomFilter,
-	decodeBloomSyncRequest,
-	DRP_BLOOM_SYNC_PROTOCOL,
-	encodeBloomSyncRequest,
-	planBloomSyncResponse,
-	selectSyncProtocolsForHeads,
-	validateNegotiatedSync,
-} from "../packages/network/src/sync.js";
 import { NodeEphemeralAdapter } from "../packages/node/src/ephemeral.js";
 import {
 	AUTHOR_SV_V2_DELTA_PREFIX,
@@ -80,7 +71,7 @@ function makeSyntheticEnvelope(author: string, seq: number, anchor: string, forg
 	});
 }
 
-describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & Bloom Sync", () => {
+describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2 & Phase 7b RLE Bitmap", () => {
 	it("cuts 64-writer sync frame from ~4.3 KiB to ~160 B (>25x), eliminates the 64-tip cliff, and achieves 0x duplicate re-offer", () => {
 		const anchor = shaHex("epoch-anchor-64w");
 		const authors64 = makeAuthors(64);
@@ -585,7 +576,7 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		expect(decodeAuthorSvDeltaBatch(overCountDelta)).toBeNull();
 	});
 
-	it("summarizes end-to-end Wave 2 Rank 8 wire & probe compression targets across all 3 mechanisms", () => {
+	it("summarizes end-to-end Wave 2 Rank 8 wire & probe compression targets across both mechanisms", () => {
 		// 1. 64-writer binary SV v2 vs v1 64-head summary
 		const anchor = shaHex("summary-bench-anchor");
 		const authors64 = makeAuthors(64);
@@ -611,36 +602,11 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		const decodedTenK = decodeRleAvailabilityBitmap(encodeRleAvailabilityBitmap(10_000, tenK), { maxSegments: 10_000 });
 		expect(decodedTenK.availableCount).toBe(10_000);
 
-		// 3. 256-head DAG bloom-sync vs raw protobuf head list (deterministic salt for non-flaky assertions)
-		const heads256 = Array.from({ length: 256 }, (_, i) => shaHex(`dag-head-${i}`));
-		const deterministicSalt = Uint8Array.from({ length: 16 }, (_, i) => i + 1);
-		const bloomReq = createSaltedHeadBloomFilter(heads256, { salt: deterministicSalt });
-		const bloomBytes = encodeBloomSyncRequest(bloomReq).byteLength;
-		const rawHeads256Bytes = Sync.encode(Sync.create({ heads: heads256 })).finish().byteLength;
-		const bloomMsg = Message.create({
-			objectId: "room:256-heads",
-			sender: "peer-a",
-			type: MessageType.MESSAGE_TYPE_SYNC,
-			data: encodeBloomSyncRequest(bloomReq),
-		});
-		validateNegotiatedSync(bloomMsg, DRP_BLOOM_SYNC_PROTOCOL, Message.encode(bloomMsg).finish().byteLength);
-		expect(selectSyncProtocolsForHeads(256, true)[0]).toBe(DRP_BLOOM_SYNC_PROTOCOL);
-		const plan = planBloomSyncResponse({
-			localHashes: [...heads256, shaHex("missing-head-a"), shaHex("missing-head-b")],
-			request: decodeBloomSyncRequest(encodeBloomSyncRequest(bloomReq)),
-		});
-		expect(plan.mode).toBe("bloom-filtered");
-		if (plan.mode === "bloom-filtered") {
-			expect(plan.offerHashes).toContain(shaHex("missing-head-a"));
-			expect(plan.offerHashes).toContain(shaHex("missing-head-b"));
-		}
-
 		// Assert all Rank 8 headline targets!
 		expect(v1Bytes / v2Bytes).toBeGreaterThanOrEqual(25);
 		expect(v2Bytes).toBeLessThanOrEqual(170);
 		expect(probeRleBytes).toBeLessThanOrEqual(20);
 		expect(probeV1Bytes / probeRleBytes).toBeGreaterThanOrEqual(1_500);
-		expect(rawHeads256Bytes / bloomBytes).toBeGreaterThanOrEqual(40);
 	});
 
 	it("detects exact remoteAhead set differences, cross-peer equivocation via coveredDigestFingerprint, and preserves bidirectional exact fallback", async () => {

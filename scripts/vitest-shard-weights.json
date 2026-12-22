@@ -139,7 +139,6 @@
 		"packages/network-spike/tests/relay-fixture.test.ts": 0,
 		"packages/network-spike/tests/relay-spine-t4.test.ts": 1.5,
 		"packages/network/tests/address-owner.test.ts": 0.1,
-		"packages/network/tests/bloom-sync-negotiation.test.ts": 0.1,
 		"packages/network/tests/configured-public-relays-red.test.ts": 0,
 		"packages/network/tests/connection-admission-budget-t1-red.test.ts": 1.1,
 		"packages/network/tests/direct-message-cancellation.test.ts": 0,

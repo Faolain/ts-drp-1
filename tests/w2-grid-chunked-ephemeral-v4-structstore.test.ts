@@ -11,12 +11,7 @@ import {
 	type EphemeralTransportPort,
 	inspectEphemeralDeliveryClass,
 } from "@ts-drp/ephemeral";
-import {
-	coalesceSequenceRanges,
-	type DurableIssuanceGapRange,
-	findCoveringGapRange,
-	PackedSequenceGapRanges,
-} from "@ts-drp/issuance-store/maintenance";
+import { type DurableIssuanceGapRange, findCoveringGapRange } from "@ts-drp/issuance-store/maintenance";
 import { createHash } from "node:crypto";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
@@ -1221,111 +1216,10 @@ describe("Wave 2 Rank 9 — Flat-slab CausalityIndex & CSR topologicalOrder diff
 });
 
 // ============================================================================
-// 4. StructStore Packed Run-Coalesced Gap Ranges
+// 4. Binary-search findCoveringGapRange
 // ============================================================================
-describe("Wave 2 Rank 9 — PackedSequenceGapRanges & binary-search findCoveringGapRange", () => {
-	function assertRunInvariants(packed: PackedSequenceGapRanges, truth: ReadonlySet<number>): void {
-		const runs = packed.toInclusiveRanges();
-		let counted = 0;
-		for (let i = 0; i < runs.length; i += 1) {
-			const r = runs[i];
-			expect(r.startSeq).toBeLessThanOrEqual(r.endSeq);
-			if (i > 0) {
-				// Maximally coalesced: strict gap of at least 1 missing sequence between adjacent runs!
-				expect(runs[i - 1].endSeq + 1).toBeLessThan(r.startSeq);
-			}
-			counted += r.endSeq - r.startSeq + 1;
-		}
-		expect(counted).toBe(packed.size);
-		expect(packed.size).toBe(truth.size);
-	}
-
-	it("matches ground-truth Set<number> across 2,500 randomized add/remove/split/merge/coalesce operations", () => {
-		const rand = prng(0x5b10c4);
-		const packed = new PackedSequenceGapRanges(2);
-		const truth = new Set<number>();
-		const DOMAIN = 250;
-
-		for (let op = 0; op < 2_500; op += 1) {
-			const pick = rand();
-			if (pick < 0.3) {
-				const s = 1 + Math.floor(rand() * DOMAIN);
-				const expectedAdded = !truth.has(s);
-				truth.add(s);
-				expect(packed.addSequence(s)).toBe(expectedAdded);
-			} else if (pick < 0.6) {
-				const a = 1 + Math.floor(rand() * DOMAIN);
-				const b = Math.min(DOMAIN, a + Math.floor(rand() * 25));
-				let added = 0;
-				for (let x = a; x <= b; x += 1) {
-					if (!truth.has(x)) {
-						truth.add(x);
-						added += 1;
-					}
-				}
-				expect(packed.addRange(a, b)).toBe(added);
-			} else if (pick < 0.8) {
-				const s = 1 + Math.floor(rand() * DOMAIN);
-				const expectedRemoved = truth.delete(s);
-				expect(packed.removeSequence(s)).toBe(expectedRemoved);
-			} else {
-				const a = 1 + Math.floor(rand() * DOMAIN);
-				const b = Math.min(DOMAIN, a + Math.floor(rand() * 25));
-				let removed = 0;
-				for (let x = a; x <= b; x += 1) {
-					if (truth.delete(x)) removed += 1;
-				}
-				expect(packed.removeRange(a, b)).toBe(removed);
-			}
-
-			if (op % 25 === 0 || op === 2_499) {
-				assertRunInvariants(packed, truth);
-				for (let x = 1; x <= DOMAIN + 2; x += 1) {
-					expect(packed.has(x)).toBe(truth.has(x));
-					const range = packed.findRange(x);
-					if (truth.has(x)) {
-						expect(range).toBeDefined();
-						const covering = required(range, `range covering ${x}`);
-						expect(x).toBeGreaterThanOrEqual(covering.startSeq);
-						expect(x).toBeLessThanOrEqual(covering.endSeq);
-					} else {
-						expect(range).toBeUndefined();
-					}
-				}
-			}
-		}
-
-		// Clone & coalesceSequenceRanges parity
-		const cloned = packed.clone();
-		expect(cloned.toInclusiveRanges()).toEqual(packed.toInclusiveRanges());
-		expect(coalesceSequenceRanges(packed.toInclusiveRanges())).toEqual(packed.toInclusiveRanges());
-	});
-
-	it("handles MAX_SAFE_INTEGER boundaries and O(log R) findCoveringGapRange across 500 disjoint gaps", () => {
-		const packed = new PackedSequenceGapRanges();
-		const MAX = Number.MAX_SAFE_INTEGER;
-		expect(packed.addRange(MAX - 5, MAX - 2)).toBe(4);
-		expect(packed.addSequence(MAX)).toBe(true);
-		expect(packed.runCount).toBe(2);
-		expect(packed.addSequence(MAX - 1)).toBe(true);
-		expect(packed.runCount).toBe(1);
-		expect(packed.coversRange(MAX - 5, MAX)).toBe(true);
-		// Codex P2: MAX_SAFE_INTEGER has no safe-integer exclusive bound -> toHalfOpenRanges fails closed,
-		// while toInclusiveRanges round-trips losslessly across the entire [1, MAX_SAFE_INTEGER] domain!
-		expect(() => packed.toHalfOpenRanges()).toThrow("MAX_SAFE_INTEGER");
-		const inclusiveRoundTrip = new PackedSequenceGapRanges();
-		for (const r of packed.toInclusiveRanges()) inclusiveRoundTrip.addRange(r.startSeq, r.endSeq);
-		expect(inclusiveRoundTrip.toInclusiveRanges()).toEqual(packed.toInclusiveRanges());
-
-		expect(packed.removeSequence(MAX)).toBe(true);
-		expect(packed.has(MAX)).toBe(false);
-		expect(packed.has(MAX - 1)).toBe(true);
-		expect(packed.size).toBe(5);
-		// Now every endpoint <= MAX - 1 -> toHalfOpenRanges round-trips 100% losslessly via addHalfOpenGap!
-		const halfOpenRoundTrip = new PackedSequenceGapRanges();
-		for (const r of packed.toHalfOpenRanges()) halfOpenRoundTrip.addHalfOpenGap(r.from, r.to);
-		expect(halfOpenRoundTrip.toInclusiveRanges()).toEqual(packed.toInclusiveRanges());
-
+describe("Wave 2 Rank 9 — binary-search findCoveringGapRange", () => {
+	it("matches a linear reference for O(log R) findCoveringGapRange across 500 disjoint gaps", () => {
 		// Binary-search findCoveringGapRange vs linear reference across 500 disjoint gap ranges
 		const gaps: DurableIssuanceGapRange[] = [];
 		for (let i = 0; i < 500; i += 1) {
