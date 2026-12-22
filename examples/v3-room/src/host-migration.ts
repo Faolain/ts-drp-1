@@ -28,6 +28,11 @@ import { type CertifiedAnchorTrust, installCertifiedAnchorTrustRoot } from "@ts-
 import { validateCertifiedSignerRotation } from "@ts-drp/protocol-v3/creator-close";
 import { type AheDurableStore, createMemoryAheDurableStore } from "@ts-drp/storage";
 import { createBrowserAheDurableStore } from "@ts-drp/storage-browser";
+import {
+	type BrowserVoterCustodyHealth,
+	type ExternalVoteWitness,
+	openBrowserQuorumVoter,
+} from "@ts-drp/storage-browser/seal-signing";
 import { openBrowserSealVoteStore } from "@ts-drp/storage-browser/seal-vote";
 import { Message, MessageType } from "@ts-drp/types";
 
@@ -97,6 +102,7 @@ export interface HostMigrationState {
 	readonly signerIds: readonly string[];
 	readonly signerPeers: readonly string[];
 	readonly localPeerId: string;
+	readonly custodyHealth?: BrowserVoterCustodyHealth;
 	readonly localSignerId: string;
 	readonly localRole: HostMigrationLocalRole;
 	readonly topology: HostMigrationTopologyKind;
@@ -170,6 +176,10 @@ export interface CreateV3RoomHostMigrationControllerInput {
 	readonly objectId: string;
 	onStateChange?(state: HostMigrationState): void;
 	readonly openSealStore?: HostMigrationSealStoreFactory;
+	readonly browserCustody?: Readonly<
+		| { custodyMode: "fate-shared-webcrypto"; correlatedEvictionTrustLabel?: string }
+		| { custodyMode: "external-witness"; witness: ExternalVoteWitness }
+	>;
 }
 
 export interface V3RoomHostMigrationController {
@@ -211,6 +221,7 @@ interface GenesisBundle {
 type HostMigrationWireEnvelope =
 	| Readonly<{
 			kind: "hm-hello";
+			quorumPublicKeyHex?: string;
 			peerId: string;
 			publicKeyHex: string;
 			signerId: string;
@@ -623,6 +634,10 @@ export function openV3RoomHostMigration(
 		readonly objectId: string;
 		onStateChange?(state: HostMigrationState): void;
 		readonly openSealStore?: HostMigrationSealStoreFactory;
+		readonly browserCustody?: Readonly<
+			| { custodyMode: "fate-shared-webcrypto"; correlatedEvictionTrustLabel?: string }
+			| { custodyMode: "external-witness"; witness: ExternalVoteWitness }
+		>;
 		roomPeers?(): readonly string[];
 	}>
 ): V3RoomHostMigrationController {
@@ -640,6 +655,7 @@ export function openV3RoomHostMigration(
 		...(input.leaderTimeoutMs === undefined ? {} : { leaderTimeoutMs: input.leaderTimeoutMs }),
 		objectId: input.objectId,
 		...(input.onStateChange === undefined ? {} : { onStateChange: input.onStateChange }),
+		...(input.browserCustody === undefined ? {} : { browserCustody: input.browserCustody }),
 		...(input.openSealStore === undefined ? {} : { openSealStore: input.openSealStore }),
 	});
 }
@@ -690,6 +706,13 @@ export function createV3RoomHostMigrationController(
 	let activeHeadStore: AheDurableStore | null = null;
 	let coordinator: CertifiedV3RoomSession | null = null;
 	let activeSealStore: HostMigrationSealStoreHandle | null = null;
+	let quorumVoter: Awaited<ReturnType<typeof openBrowserQuorumVoter>> | undefined;
+	const quorumKeys = new Map<string, string>();
+	const quorumKey = (peerId: string): string => {
+		const key = quorumKeys.get(peerId);
+		if (!key) throw new Error("BROWSER_CUSTODY_REQUIRED");
+		return key;
+	};
 	let cachedFinalitySigner: MultiSignerLocalSignerConfig["signer"] | null = null;
 
 	let failoverCount = 0;
@@ -812,6 +835,7 @@ export function createV3RoomHostMigrationController(
 
 		return Object.freeze({
 			ready: coordinator !== null,
+			...(quorumVoter ? { custodyHealth: quorumVoter.health() } : {}),
 			profileId,
 			epoch,
 			quorum,
@@ -946,6 +970,7 @@ export function createV3RoomHostMigrationController(
 	const makeHello = (): HostMigrationWireEnvelope =>
 		Object.freeze({
 			kind: "hm-hello" as const,
+			...(quorumKeys.has(localPeerId) ? { quorumPublicKeyHex: quorumKey(localPeerId) } : {}),
 			peerId: localPeerId,
 			publicKeyHex: localPublicKeyHex,
 			signerId: localSignerId,
@@ -1015,6 +1040,8 @@ export function createV3RoomHostMigrationController(
 				}
 				activeSealStore = storeHandle;
 				localSigner = Object.freeze({
+					// Solo/backup creator recovery only. Never use this observation for a browser quorum.
+					...(hasIndexedDb ? { quorumSigner: quorumVoter ?? null } : {}),
 					expectedStorageIncarnation: storeHandle.observation.incarnation,
 					signer: finalitySigner,
 					signerPublicKey: hexBytes(localPublicKeyHex),
@@ -1368,6 +1395,9 @@ export function createV3RoomHostMigrationController(
 				const generation = typeof decoded.generation === "number" ? decoded.generation : 0;
 				if (peerId !== sender || !PUBLIC_KEY_HEX.test(publicKeyHex) || signerId.length === 0) return;
 
+				if (typeof decoded.quorumPublicKeyHex === "string" && PUBLIC_KEY_HEX.test(decoded.quorumPublicKeyHex))
+					quorumKeys.set(sender, decoded.quorumPublicKeyHex);
+				else quorumKeys.delete(sender);
 				const prev = knownPeers.get(sender);
 				const isNewPeer = prev === undefined || !prev.connected;
 				knownPeers.set(sender, {
@@ -1665,6 +1695,32 @@ export function createV3RoomHostMigrationController(
 			if (closed) throw new Error("HOST_MIGRATION_CLOSED");
 			if (started) return emitState();
 			started = true;
+			if (input.openSealStore !== undefined && typeof globalThis.indexedDB === "undefined")
+				quorumKeys.set(localPeerId, localPublicKeyHex);
+			else if (typeof globalThis.indexedDB !== "undefined") {
+				try {
+					const policy = input.browserCustody ?? { custodyMode: "fate-shared-webcrypto" as const };
+					quorumVoter = await openBrowserQuorumVoter({
+						databaseName: sealStoreDatabaseName(input.objectId, localPublicKeyHex, 0) + "-quorum",
+						policy:
+							policy.custodyMode === "external-witness"
+								? {
+										...policy,
+										signer: (cachedFinalitySigner ??= await input.identity.acquireFinalitySigner()),
+										signerPublicKey: hexBytes(localPublicKeyHex),
+									}
+								: policy,
+					});
+					if (closed) {
+						await quorumVoter.close();
+						throw new Error("HOST_MIGRATION_CLOSED");
+					}
+					quorumKeys.set(localPeerId, hex(quorumVoter.signerPublicKey));
+				} catch (error) {
+					if (closed) throw error;
+					lastError = String(error);
+				}
+			}
 
 			unlistenChannel = input.channel.listen((sender, bytes) => {
 				void handleIncomingEnvelope(sender, bytes);
@@ -1721,8 +1777,8 @@ export function createV3RoomHostMigrationController(
 		async upgradeToLobbyQuorum(targetPeerIds?: readonly string[]): Promise<HostMigrationState> {
 			const peers = pickTargetPeers(2, targetPeerIds);
 			const nextSignerSet = sortedCanonicalSignerSet([
-				{ publicKey: localPublicKeyHex, signerId: localSignerId },
-				...peers.map((peer) => ({ publicKey: peer.publicKeyHex, signerId: peer.signerId })),
+				{ publicKey: quorumKey(localPeerId), signerId: localSignerId },
+				...peers.map((peer) => ({ publicKey: quorumKey(peer.peerId), signerId: peer.signerId })),
 			]);
 			return executeSealAction("quorum-2of3", "host-migration:quorum-2of3", {
 				nextQuorum: 2,
@@ -1735,8 +1791,8 @@ export function createV3RoomHostMigrationController(
 		async upgradeToBft(targetPeerIds?: readonly string[]): Promise<HostMigrationState> {
 			const peers = pickTargetPeers(3, targetPeerIds);
 			const nextSignerSet = sortedCanonicalSignerSet([
-				{ publicKey: localPublicKeyHex, signerId: localSignerId },
-				...peers.map((peer) => ({ publicKey: peer.publicKeyHex, signerId: peer.signerId })),
+				{ publicKey: quorumKey(localPeerId), signerId: localSignerId },
+				...peers.map((peer) => ({ publicKey: quorumKey(peer.peerId), signerId: peer.signerId })),
 			]);
 			return executeSealAction("bft-3of4", "host-migration:bft-3of4", {
 				nextQuorum: 3,
@@ -1819,6 +1875,7 @@ export function createV3RoomHostMigrationController(
 			unsubDisconnect = undefined;
 			input.channel.close();
 			await runSerialized(() => closeCurrentCoordinator());
+			await quorumVoter?.close();
 			listeners.clear();
 		},
 	});

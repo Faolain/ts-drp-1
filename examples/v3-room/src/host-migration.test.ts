@@ -1,6 +1,7 @@
 import "fake-indexeddb/auto";
 
 import { Keychain } from "@ts-drp/keychain";
+import { resolveCertifiedSigners } from "@ts-drp/protocol-v3/creator-close";
 import { openSealAuthority, verifySealQC } from "@ts-drp/protocol-v3/seal";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -153,6 +154,10 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 			signDigest: (digest: Uint8Array) => keychain.signWithLocalAuthor(digest),
 		});
 		const controller = createV3RoomHostMigrationController({
+			browserCustody: {
+				custodyMode: "fate-shared-webcrypto",
+				correlatedEvictionTrustLabel: "Test browser quorum accepts eviction stalls",
+			},
 			channel: mesh.connect(options.peerId),
 			disconnectDebounceMs: 60,
 			heartbeatIntervalMs: 200,
@@ -324,7 +329,12 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 
 		// Verify real 2-signature CommitQC independently
 		const tFailover = p1.controller.transitions()[1];
-		const auth1 = openSealAuthority({ signerPublicKey: hexBytes(p1.identity.localAuthorId), trust: epoch1Trust });
+		const roster = resolveCertifiedSigners(epoch1Trust);
+		if (!roster.ok) throw new Error(roster.reason);
+		const enrolled = roster.signers.find((entry) => entry.signerId === p1.controller.state().localSignerId);
+		if (!enrolled) throw new Error("missing certified voter");
+		expect(enrolled.publicKey).not.toBe(p1.identity.localAuthorId);
+		const auth1 = openSealAuthority({ signerPublicKey: enrolled.publicKeyBytes, trust: epoch1Trust });
 		expect(auth1.ok).toBe(true);
 		if (auth1.ok && tFailover !== undefined) {
 			const verified = verifySealQC({
@@ -395,7 +405,12 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 
 		// Independently verify real 3-signature BFT CommitQC!
 		const tFailover = p1.controller.transitions()[1];
-		const auth1 = openSealAuthority({ signerPublicKey: hexBytes(p1.identity.localAuthorId), trust: epoch1Trust });
+		const roster = resolveCertifiedSigners(epoch1Trust);
+		if (!roster.ok) throw new Error(roster.reason);
+		const enrolled = roster.signers.find((entry) => entry.signerId === p1.controller.state().localSignerId);
+		if (!enrolled) throw new Error("missing certified voter");
+		expect(enrolled.publicKey).not.toBe(p1.identity.localAuthorId);
+		const auth1 = openSealAuthority({ signerPublicKey: enrolled.publicKeyBytes, trust: epoch1Trust });
 		expect(auth1.ok).toBe(true);
 		if (auth1.ok && tFailover !== undefined) {
 			const verified = verifySealQC({

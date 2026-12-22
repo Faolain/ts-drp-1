@@ -121,13 +121,19 @@ export interface InternalSealVoteStore {
 
 interface OpenInternalSealVoteStoreInput {
 	readonly databaseName: string;
+	checkpoint?(tx: IDBTransaction): Promise<void>;
 	onCommitted?(row: PendingVoteRow): void;
 	onVersionChange?(): void;
 }
 
 const digestHex = /^[0-9a-f]{64}$/u;
 
-function requestResult<T>(request: IDBRequest<T>): Promise<T> {
+/**
+ * Waits for a single native request.
+ * @param request - Pending operation.
+ * @returns Its result before transaction completion.
+ */
+export function requestResult<T>(request: IDBRequest<T>): Promise<T> {
 	return new Promise((resolve, reject) => {
 		request.addEventListener("success", () => resolve(request.result), { once: true });
 		request.addEventListener("error", () => reject(request.error ?? new Error("IndexedDB request failed")), {
@@ -136,7 +142,12 @@ function requestResult<T>(request: IDBRequest<T>): Promise<T> {
 	});
 }
 
-function transactionComplete(transaction: IDBTransaction): Promise<void> {
+/**
+ * Registers terminal listeners before issuing requests.
+ * @param transaction - Active transaction.
+ * @returns Completion promise rejecting on abort or error.
+ */
+export function transactionComplete(transaction: IDBTransaction): Promise<void> {
 	const completion = new Promise<void>((resolve, reject) => {
 		transaction.addEventListener("complete", () => resolve(), { once: true });
 		transaction.addEventListener(
@@ -173,6 +184,7 @@ async function settleAbort(transaction: IDBTransaction): Promise<void> {
 /**
  * Opens the package-internal strict four-store vote adapter.
  * @param input - Primary database identity and optional causal test observers.
+ * @param room - Use an existing room database when true.
  * @returns Validated internal vote-store capability.
  */
 export async function openInternalSealVoteStore(
@@ -182,7 +194,13 @@ export async function openInternalSealVoteStore(
 	return createInternalSealVoteStore(await openSigningBackend(input, room), input);
 }
 
-/** Builds only mechanical storage methods over the original private backend. */
+/**
+ * Builds storage methods over the original private backend.
+ * @param backend - Signing connection and lifetime.
+ * @param input - Database identity and transaction hooks.
+ * @param sharedDependencies - Share admission with the evidence facet.
+ * @returns Internal vote storage adapter.
+ */
 export function createInternalSealVoteStore(
 	backend: SigningBackend,
 	input: OpenInternalSealVoteStoreInput,
@@ -582,6 +600,7 @@ export function createInternalSealVoteStore(
 		const stateRequest = transaction.objectStore(PHASE_5C_SIGNER_STATE_STORE).put(stateRow);
 		const outboxRequest = transaction.objectStore(PHASE_5C_VOTE_OUTBOX_STORE).add(outboxRow);
 		await Promise.all([requestResult(slotRequest), requestResult(stateRequest), requestResult(outboxRequest)]);
+		await input.checkpoint?.(transaction);
 		await completion;
 		input.onCommitted?.(copiedPendingRow(outboxRow) as PendingVoteRow);
 		return Object.freeze({
@@ -806,6 +825,7 @@ export function createInternalSealVoteStore(
 				})
 			);
 		}
+		await input.checkpoint?.(transaction);
 		return completeQc(
 			Object.freeze({ advanced: true, duplicate: false, ok: true as const, revision: raw.expectedRevision + 1 })
 		);
@@ -956,6 +976,7 @@ export function createInternalSealVoteStore(
 				})
 			),
 		]);
+		await input.checkpoint?.(transaction);
 		await completion;
 		input.onCommitted?.(copiedPendingRow(row) as PendingVoteRow);
 		return Object.freeze({ duplicate: false, ok: true as const, revision: current.revision + 1 });
@@ -1466,6 +1487,7 @@ export function createInternalSealVoteStore(
 			requestResult(stateStore.put(finalStateRow)),
 			requestResult(evidenceStore.put(copyCreatorCloseEvidenceRecord(evidence))),
 		]);
+		await input.checkpoint?.(transaction);
 		await completion;
 		input.onCommitted?.(copiedPendingRow({ ...prepareOutboxRow, dispatched: prepareDispatched }) as PendingVoteRow);
 		input.onCommitted?.(copiedPendingRow({ ...commitOutboxRow, dispatched: commitDispatched }) as PendingVoteRow);

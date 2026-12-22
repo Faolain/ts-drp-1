@@ -37,6 +37,7 @@ import {
 } from "../../../seal/src/internal/seal-vote-intent.js";
 import { createInternalVoteDispatcher } from "../../src/internal/seal-vote-dispatch.js";
 import { openInternalSealVoteStore, VOTE_TRANSACTION_STORES } from "../../src/internal/seal-vote-store.js";
+import { openBrowserQuorumVoter } from "../../src/seal-signing.js";
 import { openBrowserSealVoteStore } from "../../src/seal-vote.js";
 
 // Browser stores type their port through the built seal package; this entry
@@ -49,7 +50,31 @@ type Signer = Readonly<{
 	signerId: string;
 }>;
 
-type BrowserSealVoteStore = Awaited<ReturnType<typeof openBrowserSealVoteStore>>;
+type BrowserSealVoteStore = Awaited<ReturnType<typeof openBrowserQuorumVoter>>;
+
+// The deterministic test key is recoverable. Keep the fixture witness outside
+// the IndexedDB database being exercised, across closes and cold reopens.
+const reservations = new Map<string, string>();
+function openWitnessedFixture(
+	databaseName: string,
+	finality: Awaited<ReturnType<typeof createRecoverableFinalitySigner>>
+): Promise<BrowserSealVoteStore> {
+	return openBrowserQuorumVoter({
+		databaseName,
+		policy: {
+			custodyMode: "external-witness",
+			signer: finality.signer,
+			signerPublicKey: finality.publicKey,
+			witness: {
+				reserve({ targetDigest, ...slot }) {
+					const key = JSON.stringify([databaseName, slot]);
+					if (!reservations.has(key)) reservations.set(key, targetDigest);
+					return Promise.resolve(reservations.get(key) === targetDigest);
+				},
+			},
+		},
+	});
+}
 type SealPacemaker = Extract<Awaited<ReturnType<typeof createSealPacemaker>>, { ok: true }>["pacemaker"];
 type ProposalBundle = Parameters<SealPacemaker["observeProposalBundle"]>[0];
 
@@ -167,10 +192,10 @@ async function openHarness(databaseName: string, events: unknown[]): Promise<Ope
 	const finality = await createRecoverableFinalitySigner({ seed: hexBytes(leader.privateKeySeedHex) });
 	const authority = openSealAuthority({ signerPublicKey: finality.publicKey, trust: installed.trust });
 	if (!authority.ok) throw new Error(`authority open failed: ${authority.reason}`);
-	const browser = await openBrowserSealVoteStore({ databaseName });
+	const browser = await openWitnessedFixture(databaseName, finality);
 	const created = await createSealVoter({
 		authority: authority.authority,
-		expectedStorageIncarnation: browser.observation.incarnation,
+		expectedStorageIncarnation: browser.expectedStorageIncarnation,
 		signer: finality.signer,
 		store: browser.store,
 	});
@@ -948,11 +973,11 @@ async function runCommitWithoutPrepareQc(databaseName: string): Promise<unknown>
 	const finality = await createRecoverableFinalitySigner({ seed: hexBytes(local.privateKeySeedHex) });
 	const authority = openSealAuthority({ signerPublicKey: finality.publicKey, trust: installed.trust });
 	if (!authority.ok) throw new Error("authority open failed");
-	const browser = await openBrowserSealVoteStore({ databaseName });
+	const browser = await openWitnessedFixture(databaseName, finality);
 	try {
 		const created = await createSealVoter({
 			authority: authority.authority,
-			expectedStorageIncarnation: browser.observation.incarnation,
+			expectedStorageIncarnation: browser.expectedStorageIncarnation,
 			signer: finality.signer,
 			store: browser.store,
 		});
@@ -1646,7 +1671,7 @@ async function runDelayedPhysicalDetailSigning(databaseName: string): Promise<un
 		if (identity === undefined) throw new Error("GENUINE_DELAYED_AUTHORITY_REQUIRED");
 		const enrollment = mintSealVoterEnrollment({
 			...identity,
-			expectedIncarnation: opened.browser.observation.incarnation,
+			expectedIncarnation: opened.browser.expectedStorageIncarnation,
 		});
 		const admission = nativeSigningAdmissionFactory(opened.browser.store as unknown as SourceSealStorePort, enrollment);
 		const delayed = prepareSealVote({
@@ -1663,7 +1688,7 @@ async function runDelayedPhysicalDetailSigning(databaseName: string): Promise<un
 		bindSealSigningRequest(delayed.signingRequest, admission);
 		result.binding = {
 			...identity,
-			expectedIncarnation: opened.browser.observation.incarnation,
+			expectedIncarnation: opened.browser.expectedStorageIncarnation,
 			publicKey: bytesHex(finality.publicKey),
 		};
 		result.delayedPreimage = bytesHex(delayed.exactCanonicalPreimageBytes);
@@ -2313,7 +2338,7 @@ async function runStaleHandleDetailRestore(databaseName: string): Promise<unknow
 		result.publication0 = await dispatcher.drain();
 		await dispatcher.close();
 		result.oldStatus = old.voter.status();
-		result.oldIncarnation = old.browser.observation.incarnation;
+		result.oldIncarnation = old.browser.expectedStorageIncarnation;
 		const qc0 = await exactQc(old.exactCanonicalCutValueBytes, "prepare", 0);
 		result.verifiedRestoreQc0 = verifySealQC({ authority: old.authority as SealAuthority, exactCanonicalQcBytes: qc0 });
 		requireSuccess(result.verifiedRestoreQc0, "verify-restore-qc0");
@@ -2387,7 +2412,7 @@ async function runStaleHandleDetailRestore(databaseName: string): Promise<unknow
 		);
 		await cold.pacemaker.stop();
 		result.reopened = await signingDetailImage(databaseName);
-		result.coldIncarnation = cold.browser.observation.incarnation;
+		result.coldIncarnation = cold.browser.expectedStorageIncarnation;
 		result.coldStatus = cold.voter.status();
 		result.futureVote = await cold.voter.vote({
 			exactCanonicalCutValueBytes: cold.exactCanonicalCutValueBytes,

@@ -156,6 +156,7 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 	const ephAgeValue = requiredEl<HTMLSpanElement>("ephAgeValue");
 	const blocksCountValue = requiredEl<HTMLSpanElement>("blocksCountValue");
 	const lastIssueMsValue = requiredEl<HTMLSpanElement>("lastIssueMsValue");
+	const hmCustody = requiredEl<HTMLSpanElement>("hmCustody");
 	const hmTopologyPill = requiredEl<HTMLSpanElement>("hmTopologyPill");
 	const hmEpochValue = requiredEl<HTMLSpanElement>("hmEpochValue");
 	const hmRolePill = requiredEl<HTMLSpanElement>("hmRolePill");
@@ -305,6 +306,11 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 
 		// Update Host Migration / Quorum HUD
 		hmTopologyPill.textContent = hm.topologyLabel;
+		hmCustody.hidden = hm.quorum < 2;
+		const health = hm.custodyHealth;
+		hmCustody.textContent = health
+			? `${health.trustLabel} · ${health.storagePersisted ? "persistent" : "best effort"}${health.needsProactiveHandoff ? " · plan early handoff" : ""}`
+			: "Quorum custody unavailable";
 		hmEpochValue.textContent = `Ep ${hm.epoch} · ${hm.signerIds.length} signer${hm.signerIds.length === 1 ? "" : "s"} · q=${hm.quorum}`;
 		const roleLabels: Record<HostMigrationState["localRole"], string> = {
 			leader: "Leader",
