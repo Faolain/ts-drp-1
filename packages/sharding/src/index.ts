@@ -72,6 +72,7 @@ export {
 	sourceReservations,
 	sourceReserveAsset,
 	sourceSealEpoch,
+	syncObservedPeerHandoffs,
 	verifyDestinationNonRedemptionAttestation,
 	verifyDestinationRedemptionReceipt,
 	verifyRequesterAbort,
@@ -89,8 +90,10 @@ export type {
 	DestinationRedemptionEntry,
 	DestinationSagaShardState,
 	DestinationTombstone,
+	ObservedPeerHandoffs,
 	SagaCheck,
 	SagaHistoryEvent,
+	SagaShardRestoreOptions,
 	SourceAbortInput,
 	SourceCompactionResult,
 	SourceReserveResult,
@@ -129,6 +132,22 @@ export type {
 	VerifiedGuildStateCert,
 	VerifyGuildStateCertOptions,
 } from "./guild-delegation.js";
+export {
+	archiveEpochAndUpgradeTransferCert,
+	encodeSealedEpochAnchor,
+	mintEpochSealFromRoomClose,
+	mintGuildCertFromRoomClose,
+	readClosedRoomEpoch,
+} from "./live-room-bridge.js";
+export type {
+	ArchivedEpochTransfer,
+	ArchiveEpochAndUpgradeInput,
+	ClosedRoomEpoch,
+	MintEpochSealFromRoomCloseInput,
+	MintGuildCertFromRoomCloseInput,
+	RoomArchiveManifest,
+	RoomSuccessorOffer,
+} from "./live-room-bridge.js";
 export {
 	assertGlobalAssetConservation,
 	BilateralInventoryTradeCoordinator,

@@ -13,8 +13,10 @@
 		"start": "vite preview --host --port 5173"
 	},
 	"dependencies": {
+		"@noble/curves": "2.2.0",
 		"@ts-drp/blueprint-catalog": "workspace:*",
 		"@ts-drp/canonical": "0.11.0",
+		"@ts-drp/compaction": "workspace:*",
 		"@ts-drp/example-browser-network": "workspace:*",
 		"@ts-drp/example-v3-room": "workspace:*",
 		"@ts-drp/ephemeral": "workspace:*",
@@ -25,13 +27,16 @@
 		"@ts-drp/rendezvous": "0.11.0",
 		"@ts-drp/room-worker": "workspace:*",
 		"@ts-drp/routing-browser": "0.11.0",
+		"@ts-drp/sharding": "workspace:*",
 		"@ts-drp/tracer": "^0.11.0",
 		"@ts-drp/types": "^0.11.0"
 	},
 	"devDependencies": {
 		"@types/node": "^22.5.4",
+		"@types/ws": "8.18.2",
 		"typescript": "6.0.3",
 		"vite": "^6.2.7",
-		"vite-plugin-node-polyfills": "^0.22.0"
+		"vite-plugin-node-polyfills": "^0.22.0",
+		"ws": "8.21.0"
 	}
 }
