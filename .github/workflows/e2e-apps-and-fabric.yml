@@ -32,6 +32,27 @@ jobs:
       - shell: bash
         run: pnpm e2e-test:canvas-chat
 
+  track-s:
+    name: E2E Track S Guild & Trade
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.24.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
+      - shell: bash
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps chromium
+      - shell: bash
+        run: pnpm e2e-test:track-s
+
   richtext-editor:
     name: E2E Rich-Text Editor (Chromium)
     timeout-minutes: 15

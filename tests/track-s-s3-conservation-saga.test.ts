@@ -36,6 +36,7 @@ import {
 	sourceReserveAsset,
 	type SourceSagaShardState,
 	sourceSealEpoch,
+	syncObservedPeerHandoffs,
 	type VerifiedTransferPayload,
 	verifyDestinationNonRedemptionAttestation,
 	verifyDestinationRedemptionReceipt,
@@ -1768,6 +1769,189 @@ describe("Track S S3: observed peer authority handoffs", () => {
 			expect(destination.observedPeerHandoffs.size).toBe(0);
 			expect(destination.ownedAssets.size).toBe(0);
 		}
+	});
+});
+
+describe("Track S S3: one object in both roles", () => {
+	// Bob's inventory is SRC. Alice's is DST: she receives Bob's sword, and has sent him her shield.
+	const HANDOFF = 2;
+	const [retired, council] = [must(DST.terms[0]), must(DST.terms[1])];
+	const honest = chainFor("dst", [HANDOFF]);
+	const remembered = new Map([[DST.objectId, extractObservedAuthorityHandoffs(honest)]]);
+	const shieldToBob = ((): VerifiedTransferPayload => {
+		const resolved = verifyAuthorityChain(honest, DST.pin, HANDOFF);
+		if (!resolved.ok) throw new Error(resolved.reason);
+		const reservation = reservationOf({
+			assetId: "shield",
+			srcObjectId: DST.objectId,
+			dstObjectId: SRC.objectId,
+			nonce: "n-shield",
+		});
+		return {
+			reservation,
+			reservationDigest: sagaReservationDigest(reservation),
+			srcEpoch: HANDOFF,
+			verifiedSourceAuthority: resolved.state,
+			sourceAuthorityChain: honest,
+		};
+	})();
+	/** Alice's retired key claims that she refused Bob's sword, and leaves its own replacement out of the chain. */
+	const retiredRefusal = {
+		reservationDigest: sagaReservationDigest(reservationOf()),
+		nonRedemption: mintDestinationNonRedemptionAttestation({
+			reservation: reservationOf(),
+			dstEpoch: HANDOFF,
+			dstAuthorityChain: chainFor("dst", []),
+			signers: quorumOf(retired),
+		}),
+		pinnedDstTrust: DST.pin,
+	};
+	const refused = { ok: false, reason: "authority-chain-invalid:authority-handoff-superseded" };
+
+	interface Halves {
+		readonly source: SourceSagaShardState;
+		readonly destination: DestinationSagaShardState;
+	}
+	function halves(observedPeerHandoffs?: Map<string, readonly ObservedAuthorityHandoff[]>): Halves {
+		const shared = observedPeerHandoffs === undefined ? {} : { observedPeerHandoffs };
+		const source = createSourceSagaShard({ objectId: SRC.objectId, assets: [["sword", "alice"]], ...shared });
+		expect(sourceReserveAsset(source, reservationOf(), "op:1").ok).toBe(true);
+		sourceSealEpoch(source);
+		return { source, destination: createDestinationSagaShard({ objectId: SRC.objectId, ...shared }) };
+	}
+	const redeemShield = ({ destination }: Halves): void =>
+		expect(destinationRedeemVerifiedCert(destination, shieldToBob)).toEqual({ status: "redeemed" });
+	function restored(
+		{ source, destination }: Halves,
+		shared?: Map<string, readonly ObservedAuthorityHandoff[]>
+	): Halves {
+		const options = shared === undefined ? undefined : { observedPeerHandoffs: shared };
+		return {
+			source: deserializeSourceSagaShard(serializeSourceSagaShard(source), options),
+			destination: deserializeDestinationSagaShard(serializeDestinationSagaShard(destination), options),
+		};
+	}
+
+	it("separate memories are the bug: the source half releases an escrow on the retired key's word", () => {
+		const bob = halves();
+		redeemShield(bob);
+		expect(bob.destination.observedPeerHandoffs).toEqual(remembered);
+		expect(bob.source.observedPeerHandoffs.size).toBe(0);
+		expect(sourceAbortReservation(bob.source, retiredRefusal)).toMatchObject({ ok: true, status: "aborted" });
+	});
+
+	it.each<[string, () => Halves]>([
+		[
+			"created with one map",
+			(): Halves => {
+				const bob = halves(new Map());
+				redeemShield(bob);
+				return bob;
+			},
+		],
+		[
+			"linked before the redemption",
+			(): Halves => {
+				const bob = halves();
+				syncObservedPeerHandoffs(bob.source, bob.destination);
+				redeemShield(bob);
+				return bob;
+			},
+		],
+		[
+			"linked after the redemption",
+			(): Halves => {
+				const bob = halves();
+				redeemShield(bob);
+				syncObservedPeerHandoffs(bob.source, bob.destination);
+				return bob;
+			},
+		],
+		[
+			"restored with one map from snapshots that disagree",
+			(): Halves => {
+				const bob = halves();
+				redeemShield(bob);
+				return restored(bob, new Map());
+			},
+		],
+		[
+			"restored separately and linked again",
+			(): Halves => {
+				const bob = halves(new Map());
+				redeemShield(bob);
+				const again = restored(bob);
+				syncObservedPeerHandoffs(again.source, again.destination);
+				return again;
+			},
+		],
+	])("a handoff learned while redeeming binds the source half: %s", (_name, linked) => {
+		const { source, destination } = linked();
+		expect(source.observedPeerHandoffs).toBe(destination.observedPeerHandoffs);
+		expect(source.observedPeerHandoffs).toEqual(remembered);
+		expect(sourceAbortReservation(source, retiredRefusal)).toEqual(refused);
+		expect([source.activeAssets.size, source.escrowedReservations.size]).toEqual([0, 1]);
+		// The authority in force can still refuse the transfer.
+		const nonRedemption = mintDestinationNonRedemptionAttestation({
+			reservation: reservationOf(),
+			dstEpoch: HANDOFF,
+			dstAuthorityChain: honest,
+			signers: quorumOf(council),
+		});
+		expect(sourceAbortReservation(source, { ...retiredRefusal, nonRedemption })).toMatchObject({ status: "aborted" });
+	});
+
+	it("a handoff learned while finalizing binds the destination half", () => {
+		const { source, destination } = halves(new Map());
+		const receipt = mintDestinationRedemptionReceipt({
+			reservation: reservationOf(),
+			dstEpoch: HANDOFF,
+			dstAuthorityChain: honest,
+			signers: quorumOf(council),
+		});
+		expect(sourceFinalizeReservation(source, receipt, DST.pin)).toMatchObject({ status: "finalized" });
+		const rolledBack = chainFor("dst", []);
+		const resolved = verifyAuthorityChain(rolledBack, DST.pin, HANDOFF);
+		if (!resolved.ok) throw new Error(resolved.reason);
+		const forged = { ...shieldToBob, sourceAuthorityChain: rolledBack, verifiedSourceAuthority: resolved.state };
+		expect(destinationRedeemVerifiedCert(destination, forged)).toEqual({
+			status: "rejected",
+			reason: "authority-handoff-superseded",
+		});
+	});
+
+	it("keeps the longer history of either half, and later handoffs reach both", () => {
+		const bob = halves();
+		const longer = extractObservedAuthorityHandoffs(chainFor("dst", [HANDOFF, 6]));
+		bob.source.observedPeerHandoffs.set(DST.objectId, longer);
+		redeemShield(bob);
+		syncObservedPeerHandoffs(bob.source, bob.destination);
+		syncObservedPeerHandoffs(bob.source, bob.destination);
+		expect(bob.destination.observedPeerHandoffs).toEqual(new Map([[DST.objectId, longer]]));
+		expect(bob.source.observedPeerHandoffs).toBe(bob.destination.observedPeerHandoffs);
+	});
+
+	it("refuses to link contradictory memories or different objects, and changes nothing", () => {
+		const fork = extractObservedAuthorityHandoffs(forkFor("dst", [], HANDOFF));
+		const bob = halves();
+		redeemShield(bob);
+		const other = "inventory-c:other";
+		bob.destination.observedPeerHandoffs.set(other, fork);
+		bob.source.observedPeerHandoffs.set(DST.objectId, fork);
+		expect(() => syncObservedPeerHandoffs(bob.source, bob.destination)).toThrow("contradict each other");
+		expect(bob.source.observedPeerHandoffs).toEqual(new Map([[DST.objectId, fork]]));
+		expect(bob.destination.observedPeerHandoffs.get(DST.objectId)).toEqual(remembered.get(DST.objectId));
+
+		const shared = new Map([[DST.objectId, fork]]);
+		const bytes = serializeDestinationSagaShard(bob.destination);
+		expect(() => deserializeDestinationSagaShard(bytes, { observedPeerHandoffs: shared })).toThrow("contradict");
+		expect(shared).toEqual(new Map([[DST.objectId, fork]]));
+
+		expect(() => syncObservedPeerHandoffs(bob.source, destinationWith())).toThrow("belong to different objects");
+		const own = new Map([[SRC.objectId, fork]]);
+		expect(() => createSourceSagaShard({ objectId: SRC.objectId, observedPeerHandoffs: own })).toThrow(
+			"invalid observedPeerHandoffs"
+		);
 	});
 });
 
