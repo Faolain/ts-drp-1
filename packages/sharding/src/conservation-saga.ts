@@ -972,6 +972,20 @@ function sortedEntries<V>(map: ReadonlyMap<string, V>): [string, V][] {
 /** Sorted, disjoint, non-adjacent closed intervals: the one shortest encoding of a set of epochs. */
 function epochIntervals(epochs: ReadonlySet<number>): (readonly [start: number, end: number])[] {
 	const intervals: [number, number][] = [];
+	let prev = -Infinity;
+	let sorted = true;
+	for (const epoch of epochs) {
+		if (epoch <= prev) {
+			sorted = false;
+			break;
+		}
+		prev = epoch;
+		const last = intervals.at(-1);
+		if (last !== undefined && last[1] + 1 === epoch) last[1] = epoch;
+		else intervals.push([epoch, epoch]);
+	}
+	if (sorted) return intervals;
+	intervals.length = 0;
 	for (const epoch of [...epochs].sort((a, b) => a - b)) {
 		const last = intervals.at(-1);
 		if (last !== undefined && last[1] + 1 === epoch) last[1] = epoch;

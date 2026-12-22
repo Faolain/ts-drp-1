@@ -26,6 +26,7 @@ export {
 	applyChannelOperation,
 	createDelegatedChannelBlueprintAdapter,
 	createDelegatedChannelState,
+	hydrateDelegatedChannelState,
 } from "./channel-blueprint.js";
 export type {
 	ChannelAdmissionResult,
@@ -199,9 +200,11 @@ export function destinationRedeemTransferCert(
 	expectedSrcPin: ObjectTrustPin,
 	options?: { observedHandoffs?: readonly ObservedAuthorityHandoff[] }
 ): DestinationRedeemResult {
+	const effectiveObservedHandoffs =
+		options?.observedHandoffs ?? state.observedPeerHandoffs.get(expectedSrcPin.objectId);
 	const verified = verifyTransferCert(cert, expectedSrcPin, {
 		expectedDstObjectId: state.objectId,
-		observedHandoffs: options?.observedHandoffs,
+		...(effectiveObservedHandoffs !== undefined ? { observedHandoffs: effectiveObservedHandoffs } : {}),
 	});
 	if (!verified.ok) {
 		return { status: "rejected", reason: `transfer-cert-invalid:${verified.reason}` };
