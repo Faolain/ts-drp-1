@@ -2,6 +2,8 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
 	appendArchiveIndex,
+	type ArchiveLimits,
+	type ArchiveSegment,
 	buildMerkleTree,
 	type ClosedArchiveSourceRecord,
 	CompactMerkleAccumulator,
@@ -42,10 +44,7 @@ import {
 	type RollbackObservation,
 	rollbackPolicyDigest,
 } from "../packages/node/src/internal/archive-release.js";
-import {
-	digestReceivedVertexPreimage,
-	vertexCanonicalBytes,
-} from "../packages/protocol-v3/src/index.js";
+import { digestReceivedVertexPreimage, vertexCanonicalBytes } from "../packages/protocol-v3/src/index.js";
 
 function keypair(seedByte: number): { secretKey: Uint8Array; publicKey: Uint8Array } {
 	const secretKey = new Uint8Array(32).fill(seedByte);
@@ -54,6 +53,105 @@ function keypair(seedByte: number): { secretKey: Uint8Array; publicKey: Uint8Arr
 
 const EMPTY_ROOT = bytesToHex(EMPTY_MERKLE_ROOT);
 const EMPTY_ACL_DIGEST = bytesToHex(hashDomain("ts-drp/latched-acl/v3", new Uint8Array([0xa0])));
+
+async function closedArchive(
+	srcId: string,
+	srcKey: ReturnType<typeof keypair>,
+	leaf1: Uint8Array,
+	cutDigest0: string
+): Promise<{
+	limits: ArchiveLimits;
+	appended: Awaited<ReturnType<typeof appendArchiveIndex>>;
+	segment: ArchiveSegment;
+	segments: readonly ArchiveSegment[];
+	indexTree: Awaited<ReturnType<typeof buildMerkleTree>>;
+}> {
+	const limits = { maxSegmentBytes: 16_384, maxRecordsPerSegment: 4, chunkBytes: 1_024, maxChunks: 32, maxSegments: 8 };
+	const anchorBytes = encodeCanonical({
+		kind: "drp-epoch-anchor",
+		protocolMajor: 3,
+		objectId: srcId,
+		epoch: 0,
+		aclDigest: EMPTY_ACL_DIGEST,
+		archiveIndexRoot: EMPTY_ROOT,
+		blueprintDigest: "22".repeat(32),
+		cryptoSuiteId: "ed25519-sha256-v3",
+		cutDigest: "33".repeat(32),
+		historyRoot: EMPTY_ROOT,
+		historySize: 0,
+		parametersDigest: "44".repeat(32),
+		previousAnchor: "55".repeat(32),
+		profileDigest: "66".repeat(32),
+		signerSetDigest: "77".repeat(32),
+		stateDigest: "88".repeat(32),
+	});
+	const anchor = bytesToHex(hashDomain("ts-drp/epoch-anchor/v3", anchorBytes));
+	const vertices = new Map<string, EpochVertex>([
+		[anchor, { kind: "drp-epoch-anchor", objectId: srcId, epoch: 0, hash: anchor, dependencies: [] }],
+	]);
+	const sourceRecords: ClosedArchiveSourceRecord[] = [];
+	let previous = anchor;
+	const operations = [decodeCanonical(leaf1) as Record<string, unknown>, transferCutRecord(cutDigest0, 1)];
+	for (const [i, operation] of operations.entries()) {
+		const body = {
+			kind: "drp-vertex" as const,
+			protocolMajor: 3,
+			objectId: srcId,
+			epoch: 0,
+			anchor,
+			author: "src-creator",
+			authorSequence: i,
+			logicalTime: i + 1,
+			dependencies: [previous],
+			operation,
+		};
+		const exactCanonicalPreimageBytes = vertexCanonicalBytes(body);
+		const digest = digestReceivedVertexPreimage(exactCanonicalPreimageBytes);
+		const vertexDigest = bytesToHex(digest);
+		const detachedSignature = ed25519.sign(digest, srcKey.secretKey);
+		vertices.set(vertexDigest, {
+			kind: body.kind,
+			objectId: srcId,
+			epoch: 0,
+			anchor,
+			hash: vertexDigest,
+			dependencies: body.dependencies,
+			operation,
+		});
+		sourceRecords.push({ vertexDigest, exactCanonicalPreimageBytes, detachedSignature });
+		previous = vertexDigest;
+	}
+	const emptySnapshot = new CompactMerkleAccumulator().snapshot();
+	const { segments } = await produceClosedEpochArchive({
+		close: {
+			exactCanonicalEpochAnchorPreimageBytes: anchorBytes,
+			vertices,
+			frontier: [previous],
+			authenticatedCanonicalPreimageByteLengths: new Map(
+				sourceRecords.map((r) => [r.vertexDigest, r.exactCanonicalPreimageBytes.byteLength])
+			),
+			previousHistorySnapshot: emptySnapshot,
+			maxEpochVertices: 10,
+			maxEpochBytes: 65_536,
+		},
+		sourceRecords,
+		limits,
+	});
+	const appended = await appendArchiveIndex({
+		objectId: srcId,
+		expectedPreviousRoot: EMPTY_ROOT,
+		previousSnapshot: emptySnapshot,
+		previousEndOrdinal: -1,
+		segments,
+		limits,
+	});
+	const indexTree = await buildMerkleTree(segments.map((s) => s.exactCanonicalIndexEntryBytes));
+	const segment = segments[segments.length - 1];
+	expect(segment).toBeDefined();
+	if (segment === undefined) throw new Error("expected archived segment");
+
+	return { limits, appended, segment, segments, indexTree };
+}
 
 describe("Track S integration: S2 TransferCert <-> S3 Conservation Saga <-> archive-release pruning guard", () => {
 	it("computes byte-identical reservation digests between S2 and S3 with and without metadataDigest", () => {
@@ -127,7 +225,7 @@ describe("Track S integration: S2 TransferCert <-> S3 Conservation Saga <-> arch
 		// Build S2 live TransferCert for epoch 0
 		const leaf1 = encodeTransferOpLeaf({ srcObjectId: srcId, epoch: 0, opRef: "op-1", reservation: res1 });
 		const opTree = await buildEpochOpMerkleTree([leaf1]);
-		const cutDigest0 = computeTransferCutDigest(srcId, 0, opTree.rootHex, EMPTY_ACL_DIGEST);
+		const cutDigest0 = computeTransferCutDigest(srcId, 0, opTree.rootHex, EMPTY_ACL_DIGEST, opTree.tree.size);
 		const seal0 = mintEpochSealCert({
 			objectId: srcId,
 			epoch: 0,
@@ -151,89 +249,7 @@ describe("Track S integration: S2 TransferCert <-> S3 Conservation Saga <-> arch
 		});
 
 		// Archive epoch 0 into real @ts-drp/compaction archive index and upgrade cert to archived mode
-		const limits = { maxSegmentBytes: 16_384, maxRecordsPerSegment: 4, chunkBytes: 1_024, maxChunks: 32, maxSegments: 8 };
-		const anchorBytes = encodeCanonical({
-			kind: "drp-epoch-anchor",
-			protocolMajor: 3,
-			objectId: srcId,
-			epoch: 0,
-			aclDigest: EMPTY_ACL_DIGEST,
-			archiveIndexRoot: EMPTY_ROOT,
-			blueprintDigest: "22".repeat(32),
-			cryptoSuiteId: "ed25519-sha256-v3",
-			cutDigest: "33".repeat(32),
-			historyRoot: EMPTY_ROOT,
-			historySize: 0,
-			parametersDigest: "44".repeat(32),
-			previousAnchor: "55".repeat(32),
-			profileDigest: "66".repeat(32),
-			signerSetDigest: "77".repeat(32),
-			stateDigest: "88".repeat(32),
-		});
-		const anchor = bytesToHex(hashDomain("ts-drp/epoch-anchor/v3", anchorBytes));
-		const vertices = new Map<string, EpochVertex>([
-			[anchor, { kind: "drp-epoch-anchor", objectId: srcId, epoch: 0, hash: anchor, dependencies: [] }],
-		]);
-		const sourceRecords: ClosedArchiveSourceRecord[] = [];
-		let previous = anchor;
-		const operations = [decodeCanonical(leaf1) as Record<string, unknown>, transferCutRecord(cutDigest0, 1)];
-		for (const [i, operation] of operations.entries()) {
-			const body = {
-				kind: "drp-vertex" as const,
-				protocolMajor: 3,
-				objectId: srcId,
-				epoch: 0,
-				anchor,
-				author: "src-creator",
-				authorSequence: i,
-				logicalTime: i + 1,
-				dependencies: [previous],
-				operation,
-			};
-			const exactCanonicalPreimageBytes = vertexCanonicalBytes(body);
-			const digest = digestReceivedVertexPreimage(exactCanonicalPreimageBytes);
-			const vertexDigest = bytesToHex(digest);
-			const detachedSignature = ed25519.sign(digest, srcKey.secretKey);
-			vertices.set(vertexDigest, {
-				kind: body.kind,
-				objectId: srcId,
-				epoch: 0,
-				anchor,
-				hash: vertexDigest,
-				dependencies: body.dependencies,
-				operation,
-			});
-			sourceRecords.push({ vertexDigest, exactCanonicalPreimageBytes, detachedSignature });
-			previous = vertexDigest;
-		}
-		const emptySnapshot = new CompactMerkleAccumulator().snapshot();
-		const { segments } = await produceClosedEpochArchive({
-			close: {
-				exactCanonicalEpochAnchorPreimageBytes: anchorBytes,
-				vertices,
-				frontier: [previous],
-				authenticatedCanonicalPreimageByteLengths: new Map(
-					sourceRecords.map((r) => [r.vertexDigest, r.exactCanonicalPreimageBytes.byteLength])
-				),
-				previousHistorySnapshot: emptySnapshot,
-				maxEpochVertices: 10,
-				maxEpochBytes: 65_536,
-			},
-			sourceRecords,
-			limits,
-		});
-		const appended = await appendArchiveIndex({
-			objectId: srcId,
-			expectedPreviousRoot: EMPTY_ROOT,
-			previousSnapshot: emptySnapshot,
-			previousEndOrdinal: -1,
-			segments,
-			limits,
-		});
-		const indexTree = await buildMerkleTree(segments.map((s) => s.exactCanonicalIndexEntryBytes));
-		const segment = segments[segments.length - 1];
-		expect(segment).toBeDefined();
-		if (segment === undefined) throw new Error("expected archived segment");
+		const { appended, segment, segments, indexTree } = await closedArchive(srcId, srcKey, leaf1, cutDigest0);
 
 		const archiveRootSeal = mintEpochSealCert({
 			objectId: srcId,
@@ -273,8 +289,6 @@ describe("Track S integration: S2 TransferCert <-> S3 Conservation Saga <-> arch
 		const receiptRes = destinationMintRedemptionReceipt(dstShard, {
 			srcObjectId: srcId,
 			nonce: "n-1",
-			authorityEpoch: 0,
-			authority: dstAuthority,
 			signers: [{ signerId: "dst-creator", secretKey: dstKey.secretKey }],
 			dstAuthorityChain: dstChain,
 		});
@@ -298,7 +312,7 @@ describe("Track S integration: S2 TransferCert <-> S3 Conservation Saga <-> arch
 		sourceSealEpoch(srcShard);
 		const leaf2 = encodeTransferOpLeaf({ srcObjectId: srcId, epoch: 1, opRef: "op-2", reservation: res2 });
 		const opTree2 = await buildEpochOpMerkleTree([leaf2]);
-		const cutDigest1 = computeTransferCutDigest(srcId, 1, opTree2.rootHex, EMPTY_ACL_DIGEST);
+		const cutDigest1 = computeTransferCutDigest(srcId, 1, opTree2.rootHex, EMPTY_ACL_DIGEST, opTree2.tree.size);
 		const seal1 = mintEpochSealCert({
 			objectId: srcId,
 			epoch: 1,
@@ -322,8 +336,6 @@ describe("Track S integration: S2 TransferCert <-> S3 Conservation Saga <-> arch
 		});
 		const attest = destinationRecordNonRedemptionAndAttest(dstShard, {
 			reservation: res2,
-			authorityEpoch: 0,
-			authority: dstAuthority,
 			signers: [{ signerId: "dst-creator", secretKey: dstKey.secretKey }],
 			dstAuthorityChain: dstChain,
 		});
@@ -332,7 +344,7 @@ describe("Track S integration: S2 TransferCert <-> S3 Conservation Saga <-> arch
 		expect(lateRedeem).toEqual({ status: "rejected", reason: "tombstoned-non-redeemed" });
 	});
 
-	it("blocks releaseRollbackGeneration in @ts-drp/node when unreconciledReserveEpochs intersects [fromEpoch, epoch]", async () => {
+	it("challenges the real archive and pins unknown or unresolved reserves through the manifest epoch", async () => {
 		const srcShard = createSourceSagaShard({
 			objectId: "room:economy-1",
 			assets: [["gold-1", "alice"]],
@@ -350,6 +362,11 @@ describe("Track S integration: S2 TransferCert <-> S3 Conservation Saga <-> arch
 		const unreconciled = unreconciledReserveEpochs(srcShard.escrowedReservations.values());
 		expect(unreconciled).toEqual([0]);
 
+		const leaf = encodeTransferOpLeaf({ srcObjectId: res.srcObjectId, epoch: 0, opRef: "op-gold", reservation: res });
+		const tree = await buildEpochOpMerkleTree([leaf]);
+		const cut = computeTransferCutDigest(res.srcObjectId, 0, tree.rootHex, EMPTY_ACL_DIGEST, 1);
+		const { limits, appended, segment, indexTree } = await closedArchive(res.srcObjectId, keypair(11), leaf, cut);
+		expect(indexTree.size).toBe(1);
 		const policyDigest = rollbackPolicyDigest(0);
 		const makeObservation = (reserveEpochs: readonly number[]): RollbackObservation => ({
 			availabilityPolicyDigest: policyDigest,
@@ -364,10 +381,11 @@ describe("Track S integration: S2 TransferCert <-> S3 Conservation Saga <-> arch
 			released: false,
 			manifest: {
 				objectId: "room:economy-1",
-				archiveRootDigest: "b".repeat(64),
+				archiveRootDigest: appended.root,
+				lastArchivedOrdinal: segment.endOrdinal,
 				archiveIndexSize: 1,
 				revision: 2,
-				epoch: 1,
+				epoch: 3,
 			},
 			fromEpoch: 0,
 			minMirrorReceipts: 0,
@@ -376,40 +394,64 @@ describe("Track S integration: S2 TransferCert <-> S3 Conservation Saga <-> arch
 			unreconciledReserveEpochs: reserveEpochs,
 		});
 
-		let marked = false;
-		const maintenance: RollbackMaintenance = {
-			minMirrorReceipts: 0,
-			observe: async () => makeObservation(unreconciled),
-			markReleased: async (_id, decide) => {
-				if (!decide(makeObservation(unreconciled))) return false;
-				marked = true;
-				return true;
-			},
-		};
-		const result = await releaseRollbackGeneration(
-			{
-				local: {
-					getSegment: async () => {
-						throw new Error("should not reach segment challenge while pinned by unreconciled reserve");
+		let challenges = 0;
+		async function release(epochs: unknown, atCommit: unknown = epochs): Promise<string> {
+			const observation = makeObservation(epochs as number[]);
+			const maintenance: RollbackMaintenance = {
+				minMirrorReceipts: 0,
+				observe: () => Promise.resolve(observation),
+				markReleased: (_id, decide) => Promise.resolve(decide(makeObservation(atCommit as number[]))),
+			};
+			return releaseRollbackGeneration(
+				{
+					local: {
+						getManifest: () => Promise.resolve(observation.manifest),
+						getSegment: ({ leafIndex }) => {
+							challenges++;
+							return Promise.resolve({
+								status: "ok",
+								leafIndex,
+								segmentDigest: segment.segmentDigest,
+								exactCanonicalEntryBytes: segment.exactCanonicalIndexEntryBytes,
+								merkleProof: inclusionProof(indexTree, leafIndex),
+								exactCanonicalDescriptorBytes: segment.exactCanonicalDescriptorBytes,
+								chunks: new Map(segment.chunks.map((c) => [c.digest, c.bytes])),
+								transferredBytes:
+									segment.exactCanonicalIndexEntryBytes.length +
+									segment.exactCanonicalDescriptorBytes.length +
+									segment.chunks.reduce((sum, c) => sum + c.bytes.length, 0),
+							});
+						},
 					},
+					limits,
+					current: () => ({ objectId: res.srcObjectId, root: appended.root, epoch: 5 }),
 				},
-				limits: {
-					maxSegments: 16,
-					maxEntryBytes: 65_536,
-					maxDescriptorBytes: 65_536,
-					maxChunkBytes: 262_144,
-					maxChunksPerSegment: 16,
-					maxSegmentBytes: 1_048_576,
-				},
-				current: () => ({ objectId: "room:economy-1", root: "b".repeat(64), epoch: 5 }),
-			},
-			{
-				maintenance,
-				generationId: "gen-0",
-				receipts: [],
-			}
-		);
-		expect(result).toBe("ROLLBACK_PINNED");
-		expect(marked).toBe(false);
+				{ maintenance, generationId: "gen-0", receipts: [] }
+			);
+		}
+		const upper = makeObservation([]).manifest.epoch;
+		for (const invalid of [
+			unreconciled,
+			[1],
+			[2],
+			[upper],
+			undefined,
+			null,
+			{},
+			[NaN],
+			[0.5],
+			[-1],
+			["0"],
+			[0n],
+			[2 ** 60],
+			Array(1),
+		]) {
+			expect(await release(invalid)).toBe("ROLLBACK_PINNED");
+		}
+		expect(challenges).toBe(0);
+		expect(await release([])).toBe("RELEASED");
+		expect(await release([upper + 1])).toBe("RELEASED");
+		expect(await release([], [upper])).toBe("ROLLBACK_PINNED");
+		expect(challenges).toBe(3);
 	});
 });

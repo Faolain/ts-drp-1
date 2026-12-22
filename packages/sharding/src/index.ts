@@ -4,7 +4,7 @@ import {
 	type DestinationSagaShardState,
 } from "./conservation-saga.js";
 import { verifyTransferCert } from "./transfer-cert.js";
-import type { ObjectTrustPin, TransferCert } from "./types.js";
+import type { ObjectTrustPin, ObservedAuthorityHandoff, TransferCert } from "./types.js";
 
 export {
 	authoritySetDigest,
@@ -134,7 +134,7 @@ export {
 	PlayerInventoryObject,
 	verifyInventoryTransferCert,
 } from "./player-inventory.js";
-export type { InventoryAsset, InventoryTradeTerms } from "./player-inventory.js";
+export type { InventoryAsset, InventoryTradeTerms, InventoryTransferCert } from "./player-inventory.js";
 export {
 	assertSnapshotPreservesUnreconciledReserves,
 	evaluateSourceEpochPruning,
@@ -196,16 +196,23 @@ export type { PlayerPosition, ZoneCrossingReceipt, ZonePosition } from "./zone-c
 export function destinationRedeemTransferCert(
 	state: DestinationSagaShardState,
 	cert: TransferCert,
-	expectedSrcPin: ObjectTrustPin
+	expectedSrcPin: ObjectTrustPin,
+	options?: { observedHandoffs?: readonly ObservedAuthorityHandoff[] }
 ): DestinationRedeemResult {
-	const verified = verifyTransferCert(cert, expectedSrcPin, { expectedDstObjectId: state.objectId });
+	const verified = verifyTransferCert(cert, expectedSrcPin, {
+		expectedDstObjectId: state.objectId,
+		observedHandoffs: options?.observedHandoffs,
+	});
 	if (!verified.ok) {
 		return { status: "rejected", reason: `transfer-cert-invalid:${verified.reason}` };
 	}
-	return destinationRedeemVerifiedCert(state, {
+	const payload = {
+		cert: verified.cert,
+		sourceAuthorityChain: verified.cert.authorityChain,
 		reservation: verified.cert.reservation,
 		reservationDigest: verified.cert.reservationDigest,
 		srcEpoch: verified.cert.epoch,
 		verifiedSourceAuthority: verified.verifiedAuthority,
-	});
+	};
+	return destinationRedeemVerifiedCert(state, payload);
 }

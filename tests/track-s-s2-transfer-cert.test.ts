@@ -18,7 +18,10 @@ import {
 	type AuthoritySet,
 	bytesToHex,
 	canonicalDomainHashHex,
+	createDestinationSagaShard,
 	createObjectTrustPin,
+	destinationRedeemTransferCert,
+	extractObservedAuthorityHandoffs,
 	mintAuthorityHandoffLink,
 	mintEpochSealCert,
 	type ObjectTrustPin,
@@ -92,6 +95,7 @@ async function live(signer = creator): Promise<LiveFixture> {
 		objectId,
 		epoch: 1,
 		opMerkleRoot: tree.rootHex,
+		opTreeSize: leaves.length,
 		aclDigest,
 	});
 	const sealCert = mintEpochSealCert({
@@ -117,7 +121,7 @@ async function live(signer = creator): Promise<LiveFixture> {
 describe("sealed transfers", () => {
 	it.each([creator, bft])("round-trips a $authority.profile seal", async (signer) => {
 		const { pin, cert, input } = await live(signer);
-		expect(computeTransferCutDigest(objectId, 1, input.opMerkleRoot, aclDigest)).toBe(input.sealCert.cutDigest);
+		expect(computeTransferCutDigest(objectId, 1, input.opMerkleRoot, aclDigest, 3)).toBe(input.sealCert.cutDigest);
 		expect(computeReservationDigest(reservation)).toBe(
 			canonicalDomainHashHex(SHARDING_DOMAINS.transferReservation, reservation)
 		);
@@ -197,7 +201,7 @@ const attacks: [string, (cert: Live) => Patch, RegExp][] = [
 	[
 		"proof size",
 		(c): Patch => ({ cutProof: { ...c.cutProof, opInclusionProof: { ...c.cutProof.opInclusionProof, treeSize: 5 } } }),
-		/op-inclusion/,
+		/cut-digest/,
 	],
 	["op root", (c): Patch => ({ cutProof: { ...c.cutProof, opMerkleRoot: empty } }), /cut-digest/],
 	["cut digest", (c): Patch => ({ sealCert: { ...c.sealCert, cutDigest: empty } }), /signature/],
@@ -408,7 +412,7 @@ async function archived(
 		objectId,
 		epoch: 5,
 		aclDigest,
-		cutDigest: computeTransferCutDigest(objectId, 5, empty, aclDigest),
+		cutDigest: computeTransferCutDigest(objectId, 5, empty, aclDigest, 0),
 		archiveIndexRoot,
 		archiveIndexSize,
 		authorityEpoch: rotate ? 3 : 0,
@@ -481,7 +485,7 @@ describe("certificate-only verification after compaction", () => {
 		bad({ archivedCutDigest: empty }, /cut-digest/);
 		bad({ archivedOpMerkleRoot: empty }, /cut-digest/);
 		bad({ opInclusionProof: { ...p.opInclusionProof, leafIndex: 0 } }, /op-inclusion/);
-		bad({ opInclusionProof: { ...p.opInclusionProof, treeSize: 4 } }, /archive-cut-record/);
+		bad({ opInclusionProof: { ...p.opInclusionProof, treeSize: 4 } }, /cut-digest/);
 		bad({ archiveRootSealCert: { ...p.archiveRootSealCert, archiveIndexRoot: empty } }, /signature/);
 		bad({ archiveRootSealCert: mintEpochSealCert({ ...rootSealInput, archiveIndexSize: 3 }) }, /index-size/);
 		bad(
@@ -494,5 +498,65 @@ describe("certificate-only verification after compaction", () => {
 		reject({ ...upgraded, cutProof: bareProof }, /missing-archive-segment/);
 		const chunks = archiveSegment.chunks.map((chunk) => ({ ...chunk, bytes: chunk.bytes.slice(1) }));
 		bad({ archiveSegment: { ...archiveSegment, chunks } }, /archive-segment/);
+	});
+});
+
+describe("S2 trust boundaries", () => {
+	it("binds the exact tree size even for index 1 with the same path depth in trees of 3 and 4", async () => {
+		const { cert } = await live();
+		const proof = cert.cutProof.opInclusionProof;
+		expect(proof).toMatchObject({ leafIndex: 1, treeSize: 3 });
+		reject(
+			{ ...cert, cutProof: { ...cert.cutProof, opInclusionProof: { ...proof, treeSize: 4 } } },
+			/cut-digest-mismatch/
+		);
+	});
+
+	it("returns detached proof, key and signature bytes and strips unsigned reservation fields", async () => {
+		const { cert, pin } = await live();
+		const expected = encodeTransferCert(cert);
+		const extra = { ...cert.reservation, quantity: 1000000 };
+		const verified = verifyTransferCert({ ...cert, reservation: extra }, pin);
+		if (!verified.ok) throw new Error(verified.reason);
+		expect(verified.cert.reservation).not.toHaveProperty("quantity");
+		extra.assetId = "changed";
+		cert.exactCanonicalOpLeafBytes.fill(0);
+		cert.cutProof.opInclusionProof.auditPath[0].fill(0);
+		cert.sealCert.signatures[0].signature.fill(0);
+		cert.authorityChain.pin.genesisAuthority.signers[0].publicKey.fill(0);
+		expect(encodeTransferCert(verified.cert)).toEqual(expected);
+	});
+
+	it("enforces previously observed rotations at both seal epochs and at saga admission", async () => {
+		const { cert, pin, archiveEvidence } = await archived();
+		const upgraded = upgradeTransferCertToArchived(cert, archiveEvidence);
+		function observed(effectiveEpoch: number): {
+			observedHandoffs: ReturnType<typeof extractObservedAuthorityHandoffs>;
+		} {
+			const link = mintAuthorityHandoffLink({
+				objectId,
+				effectiveEpoch,
+				fromAuthorityEpoch: 0,
+				previousAuthority: creator.authority,
+				nextAuthority: bft.authority,
+				signers: creator.signers,
+			});
+			return { observedHandoffs: extractObservedAuthorityHandoffs({ pin, handoffs: [link] }) };
+		}
+		expect(verifyTransferCert(cert, pin, observed(1))).toEqual({
+			ok: false,
+			reason: "authority-chain-invalid:authority-handoff-superseded",
+		});
+		expect(verifyTransferCert(cert, pin, observed(3)).ok).toBe(true);
+		expect(verifyTransferCert(upgraded, pin, observed(3))).toEqual({
+			ok: false,
+			reason: "archive-root:authority-chain-invalid:authority-handoff-superseded",
+		});
+		const dst = createDestinationSagaShard({ objectId: reservation.dstObjectId });
+		expect(destinationRedeemTransferCert(dst, upgraded, pin, observed(3))).toEqual({
+			status: "rejected",
+			reason: "transfer-cert-invalid:archive-root:authority-chain-invalid:authority-handoff-superseded",
+		});
+		expect(dst.ownedAssets.size).toBe(0);
 	});
 });
