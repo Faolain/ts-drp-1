@@ -422,7 +422,6 @@
 		"packages/storage-browser/tests/retirement-metadata-census.test.ts": 0.2,
 		"packages/storage-browser/tests/room-database-format-red.test.ts": 0,
 		"packages/storage-browser/tests/room-database-owners-red.test.ts": 0.2,
-		"packages/storage-browser/tests/room-head-retirement-fences-red.test.ts": 0.1,
 		"packages/storage-browser/tests/room-retirement-owner-binding-red.test.ts": 0,
 		"packages/storage-browser/tests/room-retirement-owners-red.test.ts": 0.1,
 		"packages/storage-browser/tests/room-retirement-session-red.test.ts": 0.2,
