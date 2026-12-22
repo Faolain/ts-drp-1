@@ -107,6 +107,7 @@
 		"@ts-drp/node": "workspace:*",
 		"@ts-drp/protocol-v3": "workspace:*",
 		"@ts-drp/seal": "workspace:*",
+		"@ts-drp/sharding": "workspace:*",
 		"@ts-drp/storage": "workspace:*",
 		"@ts-drp/storage-browser": "workspace:*",
 		"@ts-drp/types": "workspace:*",

@@ -40,6 +40,11 @@ export interface RollbackObservation {
 	readonly minMirrorReceipts: number;
 	readonly receiptTtlMs: number;
 	readonly mirrors: ReadonlyMap<string, { publicKey: Uint8Array; transport: ArchiveSegmentTransport }>;
+	/**
+	 * Track S normative compaction hazard: epochs containing unreconciled cross-object
+	 * `reserve` operations MUST NOT be pruned until terminal (`finalized` or `aborted`).
+	 */
+	readonly unreconciledReserveEpochs: readonly number[];
 }
 
 /** Trusted storage companion. Revisions cover the certified manifest, committed policy,
@@ -139,6 +144,11 @@ export async function releaseRollbackGeneration(
 	const safe = (state: RollbackObservation): boolean => {
 		const live = context.current();
 		const ids = new Set(state.usableRollbackIds);
+		if (!Array.isArray(state.unreconciledReserveEpochs)) return false;
+		for (const reserveEpoch of state.unreconciledReserveEpochs) {
+			if (typeof reserveEpoch !== "number" || !Number.isSafeInteger(reserveEpoch) || reserveEpoch < 0) return false;
+			if (reserveEpoch >= state.fromEpoch && reserveEpoch <= state.manifest.epoch) return false;
+		}
 		return (
 			live?.objectId === objectId &&
 			live.root === archiveRootDigest &&

@@ -1,0 +1,65 @@
+{
+	"name": "@ts-drp/sharding",
+	"version": "0.11.0",
+	"license": "MIT",
+	"type": "module",
+	"types": "./dist/src/index.d.ts",
+	"files": [
+		"src",
+		"dist",
+		"!dist/test",
+		"!**/*.tsbuildinfo"
+	],
+	"exports": {
+		".": {
+			"types": "./dist/src/index.d.ts",
+			"import": "./dist/src/index.js"
+		},
+		"./authority-chain": {
+			"types": "./dist/src/authority-chain.d.ts",
+			"import": "./dist/src/authority-chain.js"
+		},
+		"./guild-delegation": {
+			"types": "./dist/src/guild-delegation.d.ts",
+			"import": "./dist/src/guild-delegation.js"
+		},
+		"./channel-blueprint": {
+			"types": "./dist/src/channel-blueprint.d.ts",
+			"import": "./dist/src/channel-blueprint.js"
+		},
+		"./transfer-cert": {
+			"types": "./dist/src/transfer-cert.d.ts",
+			"import": "./dist/src/transfer-cert.js"
+		},
+		"./conservation-saga": {
+			"types": "./dist/src/conservation-saga.d.ts",
+			"import": "./dist/src/conservation-saga.js"
+		},
+		"./pruning-guard": {
+			"types": "./dist/src/pruning-guard.d.ts",
+			"import": "./dist/src/pruning-guard.js"
+		},
+		"./player-inventory": {
+			"types": "./dist/src/player-inventory.d.ts",
+			"import": "./dist/src/player-inventory.js"
+		},
+		"./zone-crossing": {
+			"types": "./dist/src/zone-crossing.d.ts",
+			"import": "./dist/src/zone-crossing.js"
+		}
+	},
+	"scripts": {
+		"build": "drp-tsc -b tsconfig.build.json",
+		"clean": "rm -rf dist/ node_modules/",
+		"prepack": "drp-tsc -b",
+		"typecheck": "drp-tsc --noEmit",
+		"watch": "drp-tsc -b -w"
+	},
+	"dependencies": {
+		"@noble/curves": "2.2.0",
+		"@ts-drp/canonical": "workspace:*",
+		"@ts-drp/compaction": "workspace:*",
+		"@ts-drp/outcome-commit": "workspace:*",
+		"@ts-drp/protocol-v3": "workspace:*"
+	}
+}
