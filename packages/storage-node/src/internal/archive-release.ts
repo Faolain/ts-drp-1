@@ -116,9 +116,10 @@ export function withSqliteOpenReserveEpochs(
 		// Another connection would read outside the caller's write transaction.
 		if (connection !== db) throw new TypeError("open reserves belong to another connection");
 		const facts = census(connection, generationId);
-		const reported = facts.unreconciledReserveEpochs ?? [];
-		if (!Array.isArray(reported)) return { ...facts, unreconciledReserveEpochs: reported };
+		// Only a left-out report means "none". `null` is a failed census, and reading it as "none" would unpin.
+		const reported: unknown = facts.unreconciledReserveEpochs === undefined ? [] : facts.unreconciledReserveEpochs;
+		if (!Array.isArray(reported)) return { ...facts, unreconciledReserveEpochs: reported as readonly number[] };
 		const tracked = tracker.listUnreconciledReserveEpochs(facts.manifest.objectId);
-		return { ...facts, unreconciledReserveEpochs: [...new Set([...reported, ...tracked])] };
+		return { ...facts, unreconciledReserveEpochs: [...new Set<number>([...reported, ...tracked])] };
 	};
 }

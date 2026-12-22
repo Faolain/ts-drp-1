@@ -35,6 +35,10 @@
 			"types": "./dist/src/conservation-saga.d.ts",
 			"import": "./dist/src/conservation-saga.js"
 		},
+		"./live-room-bridge": {
+			"types": "./dist/src/live-room-bridge.d.ts",
+			"import": "./dist/src/live-room-bridge.js"
+		},
 		"./pruning-guard": {
 			"types": "./dist/src/pruning-guard.d.ts",
 			"import": "./dist/src/pruning-guard.js"

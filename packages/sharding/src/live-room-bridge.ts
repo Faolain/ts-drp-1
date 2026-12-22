@@ -1,5 +1,5 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { compareBytes, decodeCanonical, deepCloneCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
 	type AccumulatorSnapshot,
 	appendArchiveIndex,
@@ -15,6 +15,7 @@ import {
 	inclusionProof,
 	produceClosedEpochArchive,
 } from "@ts-drp/compaction";
+import { creatorSuccessorAnchorFields } from "@ts-drp/protocol-v3/creator-close";
 import {
 	digestReceivedVertexPreimage,
 	vertexCanonicalBytes,
@@ -22,12 +23,14 @@ import {
 import type { LatchedAclSnapshot } from "@ts-drp/protocol-v3/latched-acl";
 
 import {
+	extractObservedAuthorityHandoffs,
 	mintEpochSealCert,
 	type SignerKeyMaterial,
 	verifyAuthorityChain,
 	verifyEpochSealCert,
+	verifyObservedAuthorityHandoffs,
 } from "./authority-chain.js";
-import { bytesToHex, isDigestHex } from "./crypto.js";
+import { bytesToHex, canonicalDomainHashHex, isDigestHex } from "./crypto.js";
 import { mintGuildStateCert } from "./guild-delegation.js";
 import {
 	buildEpochOpMerkleTree,
@@ -37,7 +40,7 @@ import {
 	upgradeTransferCertToArchived,
 	verifyTransferCert,
 } from "./transfer-cert.js";
-import type { AuthorityChain, EpochSealCert, GuildStateCert, TransferCert } from "./types.js";
+import type { AuthorityChain, EpochSealCert, GuildStateCert, ObjectTrustPin, TransferCert } from "./types.js";
 
 /**
  * Bridge from a closed v3 room epoch to Track S certificates.
@@ -95,11 +98,56 @@ export interface RoomSuccessorOffer {
 	readonly exactCanonicalTrustStateRecordBytes: Uint8Array;
 }
 
+/** The part of a `V3RoomSession.readArchiveManifest()` result that identifies an archive index. */
+export interface RoomArchiveManifest {
+	readonly objectId: string;
+	readonly archiveRootDigest: string;
+	readonly archiveIndexSize: number;
+}
+
+/** Checks a Cut's archive append against the Cut and the anchor it closes, and returns the size it certifies. */
+function certifiedAppendSize(cut: Record<string, unknown>, anchor: Record<string, unknown>): number {
+	const append = cut.archiveAppend as Record<string, unknown>;
+	const reason = "archive append does not belong to the cut";
+	requireValid(typeof append === "object" && append !== null && Array.isArray(append.segments), reason);
+	const { previousIndexSize, indexSize, segments } = append;
+	requireValid(
+		append.kind === "closed-epoch-archive-append" &&
+			append.version === 1 &&
+			append.objectId === cut.objectId &&
+			append.sourceEpoch === cut.epoch &&
+			append.sourceAnchorDigest === cut.previousAnchor &&
+			append.sourceCloseSetRoot === cut.closeSetRoot &&
+			append.sourceHistoryRoot === cut.historyRoot &&
+			append.previousHistorySize === cut.previousHistorySize &&
+			append.historySize === cut.historySize &&
+			append.previousArchiveIndexRoot === anchor.archiveIndexRoot &&
+			append.targetArchiveIndexRoot === cut.archiveIndexRoot,
+		reason
+	);
+	requireValid(
+		isSize(previousIndexSize) &&
+			(previousIndexSize === 0) === (anchor.archiveIndexRoot === EMPTY_ROOT) &&
+			segments.length > 0 &&
+			indexSize === previousIndexSize + segments.length,
+		reason
+	);
+	return indexSize;
+}
+
+/** State digest the successor of a Cut opens with. A forward promotion continues from its own source. */
+function effectiveStateDigest(cut: Record<string, unknown>): unknown {
+	if (!Object.hasOwn(cut, "forwardPromotion")) return cut.stateDigest;
+	return (cut.forwardPromotion as { source?: { stateDigest?: unknown } } | null)?.source?.stateDigest;
+}
+
 /**
- * Reads the closed epoch out of a room's successor offer, and checks that the Cut, the anchor it closes and the
- * successor anchor form one link.
+ * Reads the closed epoch out of a room's successor offer, and checks that the Cut, the anchor it closes, the successor
+ * anchor and the trust record form one link.
  * @param input - The offer, the closed epoch's anchor preimage, and the size of the archive index the Cut certifies
- * (`readArchiveManifest().archiveIndexSize`; 0 for a room without an archive).
+ * (`readArchiveManifest().archiveIndexSize`; 0 for a room without an archive). A Cut that appended to the archive
+ * certifies that size itself. One that did not certifies only the root, so a non-empty index then also needs the
+ * `archiveManifest` the size was read from.
  * @returns The closed epoch's metadata, ready for the mint functions below.
  * @throws {TypeError} When the parts do not belong to one close.
  */
@@ -107,8 +155,9 @@ export function readClosedRoomEpoch(input: {
 	readonly offer: RoomSuccessorOffer;
 	readonly exactCanonicalClosedAnchorPreimageBytes: Uint8Array;
 	readonly archiveIndexSize: number;
+	readonly archiveManifest?: RoomArchiveManifest;
 }): ClosedRoomEpoch {
-	const { offer, exactCanonicalClosedAnchorPreimageBytes: anchorBytes, archiveIndexSize } = input;
+	const { offer, exactCanonicalClosedAnchorPreimageBytes: anchorBytes, archiveIndexSize, archiveManifest } = input;
 	const cut = decodeRecord(offer.exactCanonicalCutValueBytes, "cut");
 	const anchor = decodeRecord(anchorBytes, "closed anchor");
 	const trust = decodeRecord(offer.exactCanonicalTrustStateRecordBytes, "trust state");
@@ -141,19 +190,74 @@ export function readClosedRoomEpoch(input: {
 			successor.archiveIndexRoot === cut.archiveIndexRoot,
 		"successor anchor does not commit to the cut"
 	);
+	requireValid(
+		cut.previousCutDigest === anchor.cutDigest &&
+			cut.previousHistoryRoot === anchor.historyRoot &&
+			cut.previousHistorySize === anchor.historySize &&
+			isSize(cut.previousHistorySize) &&
+			isSize(cut.closeSetCount) &&
+			cut.closeSetCount > 0 &&
+			cut.historySize === cut.previousHistorySize + cut.closeSetCount,
+		"cut does not continue the closed epoch's history"
+	);
+	// The protocol's own successor equation: every anchor field follows from the closed anchor and the Cut.
+	const expectedSuccessor = creatorSuccessorAnchorFields({
+		currentAnchor: anchor,
+		cut,
+		cutDigest,
+		successorEpoch: epoch + 1,
+		effectiveStateDigest: effectiveStateDigest(cut),
+	});
+	for (const [field, value] of Object.entries(expectedSuccessor)) {
+		requireValid(successor[field] === value, `successor anchor contradicts the close: ${field}`);
+	}
+	requireValid(
+		Object.keys(successor).length === Object.keys(expectedSuccessor).length,
+		"successor anchor has unknown fields"
+	);
+	requireValid(
+		trust.kind === "drp-anchor-trust-state" &&
+			trust.version === 1 &&
+			trust.objectId === objectId &&
+			trust.currentEpoch === epoch + 1 &&
+			trust.currentAnchorDigest === domainDigest(EPOCH_ANCHOR_DOMAIN, successorBytes) &&
+			isDigestHex(trust.genesisAnchorDigest) &&
+			(epoch !== 0 || trust.genesisAnchorDigest === closedAnchorDigest),
+		"trust state does not describe the successor anchor"
+	);
+
 	requireValid(isDigestHex(aclDigest) && isDigestHex(cut.archiveIndexRoot), "invalid close digest");
 	const closed = { objectId, epoch, cutDigest, aclDigest, archiveIndexRoot: cut.archiveIndexRoot, archiveIndexSize };
 	requireValid(archiveSizeMatchesRoot(closed), "archive index size does not match its root");
+	if (Object.hasOwn(cut, "archiveAppend")) {
+		requireValid(
+			certifiedAppendSize(cut, anchor) === archiveIndexSize,
+			"archive index size is not the one the cut certifies"
+		);
+	} else {
+		requireValid(cut.archiveIndexRoot === anchor.archiveIndexRoot, "archive index changed without an append");
+		requireValid(
+			archiveIndexSize === 0 || archiveManifest !== undefined,
+			"archive manifest is required: the cut does not certify the index size"
+		);
+	}
+	requireValid(
+		archiveManifest === undefined ||
+			(archiveManifest.objectId === objectId &&
+				archiveManifest.archiveRootDigest === cut.archiveIndexRoot &&
+				archiveManifest.archiveIndexSize === archiveIndexSize),
+		"archive manifest describes another index"
+	);
 	return closed;
+}
+
+function isSize(value: unknown): value is number {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
 // The size of a non-empty index is not derivable from its root; only emptiness can be checked here.
 function archiveSizeMatchesRoot({ archiveIndexRoot, archiveIndexSize }: ClosedRoomEpoch): boolean {
-	return (
-		Number.isSafeInteger(archiveIndexSize) &&
-		archiveIndexSize >= 0 &&
-		(archiveIndexSize === 0) === (archiveIndexRoot === EMPTY_ROOT)
-	);
+	return isSize(archiveIndexSize) && (archiveIndexSize === 0) === (archiveIndexRoot === EMPTY_ROOT);
 }
 
 export interface MintEpochSealFromRoomCloseInput extends ClosedRoomEpoch {
@@ -220,20 +324,31 @@ export function mintGuildCertFromRoomClose(input: MintGuildCertFromRoomCloseInpu
 export interface ArchiveEpochAndUpgradeInput {
 	/** Live certificate of a reserve in the epoch to archive. */
 	readonly liveCert: TransferCert;
-	/** Anchor preimage of the epoch to archive. Its history and archive roots must match the two inputs below. */
+	/**
+	 * Anchor preimage of the epoch to archive. Its history and archive roots must match the two inputs below. The seal
+	 * does not name the anchor, so it must be either `encodeSealedEpochAnchor` of this seal or `trustedAnchorDigest`.
+	 */
 	readonly exactCanonicalEpochAnchorPreimageBytes: Uint8Array;
+	/**
+	 * Digest of that anchor from an independent, authenticated source, such as the room's own trust record. Required for
+	 * a room's anchor, and once an epoch has been archived: the previous anchor does not follow from the seal then.
+	 */
+	readonly trustedAnchorDigest?: string;
 	/** Every reserve operation of the epoch, in the order its op Merkle tree was built. */
 	readonly transferRecords: readonly Uint8Array[];
 	/** The later epoch whose seal certifies the new archive root. Archive root and size are filled in here. */
 	readonly successor: Pick<ClosedRoomEpoch, "epoch" | "cutDigest" | "aclDigest">;
-	/** May extend the certificate's chain with handoffs that came after its seal. */
+	/** Must contain every handoff of the certificate's chain, and may add ones that came after its seal. */
 	readonly authorityChain: AuthorityChain;
 	readonly signers: readonly SignerKeyMaterial[];
 	/** Signs the archived records. The first of `signers` when left out. */
 	readonly archiveWriter?: SignerKeyMaterial;
 	/** History accumulator before this epoch; empty when left out. */
 	readonly previousHistorySnapshot?: AccumulatorSnapshot;
-	/** All index entries archived so far, oldest first; none when left out. */
+	/**
+	 * All index entries archived so far, oldest first, starting with those the seal commits to. Leaving them out claims
+	 * that nothing was archived yet. The seal can only refute that if entries existed when it was made.
+	 */
 	readonly previousIndexEntries?: readonly Uint8Array[];
 	readonly limits?: ArchiveLimits;
 }
@@ -297,11 +412,88 @@ function closedTransferGraph(
 }
 
 /**
+ * The epoch anchor of an object whose first archived epoch is the one `sealCert` closes. Every field follows from the
+ * verified seal, the sealed operation root, the pin and the archive limits, so there is exactly one such anchor.
+ * `PlayerInventoryObject.archiveEpoch` archives its first epoch under the same bytes.
+ * @param input - Seal and operation root of the epoch, the object's pin, and the limits it is archived with.
+ * @returns The canonical anchor preimage.
+ */
+export function encodeSealedEpochAnchor(input: {
+	readonly sealCert: EpochSealCert;
+	readonly opMerkleRoot: string;
+	readonly pin: ObjectTrustPin;
+	readonly limits?: ArchiveLimits;
+}): Uint8Array {
+	const { objectId, epoch, aclDigest, cutDigest, authorityDigest } = input.sealCert;
+	return encodeCanonical({
+		kind: "drp-epoch-anchor",
+		protocolMajor: 3,
+		objectId,
+		epoch,
+		aclDigest,
+		archiveIndexRoot: EMPTY_ROOT,
+		blueprintDigest: canonicalDomainHashHex("ts-drp/inventory-blueprint/v1", { namespace: "player-inventory" }),
+		cryptoSuiteId: "ed25519-sha256-v3",
+		cutDigest,
+		historyRoot: EMPTY_ROOT,
+		historySize: 0,
+		parametersDigest: canonicalDomainHashHex("ts-drp/inventory-archive-parameters/v1", copyLimits(input.limits)),
+		previousAnchor: canonicalDomainHashHex("ts-drp/inventory-genesis/v1", input.pin),
+		profileDigest: canonicalDomainHashHex("ts-drp/inventory-profile/v1", { authorityDigest }),
+		signerSetDigest: authorityDigest,
+		stateDigest: input.opMerkleRoot,
+	});
+}
+
+function copyLimits(limits: ArchiveLimits = DEFAULT_ARCHIVE_LIMITS): ArchiveLimits {
+	const { maxSegmentBytes, chunkBytes, maxChunks, maxRecordsPerSegment, maxSegments } = limits;
+	return { maxSegmentBytes, chunkBytes, maxChunks, maxRecordsPerSegment, maxSegments };
+}
+
+function copySigner({ signerId, secretKey }: SignerKeyMaterial): SignerKeyMaterial {
+	return { signerId, secretKey: Uint8Array.from(secretKey) };
+}
+
+/** Detaches every input from the caller, so that nothing can change between a check and the signature it allows. */
+function snapshotArchiveInput(input: ArchiveEpochAndUpgradeInput): Required<
+	Omit<ArchiveEpochAndUpgradeInput, "archiveWriter" | "trustedAnchorDigest">
+> & {
+	readonly archiveWriter: SignerKeyMaterial | undefined;
+	readonly trustedAnchorDigest: string | undefined;
+} {
+	const { epoch, cutDigest, aclDigest } = input.successor;
+	const signers = input.signers.map(copySigner);
+	return {
+		liveCert: deepCloneCanonical(input.liveCert),
+		exactCanonicalEpochAnchorPreimageBytes: Uint8Array.from(input.exactCanonicalEpochAnchorPreimageBytes),
+		trustedAnchorDigest: input.trustedAnchorDigest,
+		transferRecords: input.transferRecords.map((record) => Uint8Array.from(record)),
+		successor: { epoch, cutDigest, aclDigest },
+		authorityChain: deepCloneCanonical(input.authorityChain),
+		signers,
+		archiveWriter: input.archiveWriter === undefined ? signers[0] : copySigner(input.archiveWriter),
+		previousHistorySnapshot: (input.previousHistorySnapshot === undefined
+			? new CompactMerkleAccumulator()
+			: CompactMerkleAccumulator.fromSnapshot(input.previousHistorySnapshot)
+		).snapshot(),
+		previousIndexEntries: (input.previousIndexEntries ?? []).map((entry) => Uint8Array.from(entry)),
+		limits: copyLimits(input.limits),
+	};
+}
+
+async function archiveIndexOf(entries: readonly Uint8Array[]): Promise<CompactMerkleAccumulator> {
+	const index = new CompactMerkleAccumulator();
+	await index.appendMany(entries);
+	return index;
+}
+
+/**
  * Archives a closed epoch's reserve log with its closing cut record, certifies the new archive root in a later epoch,
  * and turns a live transfer certificate into one that verifies from the archive alone.
  *
- * Every input is checked against the certificate's own seal first, so a wrong or reordered reserve log is refused
- * before anything is signed. Persist `segments` before pruning the live epoch, and do not prune it at all while a
+ * Every input is copied before the first asynchronous step and checked against the certificate's own seal before
+ * anything is signed, so a wrong or reordered reserve log, a rolled-back authority chain, another archive index or a
+ * made-up anchor is refused. Persist `segments` before pruning the live epoch, and do not prune it at all while a
  * reserve in it is unreconciled.
  * @param input - The live certificate, the epoch's anchor and reserve log, the certifying epoch, and signing keys.
  * @returns The archived certificate and everything needed to store the archive and to append the next epoch.
@@ -310,21 +502,41 @@ function closedTransferGraph(
 export async function archiveEpochAndUpgradeTransferCert(
 	input: ArchiveEpochAndUpgradeInput
 ): Promise<ArchivedEpochTransfer> {
-	const { liveCert, authorityChain, signers, successor, transferRecords } = input;
-	const limits = input.limits ?? DEFAULT_ARCHIVE_LIMITS;
-	const anchorBytes = input.exactCanonicalEpochAnchorPreimageBytes;
+	const {
+		authorityChain,
+		signers,
+		successor,
+		limits,
+		trustedAnchorDigest,
+		previousHistorySnapshot,
+		archiveWriter: writer,
+		previousIndexEntries: previousEntries,
+		exactCanonicalEpochAnchorPreimageBytes: anchorBytes,
+		...snapshot
+	} = snapshotArchiveInput(input);
+	const { pin } = authorityChain;
+	requireValid(snapshot.liveCert.cutProof.mode === "live", "expected a live transfer certificate");
+	const verified = verifyTransferCert(snapshot.liveCert, pin);
+	if (!verified.ok) throw new TypeError(`live certificate does not verify: ${verified.reason}`);
+	const { cert: liveCert } = verified;
 	const { srcObjectId: objectId, epoch, sealCert, cutProof } = liveCert;
 	requireValid(cutProof.mode === "live", "expected a live transfer certificate");
-	const verified = verifyTransferCert(liveCert, authorityChain.pin);
-	if (!verified.ok) throw new TypeError(`live certificate does not verify: ${verified.reason}`);
+	// For the last possible epoch, no handoff may be missing. A shorter chain would hand the seal to a retired authority.
+	const chainError = verifyObservedAuthorityHandoffs(
+		authorityChain,
+		extractObservedAuthorityHandoffs(liveCert.authorityChain),
+		Number.MAX_SAFE_INTEGER
+	);
+	if (chainError !== null) throw new TypeError(`authority chain does not extend the certificate's: ${chainError}`);
 	requireValid(successor.epoch > epoch, "archive root must be sealed in a later epoch");
-	const writer = input.archiveWriter ?? signers[0];
 	requireValid(writer, "archive writer is missing");
 
-	const ops = await buildEpochOpMerkleTree(transferRecords);
+	const ops = await buildEpochOpMerkleTree(snapshot.transferRecords);
+	const transferRecords = ops.tree.inputs;
 	requireValid(
 		ops.rootHex === cutProof.opMerkleRoot &&
-			computeTransferCutDigest(objectId, epoch, ops.rootHex, sealCert.aclDigest, ops.tree.size) === sealCert.cutDigest,
+			computeTransferCutDigest(objectId, epoch, ops.rootHex, sealCert.aclDigest, transferRecords.length) ===
+				sealCert.cutDigest,
 		"transfer records are not the sealed reserve log"
 	);
 	const leaf = encodeTransferOpLeaf(liveCert);
@@ -334,12 +546,16 @@ export async function archiveEpochAndUpgradeTransferCert(
 	);
 
 	const anchor = decodeRecord(anchorBytes, "epoch anchor");
-	const previousHistorySnapshot = input.previousHistorySnapshot ?? new CompactMerkleAccumulator().snapshot();
+	const anchorDigest = domainDigest(EPOCH_ANCHOR_DOMAIN, anchorBytes);
 	const history = CompactMerkleAccumulator.fromSnapshot(previousHistorySnapshot);
-	const previousEntries = input.previousIndexEntries ?? [];
-	const index = new CompactMerkleAccumulator();
-	await index.appendMany(previousEntries);
+	const index = await archiveIndexOf(previousEntries);
 	const previousRoot = bytesToHex(index.root());
+	const sealedEntries = previousEntries.slice(0, sealCert.archiveIndexSize);
+	requireValid(
+		sealedEntries.length === sealCert.archiveIndexSize &&
+			bytesToHex((await archiveIndexOf(sealedEntries)).root()) === sealCert.archiveIndexRoot,
+		"previous index entries do not extend the sealed archive index"
+	);
 	requireValid(
 		anchor.kind === "drp-epoch-anchor" && anchor.objectId === objectId && anchor.epoch === epoch,
 		"anchor belongs to another epoch"
@@ -351,18 +567,19 @@ export async function archiveEpochAndUpgradeTransferCert(
 			anchor.historySize === history.size,
 		"anchor does not commit to the given history and archive index"
 	);
+	if (trustedAnchorDigest !== undefined) {
+		requireValid(anchorDigest === trustedAnchorDigest, "anchor is not the trusted one");
+	} else {
+		requireValid(previousEntries.length === 0, "a later archived epoch needs a trusted anchor digest");
+		const derived = encodeSealedEpochAnchor({ sealCert, opMerkleRoot: ops.rootHex, pin, limits });
+		requireValid(compareBytes(anchorBytes, derived) === 0, "anchor does not follow from the seal");
+	}
 
 	const operations = [
 		...transferRecords.map((record) => decodeRecord(record, "transfer record")),
 		transferCutRecord(sealCert.cutDigest, transferRecords.length),
 	];
-	const graph = closedTransferGraph(
-		objectId,
-		epoch,
-		domainDigest(EPOCH_ANCHOR_DOMAIN, anchorBytes),
-		operations,
-		writer
-	);
+	const graph = closedTransferGraph(objectId, epoch, anchorDigest, operations, writer);
 	const close = {
 		exactCanonicalEpochAnchorPreimageBytes: anchorBytes,
 		vertices: graph.vertices,

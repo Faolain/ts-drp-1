@@ -49,6 +49,11 @@ import {
  * one that omits its own replacement. Each shard therefore remembers every handoff it has seen proven for a peer
  * (`observedPeerHandoffs`), and refuses a chain that omits or contradicts one at an epoch it governs.
  *
+ * An object that is both a source and a destination MUST keep one memory for both halves. Otherwise a handoff proven
+ * while redeeming is unknown to the source half, which then accepts the retired authority's non-redemption
+ * attestation and releases an escrow the peer may already have redeemed. Pass the same `observedPeerHandoffs` map to
+ * both halves when creating or restoring them, or link existing ones with `syncObservedPeerHandoffs`.
+ *
  * Trust boundary. A destination quorum that signs both a receipt and an attestation for one key, or a retired
  * quorum that back-dates `dstEpoch` to before its replacement, is a faulty authority. Signatures alone cannot expose
  * that to the source.
@@ -87,13 +92,69 @@ function compareStrings(a: string, b: string): number {
 
 interface PeerAuthorityMemory {
 	/** Handoffs proven for each peer, by peer `objectId`, oldest first. Never pruned. */
-	readonly observedPeerHandoffs: Map<string, readonly ObservedAuthorityHandoff[]>;
+	readonly observedPeerHandoffs: ObservedPeerHandoffs;
 }
 
 /** Records the handoffs of a chain that has passed verification, including against what was already observed. */
 function rememberPeerHandoffs(state: PeerAuthorityMemory, peerObjectId: string, chain: AuthorityChain): void {
 	const merged = mergeObservedAuthorityHandoffs(state.observedPeerHandoffs.get(peerObjectId) ?? [], chain);
 	if (merged.length > 0) state.observedPeerHandoffs.set(peerObjectId, merged);
+}
+
+/** Handoffs proven for each peer, by peer `objectId`. One map may be shared by the two halves of an object. */
+export type ObservedPeerHandoffs = Map<string, readonly ObservedAuthorityHandoff[]>;
+
+/** The longer of two handoff histories. One must be a prefix of the other: no honest chain has two histories. */
+function longerHistory(
+	peerObjectId: string,
+	a: readonly ObservedAuthorityHandoff[],
+	b: readonly ObservedAuthorityHandoff[]
+): readonly ObservedAuthorityHandoff[] {
+	const [shorter, longer] = a.length <= b.length ? [a, b] : [b, a];
+	const agrees = shorter.every((handoff, i) => {
+		const other = longer[i];
+		return (
+			other !== undefined &&
+			handoff.fromAuthorityEpoch === other.fromAuthorityEpoch &&
+			handoff.effectiveEpoch === other.effectiveEpoch &&
+			handoff.previousAuthorityDigest === other.previousAuthorityDigest &&
+			handoff.nextAuthorityDigest === other.nextAuthorityDigest
+		);
+	});
+	if (!agrees) throw new TypeError(`observed authority handoffs of ${peerObjectId} contradict each other`);
+	return longer;
+}
+
+/** Adds everything `from` remembers to `into`, or throws and changes nothing if the two contradict each other. */
+function mergePeerHandoffs(into: ObservedPeerHandoffs, from: ObservedPeerHandoffs): void {
+	const merged = [...from].map(
+		([peerObjectId, handoffs]) =>
+			[peerObjectId, longerHistory(peerObjectId, into.get(peerObjectId) ?? [], handoffs)] as const
+	);
+	for (const [peerObjectId, handoffs] of merged) into.set(peerObjectId, handoffs);
+}
+
+function sharedPeerHandoffs(shared: ObservedPeerHandoffs | undefined, ownObjectId: string): ObservedPeerHandoffs {
+	if (shared === undefined) return new Map();
+	if (!(shared instanceof Map) || shared.has(ownObjectId)) throw new TypeError("invalid observedPeerHandoffs");
+	return shared;
+}
+
+/**
+ * Links the source and destination halves of one object: both keep what either has observed, in one shared map, so
+ * whatever one half learns from now on binds the other at once. Linking is not part of a snapshot; repeat it after
+ * restoring the halves, or restore both with the same `observedPeerHandoffs`.
+ * @param source - Source half.
+ * @param destination - Destination half of the same object.
+ * @throws {TypeError} When the halves belong to different objects or remember contradictory handoffs. Neither half
+ * is changed then.
+ */
+export function syncObservedPeerHandoffs(source: SourceSagaShardState, destination: DestinationSagaShardState): void {
+	if (source.objectId !== destination.objectId) throw new TypeError("saga halves belong to different objects");
+	if (source.observedPeerHandoffs === destination.observedPeerHandoffs) return;
+	mergePeerHandoffs(source.observedPeerHandoffs, destination.observedPeerHandoffs);
+	// Read-only for callers: replacing the map by hand would unlink the halves.
+	(destination as { observedPeerHandoffs: ObservedPeerHandoffs }).observedPeerHandoffs = source.observedPeerHandoffs;
 }
 
 // --- Reservation identity -------------------------------------------------------------------------------------
@@ -441,11 +502,15 @@ export interface SourceAbortInput {
 	readonly pinnedDstTrust?: ObjectTrustPin;
 }
 
-/** Creates a source shard holding `assets` as spendable `[assetId, owner]` pairs. */
+/**
+ * Creates a source shard holding `assets` as spendable `[assetId, owner]` pairs. Give it the same
+ * `observedPeerHandoffs` map as the object's destination half, if it has one.
+ */
 export function createSourceSagaShard(input: {
 	readonly objectId: string;
 	readonly assets?: Iterable<readonly [assetId: string, owner: string]>;
 	readonly currentEpoch?: number;
+	readonly observedPeerHandoffs?: ObservedPeerHandoffs;
 }): SourceSagaShardState {
 	const currentEpoch = input.currentEpoch ?? 0;
 	if (!isValidObjectId(input.objectId)) throw new TypeError("invalid objectId");
@@ -459,7 +524,7 @@ export function createSourceSagaShard(input: {
 		currentEpoch,
 		sealedEpochs: new Set(),
 		prunedEpochs: new Set(),
-		observedPeerHandoffs: new Map(),
+		observedPeerHandoffs: sharedPeerHandoffs(input.observedPeerHandoffs, input.objectId),
 	};
 }
 
@@ -710,11 +775,15 @@ export type DestinationCompactionResult =
 	| Readonly<{ readonly ok: true; readonly prunedUpToEpoch: number }>
 	| Readonly<{ readonly ok: false; readonly reason: "epoch-not-sealed" }>;
 
-/** Creates a destination shard, optionally already holding `[assetId, owner]` pairs. */
+/**
+ * Creates a destination shard, optionally already holding `[assetId, owner]` pairs. Give it the same
+ * `observedPeerHandoffs` map as the object's source half, if it has one.
+ */
 export function createDestinationSagaShard(input: {
 	readonly objectId: string;
 	readonly assets?: Iterable<readonly [assetId: string, owner: string]>;
 	readonly currentEpoch?: number;
+	readonly observedPeerHandoffs?: ObservedPeerHandoffs;
 }): DestinationSagaShardState {
 	const currentEpoch = input.currentEpoch ?? 0;
 	if (!isValidObjectId(input.objectId)) throw new TypeError("invalid objectId");
@@ -726,7 +795,7 @@ export function createDestinationSagaShard(input: {
 		nonRedemptionTombstones: new Map(),
 		currentEpoch,
 		prunedUpToEpoch: -1,
-		observedPeerHandoffs: new Map(),
+		observedPeerHandoffs: sharedPeerHandoffs(input.observedPeerHandoffs, input.objectId),
 	};
 }
 
@@ -1027,8 +1096,8 @@ function encodePeerHandoffs(state: PeerAuthorityMemory): unknown {
 	}));
 }
 
-function readPeerHandoffs(value: unknown, ownObjectId: string): Map<string, readonly ObservedAuthorityHandoff[]> {
-	const peers = new Map<string, readonly ObservedAuthorityHandoff[]>();
+function readPeerHandoffs(value: unknown, ownObjectId: string): ObservedPeerHandoffs {
+	const peers: ObservedPeerHandoffs = new Map();
 	for (const entry of readArray(value, "observedPeerHandoffs")) {
 		const raw = readRecord(entry, "observed peer");
 		const { objectId } = raw;
@@ -1058,6 +1127,26 @@ function readPeerHandoffs(value: unknown, ownObjectId: string): Map<string, read
 		peers.set(objectId, handoffs);
 	}
 	return peers;
+}
+
+/** Restore options of both halves. */
+export interface SagaShardRestoreOptions {
+	/**
+	 * Memory to share with the object's other half. The snapshot's own is merged into it, and the restored shard then
+	 * uses this map. It is left as it was when restoring throws.
+	 */
+	readonly observedPeerHandoffs?: ObservedPeerHandoffs;
+}
+
+/** Binds a completely restored shard to a shared memory. */
+function bindPeerHandoffs<State extends PeerAuthorityMemory & { readonly objectId: string }>(
+	state: State,
+	options: SagaShardRestoreOptions | undefined
+): State {
+	if (options?.observedPeerHandoffs === undefined) return state;
+	const observedPeerHandoffs = sharedPeerHandoffs(options.observedPeerHandoffs, state.objectId);
+	mergePeerHandoffs(observedPeerHandoffs, state.observedPeerHandoffs);
+	return { ...state, observedPeerHandoffs };
 }
 
 /** Deterministic snapshot of a source shard; it includes every unreconciled reserve. */
@@ -1115,7 +1204,7 @@ function readSourceRecord(value: unknown, objectId: string, currentEpoch: number
 }
 
 /** Restores a source shard, throwing on any snapshot that breaks the shard's own invariants. */
-export function deserializeSourceSagaShard(bytes: Uint8Array): SourceSagaShardState {
+export function deserializeSourceSagaShard(bytes: Uint8Array, options?: SagaShardRestoreOptions): SourceSagaShardState {
 	const root = readSnapshot(bytes, SOURCE_SNAPSHOT_KIND);
 	const currentEpoch = readEpoch(root.currentEpoch, "currentEpoch");
 	const state: SourceSagaShardState = {
@@ -1162,7 +1251,7 @@ export function deserializeSourceSagaShard(bytes: Uint8Array): SourceSagaShardSt
 	}
 	// After the loop, because records are ordered by digest and not by age.
 	for (const assetId of escrowedAssets) if (finalizedAssets.has(assetId)) fail("finalized asset is still in escrow");
-	return state;
+	return bindPeerHandoffs(state, options);
 }
 
 /** Deterministic snapshot of a destination shard, including its full redemption ledger and tombstones. */
@@ -1197,7 +1286,10 @@ export function serializeDestinationSagaShard(state: DestinationSagaShardState):
  * Restores a destination shard, throwing on any snapshot in which a transfer is both redeemed and tombstoned, or in
  * which the redemption ledger and the owned assets disagree.
  */
-export function deserializeDestinationSagaShard(bytes: Uint8Array): DestinationSagaShardState {
+export function deserializeDestinationSagaShard(
+	bytes: Uint8Array,
+	options?: SagaShardRestoreOptions
+): DestinationSagaShardState {
 	const root = readSnapshot(bytes, DESTINATION_SNAPSHOT_KIND);
 	const currentEpoch = readEpoch(root.currentEpoch, "currentEpoch");
 	const prunedEpochCount = readEpoch(root.prunedEpochCount, "prunedEpochCount");
@@ -1241,7 +1333,7 @@ export function deserializeDestinationSagaShard(bytes: Uint8Array): DestinationS
 		if (state.redeemedByKey.has(key)) fail("transfer is both redeemed and tombstoned");
 		state.nonRedemptionTombstones.set(key, { reservationDigest, tombstonedAtEpoch });
 	}
-	return state;
+	return bindPeerHandoffs(state, options);
 }
 
 // --- Conservation oracle --------------------------------------------------------------------------------------

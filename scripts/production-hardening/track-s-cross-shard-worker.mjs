@@ -10,6 +10,7 @@ import { stageLatchedAclOperations } from "@ts-drp/protocol-v3/latched-acl";
 import {
 	advanceChannelGuildCert,
 	applyChannelOperation,
+	archiveEpochAndUpgradeTransferCert,
 	authoritySetDigest,
 	buildEpochOpMerkleTree,
 	bytesToHex,
@@ -24,10 +25,11 @@ import {
 	destinationRecordNonRedemptionAndAttest,
 	destinationRedeemTransferCert,
 	encodeCanonicalGuildAclSnapshot,
+	encodeSealedEpochAnchor,
 	hexToBytes,
 	hydrateDelegatedChannelState,
-	mergeObservedAuthorityHandoffs,
 	mintAuthorityHandoffLink,
+	mintGuildCertFromRoomClose,
 	PlayerInventoryObject,
 	sagaTransferKey,
 	serializeDestinationSagaShard,
@@ -37,6 +39,7 @@ import {
 	sourceReservations,
 	sourceReserveAsset,
 	sourceSealEpoch,
+	syncObservedPeerHandoffs,
 	unreconciledReserveEpochs,
 	verifyDomainPayload,
 	ZoneCrossingController,
@@ -51,10 +54,6 @@ import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
-import {
-	archiveEpochAndUpgradeTransferCert,
-	mintGuildCertFromRoomClose,
-} from "../../packages/sharding/dist/src/live-room-bridge.js";
 import {
 	createSqliteOpenReserveTracker,
 	createSqliteRollbackMaintenance,
@@ -332,11 +331,33 @@ function channelShard({ db, reopen, config }) {
 
 // --- Zone -----------------------------------------------------------------------------------------------------
 
+/** How often a crossing is prepared again because the destination zone changed in the meantime. */
+const MAX_CROSSING_ATTEMPTS = 5;
+
+/**
+ * A crossing takes three steps, and only the last one is lost when a reply is:
+ *
+ * 1. the source commits the signed receipt with both zone snapshots it was made from,
+ * 2. the destination commits the arrival, at most once per receipt,
+ * 3. the source removes the player and forgets the receipt.
+ *
+ * A retry sends the committed receipt again, so the destination answers "duplicate" instead of refusing a second
+ * receipt for a player it already holds. Between steps 2 and 3 the player shows up in both zones, which is harmless
+ * because a zone holds a position and a pointer, never an asset. No lock is held while the peer is asked, so two zones
+ * may send players to each other at the same time.
+ */
 function zoneShard({ db, reopen, config, peer }) {
 	const controller = new ZoneCrossingController(config.zoneSigner);
-	db.exec("CREATE TABLE IF NOT EXISTS zone_arrivals(receipt_digest TEXT PRIMARY KEY) STRICT");
+	db.exec(
+		"CREATE TABLE IF NOT EXISTS zone_arrivals(receipt_digest TEXT PRIMARY KEY) STRICT;" +
+			"CREATE TABLE IF NOT EXISTS zone_departures(player_id TEXT PRIMARY KEY, receipt_digest TEXT NOT NULL, bytes BLOB NOT NULL) STRICT"
+	);
 	const arrived = db.prepare("SELECT 1 FROM zone_arrivals WHERE receipt_digest=?");
 	const recordArrival = db.prepare("INSERT INTO zone_arrivals VALUES(?)");
+	const selectDeparture = db.prepare("SELECT receipt_digest, bytes FROM zone_departures WHERE player_id=?");
+	const insertDeparture = db.prepare("INSERT INTO zone_departures VALUES(?,?,?)");
+	const deleteDeparture = db.prepare("DELETE FROM zone_departures WHERE player_id=? AND receipt_digest=?");
+	const receiptDigest = (receipt) => canonicalDomainHashHex("ts-drp/track-s-chaos/zone-receipt/v1", receipt);
 	const owner = createStateOwner({
 		db,
 		reopen,
@@ -344,23 +365,66 @@ function zoneShard({ db, reopen, config, peer }) {
 		encode: ({ zone }) => ({ zone: zone.serialize() }),
 		decode: (row) => ({ zone: ZoneWorldShard.restore(row("zone")) }),
 	});
+	const pendingDeparture = (playerId) => {
+		const row = selectDeparture.get(playerId);
+		return row === undefined
+			? undefined
+			: { digest: row.receipt_digest, ...decodeCanonical(new Uint8Array(row.bytes), WIRE_LIMITS) };
+	};
+	/** The committed departure of a player, or a new one that is committed before anyone hears of it. */
+	const depart = async (playerId, to, target) => {
+		const known = await owner.read(() => pendingDeparture(playerId));
+		if (known !== undefined) return known;
+		const { bytes: toZone } = await peer(to, "zone.snapshot", {});
+		return owner.mutate(({ zone }, effect) => {
+			const meanwhile = pendingDeparture(playerId);
+			if (meanwhile !== undefined) return meanwhile;
+			const receipt = controller.prepare(playerId, zone, ZoneWorldShard.restore(toZone), target);
+			const departure = { to, receipt, fromZone: zone.serialize(), toZone };
+			const digest = receiptDigest(receipt);
+			effect(() => insertDeparture.run(playerId, digest, encodeCanonical(departure, WIRE_LIMITS)));
+			return { digest, ...departure };
+		});
+	};
+	const settleDeparture = (playerId, { digest, receipt, fromZone, toZone }, crossed) =>
+		owner.mutate(({ zone }, effect) => {
+			// A concurrent retry of the same crossing may have settled it already.
+			if (pendingDeparture(playerId)?.digest !== digest) return;
+			effect(() => assert.equal(deleteDeparture.run(playerId, digest).changes, 1));
+			if (!crossed) return;
+			// Checked against the snapshots it was made from, because this zone may have moved on since.
+			controller.handoffPlayerToZone(receipt, ZoneWorldShard.restore(fromZone), ZoneWorldShard.restore(toZone));
+			assert.equal(zone.playerPositions.get(playerId)?.inventoryObjectId, receipt.inventoryObjectId);
+			zone.leaveZone(playerId);
+		});
 	return {
 		"zone.join": ({ playerId, position }) => owner.mutate(({ zone }) => zone.joinZone(playerId, position)),
 		"zone.snapshot": () => owner.read(({ zone }) => ({ bytes: zone.serialize() })),
-		// The destination commits the arrival first. A crash in between shows the player in both zones until the retry,
-		// which is harmless because a zone holds a position and a pointer, never an asset.
-		"zone.cross": ({ playerId, to, target }) =>
-			owner.mutate(async ({ zone }) => {
-				const destination = ZoneWorldShard.restore((await peer(to, "zone.snapshot", {})).bytes);
-				const receipt = controller.prepare(playerId, zone, destination, target);
-				const arrival = await peer(to, "zone.arrive", { receipt, from: zone.serialize() });
-				controller.handoffPlayerToZone(receipt, zone, destination);
-				return arrival;
-			}),
+		"zone.cross": async ({ playerId, to, target }) => {
+			for (let attempt = 1; ; attempt++) {
+				const departure = await depart(playerId, to, target);
+				if (departure.to !== to) return { status: "rejected", reason: `crossing-pending:${departure.to}` };
+				const { receipt, fromZone } = departure;
+				const reply = await peer(to, "zone.arrive", { receipt, from: fromZone });
+				if (reply.status !== "rejected") {
+					await settleDeparture(playerId, departure, true);
+					return { ...reply, attempts: attempt };
+				}
+				// Only this refusal is final: the destination never applied the receipt and never can.
+				if (reply.reason !== "stale-receipt") return reply;
+				await settleDeparture(playerId, departure, false);
+				if (attempt === MAX_CROSSING_ATTEMPTS) return reply;
+			}
+		},
 		"zone.arrive": ({ receipt, from }) =>
 			owner.mutate(({ zone }, effect) => {
-				const digest = canonicalDomainHashHex("ts-drp/track-s-chaos/zone-receipt/v1", receipt);
+				assert(controller.verify(receipt), "invalid zone receipt");
+				const digest = receiptDigest(receipt);
 				if (arrived.get(digest) !== undefined) return { status: "duplicate" };
+				// Zone epochs only grow, so a receipt for a past epoch that has not arrived yet never will.
+				if (receipt.toZoneId === zone.zoneObjectId && receipt.toEpoch < zone.zoneEpoch) {
+					throw new Refused("stale-receipt");
+				}
 				controller.handoffPlayerToZone(receipt, ZoneWorldShard.restore(from), zone);
 				effect(() => recordArrival.run(digest));
 				return { status: "accepted" };
@@ -389,30 +453,6 @@ const ARCHIVE_CAPACITY = Object.freeze({
 	maxReadHandles: 4,
 	maxQueuedCalls: 64,
 });
-
-/** The anchor `PlayerInventoryObject.archiveEpoch` derives for the same cut, so both archives must be identical. */
-function inventoryEpochAnchor(checkpoint, cut) {
-	const { objectId, epoch, aclDigest, cutDigest, authorityDigest } = cut.seal;
-	assert.equal(checkpoint.archiveEntries.length, 0, "this harness archives one epoch per inventory");
-	return encodeCanonical({
-		kind: "drp-epoch-anchor",
-		protocolMajor: 3,
-		objectId,
-		epoch,
-		aclDigest,
-		archiveIndexRoot: EMPTY_ROOT,
-		blueprintDigest: canonicalDomainHashHex("ts-drp/inventory-blueprint/v1", { namespace: "player-inventory" }),
-		cryptoSuiteId: "ed25519-sha256-v3",
-		cutDigest,
-		historyRoot: EMPTY_ROOT,
-		historySize: 0,
-		parametersDigest: canonicalDomainHashHex("ts-drp/inventory-archive-parameters/v1", ARCHIVE_LIMITS),
-		previousAnchor: checkpoint.previousAnchor,
-		profileDigest: canonicalDomainHashHex("ts-drp/inventory-profile/v1", { authorityDigest }),
-		signerSetDigest: authorityDigest,
-		stateDigest: cut.root,
-	});
-}
 
 /** Appends a closed epoch to the production SQLite archive tier. Repeating a committed append changes nothing. */
 async function storeArchive(store, archived, genesis) {
@@ -520,11 +560,13 @@ function inventoryShard({ db, reopen, config, peer, filename }) {
 			source: serializeSourceSagaShard(source),
 			destination: serializeDestinationSagaShard(destination),
 		}),
-		decode: (row) => ({
-			inventory: PlayerInventoryObject.restore(row("inventory"), pin),
-			source: deserializeSourceSagaShard(row("source")),
-			destination: deserializeDestinationSagaShard(row("destination")),
-		}),
+		decode: (row) => {
+			const source = deserializeSourceSagaShard(row("source"));
+			const destination = deserializeDestinationSagaShard(row("destination"));
+			// A peer handoff proven to either half must bind the other one as well.
+			syncObservedPeerHandoffs(source, destination);
+			return { inventory: PlayerInventoryObject.restore(row("inventory"), pin), source, destination };
+		},
 		check: ({ inventory, source, destination }) => {
 			const open = inventory.reservations.filter((record) => record.phase === "reserved");
 			assert.deepEqual(
@@ -536,6 +578,11 @@ function inventoryShard({ db, reopen, config, peer, filename }) {
 				sorted(open.map((record) => record.reservationDigest)),
 				sorted(source.escrowedReservations.keys()),
 				"escrows diverged"
+			);
+			assert.deepEqual(
+				sorted(destination.ownedAssets.keys()),
+				sorted([...destination.redeemedByKey.values()].map((entry) => entry.reservation.assetId)),
+				"an arrived asset has no redemption"
 			);
 			assert.deepEqual([source.currentEpoch, destination.currentEpoch], [inventory.epoch, inventory.epoch]);
 			assert.deepEqual(
@@ -559,18 +606,6 @@ function inventoryShard({ db, reopen, config, peer, filename }) {
 		destinationAdvanceEpoch(destination);
 		effect(() => insertGeneration.run(`gen-${sealedEpoch}`, sealedEpoch));
 	};
-	/**
-	 * The two saga halves remember peer handoffs separately, and the library does not connect them. An object that plays
-	 * both roles must: otherwise a peer whose new authority was only seen while redeeming could still have its retired
-	 * key's non-redemption attestation accepted by the source half. Call this with verified chains only.
-	 */
-	const shareHandoffs = ({ source, destination }, chain) => {
-		const peerId = chain.pin.objectId;
-		for (const { observedPeerHandoffs } of [source, destination]) {
-			const merged = mergeObservedAuthorityHandoffs(observedPeerHandoffs.get(peerId) ?? [], chain);
-			if (merged.length > 0) observedPeerHandoffs.set(peerId, merged);
-		}
-	};
 	const settle = (effect, record, phase, apply) => {
 		if (record.phase === phase) return { status: `already-${phase}` };
 		apply();
@@ -588,7 +623,6 @@ function inventoryShard({ db, reopen, config, peer, filename }) {
 				const destinationPin = pins[record.reservation.recipient];
 				const result = sourceFinalizeReservation(state.source, receipt, destinationPin);
 				assert(result.ok, `saga refused a receipt the inventory accepted: ${result.reason}`);
-				shareHandoffs(state, receipt.dstAuthorityChain);
 			});
 		});
 	const abort = (nonce, attestation) =>
@@ -605,7 +639,6 @@ function inventoryShard({ db, reopen, config, peer, filename }) {
 					throw new Refused(result.reason);
 				}
 				state.inventory.abort(attestation);
-				shareHandoffs(state, attestation.dstAuthorityChain);
 			});
 		});
 	const attest = (srcObjectId, nonce) =>
@@ -631,6 +664,9 @@ function inventoryShard({ db, reopen, config, peer, filename }) {
 		if (archiveStore === undefined) {
 			const { createNodeArchiveStorage } = await import("../../packages/storage-node/dist/src/archive.js");
 			const archiveFilename = `${filename}.archive`;
+			// Once the manifest is committed the archive exists, and creating another one would hide its loss.
+			const recorded = db.prepare("SELECT 1 FROM archive_manifest WHERE id=1").get() !== undefined;
+			assert(!recorded || existsSync(archiveFilename), `archive database is missing: ${archiveFilename}`);
 			archiveStore = createNodeArchiveStorage({
 				filename: archiveFilename,
 				initialization: existsSync(archiveFilename) ? "reopen" : "create",
@@ -699,7 +735,6 @@ function inventoryShard({ db, reopen, config, peer, filename }) {
 					throw new Refused(`${result.reason}; inventory: ${inventoryReason}`);
 				}
 				const receipt = redeem();
-				shareHandoffs(state, cert.authorityChain);
 				if (result.status === "redeemed") {
 					const { assetId } = cert.reservation;
 					assert(!source.activeAssets.has(assetId), "asset is already spendable here");
@@ -737,13 +772,19 @@ function inventoryShard({ db, reopen, config, peer, filename }) {
 			owner.mutate(async (state, effect) => {
 				const { inventory } = state;
 				const checkpoint = decodeCanonical(inventory.serialize()).state;
+				assert.equal(checkpoint.archiveEntries.length, 0, "this harness archives one epoch per inventory");
 				const liveCert = inventory.mintTransferCert(nonce);
 				const cut = checkpoint.cuts.find((candidate) => candidate.seal.epoch === liveCert.epoch);
 				const signers = signersOf(state);
 				const seal = await inventory.archiveEpoch(liveCert.epoch, signers);
 				const archived = await archiveEpochAndUpgradeTransferCert({
 					liveCert,
-					exactCanonicalEpochAnchorPreimageBytes: inventoryEpochAnchor(checkpoint, cut),
+					exactCanonicalEpochAnchorPreimageBytes: encodeSealedEpochAnchor({
+						sealCert: cut.seal,
+						opMerkleRoot: cut.root,
+						pin,
+						limits: ARCHIVE_LIMITS,
+					}),
 					transferRecords: cut.log,
 					successor: seal,
 					authorityChain: inventory.authorityChain,

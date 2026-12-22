@@ -57,6 +57,12 @@ import {
 
 const WORKER = resolve(import.meta.dirname, "track-s-cross-shard-worker.mjs");
 const START_TIMEOUT_MS = 30_000;
+/** A fault must be hit this soon after it is injected. Longer than a request, so the request fails first. */
+const FAULT_TIMEOUT_MS = 45_000;
+/** A held frame is delivered or given up this soon after it was caught. */
+const HOLD_TIMEOUT_MS = 90_000;
+/** Whole run, cleanup excluded. Callers with a time limit of their own must allow for more than this. */
+export const TRACK_S_DEADLINE_MS = 150_000;
 export const TRACK_S_DEFAULT_SEED = 0x7a5;
 export const TRACK_S_PLAYERS = Object.freeze(["alice", "bob", "carol", "dave"]);
 export const TRACK_S_ASSETS = Object.freeze({ alice: "sword-1", bob: "shield-2", carol: "relic-3", dave: "crown-4" });
@@ -99,7 +105,7 @@ const authorityOf = (profile, quorum, keys) => ({
 
 // --- Processes ------------------------------------------------------------------------------------------------
 
-class ShardProcess {
+export class ShardProcess {
 	constructor(name, directory, launch, stats) {
 		this.name = name;
 		this.filename = join(directory, `${name}.sqlite`);
@@ -113,8 +119,17 @@ class ShardProcess {
 		return this.child !== undefined && this.child.exitCode === null && this.child.signalCode === null;
 	}
 
-	async start() {
+	/**
+	 * Starts the shard on its database.
+	 * @param options - Start options.
+	 * @param options.reopen - Whether the database must already exist (`true`) or must not (`false`).
+	 */
+	async start({ reopen }) {
+		assert.equal(typeof reopen, "boolean", "reopen must be explicit");
 		assert(!this.alive, `${this.name} is already running`);
+		// No process may start after the cleanup has collected them.
+		this.stats.cancellation?.throwIfAborted();
+		assert.equal(existsSync(this.filename), reopen, `${this.name}: unexpected database presence (reopen=${reopen})`);
 		// Only what Node needs. Vitest's NODE_OPTIONS and loaders must not leak into a shard.
 		const env = Object.fromEntries(
 			["HOME", "PATH", "SystemRoot", "TEMP", "TMP", "TMPDIR"].flatMap((key) =>
@@ -127,7 +142,7 @@ class ShardProcess {
 		let stderr = "";
 		child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr = (stderr + chunk).slice(-4_000)));
 		child.stdin.on("error", () => undefined); // EPIPE after a SIGKILL
-		const launch = { ...this.launch, filename: this.filename, reopen: existsSync(this.filename) };
+		const launch = { ...this.launch, filename: this.filename, reopen };
 		child.stdin.write(`${Buffer.from(encodeCanonical(launch)).toString("base64")}\n`);
 		const timer = setTimeout(() => child.kill("SIGKILL"), START_TIMEOUT_MS);
 		try {
@@ -154,7 +169,7 @@ class ShardProcess {
 
 	async respawn() {
 		const previous = this.child.pid;
-		await this.start();
+		await this.start({ reopen: true });
 		assert.notEqual(this.child.pid, previous);
 		this.stats.respawns++;
 	}
@@ -179,19 +194,43 @@ class ShardProcess {
 
 // --- Faulty network -------------------------------------------------------------------------------------------
 
+/**
+ * A promise that settles in bounded time: with a result, with an error, or by its own timeout. It may be rejected
+ * long before anyone awaits it, which must not count as an unhandled rejection.
+ */
+function bounded(timeoutMs, description) {
+	const pending = Promise.withResolvers();
+	pending.promise.catch(() => undefined);
+	const timer = setTimeout(() => pending.reject(new Error(`${description} timed out`)), timeoutMs);
+	const settle = (finish) => (value) => {
+		clearTimeout(timer);
+		finish(value);
+	};
+	return { promise: pending.promise, resolve: settle(pending.resolve), reject: settle(pending.reject) };
+}
+
 /** One directed link. The sender only knows this proxy's port, so the receiver may die and return on another one. */
-class FaultyLink {
-	constructor(from, target, stats) {
+export class FaultyLink {
+	constructor(from, target, stats, { faultTimeoutMs = FAULT_TIMEOUT_MS, holdTimeoutMs = HOLD_TIMEOUT_MS } = {}) {
 		this.name = `${from}->${target.name}`;
 		this.target = target;
 		this.stats = stats;
+		this.faultTimeoutMs = faultTimeoutMs;
+		this.holdTimeoutMs = holdTimeoutMs;
 		this.partitioned = false;
+		this.closed = false;
 		this.faults = [];
+		/** Every promise that waits on this link. All of them are rejected when it closes. */
+		this.pending = new Set();
+		this.sockets = new Set();
 		this.log = [];
 		this.server = createServer((socket) => {
+			this.sockets.add(socket);
+			socket.once("close", () => this.sockets.delete(socket));
 			socket.on("error", () => socket.destroy());
 			this.#carry(socket).catch(() => socket.destroy());
 		});
+		this.server.on("error", (error) => this.#rejectPending(error));
 	}
 
 	async open() {
@@ -200,14 +239,34 @@ class FaultyLink {
 		this.port = this.server.address().port;
 	}
 
+	#wait(timeoutMs, description) {
+		const waiting = bounded(timeoutMs, `${this.name}: ${description}`);
+		this.pending.add(waiting);
+		const forget = () => this.pending.delete(waiting);
+		waiting.promise.then(forget, forget);
+		if (this.closed) waiting.reject(new Error(`${this.name} is closed`));
+		return waiting;
+	}
+
+	#rejectPending(error) {
+		for (const waiting of [...this.pending]) waiting.reject(error);
+	}
+
 	/** Applies `fault` to the next frame that carries `method`. Resolves with what happened. */
 	inject(kind, method) {
-		return new Promise((resolveFault) => this.faults.push({ kind, method, done: resolveFault }));
+		const outcome = this.#wait(this.faultTimeoutMs, `${kind} of ${method}`);
+		const fault = { kind, method, outcome };
+		this.faults.push(fault);
+		// A fault that was given up must not hit a later frame.
+		outcome.promise.catch(() => {
+			this.faults = this.faults.filter((candidate) => candidate !== fault);
+		});
+		return outcome.promise;
 	}
 
 	async #carry(socket) {
-		if (this.partitioned) {
-			this.stats.droppedConnections++;
+		if (this.partitioned || this.closed) {
+			if (this.partitioned) this.stats.droppedConnections++;
 			socket.destroy();
 			return;
 		}
@@ -215,17 +274,38 @@ class FaultyLink {
 		const { method } = decodeFrame(frame);
 		const index = this.faults.findIndex((fault) => fault.method === method);
 		const [fault] = index === -1 ? [] : this.faults.splice(index, 1);
-		if (fault?.kind === "hold") {
-			const delivered = await new Promise((release) => {
-				fault.done({ release: () => new Promise((resolveDelivery) => release(resolveDelivery)) });
-			});
+		try {
+			if (fault?.kind === "hold") await this.#hold(socket, method, frame, fault.outcome);
+			else await this.#deliver(socket, method, frame, fault);
+		} catch (error) {
+			fault?.outcome.reject(error);
+			throw error;
+		}
+	}
+
+	async #hold(socket, method, frame, outcome) {
+		const released = this.#wait(this.holdTimeoutMs, `release of a held ${method}`);
+		const delivered = this.#wait(this.holdTimeoutMs, `delivery of a held ${method}`);
+		outcome.resolve({
+			release: () => {
+				released.resolve();
+				return delivered.promise;
+			},
+		});
+		try {
+			await released.promise;
 			this.stats.delayedFrames++;
 			// The frame arrives even if its sender has died in the meantime.
 			const reply = await this.replay(method, frame);
 			socket.end(reply);
-			delivered(decodeFrame(reply).value);
-			return;
+			delivered.resolve(decodeFrame(reply).value);
+		} catch (error) {
+			delivered.reject(error);
+			throw error;
 		}
+	}
+
+	async #deliver(socket, method, frame, fault) {
 		const deliveries = [this.replay(method, frame)];
 		if (fault?.kind === "duplicate") {
 			this.stats.duplicatedFrames++;
@@ -240,7 +320,7 @@ class FaultyLink {
 		} else {
 			socket.end(replies[0]);
 		}
-		fault?.done({ replies: replies.map((reply) => decodeFrame(reply).value) });
+		fault?.outcome.resolve({ replies: replies.map((reply) => decodeFrame(reply).value) });
 	}
 
 	/** Sends a raw frame to the receiver, now. */
@@ -255,14 +335,27 @@ class FaultyLink {
 		return entry.frame;
 	}
 
-	close() {
-		return new Promise((resolveClose) => this.server.close(() => resolveClose()));
+	/** Rejects everything that waits on this link and frees its port. Also right for a link that never opened. */
+	async close(reason = new Error(`${this.name} is closed`)) {
+		this.closed = true;
+		this.#rejectPending(reason);
+		const closed = new Promise((resolveClose) => this.server.close(() => resolveClose()));
+		for (const socket of this.sockets) socket.destroy();
+		await closed;
 	}
 }
 
 // --- Cluster --------------------------------------------------------------------------------------------------
 
-async function createCluster(directory, seed, stats) {
+/**
+ * Describes the nine shards and opens the proxies between them. No process is started.
+ * @param directory - Directory for the shard databases.
+ * @param seed - Workload seed.
+ * @param stats - Counters, child processes and proxies of the run. A proxy is registered in `stats.links` before it
+ * opens, so that the caller can close it even when this function throws.
+ * @returns The cluster.
+ */
+export async function createCluster(directory, seed, stats) {
 	const random = seededRandom(seed);
 	const key = (signerId) => deriveKey(seed, signerId);
 	const guildCreator = key("guild-creator");
@@ -344,7 +437,7 @@ async function createCluster(directory, seed, stats) {
 		),
 	};
 	const shards = {};
-	const links = {};
+	const { links } = stats;
 	const routesOf = {
 		"guild-1": Object.keys(TRACK_S_CHANNELS),
 		"town-square": ["dungeon"],
@@ -357,8 +450,10 @@ async function createCluster(directory, seed, stats) {
 	for (const [from, targets] of Object.entries(routesOf)) {
 		for (const to of targets) {
 			const link = new FaultyLink(from, shards[to], stats);
-			await link.open();
+			// A proxy opened after the cleanup has started would never be closed.
+			stats.cancellation?.throwIfAborted();
 			links[link.name] = link;
+			await link.open();
 			shards[from].launch.routes[to] = link.port;
 		}
 	}
@@ -389,8 +484,96 @@ function openSnapshot(cluster, player, snapshot) {
 }
 
 /**
- * Reads the committed state of every inventory and zone, and counts each asset in three independent ways: the
- * inventory library's own oracle, a direct count over the saga ledgers, and the I1-I4 checker for every transfer.
+ * Explains every entry of every destination ledger, starting from the entries and not from the transfers a source
+ * remembers. `checkConservationInvariants` only looks at transfers that some source reserved, so an asset, redemption
+ * or tombstone that appeared out of nowhere would escape it.
+ * @param states - Opened snapshot of each player.
+ * @param genesis - Asset each player started with.
+ * @returns How many entries were explained.
+ * @throws {AssertionError} When an entry has no lawful origin, or an arrived asset has vanished or been copied.
+ */
+export function auditDestinationLedgers(states, genesis = TRACK_S_ASSETS) {
+	const known = new Set(Object.values(genesis));
+	const reservations = new Map();
+	for (const [player, { source }] of Object.entries(states)) {
+		for (const record of sourceReservations(source)) {
+			const { srcObjectId, nonce } = record.reservation;
+			assert.equal(srcObjectId, source.objectId, `${player} holds a reservation of another source`);
+			reservations.set(sagaTransferKey(srcObjectId, nonce), record);
+		}
+	}
+	const explained = { owned: 0, redeemed: 0, tombstones: 0 };
+	const spendable = new Map();
+	for (const [player, { source, destination, effects }] of Object.entries(states)) {
+		const label = (key) => `${player}: ${key.replace("\0", "/")}`;
+		const effectKeys = (kind) =>
+			effects.filter((e) => e.kind === kind).map((e) => sagaTransferKey(e.srcObjectId, e.nonce));
+		/** The reservation a ledger entry decided, which must name this player and still be compatible with it. */
+		const origin = (key, reservationDigest, phases) => {
+			const record = reservations.get(key);
+			assert(record !== undefined, `${label(key)} has no reservation at its source`);
+			assert.equal(record.reservationDigest, reservationDigest, `${label(key)} decided another reservation`);
+			assert.equal(record.reservation.dstObjectId, destination.objectId, `${label(key)} was sent elsewhere`);
+			assert.equal(record.reservation.recipient, player, `${label(key)} was sent to someone else`);
+			assert(record.sealedAtEpoch !== undefined, `${label(key)} was decided before its reserve sealed`);
+			assert(phases.includes(record.phase), `${label(key)} contradicts its source, which has it ${record.phase}`);
+			return record;
+		};
+
+		const arrivals = new Map();
+		for (const [key, { reservation, reservationDigest }] of destination.redeemedByKey) {
+			const { reservation: reserved } = origin(key, reservationDigest, ["reserved", "finalized"]);
+			assert.deepEqual({ ...reservation }, { ...reserved }, `${label(key)} was redeemed with other terms`);
+			assert(!destination.nonRedemptionTombstones.has(key), `${label(key)} is both redeemed and refused`);
+			assert(!arrivals.has(reserved.assetId), `${player} redeemed ${reserved.assetId} twice`);
+			arrivals.set(reserved.assetId, key);
+			explained.redeemed++;
+		}
+		for (const [key, { reservationDigest }] of destination.nonRedemptionTombstones) {
+			origin(key, reservationDigest, ["reserved", "aborted"]);
+			explained.tombstones++;
+		}
+		assert.deepEqual(
+			effectKeys("redeemed").sort(),
+			[...destination.redeemedByKey.keys()].sort(),
+			`${player}: redeemed`
+		);
+		assert.deepEqual(
+			effectKeys("tombstoned").sort(),
+			[...destination.nonRedemptionTombstones.keys()].sort(),
+			`${player}: tombstoned`
+		);
+
+		// A saga destination starts empty here: genesis assets are held by the source half.
+		const departed = new Set(
+			sourceReservations(source)
+				.filter((record) => record.phase !== "aborted")
+				.map((record) => record.reservation.assetId)
+		);
+		for (const [asset, holder] of destination.ownedAssets) {
+			assert(known.has(asset), `${player} owns the phantom asset ${asset}`);
+			assert.equal(holder, player, `${player} holds ${asset} for ${holder}`);
+			assert(arrivals.has(asset), `${player} owns ${asset}, which no transfer brought`);
+			assert(source.activeAssets.has(asset) || departed.has(asset), `${asset} reached ${player} and vanished`);
+			explained.owned++;
+		}
+		assert.equal(destination.ownedAssets.size, arrivals.size, `${player} lost an arrived asset`);
+
+		for (const [asset, holder] of source.activeAssets) {
+			assert(known.has(asset), `${player} can spend the phantom asset ${asset}`);
+			assert.equal(holder, player, `${player} can spend ${asset} of ${holder}`);
+			assert(genesis[player] === asset || arrivals.has(asset), `${player} can spend ${asset} without a lawful origin`);
+			assert(!spendable.has(asset), `${asset} is spendable by both ${spendable.get(asset)} and ${player}`);
+			spendable.set(asset, player);
+		}
+	}
+	return explained;
+}
+
+/**
+ * Reads the committed state of every inventory and zone, and counts each asset in four independent ways: the
+ * inventory library's own oracle, a direct count over the saga ledgers, the I1-I4 checker for every transfer, and an
+ * explanation of every destination ledger entry.
  * A dead shard is read from its files.
  */
 async function audit(cluster, label, audits) {
@@ -409,6 +592,7 @@ async function audit(cluster, label, audits) {
 	const byLibrary = assertGlobalAssetConservation(Object.values(states).map((state) => state.inventory));
 	assert.deepEqual(Object.fromEntries([...byLibrary].sort()), Object.fromEntries(Object.entries(expected).sort()));
 
+	const ledgerEntries = auditDestinationLedgers(states);
 	const locations = Object.fromEntries(assets.map((asset) => [asset, []]));
 	let transfers = 0;
 	for (const [player, { source }] of Object.entries(states)) {
@@ -447,7 +631,7 @@ async function audit(cluster, label, audits) {
 		}
 	}
 	const holders = Object.fromEntries(Object.entries(locations).map(([asset, [place]]) => [asset, place]));
-	audits.push({ label, counts, holders, presence, transfersChecked: transfers, assetsInZones: 0 });
+	audits.push({ label, counts, holders, presence, transfersChecked: transfers, ledgerEntries, assetsInZones: 0 });
 	return states;
 }
 
@@ -656,6 +840,60 @@ async function tradeAcrossZones(cluster, audits) {
 	return { arrivals, afterCrash: swordReplies, shield: shieldReplies, orderOnBobToAlice: order };
 }
 
+// --- Phase 2b: zone crossings that go stale or lose their reply --------------------------------------------------
+
+async function zoneCrossingRecovery(cluster) {
+	const { shards, links, pins, random } = cluster;
+	const [town, dungeon] = [shards["town-square"], shards.dungeon];
+	const position = () => ({ x: random(100), y: random(100) });
+	const holding = async (shard) => [
+		...ZoneWorldShard.restore((await shard.call("zone.snapshot")).bytes).playerPositions.keys(),
+	];
+	for (const player of ["carol", "dave"]) {
+		const presence = { ...position(), inventoryObjectId: pins[player].objectId };
+		await town.call("zone.join", { playerId: player, position: presence });
+	}
+
+	// Carol overtakes Dave, so his receipt is for a dungeon epoch that has passed. He crosses with a new one.
+	const held = links["town-square->dungeon"].inject("hold", "zone.arrive");
+	const daveCrosses = town.call("zone.cross", { playerId: "dave", to: "dungeon", target: position() });
+	daveCrosses.catch(() => undefined);
+	const { release } = await held;
+	const overtaking = await town.call("zone.cross", { playerId: "carol", to: "dungeon", target: position() });
+	assert.deepEqual(overtaking, { status: "accepted", attempts: 1 });
+	const stale = await rejection(release());
+	assert.equal(stale, "stale-receipt");
+	const renewed = await daveCrosses;
+	assert.deepEqual(renewed, { status: "accepted", attempts: 2 });
+
+	// The town commits Carol's return and dies. The dungeon never hears of it, and dies as well.
+	const back = links["dungeon->town-square"];
+	const crash = back.inject("crash-after-commit", "zone.arrive");
+	const cross = () => dungeon.call("zone.cross", { playerId: "carol", to: "town-square", target: position() });
+	await assert.rejects(cross(), /connection-lost/u);
+	assert.deepEqual(
+		(await crash).replies.map((reply) => reply.status),
+		["accepted"]
+	);
+	assert(!town.alive);
+	const lost = back.lastFrame("zone.arrive");
+	await dungeon.sigkill();
+	await Promise.all([town.respawn(), dungeon.respawn()]);
+	const duplicated = { town: await holding(town), dungeon: await holding(dungeon) };
+	assert(duplicated.town.includes("carol") && duplicated.dungeon.includes("carol"), "the reply was not lost");
+
+	// Only the receipt that was committed before it was sent can be recognized as the one that already arrived.
+	const recovered = await cross();
+	assert.deepEqual(recovered, { status: "duplicate", attempts: 1 });
+	assert.deepEqual(back.lastFrame("zone.arrive"), lost, "the retry did not send the same receipt");
+	assert.equal(back.log.filter((entry) => entry.method === "zone.arrive").length, 2);
+	assert(!(await holding(dungeon)).includes("carol"));
+	// The receipt is spent, so the next crossing gets one of its own.
+	const again = await town.call("zone.cross", { playerId: "carol", to: "dungeon", target: position() });
+	assert.deepEqual(again, { status: "accepted", attempts: 1 });
+	return { stale, renewed, duplicated, recovered };
+}
+
 // --- Phase 3: partition, tombstone, crash, late certificate ---------------------------------------------------------
 
 async function partitionAndTombstone(cluster, audits) {
@@ -809,15 +1047,20 @@ async function retiredAuthority(cluster, audits) {
 
 /**
  * Runs all phases and returns the evidence. Rejects on the first violated expectation. Either way every child process
- * is dead and the temporary directory is gone when it settles.
- * @param options - Workload seed.
+ * is dead, every proxy is closed and the temporary directory is gone when it settles.
+ * @param options - Run options.
+ * @param options.seed - Workload seed.
+ * @param options.deadlineMs - Time after which the run is cancelled. Cleanup follows, so allow for some more.
  * @returns Evidence of each phase, all audits, fault counts and process accounting.
  */
-export async function runTrackSCrossShardChaos({ seed = TRACK_S_DEFAULT_SEED } = {}) {
+export async function runTrackSCrossShardChaos({ seed = TRACK_S_DEFAULT_SEED, deadlineMs = TRACK_S_DEADLINE_MS } = {}) {
 	const started = performance.now();
 	const directory = mkdtempSync(join(tmpdir(), "track-s-chaos-"));
+	const deadline = new AbortController();
 	const stats = {
 		children: [],
+		links: {},
+		cancellation: deadline.signal,
 		sigkills: [],
 		respawns: 0,
 		droppedConnections: 0,
@@ -826,6 +1069,7 @@ export async function runTrackSCrossShardChaos({ seed = TRACK_S_DEFAULT_SEED } =
 		lostReplies: 0,
 	};
 	const audits = [];
+	/** @type {Record<string, any>} */
 	const phases = {};
 	// If this process exits without reaching `finally`, take the children along. SIGKILL of this process is covered by
 	// the shards themselves, which exit when their stdin ends.
@@ -834,17 +1078,29 @@ export async function runTrackSCrossShardChaos({ seed = TRACK_S_DEFAULT_SEED } =
 		rmSync(directory, { recursive: true, force: true });
 	};
 	process.once("exit", killAll);
+	/** Kills every shard and closes every proxy, which fails whatever still waits for either. */
+	const tearDown = (reason) =>
+		Promise.all([
+			...stats.children.map(async (child) => {
+				if (child.exitCode !== null || child.signalCode !== null) return;
+				const exited = once(child, "exit");
+				child.kill("SIGKILL");
+				await exited;
+			}),
+			...Object.values(stats.links).map((link) => link.close(reason)),
+		]);
 	let cluster;
-	try {
+	const workload = async () => {
 		cluster = await createCluster(directory, seed, stats);
 		const shards = Object.values(cluster.shards);
-		await Promise.all(shards.map((shard) => shard.start()));
+		await Promise.all(shards.map((shard) => shard.start({ reopen: false })));
 		assert.equal(new Set(stats.children.map((child) => child.pid)).size, shards.length);
 		await audit(cluster, "genesis", audits);
 		const holders = { ...audits[0].holders };
 		const presence = {};
 		// Every phase ends with an audit, which must find exactly the moves that the phase claims to have made.
 		const run = async (name, phase, moves = {}) => {
+			deadline.signal.throwIfAborted();
 			const phaseStarted = performance.now();
 			const evidence = await phase(cluster, audits);
 			await audit(cluster, `after ${name}`, audits);
@@ -855,24 +1111,33 @@ export async function runTrackSCrossShardChaos({ seed = TRACK_S_DEFAULT_SEED } =
 		await run("guildRevocation", guildRevocation);
 		Object.assign(presence, { alice: "dungeon", bob: "dungeon" });
 		await run("tradeAcrossZones", tradeAcrossZones, { "sword-1": "bob", "shield-2": "alice" });
+		Object.assign(presence, { carol: "dungeon", dave: "dungeon" });
+		await run("zoneCrossingRecovery", zoneCrossingRecovery);
 		await run("partitionAndTombstone", partitionAndTombstone);
 		await run("archivedRedemption", archivedRedemption, { "shield-2": "carol" });
 		await run("retiredAuthority", retiredAuthority, { "crown-4": "bob" });
 		assert(shards.every((shard) => shard.alive));
+	};
+	const expired = Promise.withResolvers();
+	const timer = setTimeout(() => {
+		const reason = new Error(`Track S chaos run exceeded its deadline of ${deadlineMs} ms`);
+		deadline.abort(reason);
+		expired.reject(reason);
+	}, deadlineMs);
+	try {
+		const running = workload();
+		// After a cancellation the workload fails too, but nobody waits for it any more.
+		running.catch(() => undefined);
+		await Promise.race([running, expired.promise]);
 	} finally {
-		await Promise.all(
-			stats.children.map(async (child) => {
-				if (child.exitCode !== null || child.signalCode !== null) return;
-				const exited = once(child, "exit");
-				child.kill("SIGKILL");
-				await exited;
-			})
-		);
+		clearTimeout(timer);
+		// Also after a failure: another branch of the workload may still be about to start a process.
+		if (!deadline.signal.aborted) deadline.abort(new Error("Track S chaos run is over"));
+		await tearDown(deadline.signal.reason);
 		process.removeListener("exit", killAll);
-		await Promise.all(Object.values(cluster?.links ?? {}).map((link) => link.close()));
 		rmSync(directory, { recursive: true, force: true });
 	}
-	const { children, sigkills, ...faults } = stats;
+	const { children, sigkills, links, cancellation: _cancellation, ...faults } = stats;
 	return {
 		seed,
 		durationMs: Math.round(performance.now() - started),
@@ -882,6 +1147,7 @@ export async function runTrackSCrossShardChaos({ seed = TRACK_S_DEFAULT_SEED } =
 			pids: children.map((child) => child.pid),
 			orphans: children.filter((child) => isRunning(child.pid)).length,
 		},
+		openProxies: Object.values(links).filter((link) => link.server.listening).length,
 		faults: { ...faults, sigkills },
 		phases,
 		audits,
