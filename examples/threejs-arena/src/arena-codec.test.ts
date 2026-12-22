@@ -14,6 +14,7 @@ import {
 	ARENA_POSE_FRAME_BYTES,
 	ARENA_PULSE_FRAME_BYTES,
 	decodeArenaEphemeralFrame,
+	encodeArenaAoiSub,
 	encodeArenaPose,
 	encodeArenaPulse,
 } from "./arena-codec";
@@ -226,5 +227,72 @@ describe("arena-interpolation: smooth remote 3D avatar tracking", () => {
 		expect(applyRemoteAvatarPose(track, { ...initial, seq: 12, x: 10, z: 10 }, 1_050)).toBe(true);
 		expect(track.x).toBe(10);
 		expect(track.z).toBe(10);
+	});
+});
+
+describe("ARENA_FRAME_AOI_SUB", () => {
+	const sub = {
+		seq: 0x12345678,
+		sentAtMs: 123.5,
+		x: -12,
+		y: 18,
+		z: 13,
+		enterRadius: 3,
+		exitRadius: 4.5,
+		cellSize: 4,
+		maxPeers: 32,
+		enabled: true,
+		verticalFilter: false,
+	};
+	it("round trips exact-sized transferable buffers and offset views", () => {
+		const bytes = encodeArenaAoiSub(sub);
+		expect(bytes.buffer.byteLength).toBe(41);
+		expect([...bytes.slice(0, 8)]).toEqual([61, 1, 3, 1, 120, 86, 52, 18]);
+		const wrapped = new Uint8Array(43);
+		wrapped.set(bytes, 1);
+		expect(decodeArenaEphemeralFrame(wrapped.subarray(1, 42))).toEqual({ ...sub, kind: "aoi-sub" });
+		expect(decodeArenaEphemeralFrame(bytes.slice(1))).toBeUndefined();
+		expect(decodeArenaEphemeralFrame(wrapped)).toBeUndefined();
+	});
+	it("rejects invalid fields before encoding", () => {
+		for (const bad of [
+			{ seq: -1 },
+			{ seq: 2 ** 32 },
+			{ sentAtMs: Infinity },
+			{ x: NaN },
+			{ y: 19 },
+			{ z: -14 },
+			{ enterRadius: 0 },
+			{ exitRadius: 2.9 },
+			{ cellSize: 0 },
+			{ maxPeers: 256 },
+			{ maxPeers: 0 },
+			{ maxPeers: 1.5 },
+		]) {
+			expect(() => encodeArenaAoiSub({ ...sub, ...bad })).toThrow();
+		}
+	});
+	it("rejects malformed frames on ingress", () => {
+		for (const [offset, value] of [
+			[0, 0],
+			[1, 2],
+			[2, 4],
+			[3, 4],
+			[8, Infinity],
+			[16, NaN],
+			[20, -2],
+			[24, 14],
+			[28, 0],
+			[32, 2],
+			[36, Infinity],
+			[40, 0],
+		]) {
+			const bytes = encodeArenaAoiSub(sub);
+			const view = new DataView(bytes.buffer);
+			if (offset === 8) view.setFloat64(offset, value, true);
+			else if (offset < 4 || offset === 40) view.setUint8(offset, value);
+			else view.setFloat32(offset, value, true);
+			expect(decodeArenaEphemeralFrame(bytes)).toBeUndefined();
+		}
 	});
 });

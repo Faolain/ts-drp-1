@@ -66,7 +66,7 @@ export const ARENA_EPHEMERAL_OPTIONS: EphemeralChannelOptions = Object.freeze({
 	wireVersion: 4 as const,
 	maxMessageBytes: 1_024,
 	maxSequencedKeys: 16,
-	maxSequencedSenders: 16,
+	maxSequencedSenders: 32,
 	receiveRateLimit: Object.freeze({
 		messagesPerSecond: 160,
 		burstMessages: 64,
@@ -214,6 +214,7 @@ export function createArenaRoom(
 	let lastIssueMs: number | null = null;
 	let issueCount = 0;
 	let closeRequested = false;
+	let peerTimer: ReturnType<typeof setInterval> | undefined;
 	let opening: Promise<ArenaSnapshot> | undefined;
 	let closing: Promise<void> | undefined;
 	let manualRolloverInFlight: Promise<Readonly<{ readonly epoch: number; readonly rolloverMs: number }>> | undefined;
@@ -472,6 +473,15 @@ export function createArenaRoom(
 			}
 			const readySnapshot = snapshot();
 			emit();
+			// Transport authorization can change independently of durable room projections.
+			let previous = readySnapshot.ephemeral.authorizedPeers.join(",");
+			peerTimer = setInterval(() => {
+				const next = ephemeralManager.authorizedPeers().join(",");
+				if (next !== previous) {
+					previous = next;
+					emit();
+				}
+			}, 250);
 			return readySnapshot;
 		} catch (error) {
 			stopRoomAdopted?.();
@@ -637,6 +647,7 @@ export function createArenaRoom(
 			closeRequested = true;
 			const attempt = (async (): Promise<void> => {
 				await opening?.catch(() => undefined);
+				clearInterval(peerTimer);
 				await manualRolloverInFlight?.catch(() => undefined);
 				stopRoomAdopted?.();
 				stopRoomAdopted = undefined;
