@@ -81,7 +81,12 @@ export function verifyDomainPayload(
 	}
 }
 
+function isNonNullRecord(value: unknown): boolean {
+	return typeof value === "object" && value !== null;
+}
+
 export function validateAuthoritySet(authority: AuthoritySet): string | null {
+	if (!isNonNullRecord(authority)) return "invalid-authority-set";
 	if (authority.profile !== "creator-certified" && authority.profile !== "bft-quorum") {
 		return "invalid-authority-profile";
 	}
@@ -97,6 +102,7 @@ export function validateAuthoritySet(authority: AuthoritySet): string | null {
 	const seenIds = new Set<string>();
 	const seenKeys = new Set<string>();
 	for (const signer of authority.signers) {
+		if (!isNonNullRecord(signer)) return "invalid-signer-entry";
 		if (!isValidIdentifier(signer.id)) return "invalid-signer-id";
 		if (!(signer.publicKey instanceof Uint8Array) || signer.publicKey.byteLength !== 32) {
 			return "invalid-signer-public-key";
@@ -130,6 +136,7 @@ export function verifyQuorumSignatures(
 	const seen = new Set<string>();
 	const verifiedSigners: string[] = [];
 	for (const entry of signatures) {
+		if (!isNonNullRecord(entry)) return { ok: false, reason: "invalid-signature-entry" };
 		if (!isValidIdentifier(entry.signerId)) return { ok: false, reason: "invalid-signature-signer-id" };
 		if (seen.has(entry.signerId)) return { ok: false, reason: "duplicate-quorum-signer" };
 		const publicKey = signerMap.get(entry.signerId);

@@ -65,6 +65,17 @@ export interface AuthorityChain {
 	readonly handoffs: readonly AuthorityHandoffLink[];
 }
 
+/**
+ * Compact governance watermark remembered by a verifier after observing a valid authority handoff.
+ * Prevents a retired authority from omitting a previously observed handoff on later epochs.
+ */
+export interface ObservedAuthorityHandoff {
+	readonly fromAuthorityEpoch: number;
+	readonly effectiveEpoch: number;
+	readonly previousAuthorityDigest: string;
+	readonly nextAuthorityDigest: string;
+}
+
 export interface VerifiedAuthorityState {
 	readonly objectId: string;
 	readonly authorityEpoch: number;

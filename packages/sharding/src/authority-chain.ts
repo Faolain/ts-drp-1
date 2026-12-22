@@ -18,8 +18,66 @@ import {
 	type EpochSealCert,
 	type EpochSealVerifyResult,
 	type ObjectTrustPin,
+	type ObservedAuthorityHandoff,
 	SHARDING_DOMAINS,
 } from "./types.js";
+
+function isRecord(value: unknown): boolean {
+	return typeof value === "object" && value !== null;
+}
+
+/** Extracts compact observed handoff watermarks from a verified authority chain. */
+export function extractObservedAuthorityHandoffs(chain: AuthorityChain): readonly ObservedAuthorityHandoff[] {
+	return chain.handoffs.map((link) => ({
+		fromAuthorityEpoch: link.fromAuthorityEpoch,
+		effectiveEpoch: link.effectiveEpoch,
+		previousAuthorityDigest: link.previousAuthorityDigest,
+		nextAuthorityDigest: link.nextAuthorityDigest,
+	}));
+}
+
+/**
+ * Checks a verified authority chain against previously observed handoffs for the same object.
+ * Rejects forks of any observed handoff link AND rejects omitting an observed handoff whose
+ * `effectiveEpoch <= targetEpoch`, while still allowing legitimate historical proofs for earlier epochs.
+ */
+export function verifyObservedAuthorityHandoffs(
+	chain: AuthorityChain,
+	observedHandoffs: readonly ObservedAuthorityHandoff[],
+	targetEpoch: number
+): string | null {
+	if (!Array.isArray(observedHandoffs)) return "invalid-observed-handoffs";
+	const commonLength = Math.min(observedHandoffs.length, chain.handoffs.length);
+	for (let i = 0; i < commonLength; i++) {
+		const observed = observedHandoffs[i];
+		const link = chain.handoffs[i];
+		if (!isRecord(observed) || !isRecord(link)) return "invalid-observed-handoffs";
+		if (
+			link.fromAuthorityEpoch !== observed.fromAuthorityEpoch ||
+			link.effectiveEpoch !== observed.effectiveEpoch ||
+			link.previousAuthorityDigest !== observed.previousAuthorityDigest ||
+			link.nextAuthorityDigest !== observed.nextAuthorityDigest
+		) {
+			return "authority-handoff-chain-fork";
+		}
+	}
+	if (chain.handoffs.length < observedHandoffs.length) {
+		const firstOmitted = observedHandoffs[chain.handoffs.length];
+		if (firstOmitted !== undefined && targetEpoch >= firstOmitted.effectiveEpoch) {
+			return "authority-handoff-superseded";
+		}
+	}
+	return null;
+}
+
+/** Merges a verified chain's handoffs into the monotonic observed-handoffs prefix for an object. */
+export function mergeObservedAuthorityHandoffs(
+	existing: readonly ObservedAuthorityHandoff[],
+	chain: AuthorityChain
+): readonly ObservedAuthorityHandoff[] {
+	const incoming = extractObservedAuthorityHandoffs(chain);
+	return incoming.length > existing.length ? incoming : existing;
+}
 
 export interface SignerKeyMaterial {
 	readonly signerId: string;
@@ -190,10 +248,14 @@ export function mintAuthorityHandoffLink(input: {
 export function verifyAuthorityChain(
 	chain: AuthorityChain,
 	expectedPin: ObjectTrustPin,
-	targetEpoch: number
+	targetEpoch: number,
+	observedHandoffs?: readonly ObservedAuthorityHandoff[]
 ): AuthorityChainVerifyResult {
 	if (!Number.isSafeInteger(targetEpoch) || targetEpoch < 0) {
 		return { ok: false, reason: "invalid-target-epoch" };
+	}
+	if (!isRecord(expectedPin) || !isRecord(chain) || !isRecord(chain.pin) || !Array.isArray(chain.handoffs)) {
+		return { ok: false, reason: "invalid-authority-chain-structure" };
 	}
 	const expectedErr = validateAuthoritySet(expectedPin.genesisAuthority);
 	if (expectedErr !== null) return { ok: false, reason: `invalid-expected-pin:${expectedErr}` };
@@ -245,6 +307,7 @@ export function verifyAuthorityChain(
 	let appliedHandoffs = 0;
 
 	for (const link of chain.handoffs) {
+		if (!isRecord(link)) return { ok: false, reason: "invalid-handoff-link" };
 		if (link.objectId !== expectedPin.objectId) return { ok: false, reason: "handoff-object-id-mismatch" };
 		if (link.fromAuthorityEpoch !== currentEpoch) return { ok: false, reason: "handoff-from-epoch-mismatch" };
 		if (!Number.isSafeInteger(link.effectiveEpoch) || link.effectiveEpoch <= currentEpoch) {
@@ -284,6 +347,11 @@ export function verifyAuthorityChain(
 			activeDigest = currentDigest;
 			appliedHandoffs++;
 		}
+	}
+
+	if (observedHandoffs !== undefined) {
+		const watermarkError = verifyObservedAuthorityHandoffs(chain, observedHandoffs, targetEpoch);
+		if (watermarkError !== null) return { ok: false, reason: watermarkError };
 	}
 
 	return {
@@ -361,8 +429,12 @@ export function mintEpochSealCert(input: {
 export function verifyEpochSealCert(
 	cert: EpochSealCert,
 	chain: AuthorityChain,
-	expectedPin: ObjectTrustPin
+	expectedPin: ObjectTrustPin,
+	observedHandoffs?: readonly ObservedAuthorityHandoff[]
 ): EpochSealVerifyResult {
+	if (!isRecord(cert) || !isRecord(expectedPin)) {
+		return { ok: false, reason: "invalid-seal-cert-header" };
+	}
 	if (cert.kind !== "ts-drp-epoch-seal-cert" || cert.version !== 1) {
 		return { ok: false, reason: "invalid-seal-cert-header" };
 	}
@@ -376,7 +448,7 @@ export function verifyEpochSealCert(
 	if (!Number.isSafeInteger(cert.archiveIndexSize) || cert.archiveIndexSize < 0) {
 		return { ok: false, reason: "seal-archive-index-size-invalid" };
 	}
-	const chainResult = verifyAuthorityChain(chain, expectedPin, cert.epoch);
+	const chainResult = verifyAuthorityChain(chain, expectedPin, cert.epoch, observedHandoffs);
 	if (!chainResult.ok) return { ok: false, reason: `authority-chain-invalid:${chainResult.reason}` };
 	if (cert.authorityEpoch !== chainResult.state.authorityEpoch) {
 		return { ok: false, reason: "seal-authority-epoch-mismatch" };

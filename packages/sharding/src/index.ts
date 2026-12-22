@@ -1,7 +1,7 @@
 import {
 	type DestinationRedeemResult,
-	type DestinationSagaShardState,
 	destinationRedeemVerifiedCert,
+	type DestinationSagaShardState,
 } from "./conservation-saga.js";
 import { verifyTransferCert } from "./transfer-cert.js";
 import type { ObjectTrustPin, TransferCert } from "./types.js";
@@ -10,11 +10,14 @@ export {
 	authoritySetDigest,
 	createObjectTrustPin,
 	deriveCreatorBoundObjectId,
+	extractObservedAuthorityHandoffs,
+	mergeObservedAuthorityHandoffs,
 	mintAuthorityHandoffLink,
 	mintEpochSealCert,
 	verifyAuthorityChain,
 	verifyCreatorBoundObjectId,
 	verifyEpochSealCert,
+	verifyObservedAuthorityHandoffs,
 } from "./authority-chain.js";
 export type { SignerKeyMaterial } from "./authority-chain.js";
 export {
@@ -168,6 +171,7 @@ export type {
 	EpochSealVerifyResult,
 	GuildStateCert,
 	ObjectTrustPin,
+	ObservedAuthorityHandoff,
 	PruningGuardDecision,
 	SagaAssetStatus,
 	SagaReservationPhase,
