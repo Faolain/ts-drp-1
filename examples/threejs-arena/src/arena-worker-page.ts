@@ -27,6 +27,7 @@ import { getArenaNetworkConfigFromEnv } from "./network-config";
 /**
  * Starts the Arena in a dedicated room worker, falling back to `fallback` if unsupported.
  * @param fallback - Main-thread fallback entrypoint.
+ * @returns A promise that resolves after startup.
  */
 export async function mainWithRoomWorker(fallback: () => Promise<void>): Promise<void> {
 	const identity = await acquireBrowserIdentity({
@@ -70,10 +71,6 @@ export async function mainWithRoomWorker(fallback: () => Promise<void>): Promise
 		const net = value as ArenaWorkerNetwork;
 		for (const listener of networkListeners) listener(net);
 	});
-	handle.onCrash((error) => {
-		console.error("Arena room worker crashed", error);
-	});
-
 	const bridge: ArenaTransportBridge = {
 		mode: "worker",
 		create: async (enrollments) => {
@@ -113,6 +110,11 @@ export async function mainWithRoomWorker(fallback: () => Promise<void>): Promise
 	};
 
 	const unmount = mountArenaPage(bridge);
+	handle.onCrash((error) => {
+		unmount();
+		console.error("Arena room worker crashed", error);
+	});
+
 	window.addEventListener(
 		"beforeunload",
 		() => {

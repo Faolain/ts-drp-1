@@ -16,6 +16,7 @@ import {
 	gridCellToWorld,
 	worldToGridCell,
 } from "./arena-blocks";
+import type { ArenaAoiSubscription } from "./arena-codec";
 
 export const AVATAR_PALETTE_HEX = [
 	0x00e5ff, // Cyan
@@ -91,6 +92,8 @@ export interface ArenaSceneController {
 	getCameraMode(): CameraMode;
 	syncDurableBlocks(blocks: readonly ArenaVoxelBlock[]): void;
 	updateLocalAvatar(pose: AvatarRenderPose): void;
+	updateAoi(sub: ArenaAoiSubscription, visible: boolean): void;
+	isRemoteVisible(id: string): boolean;
 	updateRemoteAvatars(poses: ReadonlyMap<string, AvatarRenderPose>): void;
 	setHoverCell(
 		cell: Readonly<{ x: number; z: number }> | undefined,
@@ -347,6 +350,36 @@ function createRenderer(canvas: HTMLCanvasElement): THREE.WebGLRenderer | undefi
 export function createArenaScene(canvas: HTMLCanvasElement): ArenaSceneController {
 	const renderer = createRenderer(canvas);
 	const scene = new THREE.Scene();
+	const volume = new THREE.Group();
+	const sphere = new THREE.Mesh(
+		new THREE.SphereGeometry(1, 24, 12),
+		new THREE.MeshBasicMaterial({
+			color: 0x5beaff,
+			wireframe: true,
+			transparent: true,
+			opacity: 0.11,
+			depthWrite: false,
+		})
+	);
+	const ring = (opacity: number): THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial> => {
+		const mesh = new THREE.Mesh(
+			new THREE.RingGeometry(0.994, 1, 128),
+			new THREE.MeshBasicMaterial({
+				color: 0x5beaff,
+				transparent: true,
+				opacity,
+				depthWrite: false,
+				side: THREE.DoubleSide,
+			})
+		);
+		mesh.rotation.x = -Math.PI / 2;
+		mesh.position.y = 0.045;
+		return mesh;
+	};
+	const inner = ring(0.8),
+		outer = ring(0.32);
+	volume.add(sphere, inner, outer);
+	scene.add(volume);
 	scene.background = new THREE.Color(0x0f1e3d);
 	scene.fog = new THREE.FogExp2(0x132645, 0.0155);
 
@@ -581,6 +614,15 @@ export function createArenaScene(canvas: HTMLCanvasElement): ArenaSceneControlle
 			lastLocalPose = pose;
 			updateAvatarRig(localRig, pose);
 		},
+		updateAoi(sub, visible): void {
+			volume.visible = visible;
+			volume.position.set(sub.x, 0, sub.z);
+			sphere.position.y = sub.y;
+			sphere.scale.setScalar(sub.enterRadius);
+			inner.scale.setScalar(sub.enterRadius);
+			outer.scale.setScalar(sub.exitRadius);
+		},
+		isRemoteVisible: (id) => remoteRigs.has(id),
 		updateRemoteAvatars(poses: ReadonlyMap<string, AvatarRenderPose>): void {
 			for (const [peerId, pose] of poses) {
 				let rig = remoteRigs.get(peerId);
@@ -594,6 +636,12 @@ export function createArenaScene(canvas: HTMLCanvasElement): ArenaSceneControlle
 			for (const [peerId, rig] of remoteRigs) {
 				if (!poses.has(peerId)) {
 					scene.remove(rig.root);
+					rig.root.traverse((obj) => {
+						if (obj instanceof THREE.Mesh) {
+							obj.geometry.dispose();
+							obj.material.dispose();
+						}
+					});
 					rig.labelSprite.material.map?.dispose();
 					rig.labelSprite.material.dispose();
 					remoteRigs.delete(peerId);
@@ -791,6 +839,10 @@ export function createArenaScene(canvas: HTMLCanvasElement): ArenaSceneControlle
 			blockEdgeMat.dispose();
 			beaconCrystalGeo.dispose();
 			beaconHaloGeo.dispose();
+			for (const mesh of [sphere, inner, outer]) {
+				mesh.geometry.dispose();
+				mesh.material.dispose();
+			}
 			floorTex.dispose();
 			renderer?.dispose();
 		},

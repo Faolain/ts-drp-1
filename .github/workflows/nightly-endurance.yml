@@ -28,7 +28,7 @@ jobs:
           - suite: e4-04-zone-bandwidth
             command: pnpm exec playwright test --config playwright.e4-04-zone-bandwidth.config.ts --fail-on-flaky-tests
           - suite: threejs-arena
-            command: pnpm exec playwright test --config examples/threejs-arena/playwright.config.ts threejs-arena.spec.ts --fail-on-flaky-tests
+            command: pnpm exec playwright test --config examples/threejs-arena/playwright.config.ts threejs-arena.spec.ts e2e/aoi-3d.spec.ts --fail-on-flaky-tests
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4

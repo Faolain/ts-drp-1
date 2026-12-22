@@ -7,6 +7,7 @@ import type { HostMigrationState } from "@ts-drp/example-v3-room";
 import type { RoomWorkerEphemeralFrame, RoomWorkerEphemeralPublishInput } from "@ts-drp/room-worker";
 import * as THREE from "three";
 
+import { ArenaAoi, type ArenaAoiTelemetry } from "./arena-aoi-3d";
 import {
 	ARENA_BLOCK_STYLES,
 	ARENA_HALF_EXTENT,
@@ -14,7 +15,13 @@ import {
 	type ArenaCellInput,
 	worldToGridCell,
 } from "./arena-blocks";
-import { ARENA_COLOR_COUNT, decodeArenaEphemeralFrame, encodeArenaPose, encodeArenaPulse } from "./arena-codec";
+import {
+	ARENA_COLOR_COUNT,
+	decodeArenaEphemeralFrame,
+	encodeArenaAoiSub,
+	encodeArenaPose,
+	encodeArenaPulse,
+} from "./arena-codec";
 import {
 	applyRemoteAvatarPose,
 	createRemoteAvatarTrack,
@@ -48,6 +55,7 @@ export interface ArenaTransportBridge {
 
 export interface ArenaPageTelemetry {
 	readonly mode: "worker" | "main-thread";
+	readonly aoi: ArenaAoiTelemetry;
 	readonly webglReady: boolean;
 	readonly renderFrames: number;
 	readonly dialable: boolean;
@@ -95,6 +103,9 @@ export interface ArenaDebugApi {
 	hostMigrationBft3of4(targetPeerIds?: readonly string[]): Promise<HostMigrationState>;
 	hostMigrationHandoff(targetPeerId?: string): Promise<HostMigrationState>;
 	hostMigrationSeal(): Promise<HostMigrationState>;
+	setAoiRadius(radius: number): void;
+	setAoiEnabled(enabled: boolean): void;
+	isRemoteVisible(id: string): boolean;
 	firePulse(): void;
 	setCameraMode(mode: CameraMode): void;
 	telemetry(): ArenaPageTelemetry;
@@ -197,6 +208,32 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 		colorIndex: peerColorIndex(currentSnap.localPeerId || "local"),
 	};
 
+	const aoi = new ArenaAoi();
+	const radiusInput = requiredEl<HTMLInputElement>("aoiRadius");
+	const enableInput = requiredEl<HTMLInputElement>("aoiEnabled");
+	const dome = requiredEl<HTMLInputElement>("aoiDome");
+	const metrics = requiredEl<HTMLElement>("aoiMetrics");
+	const radiusLabel = requiredEl<HTMLElement>("aoiRadiusLabel");
+	const setAoiRadius = (radius: number): void => {
+		if (!Number.isFinite(radius) || radius < 3 || radius > 24) throw new RangeError("AOI radius outside 3–24");
+		aoi.radius = radius;
+		radiusInput.value = String(radius);
+		radiusLabel.textContent = radius + " u";
+	};
+	const setAoiEnabled = (enabled: boolean): void => {
+		aoi.enabled = enabled;
+		enableInput.checked = enabled;
+	};
+	radiusInput.oninput = (): void => setAoiRadius(radiusInput.valueAsNumber);
+	dome.onchange = radiusInput.onchange = (): void => canvas.focus();
+	enableInput.onchange = (): void => {
+		setAoiEnabled(enableInput.checked);
+		canvas.focus();
+	};
+	let peers: readonly string[] = [];
+	let visible = new Set<string>();
+	const readAoi = (): ArenaPageTelemetry["aoi"] =>
+		aoi.telemetry(aoi.local(local), peers.length, peers.filter((id) => visible.has(id)).length);
 	const remoteTracks = new Map<string, InterpolatedAvatarState>();
 	const pressedKeys = new Set<string>();
 
@@ -238,6 +275,8 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 	};
 
 	const updateHud = (nowMs: number): void => {
+		const a = readAoi();
+		metrics.textContent = `Cell (${a.localCell.join(", ")}) · ${a.inAoiPeers} in / ${a.culledPeers} culled\nSaved ${a.posesSuppressed + a.pulsesSuppressed} packets · ${a.bytesSaved} B`;
 		const hm = currentSnap.hostMigration;
 		peerIdValue.textContent = shortId(currentSnap.localPeerId);
 		peersCountValue.textContent = `${networkPeers.length} (${currentSnap.connectedRoomPeers.length} room)`;
@@ -357,6 +396,7 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 
 	const applySnapshot = (snap: ArenaSnapshot): void => {
 		currentSnap = snap;
+		peers = snap.ephemeral.authorizedPeers.filter((id) => id !== snap.localPeerId);
 		local.colorIndex = peerColorIndex(snap.localPeerId || "local");
 		if (snap.ready && !spawnedForRole) {
 			spawnedForRole = true;
@@ -392,15 +432,25 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 		updateHud(performance.now());
 	};
 
+	let stopped = false;
+	const stopSimulation = (): void => {
+		stopped = true;
+		window.clearInterval(simulationTimer);
+	};
+	const send = (recipients: readonly string[], key: "pose" | "aoi-sub" | null, payload: Uint8Array): number =>
+		stopped ? 0 : aoi.send(bridge, recipients, key, payload, stopSimulation);
+
 	const publishPoseIfReady = (nowMs: number, force = false): void => {
 		if (!currentSnap.ready) return;
 		const poseKey = `${local.x.toFixed(3)},${local.y.toFixed(3)},${local.z.toFixed(3)},${local.yaw.toFixed(3)},${local.pitch.toFixed(3)},${local.grounded ? 1 : 0}`;
 		const moved = poseKey !== lastSentPoseKey;
-		const intervalMs = moved ? 16 : 100;
+		const intervalMs = moved ? 12 : 100;
 		if (!force && nowMs - lastPoseSentAtMs < intervalMs) return;
 
 		lastPoseSentAtMs = nowMs;
 		lastSentPoseKey = poseKey;
+		const recipients = aoi.poseRecipients(peers.length);
+		if (!recipients.length) return;
 		poseSeq += 1;
 		const payload = encodeArenaPose({
 			seq: poseSeq,
@@ -417,13 +467,9 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 			sprinting: local.sprinting,
 			colorIndex: local.colorIndex,
 		});
-		bridge.sendEphemeral({
-			class: "unreliable-sequenced",
-			key: "pose",
-			payload,
-			transfer: true,
-		});
-		ephemeralSent += 1;
+		const sent = send(recipients, "pose", payload);
+		if (!sent) return;
+		ephemeralSent += sent;
 		sendTimestamps.push(nowMs);
 	};
 
@@ -452,14 +498,15 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 		scene.spawnPulse(pulse);
 		if (currentSnap.ready) {
 			const payload = encodeArenaPulse(pulse);
-			bridge.sendEphemeral({
-				class: "unreliable-unordered",
-				key: null,
-				payload,
-				transfer: true,
-			});
-			ephemeralSent += 1;
-			pulsesSent += 1;
+			// Test the exact endpoints carried on the wire, including codec clamping.
+			const wire = decodeArenaEphemeralFrame(payload);
+			if (wire?.kind !== "pulse") return;
+			const recipients = aoi.pulseRecipients(peers, wire);
+			if (!recipients.length) return;
+			const sent = send(recipients, null, payload);
+			if (!sent) return;
+			ephemeralSent += sent;
+			pulsesSent += sent;
 			sendTimestamps.push(performance.now());
 		}
 	};
@@ -498,11 +545,17 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 		if (decoded === undefined) return;
 		const nowPerf = performance.now();
 		const nowWall = Date.now();
+		if (decoded.kind === "aoi-sub") {
+			if (frame.class === "unreliable-sequenced" && frame.key === "aoi-sub")
+				aoi.receive(frame.sender, decoded, nowPerf);
+			return;
+		}
 		ephemeralReceived += 1;
 		recvTimestamps.push(nowPerf);
 		if (decoded.kind === "pose") {
+			aoi.receivePose(frame.sender, decoded);
 			const existing = remoteTracks.get(frame.sender);
-			if (existing === undefined) {
+			if (existing === undefined || nowWall - existing.lastReceivedAtMs > 1000) {
 				const track = createRemoteAvatarTrack(frame.sender, decoded, nowWall);
 				remoteTracks.set(frame.sender, track);
 				lastRemoteAgeMs = track.lastAgeMs;
@@ -622,7 +675,9 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 
 	// Keyboard & Mouse Controls
 	const isTypingTarget = (target: EventTarget | null): boolean =>
-		target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement;
+		(target instanceof HTMLInputElement && !["range", "checkbox", "button", "radio"].includes(target.type)) ||
+		target instanceof HTMLTextAreaElement ||
+		target instanceof HTMLSelectElement;
 
 	const onKeyDown = (event: KeyboardEvent): void => {
 		if (isTypingTarget(event.target)) return;
@@ -640,6 +695,8 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 		} else if (key === "x") {
 			const cell = aimedForwardCell();
 			if (cell !== undefined) void placeAtCell(cell.x, cell.z, true);
+		} else if (key === "o" && !event.repeat) {
+			dome.checked = !dome.checked;
 		} else if (key === "v") {
 			toggleCameraBtn.click();
 		} else if (key >= "1" && key <= "5") {
@@ -715,11 +772,12 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 	let lastHudMs = lastFrameMs;
 	let rafId = 0;
 
-	const stepFrame = (nowMs: number): void => {
-		if (disposed) return;
-		const dt = Math.max(0.001, Math.min(0.08, (nowMs - lastFrameMs) / 1_000));
-		lastFrameMs = nowMs;
-
+	// Keep movement and subscription heartbeats independent of expensive WebGL frames.
+	let lastTick = performance.now();
+	const tick = (): void => {
+		const nowMs = performance.now();
+		const dt = Math.min(0.08, (nowMs - lastTick) / 1000);
+		lastTick = nowMs;
 		// Keyboard look (Q/E)
 		if (pressedKeys.has("q")) local.yaw += 2.2 * dt;
 		if (pressedKeys.has("e")) local.yaw -= 2.2 * dt;
@@ -765,7 +823,28 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 		}
 
 		// Publish ephemeral 3D pose across the real room-worker proxy!
-		publishPoseIfReady(nowMs);
+		const sub = aoi.local(local);
+		if (currentSnap.ready) {
+			const selection = aoi.update(currentSnap.localPeerId, sub, peers, nowMs);
+			const binding = [currentSnap.epoch, currentSnap.ephemeral.generation, ...peers].join(",");
+			const announcement = aoi.announcement(sub, nowMs, binding);
+			if (announcement && peers.length) send(peers, "aoi-sub", encodeArenaAoiSub(announcement));
+			visible = selection.visible;
+			publishPoseIfReady(nowMs, selection.entered);
+		}
+
+		for (const [peerId, track] of remoteTracks) {
+			if (!visible.has(peerId) || Date.now() - track.lastReceivedAtMs > 1500) remoteTracks.delete(peerId);
+		}
+	};
+	const simulationTimer = window.setInterval(tick, 16);
+	const stepFrame = (nowMs: number): void => {
+		if (disposed) return;
+		const dt = Math.max(0.001, Math.min(0.08, (nowMs - lastFrameMs) / 1_000));
+		lastFrameMs = nowMs;
+
+		const sub = aoi.local(local);
+		scene.updateAoi(sub, dome.checked && sub.enabled);
 
 		// Update local & remote 3D avatars
 		const localHm = currentSnap.hostMigration;
@@ -793,6 +872,7 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 
 		const remotePoses = new Map<string, AvatarRenderPose>();
 		for (const [peerId, track] of remoteTracks) {
+			if (!visible.has(peerId)) continue;
 			stepRemoteAvatarInterpolation(track, dt);
 			remotePoses.set(peerId, {
 				x: track.x,
@@ -832,6 +912,9 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 
 	// Expose clean debug & E2E inspection handle
 	window.__TS_DRP_ARENA__ = Object.freeze({
+		setAoiEnabled,
+		setAoiRadius,
+		isRemoteVisible: scene.isRemoteVisible,
 		snapshot: () => currentSnap,
 		refresh: async () => {
 			const fresh = await bridge.refresh();
@@ -912,6 +995,7 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 			}
 			return Object.freeze({
 				mode: bridge.mode,
+				aoi: readAoi(),
 				webglReady: scene.webglReady,
 				renderFrames,
 				dialable,
@@ -935,11 +1019,16 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 			});
 		},
 		session: () => bridge.session(),
-		close: () => bridge.close(),
+		close: () => {
+			stopSimulation();
+			return bridge.close();
+		},
 	});
 
 	return () => {
+		if (disposed) return;
 		disposed = true;
+		stopSimulation();
 		cancelAnimationFrame(rafId);
 		unsubProjection();
 		unsubNetwork();

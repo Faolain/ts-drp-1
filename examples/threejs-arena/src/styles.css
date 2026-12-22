@@ -446,3 +446,25 @@ kbd {
 	padding: 1px 4px;
 	color: #eef6ff;
 }
+
+#aoiPanel {
+	font-size: 12px;
+	accent-color: #5beaff;
+}
+#aoiPanel label {
+	margin-right: 12px;
+}
+#aoiPanel label:last-of-type {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: 6px 0;
+}
+#aoiRadius {
+	flex: 1;
+}
+#aoiMetrics {
+	white-space: pre-line;
+	line-height: 1.5;
+	color: #a9ceef;
+}

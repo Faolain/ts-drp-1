@@ -35,6 +35,19 @@
 				</div>
 
 				<div class="divider"></div>
+				<section id="aoiPanel">
+					<div class="section-title">3D Spatial AOI</div>
+					<label><input type="checkbox" id="aoiEnabled" checked /> Enabled</label>
+					<label><input type="checkbox" id="aoiDome" /> Dome (O)</label>
+					<label
+						>Radius <input id="aoiRadius" type="range" min="3" max="24" step="0.5" value="12" /><output
+							id="aoiRadiusLabel"
+							>12 u</output
+						></label
+					>
+					<div id="aoiMetrics" class="mono"></div>
+				</section>
+				<div class="divider"></div>
 				<div class="section-title">Ephemeral 3D Stream <span class="pill">@ts-drp/ephemeral</span></div>
 				<div class="telemetry-grid">
 					<div class="metric">
@@ -132,9 +145,7 @@
 					<button id="toggleCameraBtn" class="btn btn-ghost" title="Toggle 3rd-person / Overview camera (V)">
 						Camera: Chase
 					</button>
-					<button id="toggleLobbyBtn" class="btn btn-ghost" title="Show/hide Room Setup panel">
-						Room Setup
-					</button>
+					<button id="toggleLobbyBtn" class="btn btn-ghost" title="Show/hide Room Setup panel">Room Setup</button>
 				</div>
 			</aside>
 
@@ -152,7 +163,9 @@
 					</div>
 				</div>
 				<div class="lobby-section">
-					<label class="field-label" for="memberEnrollmentInput">2a. Create Arena (paste Member Enrollment, or leave blank for solo)</label>
+					<label class="field-label" for="memberEnrollmentInput"
+						>2a. Create Arena (paste Member Enrollment, or leave blank for solo)</label
+					>
 					<div class="input-row">
 						<input
 							id="memberEnrollmentInput"
