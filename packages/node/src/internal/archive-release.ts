@@ -40,6 +40,11 @@ export interface RollbackObservation {
 	readonly minMirrorReceipts: number;
 	readonly receiptTtlMs: number;
 	readonly mirrors: ReadonlyMap<string, { publicKey: Uint8Array; transport: ArchiveSegmentTransport }>;
+	/**
+	 * Track S normative compaction hazard: epochs containing unreconciled cross-object
+	 * `reserve` operations MUST NOT be pruned until terminal (`finalized` or `aborted`).
+	 */
+	readonly unreconciledReserveEpochs?: readonly number[];
 }
 
 /** Trusted storage companion. Revisions cover the certified manifest, committed policy,
@@ -186,7 +191,13 @@ export async function releaseRollbackGeneration(
 			sources.length >= minMirrorReceipts &&
 			Number.isSafeInteger(archiveIndexSize) &&
 			archiveIndexSize > 0 &&
-			archiveIndexSize <= context.limits.maxSegments
+			archiveIndexSize <= context.limits.maxSegments &&
+			!(
+				state.unreconciledReserveEpochs?.some(
+					(reserveEpoch) =>
+						Number.isSafeInteger(reserveEpoch) && reserveEpoch >= state.fromEpoch && reserveEpoch <= state.epoch
+				) ?? false
+			)
 		);
 	};
 	if (!safe(observed)) return "ROLLBACK_PINNED";

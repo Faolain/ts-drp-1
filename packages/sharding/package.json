@@ -18,6 +18,34 @@
 		"./authority-chain": {
 			"types": "./dist/src/authority-chain.d.ts",
 			"import": "./dist/src/authority-chain.js"
+		},
+		"./guild-delegation": {
+			"types": "./dist/src/guild-delegation.d.ts",
+			"import": "./dist/src/guild-delegation.js"
+		},
+		"./channel-blueprint": {
+			"types": "./dist/src/channel-blueprint.d.ts",
+			"import": "./dist/src/channel-blueprint.js"
+		},
+		"./transfer-cert": {
+			"types": "./dist/src/transfer-cert.d.ts",
+			"import": "./dist/src/transfer-cert.js"
+		},
+		"./conservation-saga": {
+			"types": "./dist/src/conservation-saga.d.ts",
+			"import": "./dist/src/conservation-saga.js"
+		},
+		"./pruning-guard": {
+			"types": "./dist/src/pruning-guard.d.ts",
+			"import": "./dist/src/pruning-guard.js"
+		},
+		"./player-inventory": {
+			"types": "./dist/src/player-inventory.d.ts",
+			"import": "./dist/src/player-inventory.js"
+		},
+		"./zone-crossing": {
+			"types": "./dist/src/zone-crossing.d.ts",
+			"import": "./dist/src/zone-crossing.js"
 		}
 	},
 	"scripts": {
