@@ -1,9 +1,10 @@
 /**
  * Seeded randomized-simulation harness for DRPObject convergence properties.
  *
- * No fast-check dependency is available in this repo, so this implements a
- * small deterministic PRNG-based property harness with manual shrinking.
- * Every failure message contains the seed + config needed to reproduce it.
+ * It implements a small deterministic PRNG-based property harness with manual
+ * shrinking. Every failure message contains the seed + config needed to
+ * reproduce it. The interleaving helpers at the end serve properties that use
+ * fast-check's scheduler instead (await-level races in shipping code).
  *
  * Determinism: callers MUST enable vitest fake timers (see tests) — vertex
  * hashes include Date.now() timestamps, so the harness drives a virtual clock
@@ -502,4 +503,143 @@ async function shrink(
 		}
 	}
 	return best;
+}
+
+/* ------------------------------------------------------------------ */
+/* Interleaving properties (fast-check's fc.scheduler())               */
+/* ------------------------------------------------------------------ */
+
+/** The part of a fast-check `Scheduler` the helpers below use (fast-check itself stays with the test files). */
+export interface InterleavingScheduler {
+	count(): number;
+	schedule<T>(task: Promise<T>, label?: string): Promise<T>;
+	waitNext(count: number): Promise<void>;
+	report(): readonly Readonly<{ label: string; status: string }>[];
+}
+
+// Captured at load: a property may route the global timers of the code under test through its scheduler.
+const realSetImmediate = setImmediate;
+const realNow = performance.now.bind(performance);
+const hostTurn = (): Promise<void> => new Promise((resolve) => realSetImmediate(resolve));
+
+/**
+ * `fc.assert` parameters of an interleaving property: a fixed seed and a small run count by default, more on
+ * request. INTERLEAVING_RUNS and INTERLEAVING_SEED widen a run; INTERLEAVING_SEED with INTERLEAVING_PATH (both
+ * printed by a failure) replay one interleaving.
+ * @param seed - The property's fixed default seed.
+ * @param numRuns - The property's default run count.
+ * @returns The parameters.
+ */
+export function interleavingParameters(
+	seed: number,
+	numRuns: number
+): Readonly<{ seed: number; numRuns: number; path?: string }> {
+	const { INTERLEAVING_PATH: path, INTERLEAVING_RUNS: runs, INTERLEAVING_SEED: chosen } = process.env;
+	return { seed: Number(chosen ?? seed), numRuns: Number(runs ?? numRuns), ...(path === undefined ? {} : { path }) };
+}
+
+/**
+ * The scheduler's `act`: each scheduled task runs as one host task, so every microtask (and process tick) it causes
+ * finishes before the next one starts, as between two messages or timers of a real event loop.
+ * @param run - The scheduler's release of one task.
+ */
+export async function asHostTask(run: () => Promise<void>): Promise<void> {
+	await run();
+	await hostTurn();
+}
+
+/**
+ * Releases scheduled tasks one at a time, in the scheduler's order, until `done` settles. Tasks may be enqueued
+ * late. A flow that is still pending while nothing was scheduled for `stallMs` is reported as a stall (a deadlock
+ * or a lost wake-up) with the order that led to it, instead of hanging the test.
+ * @param scheduler - The property's scheduler (built with `act: asHostTask`).
+ * @param done - The flows under test.
+ * @param stallMs - How long nothing may be scheduled while `done` is pending.
+ * @returns What `done` resolves to.
+ */
+export async function driveInterleaving<T>(
+	scheduler: InterleavingScheduler,
+	done: Promise<T>,
+	stallMs = 3000
+): Promise<T> {
+	let settled = false;
+	const mark = (): void => {
+		settled = true;
+	};
+	done.then(mark, mark);
+	await hostTurn();
+	for (let idleSince = realNow(); !settled; ) {
+		if (scheduler.count() > 0) {
+			await scheduler.waitNext(1);
+			idleSince = realNow();
+		} else if (realNow() - idleSince > stallMs) {
+			throw new Error(
+				`INTERLEAVING STALLED: flows pending, nothing scheduled, after\n  ${interleavingOrder(scheduler)}`
+			);
+		} else await hostTurn();
+	}
+	return done;
+}
+
+/**
+ * Releases every task still scheduled, and those they schedule: what is in flight once the flows are done.
+ * Call it outside the flows `driveInterleaving` drives.
+ * @param scheduler - The scheduler.
+ */
+export async function drainInterleaving(scheduler: InterleavingScheduler): Promise<void> {
+	while (scheduler.count() > 0) await scheduler.waitNext(1);
+}
+
+/**
+ * The labels of the tasks released so far, in release order.
+ * @param scheduler - The scheduler.
+ * @returns One line.
+ */
+export function interleavingOrder(scheduler: InterleavingScheduler): string {
+	return scheduler
+		.report()
+		.filter(({ status }) => status !== "pending")
+		.map(({ label }) => label)
+		.join(" > ");
+}
+
+/**
+ * Fails when a property reached too few distinct orders: then the scheduler did not control the interleaving, and
+ * the property proved nothing. Only the default run is judged, not one the INTERLEAVING_* variables select.
+ * @param orders - The distinct orders reached.
+ * @param atLeast - The least the default seed and run count must reach.
+ */
+export function assertDistinctInterleavings(orders: ReadonlySet<string>, atLeast: number): void {
+	const { INTERLEAVING_PATH: path, INTERLEAVING_RUNS: runs, INTERLEAVING_SEED: seed } = process.env;
+	if (path === undefined && runs === undefined && seed === undefined && orders.size < atLeast)
+		throw new Error(`INTERLEAVINGS TOO FEW: ${orders.size} distinct orders, expected at least ${atLeast}`);
+}
+
+/**
+ * One direction of a message port under a scheduler: every message arrives in a host task of its own, at a moment
+ * the scheduler chooses, and always in posting order (postMessage between two threads is FIFO).
+ * @param scheduler - The scheduler.
+ * @param label - Names a message in failure reports.
+ * @param receive - The receiving side.
+ * @param unscheduled - Messages posted at moments the property does not control (garbage collection): they keep
+ * their place in the queue and arrive with the next scheduled message.
+ * @returns The sending side; each message is structured-cloned, as postMessage does.
+ */
+export function scheduledChannel<Message>(
+	scheduler: InterleavingScheduler,
+	label: (message: Message) => string,
+	receive: (message: Message) => void,
+	unscheduled: (message: Message) => boolean = (): boolean => false
+): (message: Message) => void {
+	const queue: Message[] = [];
+	return (message) => {
+		queue.push(structuredClone(message));
+		if (unscheduled(message)) return;
+		void scheduler.schedule(Promise.resolve(), label(message)).then(() => {
+			for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+				receive(next);
+				if (!unscheduled(next)) return;
+			}
+		});
+	};
 }
