@@ -1,16 +1,17 @@
-import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+import { decodeCanonical, deepCloneCanonical, encodeCanonical } from "@ts-drp/canonical";
 import type { LatchedAclGroup, LatchedAclSnapshot } from "@ts-drp/protocol-v3/latched-acl";
 
 import { createObjectTrustPin } from "./authority-chain.js";
 import { bytesToHex, isDigestHex, isValidIdentifier, isValidObjectId } from "./crypto.js";
 import {
+	deepFreeze,
 	encodeCanonicalGuildAclSnapshot,
 	guildAclGroups,
 	isAuthorAuthorizedByGuildAcl,
 	type ObservedGuildHandoff,
 	verifyGuildStateCert,
 } from "./guild-delegation.js";
-import type { GuildStateCert, ObjectTrustPin } from "./types.js";
+import type { AuthorityChain, GuildStateCert, ObjectTrustPin } from "./types.js";
 
 const GROUPS: readonly LatchedAclGroup[] = ["admin", "finality", "referee", "writer"];
 const DEFAULT_GROUPS: readonly LatchedAclGroup[] = ["writer"];
@@ -53,7 +54,8 @@ export interface DelegatedChannelTopic {
 
 /**
  * Replicated channel state. Every value is in the canonical domain, so it survives a checkpoint round trip unchanged.
- * It keeps the verified ACL rather than the certificate: replicas verify each certificate once, when it is applied.
+ * It keeps the guild certificate behind the ACL, because a digest stored next to the ACL proves nothing: whoever edits
+ * a checkpoint can edit both. A state this module did not produce itself is verified again before it is used.
  */
 export interface DelegatedChannelState {
 	readonly kind: "ts-drp-delegated-channel-state";
@@ -63,6 +65,11 @@ export interface DelegatedChannelState {
 	readonly latestGuildEpoch: number;
 	readonly guildAcl: LatchedAclSnapshot | null;
 	readonly guildAclDigest: string | null;
+	/**
+	 * Certificate `guildAcl` was taken from. It carries the longest authority chain observed, which can be longer than
+	 * the chain it arrived with, so that it proves every entry of `guildHandoffs` too.
+	 */
+	readonly latestGuildCert: GuildStateCert | null;
 	readonly guildHandoffs: readonly ObservedGuildHandoff[];
 	readonly messages: readonly DelegatedChannelMessage[];
 	readonly topic: DelegatedChannelTopic | null;
@@ -113,8 +120,14 @@ export interface DelegatedChannelBlueprintAdapter {
 	readonly reducers: Readonly<Record<DelegatedChannelOperation["action"], DelegatedChannelReducer>>;
 }
 
-/** ACLs this module already matched to their digest. They are deeply frozen, so the match cannot go out of date. */
-const checkedAcls = new WeakMap<LatchedAclSnapshot, string>();
+/** States this module built from verified parts. They are frozen, so what was verified cannot go out of date. */
+const verifiedStates = new WeakSet<DelegatedChannelState>();
+
+function verifiedState(state: DelegatedChannelState): DelegatedChannelState {
+	const frozen = Object.freeze(state);
+	verifiedStates.add(frozen);
+	return frozen;
+}
 
 function refuse(reason: string): ChannelRejection {
 	return Object.freeze({ ok: false, reason });
@@ -145,17 +158,65 @@ function captureConfig(input: DelegatedChannelConfigInput): DelegatedChannelConf
 	});
 }
 
-// Returns the state's guild ACL once it is consistent with the rest of the state, whatever codec the state crossed.
-function openStateAcl(state: DelegatedChannelState): LatchedAclSnapshot | null {
-	const { guildAcl, guildAclDigest } = state;
-	if (guildAcl === null || guildAclDigest === null) return null;
-	let acl = guildAcl;
-	if (checkedAcls.get(guildAcl) !== guildAclDigest) {
-		const encoded = encodeCanonicalGuildAclSnapshot(guildAcl);
-		if (encoded.aclDigest !== guildAclDigest) return null;
-		acl = encoded.acl;
+function observedHandoffs({ handoffs }: AuthorityChain): readonly ObservedGuildHandoff[] {
+	return Object.freeze(
+		handoffs.map(({ effectiveEpoch, nextAuthorityDigest }) => Object.freeze({ effectiveEpoch, nextAuthorityDigest }))
+	);
+}
+
+/**
+ * Verifies a channel state that came from outside this module, such as a restored checkpoint. The guild certificate is
+ * checked against the pinned guild again, and the ACL, its digest, the guild epoch and the observed handoffs must all
+ * be the ones that certificate proves. Never throws.
+ *
+ * Messages and topic are taken as they are: no guild certificate covers them. An older state that is consistent in
+ * itself also passes, because nothing in it reveals that a newer one exists.
+ * @param state - Untrusted channel state.
+ * @returns A detached, verified state, or the reason the state was refused. A verified state is returned as it is.
+ */
+export function hydrateDelegatedChannelState(state: DelegatedChannelState): ChannelTransitionResult {
+	if (verifiedStates.has(state)) return Object.freeze({ ok: true, state });
+	try {
+		const detached = deepFreeze(deepCloneCanonical(state)) as DelegatedChannelState;
+		if (detached.kind !== "ts-drp-delegated-channel-state" || detached.version !== 1) {
+			return refuse("invalid-channel-state-header");
+		}
+		const config = captureConfig(detached.config);
+		const { guildAcl, guildAclDigest, guildHandoffs, latestGuildCert, latestGuildEpoch } = detached;
+		if (latestGuildCert === null) {
+			return guildAcl === null &&
+				guildAclDigest === null &&
+				guildHandoffs.length === 0 &&
+				latestGuildEpoch === config.guildTrustPin.genesisEpoch
+				? Object.freeze({ ok: true, state: verifiedState({ ...detached, config }) })
+				: refuse("guild-acl-state-invalid");
+		}
+		if (latestGuildCert === undefined || guildAcl === null) return refuse("guild-acl-state-invalid");
+		const verified = verifyGuildStateCert(latestGuildCert, config.guildTrustPin);
+		if (!verified.ok) return refuse(`guild-cert-state-invalid:${verified.reason}`);
+		const { cert, acl } = verified;
+		const provenHandoffs = observedHandoffs(cert.authorityChain);
+		if (
+			cert.guildEpoch !== latestGuildEpoch ||
+			cert.aclDigest !== guildAclDigest ||
+			encodeCanonicalGuildAclSnapshot(guildAcl).aclDigest !== guildAclDigest ||
+			bytesToHex(encodeCanonical(provenHandoffs)) !== bytesToHex(encodeCanonical(guildHandoffs))
+		) {
+			return refuse("guild-acl-state-invalid");
+		}
+		return Object.freeze({
+			ok: true,
+			state: verifiedState({
+				...detached,
+				config,
+				guildAcl: acl,
+				latestGuildCert: cert,
+				guildHandoffs: provenHandoffs,
+			}),
+		});
+	} catch {
+		return refuse("malformed-channel-state");
 	}
-	return acl.epoch === state.latestGuildEpoch && acl.objectId === state.config.guildTrustPin.objectId ? acl : null;
 }
 
 // Accepts only text the canonical codec returns unchanged: no lone surrogates, no leading byte-order mark.
@@ -168,14 +229,14 @@ function isStableText(value: unknown, maxLength: number): value is string {
 	}
 }
 
+// `state` must be verified: the decision rests on its ACL alone.
 function authorizeAction(
 	state: DelegatedChannelState,
 	author: string,
 	action: RoleGatedChannelAction
 ): ChannelAdmissionResult {
-	if (state.guildAcl === null) return refuse("guild-state-cert-not-observed");
-	const acl = openStateAcl(state);
-	if (acl === null) return refuse("guild-acl-state-invalid");
+	const acl = state.guildAcl;
+	if (acl === null) return refuse("guild-state-cert-not-observed");
 	if (!isAuthorAuthorizedByGuildAcl(acl, author, state.config.requiredGroups[action])) {
 		return refuse("author-revoked-or-unauthorized");
 	}
@@ -193,13 +254,14 @@ export function createDelegatedChannelState(
 	input: DelegatedChannelConfigInput & { readonly initialGuildCert?: GuildStateCert }
 ): DelegatedChannelState {
 	const config = captureConfig(input);
-	const state: DelegatedChannelState = Object.freeze({
+	const state = verifiedState({
 		kind: "ts-drp-delegated-channel-state",
 		version: 1,
 		config,
 		latestGuildEpoch: config.guildTrustPin.genesisEpoch,
 		guildAcl: null,
 		guildAclDigest: null,
+		latestGuildCert: null,
 		guildHandoffs: Object.freeze([]),
 		messages: Object.freeze([]),
 		topic: null,
@@ -219,50 +281,54 @@ export function createDelegatedChannelState(
  * @returns The advanced state, or the reason the certificate was refused.
  */
 export function advanceChannelGuildCert(state: DelegatedChannelState, cert: GuildStateCert): ChannelTransitionResult {
-	const verified = verifyGuildStateCert(cert, state.config.guildTrustPin, {
-		minAcceptedGuildEpoch: state.latestGuildEpoch,
-		observedHandoffs: state.guildHandoffs,
+	const hydrated = hydrateDelegatedChannelState(state);
+	if (!hydrated.ok) return hydrated;
+	const current = hydrated.state;
+	const verified = verifyGuildStateCert(cert, current.config.guildTrustPin, {
+		minAcceptedGuildEpoch: current.latestGuildEpoch,
+		observedHandoffs: current.guildHandoffs,
 	});
 	if (!verified.ok) return verified;
 	const { aclDigest, authorityChain, guildEpoch } = verified.cert;
-	const sameEpoch = state.guildAclDigest !== null && guildEpoch === state.latestGuildEpoch;
-	if (sameEpoch && aclDigest !== state.guildAclDigest) return refuse("guild-epoch-equivocation");
-	const learnedHandoffs = authorityChain.handoffs.length > state.guildHandoffs.length;
-	if (sameEpoch && !learnedHandoffs) return Object.freeze({ ok: true, state });
-	checkedAcls.set(verified.acl, aclDigest);
+	const sameEpoch = current.guildAclDigest !== null && guildEpoch === current.latestGuildEpoch;
+	if (sameEpoch && aclDigest !== current.guildAclDigest) return refuse("guild-epoch-equivocation");
+	const learnedHandoffs = authorityChain.handoffs.length > current.guildHandoffs.length;
+	if (sameEpoch && !learnedHandoffs) return hydrated;
+	// The new chain may omit announced handoffs that are not in effect yet. The certificate also verifies under the
+	// longer chain, and keeping that one is what lets a restored state prove the handoffs it remembers.
+	const longestChain = learnedHandoffs ? authorityChain : (current.latestGuildCert?.authorityChain ?? authorityChain);
 	return Object.freeze({
 		ok: true,
-		state: Object.freeze({
-			...state,
+		state: verifiedState({
+			...current,
 			latestGuildEpoch: guildEpoch,
 			guildAcl: verified.acl,
 			guildAclDigest: aclDigest,
-			guildHandoffs: learnedHandoffs
-				? Object.freeze(
-						authorityChain.handoffs.map(({ effectiveEpoch, nextAuthorityDigest }) =>
-							Object.freeze({ effectiveEpoch, nextAuthorityDigest })
-						)
-					)
-				: state.guildHandoffs,
+			latestGuildCert: Object.freeze({ ...verified.cert, authorityChain: longestChain }),
+			guildHandoffs: learnedHandoffs ? observedHandoffs(authorityChain) : current.guildHandoffs,
 		}),
 	});
 }
 
 /**
  * Applies one operation. Any author may submit a guild certificate, because the certificate proves itself; the other
- * actions need a guild role. A refusal leaves the state as it was. Never throws.
- * @param state - Current channel state.
+ * actions need a guild role. A state this module did not produce is verified first (`hydrateDelegatedChannelState`).
+ * A refusal leaves the state as it was. Never throws.
+ * @param untrustedState - Current channel state.
  * @param author - Author the caller has already authenticated.
  * @param operation - Untrusted operation.
  * @returns The next state, or the reason the operation was refused.
  */
 export function applyChannelOperation(
-	state: DelegatedChannelState,
+	untrustedState: DelegatedChannelState,
 	author: string,
 	operation: DelegatedChannelOperation
 ): ChannelTransitionResult {
 	try {
 		if (!isDigestHex(author)) return refuse("author-not-authenticated");
+		const hydrated = hydrateDelegatedChannelState(untrustedState);
+		if (!hydrated.ok) return hydrated;
+		const { state } = hydrated;
 		switch (operation.action) {
 			case "update-guild-cert":
 				return advanceChannelGuildCert(state, operation.cert);
@@ -280,7 +346,7 @@ export function applyChannelOperation(
 				const message = Object.freeze({ author, body, guildEpoch: admission.guildEpoch, messageId });
 				return Object.freeze({
 					ok: true,
-					state: Object.freeze({ ...state, messages: Object.freeze([...state.messages, message]) }),
+					state: verifiedState({ ...state, messages: Object.freeze([...state.messages, message]) }),
 				});
 			}
 			case "set-topic": {
@@ -289,7 +355,7 @@ export function applyChannelOperation(
 				const admission = authorizeAction(state, author, "set-topic");
 				if (!admission.ok) return admission;
 				const topic = Object.freeze({ author, guildEpoch: admission.guildEpoch, text });
-				return Object.freeze({ ok: true, state: Object.freeze({ ...state, topic }) });
+				return Object.freeze({ ok: true, state: verifiedState({ ...state, topic }) });
 			}
 			default:
 				return refuse("unknown-channel-operation");
@@ -324,7 +390,8 @@ export function admitChannelOperation(
 /**
  * Exposes the channel as v3 reducers: `({ operation, state, executionContext }) => ({ output, state })`. A refused
  * operation returns the state it was given and says why in `output`. The reducers refuse a state whose configuration
- * differs from this adapter's, so a substituted state cannot swap the pinned guild.
+ * differs from this adapter's, so a substituted state cannot swap the pinned guild, and they verify a restored state's
+ * guild certificate against that guild, so it cannot swap the ACL either.
  * @param input - Channel identity, guild trust root, required groups, and an optional first guild certificate.
  * @returns The initial state and one reducer per action.
  * @throws {TypeError} When the configuration or the first certificate is invalid.

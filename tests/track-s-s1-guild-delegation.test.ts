@@ -27,6 +27,7 @@ import {
 	createDelegatedChannelState,
 	type DelegatedChannelOperation,
 	type DelegatedChannelState,
+	hydrateDelegatedChannelState,
 } from "../packages/sharding/src/channel-blueprint.js";
 import { bytesToHex, signDomainPayload } from "../packages/sharding/src/crypto.js";
 import {
@@ -510,7 +511,12 @@ describe("Track S S1: tampered and cross-guild certificates fail closed", () => 
 		["a wrong version", { ...cert, version: 2 }, "invalid-guild-state-cert-header"],
 		["a malformed digest", { ...cert, aclDigest: cert.aclDigest.toUpperCase() }, "invalid-guild-acl-digest"],
 		["a negative epoch", { ...cert, guildEpoch: -1 }, "invalid-guild-epoch"],
-		["a missing seal", { ...cert, sealCert: null }, "malformed-guild-state-cert"],
+		["a missing seal", { ...cert, sealCert: null }, "guild-seal-invalid:invalid-seal-cert-header"],
+		[
+			"a null seal signature",
+			{ ...cert, sealCert: { ...cert.sealCert, signatures: [null] } },
+			"guild-seal-invalid:seal-signature-invalid:invalid-signature-entry",
+		],
 		["null", null, "malformed-guild-state-cert"],
 	];
 
@@ -769,5 +775,111 @@ describe("Track S S1: channel blueprint adapter", () => {
 		expect(reduce(post("m1"), alice.author, { ...ready, latestGuildEpoch: 1 })).toEqual(
 			rejected("guild-acl-state-invalid")
 		);
+	});
+});
+
+describe("Track S S1: restored channel checkpoints", () => {
+	const acl0 = aclAt(0);
+	const acl1 = nextAcl(acl0, [revokeWriter(alice)]);
+	const cert0 = certFor(acl0);
+	const cert1 = certFor(acl1);
+	const adapter = createDelegatedChannelBlueprintAdapter({ channelObjectId: CHANNEL_ID, guildTrustPin: pin });
+	const revoked = accept(advanceChannelGuildCert(accept(advanceChannelGuildCert(adapter.initialState, cert0)), cert1));
+	const restore = (state: DelegatedChannelState, change: Partial<DelegatedChannelState> = {}): DelegatedChannelState =>
+		deepCloneCanonical({ ...state, ...change }) as DelegatedChannelState;
+
+	// Every entry point must refuse the state, whatever the operation, and hand back the state it was given.
+	function expectRefused(state: DelegatedChannelState, reason: string): void {
+		expect(hydrateDelegatedChannelState(state)).toEqual(refused(reason));
+		expect(advanceChannelGuildCert(state, cert1)).toEqual(refused(reason));
+		const operations: readonly DelegatedChannelOperation[] = [
+			post("m1"),
+			{ action: "set-topic", topic: "x" },
+			{ action: "update-guild-cert", cert: cert1 },
+		];
+		for (const operation of operations) {
+			for (const author of [alice, creator]) {
+				expect(admitChannelOperation(state, author.author, operation)).toEqual(refused(reason));
+				expect(applyChannelOperation(state, author.author, operation)).toEqual(refused(reason));
+				const executionContext = { author: author.author };
+				const reduced = adapter.reducers[operation.action]({ executionContext, operation, state });
+				expect(reduced.output).toEqual({ accepted: false, reason });
+				expect(reduced.state).toBe(state);
+			}
+		}
+	}
+
+	// The revoked member writes itself back into the ACL and recomputes the digest stored next to it.
+	const unrevoked = encodeCanonicalGuildAclSnapshot(nextAcl(acl0));
+	const substituted = { guildAcl: unrevoked.acl, guildAclDigest: unrevoked.aclDigest };
+
+	it("refuses a checkpoint whose guild ACL and digest were both replaced", () => {
+		expect(unrevoked.acl.epoch).toBe(revoked.latestGuildEpoch);
+		expect(applyChannelOperation(revoked, alice.author, post("m1"))).toEqual(REVOKED);
+		expectRefused(restore(revoked, substituted), "guild-acl-state-invalid");
+		// Not only after a codec round trip: a spread copy of a verified state is not a verified state.
+		expectRefused({ ...revoked, ...substituted }, "guild-acl-state-invalid");
+	});
+
+	it("refuses a replaced ACL that brings a certificate the guild did not seal", () => {
+		const { aclDigest, exactCanonicalAclBytes } = unrevoked;
+		const relabelled = {
+			...cert1,
+			aclDigest,
+			exactCanonicalAclBytes,
+			sealCert: { ...cert1.sealCert, aclDigest },
+		};
+		const seal = "guild-cert-state-invalid:guild-seal-invalid:seal-signature-invalid";
+		expectRefused(
+			restore(revoked, { ...substituted, latestGuildCert: relabelled }),
+			`${seal}:invalid-quorum-signature`
+		);
+		const selfSigned = { ...relabelled, sealCert: signSeal(relabelled.sealCert, [alice]) };
+		expectRefused(restore(revoked, { ...substituted, latestGuildCert: selfSigned }), `${seal}:unknown-quorum-signer`);
+	});
+
+	it("refuses a checkpoint without the certificate, or with one for another epoch", () => {
+		expectRefused(restore(revoked, { ...substituted, latestGuildCert: null }), "guild-acl-state-invalid");
+		const { latestGuildCert: _dropped, ...withoutCert } = restore(revoked, substituted);
+		expectRefused(withoutCert as DelegatedChannelState, "guild-acl-state-invalid");
+		expectRefused(restore(revoked, { latestGuildCert: cert0 }), "guild-acl-state-invalid");
+		expectRefused(restore(revoked, { latestGuildEpoch: 0 }), "guild-acl-state-invalid");
+		expectRefused(restore(adapter.initialState, { latestGuildEpoch: 1 }), "guild-acl-state-invalid");
+		expectRefused(restore(adapter.initialState, substituted), "guild-acl-state-invalid");
+		expect(hydrateDelegatedChannelState(null as unknown as DelegatedChannelState)).toEqual(
+			refused("malformed-channel-state")
+		);
+		expect(hydrateDelegatedChannelState(restore(revoked, { version: 2 as 1 }))).toEqual(
+			refused("invalid-channel-state-header")
+		);
+	});
+
+	it("accepts a genuine checkpoint and continues from it", () => {
+		for (const state of [adapter.initialState, revoked]) {
+			const hydrated = accept(hydrateDelegatedChannelState(restore(state)));
+			expect(encodeCanonical(hydrated)).toEqual(encodeCanonical(state));
+			expect(accept(hydrateDelegatedChannelState(hydrated))).toBe(hydrated);
+		}
+		const restored = restore(revoked);
+		expect(revoked.latestGuildCert).toEqual(cert1);
+		expect(applyChannelOperation(restored, alice.author, post("m1"))).toEqual(REVOKED);
+		expect(accept(applyChannelOperation(restored, bob.author, post("m1"))).messages).toHaveLength(1);
+		expect(advanceChannelGuildCert(restored, cert0)).toEqual(refused("stale-guild-epoch"));
+		// The verified state is detached: editing the checkpoint afterwards changes nothing.
+		const hydrated = accept(hydrateDelegatedChannelState(restored));
+		(restored as { guildAcl: LatchedAclSnapshot }).guildAcl = unrevoked.acl;
+		expect(applyChannelOperation(hydrated, alice.author, post("m2"))).toEqual(REVOKED);
+	});
+
+	it("proves the handoffs a checkpoint remembers, even those the latest certificate omitted", () => {
+		const toCouncil = handoff(0, 30, creatorAuthority, twoOfThree, [creator]);
+		const announced = accept(advanceChannelGuildCert(channel(), certFor(aclAt(10), { handoffs: [toCouncil] })));
+		const next = accept(advanceChannelGuildCert(announced, certFor(aclAt(11))));
+		expect(next.latestGuildCert?.authorityChain.handoffs).toEqual([toCouncil]);
+		// The creator hides its replacement from the checkpoint to keep signing after epoch 30.
+		expect(hydrateDelegatedChannelState(restore(next, { guildHandoffs: [] }))).toEqual(
+			refused("guild-acl-state-invalid")
+		);
+		expect(advanceChannelGuildCert(restore(next), certFor(aclAt(30)))).toEqual(refused("guild-authority-superseded"));
 	});
 });

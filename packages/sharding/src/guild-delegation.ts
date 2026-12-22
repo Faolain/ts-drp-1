@@ -65,7 +65,8 @@ function refuse(reason: string): Readonly<{ ok: false; reason: string }> {
 	return Object.freeze({ ok: false, reason });
 }
 
-function deepFreeze<T>(value: T): T {
+/** Freezes a detached value and everything in it, except the contents of byte arrays. */
+export function deepFreeze<T>(value: T): T {
 	if (typeof value !== "object" || value === null || ArrayBuffer.isView(value) || Object.isFrozen(value)) return value;
 	for (const child of Object.values(value)) deepFreeze(child);
 	return Object.freeze(value);

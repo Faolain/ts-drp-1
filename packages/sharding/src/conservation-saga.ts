@@ -1,6 +1,11 @@
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 
-import { type SignerKeyMaterial, verifyAuthorityChain } from "./authority-chain.js";
+import {
+	mergeObservedAuthorityHandoffs,
+	type SignerKeyMaterial,
+	verifyAuthorityChain,
+	verifyObservedAuthorityHandoffs,
+} from "./authority-chain.js";
 import {
 	canonicalDomainHashHex,
 	isDigestHex,
@@ -10,12 +15,13 @@ import {
 	verifyDomainPayload,
 	verifyQuorumSignatures,
 } from "./crypto.js";
-import { evaluateSourceEpochPruning } from "./pruning-guard.js";
+import { evaluateSourceEpochPruning, evaluateSourceRangePruning } from "./pruning-guard.js";
 import {
 	type AuthorityChain,
 	type DestinationNonRedemptionAttestation,
 	type DestinationRedemptionReceipt,
 	type ObjectTrustPin,
+	type ObservedAuthorityHandoff,
 	type PruningGuardDecision,
 	type SagaReservationRecord,
 	SHARDING_DOMAINS,
@@ -39,8 +45,13 @@ import {
  * (`serialize*`) before any certificate, receipt, attestation or acknowledgement it produced leaves the process.
  * An attestation that outlives a crash its tombstone did not survive breaks I4.
  *
+ * Peer authority memory. An authority chain carries no proof that it is complete, so a retired authority can present
+ * one that omits its own replacement. Each shard therefore remembers every handoff it has seen proven for a peer
+ * (`observedPeerHandoffs`), and refuses a chain that omits or contradicts one at an epoch it governs.
+ *
  * Trust boundary. A destination quorum that signs both a receipt and an attestation for one key, or a retired
- * quorum that back-dates `dstEpoch`, is a faulty authority. Signatures alone cannot expose that to the source.
+ * quorum that back-dates `dstEpoch` to before its replacement, is a faulty authority. Signatures alone cannot expose
+ * that to the source.
  */
 
 const REQUESTER_ABORT_KIND = "ts-drp-saga-requester-abort";
@@ -49,14 +60,40 @@ const REDEMPTION_RECEIPT_KIND = "ts-drp-saga-redemption-receipt";
 const SOURCE_SNAPSHOT_KIND = "ts-drp-saga-source-snapshot";
 const DESTINATION_SNAPSHOT_KIND = "ts-drp-saga-destination-snapshot";
 
+/**
+ * Settlement ledgers are never pruned, so the codec's default item limit (counted over the whole snapshot when
+ * decoding) would reject a snapshot this module wrote once it held some 30,000 transfers. An item takes at least one
+ * byte, and with this limit the byte limit is reached first; that one also binds when the snapshot is written.
+ */
+const SNAPSHOT_LIMITS = { maxBytes: 256 * 1024 * 1024, maxItems: 64_000_000 } as const;
+/** Most entries one JavaScript `Set` can hold, so no live shard can have more epochs than this. */
+const MAX_SNAPSHOT_EPOCHS = 2 ** 24;
+
 export type SagaCheck = Readonly<{ readonly ok: true }> | Readonly<{ readonly ok: false; readonly reason: string }>;
 
 function isEpoch(value: unknown): value is number {
 	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
+function isRecord(value: unknown): boolean {
+	return typeof value === "object" && value !== null;
+}
+
 function compareStrings(a: string, b: string): number {
 	return a < b ? -1 : a > b ? 1 : 0;
+}
+
+// --- Peer authority memory ------------------------------------------------------------------------------------
+
+interface PeerAuthorityMemory {
+	/** Handoffs proven for each peer, by peer `objectId`, oldest first. Never pruned. */
+	readonly observedPeerHandoffs: Map<string, readonly ObservedAuthorityHandoff[]>;
+}
+
+/** Records the handoffs of a chain that has passed verification, including against what was already observed. */
+function rememberPeerHandoffs(state: PeerAuthorityMemory, peerObjectId: string, chain: AuthorityChain): void {
+	const merged = mergeObservedAuthorityHandoffs(state.observedPeerHandoffs.get(peerObjectId) ?? [], chain);
+	if (merged.length > 0) state.observedPeerHandoffs.set(peerObjectId, merged);
 }
 
 // --- Reservation identity -------------------------------------------------------------------------------------
@@ -139,7 +176,7 @@ export function signRequesterAbort(input: {
 }
 
 /**
- * Verifies a requester abort against the reservation it names.
+ * Verifies a requester abort against the reservation it names. Never throws.
  * `ownerPublicKey` must come from the source object's own ACL for `reservation.owner`, never from the message.
  */
 export function verifyRequesterAbort(
@@ -147,9 +184,22 @@ export function verifyRequesterAbort(
 	reservation: TransferReservation,
 	ownerPublicKey: Uint8Array
 ): SagaCheck {
-	if (abort.kind !== REQUESTER_ABORT_KIND || abort.version !== 1) {
+	try {
+		return checkRequesterAbort(abort, reservation, ownerPublicKey);
+	} catch {
+		return { ok: false, reason: "malformed-requester-abort" };
+	}
+}
+
+function checkRequesterAbort(
+	abort: SignedRequesterAbort,
+	reservation: TransferReservation,
+	ownerPublicKey: Uint8Array
+): SagaCheck {
+	if (!isRecord(abort) || abort.kind !== REQUESTER_ABORT_KIND || abort.version !== 1) {
 		return { ok: false, reason: "invalid-requester-abort-header" };
 	}
+	if (!isRecord(reservation)) return { ok: false, reason: "invalid-reservation" };
 	if (abort.requesterId !== reservation.owner) return { ok: false, reason: "requester-is-not-owner" };
 	if (
 		abort.srcObjectId !== reservation.srcObjectId ||
@@ -245,10 +295,29 @@ function verifyDestinationProof(
 	kind: DestinationProof["kind"],
 	proof: DestinationProof,
 	reservation: TransferReservation,
-	pinnedDstTrust: ObjectTrustPin
+	pinnedDstTrust: ObjectTrustPin,
+	observedHandoffs?: readonly ObservedAuthorityHandoff[]
 ): DestinationProofVerifyResult {
-	if (proof.kind !== kind || proof.version !== 1) return { ok: false, reason: "invalid-destination-proof-header" };
-	if (pinnedDstTrust.objectId !== reservation.dstObjectId) {
+	try {
+		return checkDestinationProof(kind, proof, reservation, pinnedDstTrust, observedHandoffs);
+	} catch {
+		// Proofs arrive from the network; a structurally malformed one is a rejection, not a crash.
+		return { ok: false, reason: "malformed-destination-proof" };
+	}
+}
+
+function checkDestinationProof(
+	kind: DestinationProof["kind"],
+	proof: DestinationProof,
+	reservation: TransferReservation,
+	pinnedDstTrust: ObjectTrustPin,
+	observedHandoffs: readonly ObservedAuthorityHandoff[] | undefined
+): DestinationProofVerifyResult {
+	if (!isRecord(proof) || proof.kind !== kind || proof.version !== 1) {
+		return { ok: false, reason: "invalid-destination-proof-header" };
+	}
+	if (!isRecord(reservation)) return { ok: false, reason: "invalid-reservation" };
+	if (!isRecord(pinnedDstTrust) || pinnedDstTrust.objectId !== reservation.dstObjectId) {
 		return { ok: false, reason: "pinned-trust-is-not-the-destination" };
 	}
 	if (
@@ -260,13 +329,7 @@ function verifyDestinationProof(
 	) {
 		return { ok: false, reason: "destination-proof-reservation-mismatch" };
 	}
-	let resolved: ReturnType<typeof verifyAuthorityChain>;
-	try {
-		resolved = verifyAuthorityChain(proof.dstAuthorityChain, pinnedDstTrust, proof.dstEpoch);
-	} catch {
-		// The chain arrives from the network; a structurally malformed one is a rejection, not a crash.
-		return { ok: false, reason: "authority-chain-malformed" };
-	}
+	const resolved = verifyAuthorityChain(proof.dstAuthorityChain, pinnedDstTrust, proof.dstEpoch, observedHandoffs);
 	if (!resolved.ok) return { ok: false, reason: `authority-chain-invalid:${resolved.reason}` };
 	if (proof.authorityEpoch !== resolved.state.authorityEpoch) return { ok: false, reason: "authority-epoch-mismatch" };
 	if (proof.authorityDigest !== resolved.state.authorityDigest) {
@@ -293,13 +356,18 @@ export function mintDestinationNonRedemptionAttestation(
 	return mintDestinationProof(NON_REDEMPTION_KIND, input);
 }
 
-/** Verifies a non-redemption attestation for `reservation` against the pinned destination trust root. */
+/**
+ * Verifies a non-redemption attestation for `reservation` against the pinned destination trust root. Never throws.
+ * `observedHandoffs` are the destination handoffs the caller already knows; without them, a retired authority that
+ * omits its own replacement cannot be told apart from the current one.
+ */
 export function verifyDestinationNonRedemptionAttestation(
 	attestation: DestinationNonRedemptionAttestation,
 	reservation: TransferReservation,
-	pinnedDstTrust: ObjectTrustPin
+	pinnedDstTrust: ObjectTrustPin,
+	observedHandoffs?: readonly ObservedAuthorityHandoff[]
 ): DestinationProofVerifyResult {
-	return verifyDestinationProof(NON_REDEMPTION_KIND, attestation, reservation, pinnedDstTrust);
+	return verifyDestinationProof(NON_REDEMPTION_KIND, attestation, reservation, pinnedDstTrust, observedHandoffs);
 }
 
 /**
@@ -310,18 +378,22 @@ export function mintDestinationRedemptionReceipt(input: DestinationProofMintInpu
 	return mintDestinationProof(REDEMPTION_RECEIPT_KIND, input);
 }
 
-/** Verifies a redemption receipt for `reservation` against the pinned destination trust root. */
+/**
+ * Verifies a redemption receipt for `reservation` against the pinned destination trust root. Never throws.
+ * `observedHandoffs` has the same role as in `verifyDestinationNonRedemptionAttestation`.
+ */
 export function verifyDestinationRedemptionReceipt(
 	receipt: DestinationRedemptionReceipt,
 	reservation: TransferReservation,
-	pinnedDstTrust: ObjectTrustPin
+	pinnedDstTrust: ObjectTrustPin,
+	observedHandoffs?: readonly ObservedAuthorityHandoff[]
 ): DestinationProofVerifyResult {
-	return verifyDestinationProof(REDEMPTION_RECEIPT_KIND, receipt, reservation, pinnedDstTrust);
+	return verifyDestinationProof(REDEMPTION_RECEIPT_KIND, receipt, reservation, pinnedDstTrust, observedHandoffs);
 }
 
 // --- Source shard ---------------------------------------------------------------------------------------------
 
-export interface SourceSagaShardState {
+export interface SourceSagaShardState extends PeerAuthorityMemory {
 	readonly objectId: string;
 	/** Spendable assets and their owner. */
 	readonly activeAssets: Map<string, string>;
@@ -387,6 +459,7 @@ export function createSourceSagaShard(input: {
 		currentEpoch,
 		sealedEpochs: new Set(),
 		prunedEpochs: new Set(),
+		observedPeerHandoffs: new Map(),
 	};
 }
 
@@ -416,7 +489,8 @@ export function sourceReserveAsset(
 	const error = reservationError(copy);
 	if (error !== null) return { ok: false, reason: error };
 	if (copy.srcObjectId !== state.objectId) return { ok: false, reason: "wrong-source-object" };
-	if (!isValidObjectId(opRef)) return { ok: false, reason: "invalid-op-ref" };
+	// The S2 op leaf admits identifiers only; a longer reference could be reserved but never certified.
+	if (!isValidIdentifier(opRef)) return { ok: false, reason: "invalid-op-ref" };
 	const expiryEpoch = state.currentEpoch + copy.ttlEpochs;
 	if (!Number.isSafeInteger(expiryEpoch)) return { ok: false, reason: "invalid-ttl-epochs" };
 	if (state.usedNonces.has(copy.nonce)) return { ok: false, reason: "duplicate-nonce" };
@@ -491,6 +565,7 @@ export function sourceFinalizeReservation(
 	receipt: DestinationRedemptionReceipt,
 	pinnedDstTrust: ObjectTrustPin
 ): SourceSettleResult {
+	if (!isRecord(receipt)) return { ok: false, reason: "invalid-destination-proof-header" };
 	const terminal = state.terminalReservations.get(receipt.reservationDigest);
 	if (terminal !== undefined) {
 		return terminal.phase === "finalized"
@@ -500,8 +575,15 @@ export function sourceFinalizeReservation(
 	const record = state.escrowedReservations.get(receipt.reservationDigest);
 	if (record === undefined) return { ok: false, reason: "unknown-reservation" };
 	if (record.sealedAtEpoch === undefined) return { ok: false, reason: "reserve-epoch-not-sealed" };
-	const verified = verifyDestinationRedemptionReceipt(receipt, record.reservation, pinnedDstTrust);
+	const { dstObjectId } = record.reservation;
+	const verified = verifyDestinationRedemptionReceipt(
+		receipt,
+		record.reservation,
+		pinnedDstTrust,
+		state.observedPeerHandoffs.get(dstObjectId)
+	);
 	if (!verified.ok) return verified;
+	rememberPeerHandoffs(state, dstObjectId, receipt.dstAuthorityChain);
 	return settle(state, record, "finalized");
 }
 
@@ -534,18 +616,21 @@ export function sourceAbortReservation(state: SourceSagaShardState, input: Sourc
 	if (input.nonRedemption === undefined || input.pinnedDstTrust === undefined) {
 		return { ok: false, reason: "destination-non-redemption-required" };
 	}
+	const { dstObjectId } = record.reservation;
 	const verified = verifyDestinationNonRedemptionAttestation(
 		input.nonRedemption,
 		record.reservation,
-		input.pinnedDstTrust
+		input.pinnedDstTrust,
+		state.observedPeerHandoffs.get(dstObjectId)
 	);
 	if (!verified.ok) return verified;
+	rememberPeerHandoffs(state, dstObjectId, input.nonRedemption.dstAuthorityChain);
 	return settle(state, record, "aborted");
 }
 
 /** Pruning-guard decision for one source epoch, over all of the shard's reservations. */
 export function sourceCanPruneEpoch(state: SourceSagaShardState, epoch: number): PruningGuardDecision {
-	return evaluateSourceEpochPruning(state.escrowedReservations.values(), epoch);
+	return evaluateSourceEpochPruning(sourceReservations(state), epoch);
 }
 
 /**
@@ -555,13 +640,12 @@ export function sourceCanPruneEpoch(state: SourceSagaShardState, epoch: number):
 export function sourceCompactUpToEpoch(state: SourceSagaShardState, upToEpoch: number): SourceCompactionResult {
 	if (!isEpoch(upToEpoch)) throw new TypeError("upToEpoch must be a non-negative safe integer");
 	if (upToEpoch >= state.currentEpoch) return { ok: false, reason: "epoch-not-sealed" };
+	// Over the whole range, not per sealed epoch: a reserve whose epoch is missing from `sealedEpochs` blocks as well.
+	const decision = evaluateSourceRangePruning(sourceReservations(state), 0, upToEpoch);
+	if (!decision.allowPrune) return { ok: false, reason: decision.reason, decision };
 	const candidates = [...state.sealedEpochs]
 		.filter((epoch) => epoch <= upToEpoch && !state.prunedEpochs.has(epoch))
 		.sort((a, b) => a - b);
-	for (const epoch of candidates) {
-		const decision = sourceCanPruneEpoch(state, epoch);
-		if (!decision.allowPrune) return { ok: false, reason: decision.reason, decision };
-	}
 	for (const epoch of candidates) state.prunedEpochs.add(epoch);
 	return { ok: true, prunedEpochs: candidates };
 }
@@ -579,7 +663,7 @@ export interface DestinationTombstone {
 	readonly tombstonedAtEpoch: number;
 }
 
-export interface DestinationSagaShardState {
+export interface DestinationSagaShardState extends PeerAuthorityMemory {
 	readonly objectId: string;
 	readonly ownedAssets: Map<string, string>;
 	/** Redeemed transfers by `sagaTransferKey`. Never pruned; disjoint from `nonRedemptionTombstones`. */
@@ -597,6 +681,11 @@ export interface VerifiedTransferPayload {
 	readonly reservationDigest: string;
 	readonly srcEpoch: number;
 	readonly verifiedSourceAuthority: VerifiedAuthorityState;
+	/**
+	 * Verified chain that `verifiedSourceAuthority` was resolved from; `cert.authorityChain` when left out. The shard
+	 * learns the source's handoffs from it. A payload without a chain teaches nothing, but is still checked.
+	 */
+	readonly sourceAuthorityChain?: AuthorityChain;
 	/** The certificate the payload was taken from. When present it must agree with the payload. */
 	readonly cert?: TransferCert;
 }
@@ -637,14 +726,63 @@ export function createDestinationSagaShard(input: {
 		nonRedemptionTombstones: new Map(),
 		currentEpoch,
 		prunedUpToEpoch: -1,
+		observedPeerHandoffs: new Map(),
 	};
+}
+
+/** The outcome the ledger already holds for a transfer, or null while the transfer is still open. */
+function settledRedeemOutcome(
+	state: DestinationSagaShardState,
+	key: string,
+	reservationDigest: string
+): DestinationRedeemResult | null {
+	if (state.nonRedemptionTombstones.has(key)) return { status: "rejected", reason: "tombstoned-non-redeemed" };
+	const redeemed = state.redeemedByKey.get(key);
+	if (redeemed === undefined) return null;
+	return redeemed.reservationDigest === reservationDigest
+		? { status: "duplicate" }
+		: { status: "rejected", reason: "nonce-already-redeemed" };
+}
+
+/** Checks that a source chain is sound on its own and resolves to the authority the payload claims was verified. */
+function sourceChainError(chain: AuthorityChain, authority: VerifiedAuthorityState, srcEpoch: number): string | null {
+	let resolved: ReturnType<typeof verifyAuthorityChain>;
+	try {
+		resolved = verifyAuthorityChain(chain, chain.pin, srcEpoch);
+	} catch {
+		return "source-authority-chain-malformed";
+	}
+	if (!resolved.ok) return `source-authority-chain-invalid:${resolved.reason}`;
+	return resolved.state.objectId === authority.objectId &&
+		resolved.state.authorityEpoch === authority.authorityEpoch &&
+		resolved.state.authorityDigest === authority.authorityDigest
+		? null
+		: "source-authority-mismatch";
+}
+
+/**
+ * Checks a source authority against the handoffs observed for that source. The resolved authority alone shows whether
+ * it was superseded at `srcEpoch`, so leaving the chain out of a payload does not avoid the check.
+ */
+function observedSourceAuthorityError(
+	observed: readonly ObservedAuthorityHandoff[],
+	authority: VerifiedAuthorityState,
+	srcEpoch: number,
+	chain: AuthorityChain | undefined
+): string | null {
+	if (chain !== undefined) return verifyObservedAuthorityHandoffs(chain, observed, srcEpoch);
+	const governing = observed.filter((handoff) => handoff.effectiveEpoch <= srcEpoch).at(-1);
+	if (governing === undefined || authority.authorityEpoch > governing.effectiveEpoch) return null;
+	if (authority.authorityEpoch < governing.effectiveEpoch) return "authority-handoff-superseded";
+	return authority.authorityDigest === governing.nextAuthorityDigest ? null : "authority-handoff-chain-fork";
 }
 
 /**
  * `redeem`: mints the asset at the destination, at most once per `(srcObjectId, nonce)`.
  *
  * The payload must already be verified, or `verifyCert` must verify it. The callback runs last, right before the
- * asset would be minted, so a duplicate or tombstoned delivery costs no signature checks.
+ * asset would be minted, so a duplicate or tombstoned delivery costs no signature checks. It is foreign code and may
+ * call back into this shard, so every check that reads shard state is repeated after it returns.
  */
 export function destinationRedeemVerifiedCert(
 	state: DestinationSagaShardState,
@@ -658,36 +796,46 @@ export function destinationRedeemVerifiedCert(
 	const digest = sagaReservationDigest(reservation);
 	if (payload.reservationDigest !== digest) return { status: "rejected", reason: "reservation-digest-mismatch" };
 
-	const key = sagaTransferKey(reservation.srcObjectId, reservation.nonce);
-	if (state.nonRedemptionTombstones.has(key)) return { status: "rejected", reason: "tombstoned-non-redeemed" };
-	const redeemed = state.redeemedByKey.get(key);
-	if (redeemed !== undefined) {
-		return redeemed.reservationDigest === digest
-			? { status: "duplicate" }
-			: { status: "rejected", reason: "nonce-already-redeemed" };
-	}
+	const { assetId, srcObjectId } = reservation;
+	const key = sagaTransferKey(srcObjectId, reservation.nonce);
+	const settled = settledRedeemOutcome(state, key, digest);
+	if (settled !== null) return settled;
 
-	const authority = payload.verifiedSourceAuthority;
-	if (!isEpoch(payload.srcEpoch)) return { status: "rejected", reason: "invalid-src-epoch" };
-	if (authority.objectId !== reservation.srcObjectId || authority.authorityEpoch > payload.srcEpoch) {
+	const { cert, srcEpoch, verifiedSourceAuthority: authority } = payload;
+	if (!isEpoch(srcEpoch)) return { status: "rejected", reason: "invalid-src-epoch" };
+	if (authority.objectId !== srcObjectId || authority.authorityEpoch > srcEpoch) {
 		return { status: "rejected", reason: "source-authority-mismatch" };
 	}
-	const cert = payload.cert;
 	if (
 		cert !== undefined &&
-		(cert.srcObjectId !== reservation.srcObjectId ||
-			cert.epoch !== payload.srcEpoch ||
-			cert.reservationDigest !== digest)
+		(cert.srcObjectId !== srcObjectId || cert.epoch !== srcEpoch || cert.reservationDigest !== digest)
 	) {
 		return { status: "rejected", reason: "cert-payload-mismatch" };
 	}
-	// A different transfer already put this asset here. Minting over it would hide a second instance.
-	if (state.ownedAssets.has(reservation.assetId)) return { status: "rejected", reason: "asset-already-owned" };
-	const verified = verifyCert?.(payload);
-	if (verified?.ok === false) return { status: "rejected", reason: `cert-invalid:${verified.reason}` };
+	// Only an absent chain falls back; a null one is malformed and must not pass as absent.
+	const chain = payload.sourceAuthorityChain === undefined ? cert?.authorityChain : payload.sourceAuthorityChain;
+	const chainError = chain === undefined ? null : sourceChainError(chain, authority, srcEpoch);
+	if (chainError !== null) return { status: "rejected", reason: chainError };
+
+	const refusal = (): string | null =>
+		observedSourceAuthorityError(state.observedPeerHandoffs.get(srcObjectId) ?? [], authority, srcEpoch, chain) ??
+		// A different transfer already put this asset here. Minting over it would hide a second instance.
+		(state.ownedAssets.has(assetId) ? "asset-already-owned" : null);
+	const refusedBefore = refusal();
+	if (refusedBefore !== null) return { status: "rejected", reason: refusedBefore };
+
+	if (verifyCert !== undefined) {
+		const verified = verifyCert(payload);
+		if (!verified.ok) return { status: "rejected", reason: `cert-invalid:${verified.reason}` };
+		const settledMeanwhile = settledRedeemOutcome(state, key, digest);
+		if (settledMeanwhile !== null) return settledMeanwhile;
+		const refusedAfter = refusal();
+		if (refusedAfter !== null) return { status: "rejected", reason: refusedAfter };
+	}
 
 	state.redeemedByKey.set(key, { reservation, redeemedAtEpoch: state.currentEpoch, reservationDigest: digest });
-	state.ownedAssets.set(reservation.assetId, reservation.recipient);
+	state.ownedAssets.set(assetId, reservation.recipient);
+	if (chain !== undefined) rememberPeerHandoffs(state, srcObjectId, chain);
 	return { status: "redeemed" };
 }
 
@@ -808,18 +956,99 @@ function readReservation(value: unknown): TransferReservation {
 }
 
 function readSnapshot(bytes: Uint8Array, kind: string): Record<string, unknown> & { readonly objectId: string } {
-	const root = readRecord(decodeCanonical(bytes), "snapshot");
+	const root = readRecord(decodeCanonical(bytes, SNAPSHOT_LIMITS), "snapshot");
 	if (root.kind !== kind || root.version !== 1) fail("unexpected kind or version");
 	return isValidObjectId(root.objectId) ? { ...root, objectId: root.objectId } : fail("invalid objectId");
+}
+
+function encodeSnapshot(snapshot: Record<string, unknown>): Uint8Array {
+	return encodeCanonical(snapshot, SNAPSHOT_LIMITS);
 }
 
 function sortedEntries<V>(map: ReadonlyMap<string, V>): [string, V][] {
 	return [...map].sort(([a], [b]) => compareStrings(a, b));
 }
 
+/** Sorted, disjoint, non-adjacent closed intervals: the one shortest encoding of a set of epochs. */
+function epochIntervals(epochs: ReadonlySet<number>): (readonly [start: number, end: number])[] {
+	const intervals: [number, number][] = [];
+	for (const epoch of [...epochs].sort((a, b) => a - b)) {
+		const last = intervals.at(-1);
+		if (last !== undefined && last[1] + 1 === epoch) last[1] = epoch;
+		else intervals.push([epoch, epoch]);
+	}
+	return intervals;
+}
+
+function readEpochIntervals(value: unknown, name: string, currentEpoch: number): Set<number> {
+	const intervals = readArray(value, name).map((entry) => {
+		const pair = readArray(entry, `${name} interval`);
+		if (pair.length !== 2) fail(`${name} interval is not a pair`);
+		return [readEpoch(pair[0], name), readEpoch(pair[1], name)] as const;
+	});
+	let count = 0;
+	let previousEnd = -2;
+	for (const [start, end] of intervals) {
+		if (start > end || start <= previousEnd + 1) fail(`${name} intervals are not sorted, disjoint and maximal`);
+		if (end >= currentEpoch) fail(`${name} interval is not in the past`);
+		previousEnd = end;
+		count += end - start + 1;
+		// Checked before expanding, so a few bytes cannot demand unbounded memory.
+		if (count > MAX_SNAPSHOT_EPOCHS) fail(`${name} holds too many epochs`);
+	}
+	const epochs = new Set<number>();
+	for (const [start, end] of intervals) for (let epoch = start; epoch <= end; epoch++) epochs.add(epoch);
+	return epochs;
+}
+
+function encodePeerHandoffs(state: PeerAuthorityMemory): unknown {
+	return sortedEntries(state.observedPeerHandoffs).map(([objectId, handoffs]) => ({
+		objectId,
+		handoffs: handoffs.map((handoff) => ({
+			fromAuthorityEpoch: handoff.fromAuthorityEpoch,
+			effectiveEpoch: handoff.effectiveEpoch,
+			previousAuthorityDigest: handoff.previousAuthorityDigest,
+			nextAuthorityDigest: handoff.nextAuthorityDigest,
+		})),
+	}));
+}
+
+function readPeerHandoffs(value: unknown, ownObjectId: string): Map<string, readonly ObservedAuthorityHandoff[]> {
+	const peers = new Map<string, readonly ObservedAuthorityHandoff[]>();
+	for (const entry of readArray(value, "observedPeerHandoffs")) {
+		const raw = readRecord(entry, "observed peer");
+		const { objectId } = raw;
+		if (!isValidObjectId(objectId) || objectId === ownObjectId || peers.has(objectId)) {
+			return fail("observed peer objectId");
+		}
+		const handoffs: ObservedAuthorityHandoff[] = [];
+		for (const item of readArray(raw.handoffs, "observed handoffs")) {
+			const link = readRecord(item, "observed handoff");
+			const fromAuthorityEpoch = readEpoch(link.fromAuthorityEpoch, "observed handoff fromAuthorityEpoch");
+			const effectiveEpoch = readEpoch(link.effectiveEpoch, "observed handoff effectiveEpoch");
+			const { previousAuthorityDigest, nextAuthorityDigest } = link;
+			if (!isDigestHex(previousAuthorityDigest) || !isDigestHex(nextAuthorityDigest)) {
+				return fail("observed handoff digest");
+			}
+			const previous = handoffs.at(-1);
+			if (
+				effectiveEpoch <= fromAuthorityEpoch ||
+				(previous !== undefined &&
+					(fromAuthorityEpoch !== previous.effectiveEpoch || previousAuthorityDigest !== previous.nextAuthorityDigest))
+			) {
+				fail("observed handoffs do not form a chain");
+			}
+			handoffs.push({ fromAuthorityEpoch, effectiveEpoch, previousAuthorityDigest, nextAuthorityDigest });
+		}
+		if (handoffs.length === 0) fail("observed peer has no handoffs");
+		peers.set(objectId, handoffs);
+	}
+	return peers;
+}
+
 /** Deterministic snapshot of a source shard; it includes every unreconciled reserve. */
 export function serializeSourceSagaShard(state: SourceSagaShardState): Uint8Array {
-	return encodeCanonical({
+	return encodeSnapshot({
 		kind: SOURCE_SNAPSHOT_KIND,
 		version: 1,
 		objectId: state.objectId,
@@ -837,8 +1066,9 @@ export function serializeSourceSagaShard(state: SourceSagaShardState): Uint8Arra
 				...(record.sealedAtEpoch !== undefined ? { sealedAtEpoch: record.sealedAtEpoch } : {}),
 			})),
 		usedNonces: [...state.usedNonces].sort(compareStrings),
-		sealedEpochs: [...state.sealedEpochs].sort((a, b) => a - b),
-		prunedEpochs: [...state.prunedEpochs].sort((a, b) => a - b),
+		sealedEpochs: epochIntervals(state.sealedEpochs),
+		prunedEpochs: epochIntervals(state.prunedEpochs),
+		observedPeerHandoffs: encodePeerHandoffs(state),
 	});
 }
 
@@ -852,7 +1082,7 @@ function readSourceRecord(value: unknown, objectId: string, currentEpoch: number
 	if (reserveEpoch > currentEpoch || expiryEpoch !== reserveEpoch + reservation.ttlEpochs) fail("reservation epochs");
 	const phase = raw.phase;
 	if (phase !== "reserved" && phase !== "finalized" && phase !== "aborted") return fail("unknown phase");
-	if (!isValidObjectId(raw.opRef)) return fail("invalid opRef");
+	if (!isValidIdentifier(raw.opRef)) return fail("invalid opRef");
 	const sealed = raw.sealedAtEpoch !== undefined;
 	if (sealed && (raw.sealedAtEpoch !== reserveEpoch || reserveEpoch >= currentEpoch)) fail("sealedAtEpoch");
 	// Reading a sealed reserve back as unsealed would let a bare requester abort release it.
@@ -874,11 +1104,6 @@ function readSourceRecord(value: unknown, objectId: string, currentEpoch: number
 export function deserializeSourceSagaShard(bytes: Uint8Array): SourceSagaShardState {
 	const root = readSnapshot(bytes, SOURCE_SNAPSHOT_KIND);
 	const currentEpoch = readEpoch(root.currentEpoch, "currentEpoch");
-	const readEpochs = (value: unknown, name: string): Set<number> =>
-		readUnique(
-			readArray(value, name).map((epoch) => readEpoch(epoch, name)),
-			name
-		);
 	const state: SourceSagaShardState = {
 		objectId: root.objectId,
 		activeAssets: readAssets(root.activeAssets, "activeAssets"),
@@ -889,18 +1114,29 @@ export function deserializeSourceSagaShard(bytes: Uint8Array): SourceSagaShardSt
 			"usedNonces"
 		),
 		currentEpoch,
-		sealedEpochs: readEpochs(root.sealedEpochs, "sealedEpochs"),
-		prunedEpochs: readEpochs(root.prunedEpochs, "prunedEpochs"),
+		sealedEpochs: readEpochIntervals(root.sealedEpochs, "sealedEpochs", currentEpoch),
+		prunedEpochs: readEpochIntervals(root.prunedEpochs, "prunedEpochs", currentEpoch),
+		observedPeerHandoffs: readPeerHandoffs(root.observedPeerHandoffs, root.objectId),
 	};
-	for (const epoch of state.sealedEpochs) if (epoch >= currentEpoch) fail("sealed epoch is not in the past");
 	for (const epoch of state.prunedEpochs) if (!state.sealedEpochs.has(epoch)) fail("pruned epoch was never sealed");
 	const nonces = new Set<string>();
 	const escrowedAssets = new Set<string>();
+	const finalizedAssets = new Set<string>();
 	for (const value of readArray(root.reservations, "reservations")) {
 		const record = readSourceRecord(value, state.objectId, currentEpoch);
 		const { assetId, nonce } = record.reservation;
 		if (nonces.has(nonce) || !state.usedNonces.has(nonce)) fail("reservation nonce");
 		nonces.add(nonce);
+		if (record.sealedAtEpoch !== undefined && !state.sealedEpochs.has(record.reserveEpoch)) {
+			fail("sealed reserve lies in an epoch that is not recorded as sealed");
+		}
+		if (record.phase === "finalized") {
+			// Nothing moves an asset back to a source, so a finalized transfer is the last thing that happens to it here.
+			if (state.activeAssets.has(assetId) || finalizedAssets.has(assetId)) {
+				fail("finalized asset has a second location");
+			}
+			finalizedAssets.add(assetId);
+		}
 		if (record.phase !== "reserved") {
 			state.terminalReservations.set(record.reservationDigest, record);
 			continue;
@@ -910,12 +1146,14 @@ export function deserializeSourceSagaShard(bytes: Uint8Array): SourceSagaShardSt
 		escrowedAssets.add(assetId);
 		state.escrowedReservations.set(record.reservationDigest, record);
 	}
+	// After the loop, because records are ordered by digest and not by age.
+	for (const assetId of escrowedAssets) if (finalizedAssets.has(assetId)) fail("finalized asset is still in escrow");
 	return state;
 }
 
 /** Deterministic snapshot of a destination shard, including its full redemption ledger and tombstones. */
 export function serializeDestinationSagaShard(state: DestinationSagaShardState): Uint8Array {
-	return encodeCanonical({
+	return encodeSnapshot({
 		kind: DESTINATION_SNAPSHOT_KIND,
 		version: 1,
 		objectId: state.objectId,
@@ -937,10 +1175,14 @@ export function serializeDestinationSagaShard(state: DestinationSagaShardState):
 				tombstonedAtEpoch: tombstone.tombstonedAtEpoch,
 			};
 		}),
+		observedPeerHandoffs: encodePeerHandoffs(state),
 	});
 }
 
-/** Restores a destination shard, throwing on any snapshot in which a transfer is both redeemed and tombstoned. */
+/**
+ * Restores a destination shard, throwing on any snapshot in which a transfer is both redeemed and tombstoned, or in
+ * which the redemption ledger and the owned assets disagree.
+ */
 export function deserializeDestinationSagaShard(bytes: Uint8Array): DestinationSagaShardState {
 	const root = readSnapshot(bytes, DESTINATION_SNAPSHOT_KIND);
 	const currentEpoch = readEpoch(root.currentEpoch, "currentEpoch");
@@ -953,7 +1195,9 @@ export function deserializeDestinationSagaShard(bytes: Uint8Array): DestinationS
 		nonRedemptionTombstones: new Map(),
 		currentEpoch,
 		prunedUpToEpoch: prunedEpochCount - 1,
+		observedPeerHandoffs: readPeerHandoffs(root.observedPeerHandoffs, root.objectId),
 	};
+	const redeemedAssets = new Set<string>();
 	for (const value of readArray(root.redeemed, "redeemed")) {
 		const raw = readRecord(value, "redemption entry");
 		const reservation = readReservation(raw.reservation);
@@ -964,6 +1208,11 @@ export function deserializeDestinationSagaShard(bytes: Uint8Array): DestinationS
 			fail("redemption entry does not match its reservation");
 		}
 		if (redeemedAtEpoch > currentEpoch || state.redeemedByKey.has(key)) fail("redemption entry");
+		if (redeemedAssets.has(reservation.assetId)) fail("asset was redeemed by two transfers");
+		redeemedAssets.add(reservation.assetId);
+		if (state.ownedAssets.get(reservation.assetId) !== reservation.recipient) {
+			fail("redeemed asset is not owned by its recipient");
+		}
 		state.redeemedByKey.set(key, { reservation, redeemedAtEpoch, reservationDigest });
 	}
 	for (const value of readArray(root.tombstones, "tombstones")) {
@@ -1013,7 +1262,9 @@ export type ConservationCheckResult =
  *
  * - I1 reads the shard states: the asset has exactly one location. Escrow next to a destination copy is one
  *   location (the destination) only if the destination redeemed that very escrow.
- * - I2 and I4 read the effects: a transfer is redeemed at most once, and never both redeemed and refused.
+ * - I2 and I4 read the effects: a transfer is redeemed at most once, and never both redeemed and refused. They also
+ *   require the destination to still hold the ledger entry behind every such effect. An owned asset alone does not
+ *   show that it does: a lost entry would let the same certificate, or its refusal, be decided a second time.
  * - I3 counts instances from the effects and requires the shard states to agree, so an instance that a crash or a
  *   compaction silently created or lost is caught even if each shard looks consistent on its own.
  */
@@ -1065,6 +1316,13 @@ export function checkConservationInvariants(input: {
 		if (counts.redeemed > 1) violate("I2", `${label} was redeemed ${counts.redeemed} times`);
 		if (counts.redeemed > 0 && counts.aborted > 0) violate("I4", `${label} was both redeemed and aborted`);
 		if (counts.redeemed > 0 && counts.tombstoned > 0) violate("I4", `${label} was both redeemed and tombstoned`);
+		const entry = destinationState.redeemedByKey.get(key);
+		if (counts.redeemed > 0 && entry?.reservation.assetId !== assetId) {
+			violate("I2", `${label} was redeemed but its ledger entry is lost`);
+		}
+		if (counts.tombstoned > 0 && !destinationState.nonRedemptionTombstones.has(key)) {
+			violate("I4", `${label} was refused but its tombstone is lost`);
+		}
 		onSource += counts.aborted - counts.reserved;
 		onDestination += counts.redeemed;
 		if (counts.redeemed === 0) inTransit += counts.reserved - counts.aborted - counts.finalized;
