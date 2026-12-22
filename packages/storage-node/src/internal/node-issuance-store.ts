@@ -171,7 +171,7 @@ import {
 	nativeLocalSessionSchemaRows,
 } from "./local-session-lifetime.js";
 import { SqliteNativeReadReservationOwner } from "./native-read-reservation.js";
-import { awaitNativeWriterFree, holdNativeWriter, nativeWriterHeld } from "./native-writer-gate.js";
+import { holdNativeWriter, nativeWriterHeld, nativeWriterWaits } from "./native-writer-gate.js";
 import {
 	acquireNodeRoomOwnerWriteLock,
 	acquireNodeRoomOwnerWriteLockSync,
@@ -3474,9 +3474,9 @@ class NodeIssuanceImplementation {
 				this.#assertAvailable();
 				if (released) throw issuanceRetirementRefusal("native sign reservation released");
 				if (!began) {
-					const contended = this.#writerFree("native sign admission failed");
-					if (contended !== undefined) {
-						await contended;
+					for (const wait of this.#writerWaits("native sign admission failed")) {
+						await wait;
+						this.#assertAvailable();
 						if (released) throw issuanceRetirementRefusal("native sign reservation released");
 					}
 					database.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT}`);
@@ -3521,8 +3521,7 @@ class NodeIssuanceImplementation {
 				completed: null,
 			};
 			const bornBytes = encodeIssuanceRetirementControl(born);
-			const contended = this.#writerFree("issuance retirement birth failed");
-			if (contended !== undefined) await contended;
+			for (const wait of this.#writerWaits("issuance retirement birth failed")) await wait;
 			let began = false;
 			try {
 				beginWriteTransaction(this.#database);
@@ -3590,8 +3589,7 @@ class NodeIssuanceImplementation {
 				if (turn !== undefined) await turn;
 			}
 			this.#assertAvailable();
-			const contended = this.#writerFree("issuance retirement transition failed");
-			if (contended !== undefined) await contended;
+			for (const wait of this.#writerWaits("issuance retirement transition failed")) await wait;
 			let began = false;
 			let primary: unknown;
 			try {
@@ -4030,8 +4028,7 @@ class NodeIssuanceImplementation {
 					]
 				> = [];
 				try {
-					const contended = this.#writerFree("buffered publication flush failed");
-					if (contended !== undefined) await contended;
+					for (const wait of this.#writerWaits("buffered publication flush failed")) await wait;
 					if (this.#poison !== undefined || this.#pendingPublishedMarks.size === 0) return;
 					if (this.#roomMode) {
 						releaseLock = await acquireNodeRoomOwnerWriteLock(this.#filename, "issuance");
@@ -4425,8 +4422,7 @@ class NodeIssuanceImplementation {
 	async compareAndMarkOutboxPublished(input: DurableOutboxPublicationTransitionInput): Promise<void> {
 		this.#assertAvailable();
 		const captured = this.#capturePublicationInput(input);
-		const contended = this.#writerFree("publication write failed");
-		if (contended !== undefined) await contended;
+		for (const wait of this.#writerWaits("publication write failed")) await wait;
 		let began = false;
 		let committing = false;
 		try {
@@ -4607,8 +4603,7 @@ class NodeIssuanceImplementation {
 		const captured = captureSettlementPlanWriteInput(input);
 		this.session?.assertOwnedAuthor(captured.scope.author);
 		this.#assertAvailable();
-		const contended = this.#writerFree("settlement plan write failed");
-		if (contended !== undefined) await contended;
+		for (const wait of this.#writerWaits("settlement plan write failed")) await wait;
 		let began = false;
 		try {
 			beginWriteTransaction(this.#database);
@@ -4959,10 +4954,12 @@ class NodeIssuanceImplementation {
 				if (!waited) {
 					// Another private writer in this thread holds across awaits: its BEGIN
 					// IMMEDIATE would sleep the thread it needs. Admit once it releases.
-					const contended = this.#writerFree("issuance write failed");
-					if (contended !== undefined) {
+					if (nativeWriterHeld(this.#filename)) {
 						admissionDeferred = true;
-						signing = contended.then(() => admitSign(bytes, sign, context, true));
+						signing = (async (): Promise<Uint8Array> => {
+							for (const wait of this.#writerWaits("issuance write failed")) await wait;
+							return admitSign(bytes, sign, context, true);
+						})();
 						void signing.catch(() => undefined);
 						return signing;
 					}
@@ -5297,8 +5294,7 @@ class NodeIssuanceImplementation {
 				throw invalid("native issue candidate differs from admitted unsigned bytes");
 			if (database === undefined) {
 				// Main-connection commit: another job's writer reservation may be held.
-				const contended = this.#writerFree("issuance write failed");
-				if (contended !== undefined) await contended;
+				for (const wait of this.#writerWaits("issuance write failed")) await wait;
 			}
 			return this.#commitCandidate(detached, prior, candidate, database, database !== undefined, issueWriterIdentity);
 		} catch (error) {
@@ -5410,10 +5406,12 @@ class NodeIssuanceImplementation {
 				if (captured.sequence !== targetSequence || typeof sign !== "function")
 					throw invalid("native issue sign input changed");
 				if (!waited) {
-					const contended = this.#writerFree("issuance write failed");
-					if (contended !== undefined) {
+					if (nativeWriterHeld(this.#filename)) {
 						admissionDeferred = true;
-						signing = contended.then(() => admitSign(bytes, sign, context, true));
+						signing = (async (): Promise<Uint8Array> => {
+							for (const wait of this.#writerWaits("issuance write failed")) await wait;
+							return admitSign(bytes, sign, context, true);
+						})();
 						void signing.catch(() => undefined);
 						return signing;
 					}
@@ -5541,8 +5539,7 @@ class NodeIssuanceImplementation {
 			)
 				throw invalid("native issue candidate differs from admitted unsigned bytes");
 			if (database === undefined) {
-				const contended = this.#writerFree("issuance write failed");
-				if (contended !== undefined) await contended;
+				for (const wait of this.#writerWaits("issuance write failed")) await wait;
 			}
 			const commitDb = database ?? this.#database;
 			const alreadyBegan = database !== undefined;
@@ -5846,8 +5843,7 @@ class NodeIssuanceImplementation {
 					};
 				});
 				assertDurableIssueBatchEffects(capturedIntents.map((intent) => intent.planEffect));
-				const contended = this.#writerFree("issuance batch write failed");
-				if (contended !== undefined) await contended;
+				for (const wait of this.#writerWaits("issuance batch write failed")) await wait;
 				enter();
 				const idle = this.#takeIdleIssueWriter();
 				if (idle !== undefined) {
@@ -6069,8 +6065,7 @@ class NodeIssuanceImplementation {
 			)
 				throw invalid("native batch candidates differ from admitted unsigned bytes");
 			if (database === undefined) {
-				const contended = this.#writerFree("issuance batch write failed");
-				if (contended !== undefined) await contended;
+				for (const wait of this.#writerWaits("issuance batch write failed")) await wait;
 			}
 			return this.#commitBatch(
 				scope,
@@ -6419,8 +6414,7 @@ class NodeIssuanceImplementation {
 		const captured = captureDurableIssuanceRestoredLineageFastForwardInput(input);
 		this.#assertAvailable();
 		this.session?.assertOwnedAuthor(captured.scope.author);
-		const contended = this.#writerFree("restored-lineage fast-forward failed");
-		if (contended !== undefined) await contended;
+		for (const wait of this.#writerWaits("restored-lineage fast-forward failed")) await wait;
 		let began = false;
 		try {
 			beginWriteTransaction(this.#database);
@@ -6530,8 +6524,7 @@ class NodeIssuanceImplementation {
 			if (turn !== undefined) await turn;
 		}
 		this.#assertAvailable();
-		const contended = this.#writerFree("issuance pruning failed");
-		if (contended !== undefined) await contended;
+		for (const wait of this.#writerWaits("issuance pruning failed")) await wait;
 		let began = false;
 		try {
 			beginWriteTransaction(this.#database);
@@ -6845,8 +6838,7 @@ class NodeIssuanceImplementation {
 		) {
 			throw failure("ISSUANCE_RETRY_REQUIRED", "active sequence block still has unconsumed or unflushed rows");
 		}
-		const contended = this.#writerFree("sequence block reservation failed");
-		if (contended !== undefined) await contended;
+		for (const wait of this.#writerWaits("sequence block reservation failed")) await wait;
 		let began = false;
 		try {
 			beginWriteTransaction(this.#database);
@@ -7005,8 +6997,7 @@ class NodeIssuanceImplementation {
 		const active = this.#activeBlocks.get(key);
 		const rawCommits = input.commits ?? active?.unsaved ?? [];
 		if (rawCommits.length === 0) return Object.freeze([]);
-		const contended = this.#writerFree("sequence block flush failed");
-		if (contended !== undefined) await contended;
+		for (const wait of this.#writerWaits("sequence block flush failed")) await wait;
 		let began = false;
 		try {
 			beginWriteTransaction(this.#database);
@@ -7161,8 +7152,7 @@ class NodeIssuanceImplementation {
 			throw invalid("gap commit must carry exact $drp.author-gap.v1 covering [issuedThrough, next)");
 		}
 
-		const contended = this.#writerFree("sequence block gap commit failed");
-		if (contended !== undefined) await contended;
+		for (const wait of this.#writerWaits("sequence block gap commit failed")) await wait;
 		if (this.#pendingPublishedMarks.size > 0) {
 			await this.flushPendingPublishedMarks();
 		}
@@ -7336,8 +7326,7 @@ class NodeIssuanceImplementation {
 			throw invalid("adoptIssued signature or canonical vertex preimage failed verification");
 		}
 
-		const contended = this.#writerFree("sequence block adopt failed");
-		if (contended !== undefined) await contended;
+		for (const wait of this.#writerWaits("sequence block adopt failed")) await wait;
 		let began = false;
 		try {
 			beginWriteTransaction(this.#database);
@@ -7842,22 +7831,23 @@ class NodeIssuanceImplementation {
 	}
 
 	/**
-	 * A main-connection write must not busy-wait on this file's in-process writer
-	 * reservations (see native-writer-gate.ts): it would sleep the thread their
-	 * release needs and always fail after busy_timeout. Uncontended, this is
-	 * undefined and the write proceeds synchronously as before. Contended, it waits
-	 * for the holders asynchronously within the same busy budget and then rejects with
-	 * the transient busy failure the synchronous wait would have produced, without
-	 * freezing the event loop. The caller begins its write before any further await.
+	 * A write must not busy-wait on this file's in-process writer reservations (see
+	 * native-writer-gate.ts): it would sleep the thread their release needs and always
+	 * fail after busy_timeout. The caller loops `for (const wait of ...) await wait;` and
+	 * begins its write before any further await. Uncontended, the loop is empty and the
+	 * write proceeds synchronously. Contended, it waits within the same busy budget in
+	 * total, then throws the transient busy failure the synchronous wait would have
+	 * produced, without freezing the event loop. A store closed or poisoned meanwhile
+	 * refuses at the next wake.
 	 * @param message - The write's substrate failure message.
-	 * @returns Undefined when uncontended, else the wait (rejecting past the busy budget).
+	 * @yields A wait to await before the next one.
 	 */
-	#writerFree(message: string): Promise<void> | undefined {
-		if (!nativeWriterHeld(this.#filename)) return undefined;
-		return awaitNativeWriterFree(this.#filename, BUSY_TIMEOUT).then((free) => {
+	*#writerWaits(message: string): Generator<Promise<void>, void, undefined> {
+		const expired = (): Error => createDurableIssuanceFailure("ISSUANCE_SUBSTRATE_FAILURE", message, "transient");
+		for (const wait of nativeWriterWaits(this.#filename, BUSY_TIMEOUT, expired)) {
+			yield wait;
 			this.#assertAvailable();
-			if (!free) throw createDurableIssuanceFailure("ISSUANCE_SUBSTRATE_FAILURE", message, "transient");
-		});
+		}
 	}
 
 	#mapOperationError(error: unknown, message: string): Error {

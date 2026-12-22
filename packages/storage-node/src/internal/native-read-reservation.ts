@@ -5,12 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
 import { enforceNativeLocalSessionFile, type LocalSessionLifetime } from "./local-session-lifetime.js";
-import {
-	awaitNativeWriterFree,
-	holdNativeWriter,
-	nativeWriterBusyError,
-	nativeWriterHeld,
-} from "./native-writer-gate.js";
+import { holdNativeWriter, nativeWriterWaits } from "./native-writer-gate.js";
 import { cachedStatement } from "./sqlite-statement-cache.js";
 
 /**
@@ -371,12 +366,11 @@ export class SqliteNativeReadReservationOwner {
 		);
 		if (overlapDebug()) this.#holderStack = deepDiagnosticStack();
 		try {
-			if (nativeWriterHeld(this.filename)) {
-				// Another private writer in this thread holds across awaits; BEGIN IMMEDIATE would sleep it out.
-				const free = await awaitNativeWriterFree(this.filename, 1000);
+			// Another private writer in this thread holds across awaits; BEGIN IMMEDIATE would sleep it out.
+			for (const wait of nativeWriterWaits(this.filename, 1000)) {
+				await wait;
 				this.session?.assertCurrent();
 				if (this.#closed || released) throw new Error("NATIVE_READ_RESERVATION_RELEASED");
-				if (!free) throw nativeWriterBusyError();
 			}
 			database.exec("PRAGMA busy_timeout=1000");
 			releaseWriter = holdNativeWriter(this.filename);

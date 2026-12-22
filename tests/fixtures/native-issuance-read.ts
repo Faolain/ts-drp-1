@@ -8,7 +8,7 @@ import type { V3RoomStorageHost } from "@ts-drp/node/v3-room-host";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 
-import { awaitNativeWriterFree } from "../../packages/storage-node/src/internal/native-writer-gate.js";
+import { nativeWriterWaits } from "../../packages/storage-node/src/internal/native-writer-gate.js";
 
 /**
  * Open a second connection for delivery or a census. A lull or issue job can hold
@@ -31,7 +31,8 @@ export async function openIssuanceForRead(
 		.update(JSON.stringify([room ? "room-database" : "issuance", name]))
 		.digest("hex");
 	const file = join(directory, `${key}.sqlite${room ? ".issuance.rsv.lock" : ".drp-issuance-v1.sqlite"}`);
-	if (!(await awaitNativeWriterFree(file, 10_000))) throw new Error(`DELIVERY_WRITER_HELD ${name}`);
+	const expired = (): Error => new Error(`DELIVERY_WRITER_HELD ${name}`);
+	for (const wait of nativeWriterWaits(file, 10_000, expired)) await wait;
 	return host.openIssuance(name);
 }
 
