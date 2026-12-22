@@ -54,7 +54,7 @@ export interface ArenaPulsePayload {
 	readonly durationMs: number;
 }
 
-export type ArenaEphemeralPayload = ArenaPosePayload | ArenaPulsePayload;
+export type ArenaEphemeralPayload = ArenaPosePayload | ArenaPulsePayload | ArenaAoiSubscription;
 
 function clamp(value: number, min: number, max: number): number {
 	return Math.max(min, Math.min(max, value));
@@ -160,13 +160,33 @@ export function encodeArenaPulse(input: Omit<ArenaPulsePayload, "kind">): Uint8A
  * Decodes and strictly validates an untrusted ephemeral arena payload.
  * Never throws: returns `undefined` for malformed, wrong-version, NaN, or out-of-bounds frames.
  * @param payload - Incoming bytes from `@ts-drp/ephemeral`.
- * @returns Validated pose or pulse payload, or `undefined`.
+ * @returns Validated arena payload, or `undefined`.
  */
 export function decodeArenaEphemeralFrame(payload: Uint8Array): ArenaEphemeralPayload | undefined {
 	if (!(payload instanceof Uint8Array) || payload.byteLength < 4) return undefined;
 	const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
 	if (view.getUint8(0) !== ARENA_MAGIC || view.getUint8(1) !== ARENA_PROTOCOL_VERSION) return undefined;
 	const kind = view.getUint8(2);
+
+	if (kind === FRAME_KIND_AOI_SUB) {
+		const flags = view.getUint8(3);
+		if (payload.byteLength !== ARENA_AOI_SUB_FRAME_BYTES || flags > 3) return undefined;
+		const sub: ArenaAoiSubscription = {
+			kind: ARENA_FRAME_AOI_SUB,
+			seq: view.getUint32(4, true),
+			sentAtMs: view.getFloat64(8, true),
+			x: view.getFloat32(16, true),
+			y: view.getFloat32(20, true),
+			z: view.getFloat32(24, true),
+			enterRadius: view.getFloat32(28, true),
+			exitRadius: view.getFloat32(32, true),
+			cellSize: view.getFloat32(36, true),
+			maxPeers: view.getUint8(40),
+			enabled: Boolean(flags & 1),
+			verticalFilter: Boolean(flags & 2),
+		};
+		return validSubscription(sub) ? Object.freeze(sub) : undefined;
+	}
 
 	if (kind === FRAME_KIND_POSE) {
 		if (payload.byteLength !== ARENA_POSE_FRAME_BYTES) return undefined;
@@ -258,4 +278,68 @@ export function decodeArenaEphemeralFrame(payload: Uint8Array): ArenaEphemeralPa
 	}
 
 	return undefined;
+}
+
+const FRAME_KIND_AOI_SUB = 3;
+export const ARENA_FRAME_AOI_SUB = "aoi-sub";
+export const ARENA_AOI_SUB_FRAME_BYTES = 41;
+
+export interface ArenaAoiSubscription {
+	readonly kind: typeof ARENA_FRAME_AOI_SUB;
+	readonly seq: number;
+	readonly sentAtMs: number;
+	readonly x: number;
+	readonly y: number;
+	readonly z: number;
+	readonly enterRadius: number;
+	readonly exitRadius: number;
+	readonly cellSize: number;
+	readonly maxPeers: number;
+	readonly enabled: boolean;
+	readonly verticalFilter: boolean;
+}
+
+type SubscriptionFields = Omit<ArenaAoiSubscription, "kind">;
+
+function validSubscription(s: SubscriptionFields): boolean {
+	return (
+		Number.isInteger(s.seq) &&
+		isFiniteInRange(s.seq, 0, 0xffff_ffff) &&
+		isFiniteInRange(s.sentAtMs, 0, 1e16) &&
+		isFiniteInRange(s.x, -ARENA_POS_BOUND, ARENA_POS_BOUND) &&
+		isFiniteInRange(s.y, ARENA_HEIGHT_MIN, ARENA_HEIGHT_MAX) &&
+		isFiniteInRange(s.z, -ARENA_POS_BOUND, ARENA_POS_BOUND) &&
+		isFiniteInRange(s.enterRadius, 1, 32) &&
+		isFiniteInRange(s.exitRadius, s.enterRadius, 32) &&
+		isFiniteInRange(s.cellSize, 1, 32) &&
+		Number.isInteger(s.maxPeers) &&
+		isFiniteInRange(s.maxPeers, 1, 255) &&
+		typeof s.enabled === "boolean" &&
+		typeof s.verticalFilter === "boolean"
+	);
+}
+
+/**
+ * Exact-size transferable subscription. Flags occupy the common header's fourth byte.
+ * @param s - Subscription fields to encode.
+ * @returns A transferable subscription frame.
+ */
+export function encodeArenaAoiSub(s: SubscriptionFields): Uint8Array {
+	if (!validSubscription(s)) throw new TypeError("invalid arena subscription");
+	const bytes = new Uint8Array(ARENA_AOI_SUB_FRAME_BYTES);
+	const view = new DataView(bytes.buffer);
+	bytes[0] = ARENA_MAGIC;
+	bytes[1] = ARENA_PROTOCOL_VERSION;
+	bytes[2] = FRAME_KIND_AOI_SUB;
+	bytes[3] = (s.enabled ? 1 : 0) | (s.verticalFilter ? 2 : 0);
+	view.setUint32(4, s.seq, true);
+	view.setFloat64(8, s.sentAtMs, true);
+	view.setFloat32(16, s.x, true);
+	view.setFloat32(20, s.y, true);
+	view.setFloat32(24, s.z, true);
+	view.setFloat32(28, s.enterRadius, true);
+	view.setFloat32(32, s.exitRadius, true);
+	view.setFloat32(36, s.cellSize, true);
+	bytes[40] = s.maxPeers;
+	return bytes;
 }

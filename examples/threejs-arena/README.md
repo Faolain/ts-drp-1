@@ -14,6 +14,14 @@ A real-world, peer-to-peer **Three.js 3D multiplayer arena** running directly on
 3. **Worker-Hosted P2P Node & Modular Discovery (`@ts-drp/room-worker` + `@ts-drp/example-browser-network`):**
    - The `DRPNode`, libp2p/WebRTC transport, IndexedDB room storage, and v3 protocol engine run inside a dedicated Web Worker, keeping the main thread free for 60 FPS Three.js WebGL rendering (`?mainThread` opts out).
 
+## 3D Spatial AOI
+
+Use **Enabled** and the **Radius** slider to choose which avatars you receive. The default sphere admits peers within 12 units and keeps them until they exceed 13.5 units. Press **O** or check **Dome** to see the sphere and both ground rings. Beams crossing the outer sphere still arrive when their shooter is outside.
+
+Each peer advertises a 41-byte sequenced subscription on movement, settings changes, joins, epoch changes and once per second. Missing or expired subscriptions (five seconds) fall back to full delivery. The HUD counts suppressed per-recipient packets and payload bytes, excluding transport overhead and subscription traffic. Sent counts measure submissions to the ephemeral proxy, which can coalesce or drop unreliable frames.
+
+Run `pnpm exec vitest run examples/threejs-arena/src --coverage.enabled=false` from the repository root for the codec and grid tests. Run `pnpm --filter ts-drp-example-threejs-arena e2e` for real Chromium tests including AOI in both worker and `?mainThread` modes.
+
 ## Quickstart (One Command)
 
 From the repository root:
@@ -34,18 +42,18 @@ This launches the local rendezvous/routing fixture server, two Circuit Relay v2 
 
 ## Controls
 
-| Input | Action |
-|---|---|
-| `W` `A` `S` `D` / Arrow keys | Move around the 24×24 arena |
-| `Shift` | Sprint |
-| `Space` | Jump |
-| Mouse Drag or `Q` / `E` | Rotate camera & avatar aim (`yaw` / `pitch`) |
-| Left-Click or `B` | Place / stack durable 3D voxel block (`authorSequenceBlocks: 1`) |
-| `Shift + Left-Click` or `X` | Clear durable 3D voxel block |
-| Right-Click or `F` | Fire instant 3D ephemeral pulse beam + spark burst |
-| `1` – `5` | Select block style (Cyan, Amber, Prism, Emerald, Beacon Spire) |
-| `V` | Toggle 3rd-Person Chase / Top-Angled Overview camera |
-| **Rollover Epoch** button (Creator) | Seal & advance the room epoch live while streaming 3D poses |
+| Input                               | Action                                                           |
+| ----------------------------------- | ---------------------------------------------------------------- |
+| `W` `A` `S` `D` / Arrow keys        | Move around the 24×24 arena                                      |
+| `Shift`                             | Sprint                                                           |
+| `Space`                             | Jump                                                             |
+| Mouse Drag or `Q` / `E`             | Rotate camera & avatar aim (`yaw` / `pitch`)                     |
+| Left-Click or `B`                   | Place / stack durable 3D voxel block (`authorSequenceBlocks: 1`) |
+| `Shift + Left-Click` or `X`         | Clear durable 3D voxel block                                     |
+| Right-Click or `F`                  | Fire instant 3D ephemeral pulse beam + spark burst               |
+| `1` – `5`                           | Select block style (Cyan, Amber, Prism, Emerald, Beacon Spire)   |
+| `V`                                 | Toggle 3rd-Person Chase / Top-Angled Overview camera             |
+| **Rollover Epoch** button (Creator) | Seal & advance the room epoch live while streaming 3D poses      |
 
 ## Running Unit Tests & 2-Peer Playwright E2E
 
