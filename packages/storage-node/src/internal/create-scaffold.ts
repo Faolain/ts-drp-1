@@ -65,7 +65,7 @@ import { afterBackgroundSlice } from "./host-slice.js";
 import type { LocalSessionLifetime } from "./local-session-lifetime.js";
 import { enforceNativeLocalSessionFile, nativeLocalSessionSchemaExtraRows } from "./local-session-lifetime.js";
 import { captureSqliteReadReservationObject, SqliteNativeReadReservationOwner } from "./native-read-reservation.js";
-import { awaitNativeWriterFree, nativeWriterBusyError, nativeWriterHeld } from "./native-writer-gate.js";
+import { nativeWriterHeld, nativeWriterWaits } from "./native-writer-gate.js";
 import {
 	admitNodeRetirementControl,
 	advanceNodeRetirementControl,
@@ -956,10 +956,7 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 				let releaseOwner: (() => void) | undefined;
 				try {
 					releaseOwner = await acquireNodeRoomOwnerWriteLock(this.#filename, "ahe");
-					if (nativeWriterHeld(this.#filename)) {
-						const free = await awaitNativeWriterFree(this.#filename, 1000);
-						if (!free) return { ok: false, reason: "SUBSTRATE_FAILURE", cause: nativeWriterBusyError() };
-					}
+					for (const wait of nativeWriterWaits(this.#filename, 1000)) await wait;
 					if (this.closed) return { ok: false, reason: "STORE_CLOSED" };
 					if (this.poisoned) return { ok: false, reason: "STORE_POISONED" };
 					return begin();
@@ -971,12 +968,18 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 			})();
 		}
 		if (!nativeWriterHeld(this.#filename)) return Promise.resolve(begin());
-		return awaitNativeWriterFree(this.#filename, 1000).then((free): StoreResult<Value> => {
-			if (this.closed) return { ok: false, reason: "STORE_CLOSED" };
-			if (this.poisoned) return { ok: false, reason: "STORE_POISONED" };
-			if (!free) return { ok: false, reason: "SUBSTRATE_FAILURE", cause: nativeWriterBusyError() };
+		return (async (): Promise<StoreResult<Value>> => {
+			try {
+				for (const wait of nativeWriterWaits(this.#filename, 1000)) {
+					await wait;
+					if (this.closed) return { ok: false, reason: "STORE_CLOSED" };
+					if (this.poisoned) return { ok: false, reason: "STORE_POISONED" };
+				}
+			} catch (cause) {
+				return { ok: false, reason: "SUBSTRATE_FAILURE", cause };
+			}
 			return begin();
-		});
+		})();
 	}
 
 	public beginGeneration(input: {

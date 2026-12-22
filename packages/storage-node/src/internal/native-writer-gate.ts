@@ -55,36 +55,56 @@ export function nativeWriterHeld(filename: string): boolean {
 }
 
 /**
- * Waits, without blocking the event loop, until no in-process connection holds the
- * file's writer reservation, for at most `boundMs`. A caller that sees `true` must
- * begin its write synchronously, before any await, so no holder can enter between.
+ * The waits a writer makes, without blocking the event loop, before it may begin on the file:
+ *
+ *     for (const wait of nativeWriterWaits(filename, boundMs)) await wait;
+ *     // no in-process holder here: begin (and register) before any further await
+ *
+ * One release wakes every waiter, and a caller resumes some microtasks after its wait settled, so another waiter
+ * or a newcomer may hold again by then. The loop therefore looks at the holders again in the caller's own
+ * synchronous frame and ends only when it finds none (formal/native-writer-gate-wakeup.qnt). Uncontended it yields
+ * nothing and the caller never leaves its frame. Nothing is reserved for a waiter, so one that gives up, throws or
+ * never begins delays no other. `boundMs` limits all the waits together, from the first.
  * @param filename - The SQLite file.
- * @param boundMs - The longest wait (the writer's busy budget).
- * @returns True when free, false when the bound expired with a holder still present.
+ * @param boundMs - The longest total wait (the writer's busy budget).
+ * @param expired - The refusal thrown into the loop when the bound expired with a holder still present.
+ * @yields A wait that never rejects; await it before the next one.
  */
-export async function awaitNativeWriterFree(filename: string, boundMs: number): Promise<boolean> {
+export function* nativeWriterWaits(
+	filename: string,
+	boundMs: number,
+	expired: () => Error = nativeWriterBusyError
+): Generator<Promise<void>, void, undefined> {
 	const key = resolve(filename);
 	const deadline = performance.now() + boundMs;
 	for (let gate = gates.get(key); gate !== undefined; gate = gates.get(key)) {
 		const remaining = deadline - performance.now();
-		if (remaining <= 0) return false;
-		let resolveFree!: () => void;
-		const free = (gate.free ??= Object.freeze({
-			promise: new Promise<void>((settle) => {
-				resolveFree = settle;
-			}),
-			resolve: () => resolveFree(),
-		}));
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		await Promise.race([
-			free.promise,
-			new Promise<void>((settle) => {
-				timer = setTimeout(settle, remaining);
-			}),
-		]);
-		clearTimeout(timer);
+		if (remaining <= 0) throw expired();
+		yield released(gate, remaining);
 	}
-	return true;
+}
+
+/**
+ * One wait for a gate's last holder.
+ * @param gate - The held gate.
+ * @param boundMs - The longest wait.
+ */
+async function released(gate: Gate, boundMs: number): Promise<void> {
+	let resolveFree!: () => void;
+	const free = (gate.free ??= Object.freeze({
+		promise: new Promise<void>((settle) => {
+			resolveFree = settle;
+		}),
+		resolve: () => resolveFree(),
+	}));
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	await Promise.race([
+		free.promise,
+		new Promise<void>((settle) => {
+			timer = setTimeout(settle, boundMs);
+		}),
+	]);
+	clearTimeout(timer);
 }
 
 /**

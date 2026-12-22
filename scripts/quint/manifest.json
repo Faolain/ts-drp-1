@@ -10013,6 +10013,83 @@
 			]
 		},
 		{
+			"file": "packages/storage-node/formal/native-writer-gate-wakeup.qnt",
+			"modules": [
+				{
+					"main": "nativeWriterGateWakeup",
+					"step": "step",
+					"tests": [
+						"uncontendedBeginsAtOnceTest",
+						"secondWaiterWaitsAgainTest",
+						"newcomerBeforeResumeTest",
+						"trustedAnswerSleepsTest",
+						"budgetSpansWaitsTest",
+						"restartedBudgetOverrunsTest",
+						"closedWaiterStrandsNobodyTest",
+						"wakeOneStrandsTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"heldAgainBeforeResumeWitness",
+								"waitedTwiceThenBeganWitness",
+								"refusedWitness",
+								"closedWhileOthersWaitWitness",
+								"leftThenAnotherWroteWitness"
+							],
+							"samples": 2000,
+							"timeoutMs": 900000,
+							"maxSteps": 30,
+							"claim": "a waiter that looks at the gate again in the frame in which it begins never begins under a holder, stays within one busy budget, and never waits for a file nobody holds"
+						},
+						{
+							"kind": "violate",
+							"init": "initTrust",
+							"invariants": [
+								"threadNeverSleeps"
+							],
+							"maxSteps": 20,
+							"claim": "before the fix: two waiters woken by one release are both told free; the second begins under the first and sleeps the thread"
+						},
+						{
+							"kind": "violate",
+							"init": "initRestart",
+							"invariants": [
+								"waitWithinBudget"
+							],
+							"maxSteps": 20,
+							"claim": "a wait budget restarted by each wake-up outlives the caller's bound"
+						},
+						{
+							"kind": "violate",
+							"init": "initWakeOne",
+							"invariants": [
+								"waiterHasAWake"
+							],
+							"maxSteps": 20,
+							"claim": "waking one waiter per release leaves the others waiting on a free file when it leaves, closes or writes synchronously"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 5,
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "Apalache: the wake-up rule to 5 steps (four writers; 10 did not finish in 20 minutes on a loaded machine); the model's header records the exhaustive TLC run"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/storage-browser/formal/issuance-entered-fold.qnt",
 			"modules": [
 				{

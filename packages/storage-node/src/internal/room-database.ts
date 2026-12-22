@@ -8,12 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
 import { nativeTransactionOpen } from "./native-read-reservation.js";
-import {
-	awaitNativeWriterFree,
-	holdNativeWriter,
-	nativeWriterBusyError,
-	nativeWriterHeld,
-} from "./native-writer-gate.js";
+import { holdNativeWriter, nativeWriterBusyError, nativeWriterHeld, nativeWriterWaits } from "./native-writer-gate.js";
 import { sqliteFilename } from "./sqlite-filename.js";
 import { cachedStatement } from "./sqlite-statement-cache.js";
 
@@ -762,13 +757,7 @@ export async function acquireNodeRoomOwnerWriteLock(
 	owner: NodeRoomLockOwner
 ): Promise<() => void> {
 	const lockFile = ownerLockFilename(roomFilename, owner);
-	const deadline = Date.now() + ROOM_BUSY_TIMEOUT_MS;
-	while (nativeWriterHeld(lockFile)) {
-		const remaining = deadline - Date.now();
-		if (remaining <= 0) throw nativeWriterBusyError();
-		const free = await awaitNativeWriterFree(lockFile, remaining);
-		if (!free) throw nativeWriterBusyError();
-	}
+	for (const wait of nativeWriterWaits(lockFile, ROOM_BUSY_TIMEOUT_MS)) await wait;
 	return acquireNativeOwnerLockSync(lockFile, roomFilename);
 }
 
@@ -799,12 +788,7 @@ export async function acquireNodeRoomOwnerLocks(
 				if (index === 0) {
 					const remaining = deadline - Date.now();
 					if (remaining <= 0) throw nativeWriterBusyError();
-					while (nativeWriterHeld(lockFile)) {
-						const rem = deadline - Date.now();
-						if (rem <= 0) throw nativeWriterBusyError();
-						const free = await awaitNativeWriterFree(lockFile, rem);
-						if (!free) throw nativeWriterBusyError();
-					}
+					for (const wait of nativeWriterWaits(lockFile, remaining)) await wait;
 					releases.push(acquireNativeOwnerLockSync(lockFile, roomFilename));
 				} else {
 					// Never block while holding an earlier owner lock: if a later lock is held
@@ -864,8 +848,7 @@ export async function acquireNodeRoomOwnerLocks(
 		const remaining = deadline - Date.now();
 		if (remaining <= 0) throw nativeWriterBusyError();
 		if (nativeWriterHeld(contendedLockFile)) {
-			const free = await awaitNativeWriterFree(contendedLockFile, remaining);
-			if (!free) throw nativeWriterBusyError();
+			for (const wait of nativeWriterWaits(contendedLockFile, remaining)) await wait;
 		} else {
 			await new Promise((r) => setTimeout(r, Math.min(5, remaining)));
 		}
@@ -910,11 +893,10 @@ export class NodeRoomOwnerReadReservation {
 	async acquire(): Promise<NativeReadReservation> {
 		if (this.#closed) throw new Error("STORE_CLOSED");
 		if (this.#held !== undefined) throw new Error("NATIVE_READ_RESERVATION_BUSY");
-		if (nativeWriterHeld(this.#lockFile)) {
-			const free = await awaitNativeWriterFree(this.#lockFile, ROOM_BUSY_TIMEOUT_MS);
+		for (const wait of nativeWriterWaits(this.#lockFile, ROOM_BUSY_TIMEOUT_MS)) {
+			await wait;
 			if (this.#closed) throw new Error("STORE_CLOSED");
 			if (this.#held !== undefined) throw new Error("NATIVE_READ_RESERVATION_BUSY");
-			if (!free) throw nativeWriterBusyError();
 		}
 		const reused = this.#takeIdle();
 		let database: DatabaseSync;
@@ -1137,10 +1119,7 @@ export async function openNodeRoomRetirementSession(
 		await flushNodeRoomPublishedMarks(filename);
 		releaseOwnerLocks = await acquireAllNodeRoomOwnerLocks(filename);
 		try {
-			if (nativeWriterHeld(filename)) {
-				const free = await awaitNativeWriterFree(filename, ROOM_BUSY_TIMEOUT_MS);
-				if (!free) throw nativeWriterBusyError();
-			}
+			for (const wait of nativeWriterWaits(filename, ROOM_BUSY_TIMEOUT_MS)) await wait;
 			releaseDbGate = holdNativeWriter(filename);
 			database.exec("BEGIN IMMEDIATE");
 			writeTxActive = true;
@@ -1815,13 +1794,7 @@ function getOrCreateCoordinatorRegistry(): GlobalNodeRoomCoordinatorRegistry {
 				try {
 					releaseOwnerLocks = await acquireNodeRoomOwnerLocks(roomFilename, ["issuance", "journal"]);
 					if (issuance.isClosed() || journal.isClosed()) throw new Error("STORE_CLOSED");
-					const gateDeadline = Date.now() + ROOM_BUSY_TIMEOUT_MS;
-					while (nativeWriterHeld(roomFilename)) {
-						const remaining = gateDeadline - Date.now();
-						if (remaining <= 0) throw nativeWriterBusyError();
-						const free = await awaitNativeWriterFree(roomFilename, remaining);
-						if (!free) throw nativeWriterBusyError();
-					}
+					for (const wait of nativeWriterWaits(roomFilename, ROOM_BUSY_TIMEOUT_MS)) await wait;
 					releaseDbGate = holdNativeWriter(roomFilename);
 					const idle = idleCoordinatorWriteConnections.get(roomFilename);
 					if (idle !== undefined && idle.issuance === issuance && idle.journal === journal) {
