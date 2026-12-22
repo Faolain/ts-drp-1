@@ -93,6 +93,8 @@ const config = defineConfig({
 			"@ts-drp/node/applications/canvas": path.resolve(__dirname, "packages/node/src/applications/canvas.ts"),
 			"@ts-drp/node/rpc/v3-daemon": path.resolve(__dirname, "packages/node/src/rpc/v3-daemon.ts"),
 			"@ts-drp/seal/creator": path.resolve(__dirname, "packages/seal/src/creator.ts"),
+			"@ts-drp/sharding/authority-chain": path.resolve(__dirname, "packages/sharding/src/authority-chain.ts"),
+			"@ts-drp/sharding": path.resolve(__dirname, "packages/sharding/src/index.ts"),
 			"@ts-drp/seal/internal/creator-close-intent": path.resolve(
 				__dirname,
 				"packages/seal/src/internal/creator-close-intent.ts"
