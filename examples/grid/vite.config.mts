@@ -1,21 +1,17 @@
-import type { IncomingMessage } from "node:http";
-import { createRequire } from "node:module";
-import type { Duplex } from "node:stream";
 import path from "path";
-import { defineConfig, type PreviewServer, type ViteDevServer, type WebSocketClient } from "vite";
+import { defineConfig, type PreviewServer, type ViteDevServer } from "vite";
 import { nodePolyfills } from "vite-plugin-node-polyfills";
+import { type WebSocket, WebSocketServer } from "ws";
 
-// Share the workspace network fixture's ws installation. The relay has no game
-// state or replay buffer. Only the two browsers can recover missed messages.
-function attachRelay({ httpServer }: ViteDevServer | PreviewServer): void {
+// Only the browsers retain game state and replay missed messages.
+function attachRelay({ httpServer, middlewares }: ViteDevServer | PreviewServer): void {
 	if (!httpServer) return;
-	type Peer = WebSocketClient["socket"];
-	const peers = new Map<Peer, string>();
-	const { WebSocketServer } = createRequire(path.resolve(__dirname, "../network-spike/package.json"))("ws") as {
-		WebSocketServer: new (options: { noServer: boolean; maxPayload: number }) => {
-			handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer, connected: (peer: Peer) => void): void;
-		};
-	};
+	middlewares.use("/guild-relay", (request, response, next) => {
+		if (request.method !== "HEAD") return next();
+		response.setHeader("X-Grid-Relay", "1");
+		response.end();
+	});
+	const peers = new Map<WebSocket, string>();
 	const server = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
 	httpServer.on("upgrade", (request, socket, head) => {
 		const room = request.url;
@@ -40,6 +36,8 @@ function attachRelay({ httpServer }: ViteDevServer | PreviewServer): void {
 	});
 }
 
+const trackS = process.env.GRID_TRACK_S_ONLY === "1";
+
 export default defineConfig({
 	base: process.env.VITE_BASE_PATH ?? "/",
 	server: {
@@ -56,8 +54,11 @@ export default defineConfig({
 		"import.meta.env.VITE_ENABLE_PROMETHEUS_METRICS": process.env.VITE_ENABLE_PROMETHEUS_METRICS || false,
 	},
 	build: {
+		outDir: trackS ? ".track-s/dist" : "dist",
 		rollupOptions: {
-			input: { index: path.resolve(__dirname, "index.html"), guildTrade: path.resolve(__dirname, "guild-trade.html") },
+			input: trackS
+				? path.resolve(__dirname, "guild-trade.html")
+				: { index: path.resolve(__dirname, "index.html"), guildTrade: path.resolve(__dirname, "guild-trade.html") },
 		},
 		target: "esnext",
 	},

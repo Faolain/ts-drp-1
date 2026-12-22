@@ -110,27 +110,67 @@ export type WorldEvent =
 	| { kind: "portal" }
 	| { kind: "move"; pos: ZonePosition };
 
+export interface WorldState {
+	channel: DelegatedChannelState;
+	zones: Uint8Array[];
+}
+
+function onBoard(pos: ZonePosition): boolean {
+	return (
+		Number.isSafeInteger(pos?.x) && Number.isSafeInteger(pos?.y) && pos.x >= 0 && pos.x <= 5 && pos.y >= 0 && pos.y <= 4
+	);
+}
+
 export class World {
 	channel = initial;
 	zones = [new ZoneWorldShard("town-square"), new ZoneWorldShard("dungeon")];
 	private controller = new ZoneCrossingController(key("world", 6));
 	status = "Guild ready";
 
-	constructor(ids: [string, string], saved?: { channel: DelegatedChannelState; zones: Uint8Array[] }) {
-		if (saved) {
-			const checked = hydrateDelegatedChannelState(saved.channel);
-			if (!checked.ok) throw new Error(checked.reason);
-			if (
-				!checked.state.latestGuildCert ||
-				compareBytes(encodeCanonical(checked.state.config), encodeCanonical(initial.config)) !== 0
-			)
-				throw new Error("Wrong guild trust root");
-			this.channel = checked.state;
-			this.zones = saved.zones.map((bytes) => ZoneWorldShard.restore(bytes));
-		} else {
+	constructor(
+		private readonly ids: [string, string],
+		saved?: WorldState
+	) {
+		if (saved) this.restore(saved);
+		else {
 			this.zones[0].joinZone("Alice", { x: 1, y: 2, inventoryObjectId: ids[0] });
 			this.zones[0].joinZone("Bob", { x: 4, y: 2, inventoryObjectId: ids[1] });
 		}
+	}
+
+	snapshot(): WorldState {
+		return { channel: this.channel, zones: this.zones.map((zone) => zone.serialize()) };
+	}
+
+	digest(): string {
+		return canonicalDomainHashHex("grid/world/v1", this.snapshot());
+	}
+
+	restore(saved: WorldState): void {
+		const checked = hydrateDelegatedChannelState(saved.channel);
+		if (!checked.ok) throw new Error(checked.reason);
+		if (
+			!checked.state.latestGuildCert ||
+			compareBytes(encodeCanonical(checked.state.config), encodeCanonical(initial.config)) !== 0
+		)
+			throw new Error("Wrong guild trust root");
+		const zones = saved.zones.map((bytes) => ZoneWorldShard.restore(bytes));
+		if (zones.length !== 2 || zones[0].zoneObjectId !== "town-square" || zones[1].zoneObjectId !== "dungeon")
+			throw new Error("Invalid zones");
+		const missing = new Map([
+			["Alice", this.ids[0]],
+			["Bob", this.ids[1]],
+		]);
+		for (const zone of zones) {
+			assertZoneHoldsNoConservedAssets(zone);
+			for (const [player, pos] of zone.playerPositions) {
+				if (!onBoard(pos) || missing.get(player) !== pos.inventoryObjectId) throw new Error("Invalid player position");
+				missing.delete(player);
+			}
+		}
+		if (missing.size) throw new Error("Missing player");
+		this.channel = checked.state;
+		this.zones = zones;
 	}
 
 	canEnter(player: Player): boolean {
@@ -156,8 +196,16 @@ export class World {
 							messageId: event.messageId,
 							body: event.body,
 						});
+			if (result.ok && event.kind === "guild" && player !== "Alice") {
+				this.status = "Only Alice can advance the guild";
+				return;
+			}
 			if (result.ok) this.channel = result.state;
 			this.status = [player, event.kind, result.ok ? "accepted" : result.reason].join(" · ");
+			return;
+		}
+		if (event.kind === "move" && !onBoard(event.pos)) {
+			this.status = player + " · move · out-of-range";
 			return;
 		}
 		const zone = this.zone(player);
@@ -166,7 +214,7 @@ export class World {
 			this.status = player + " · Dungeon · author-revoked-or-unauthorized";
 			return;
 		}
-		if (event.kind === "move") zone.movePlayer(player, event.pos);
+		if (event.kind === "move") zone.movePlayer(player, { x: event.pos.x, y: event.pos.y });
 		else {
 			const receipt = this.controller.crossZone(player, zone, target, { x: player === "Alice" ? 1 : 4, y: 2 });
 			if (!this.controller.verify(receipt)) throw new Error("Invalid portal receipt");
@@ -174,7 +222,16 @@ export class World {
 		this.status = player + " · " + target.zoneObjectId;
 	}
 
-	audit(): void {
-		for (const zone of this.zones) assertZoneHoldsNoConservedAssets(zone);
+	audit(): number {
+		let assets = 0;
+		for (const zone of this.zones) {
+			assertZoneHoldsNoConservedAssets(zone);
+			for (const entries of [zone.playerPositions, zone.worldEntities]) {
+				for (const position of entries.values()) {
+					if ("assetId" in position) assets++;
+				}
+			}
+		}
+		return assets;
 	}
 }

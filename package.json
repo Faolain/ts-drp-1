@@ -34,6 +34,7 @@
 		"formal:lint": "node scripts/quint/quint-ci.mjs lint",
 		"e2e-test": "pnpm exec playwright test --config examples/grid/playwright.modular.config.ts --fail-on-flaky-tests",
 		"e2e-test:canvas-chat": "pnpm exec playwright test --config playwright.canvas-chat.config.ts --fail-on-flaky-tests",
+		"e2e-test:track-s": "pnpm exec playwright test --config examples/grid/playwright.track-s.config.ts --fail-on-flaky-tests",
 		"e2e-test:platform": "pnpm exec playwright test --config playwright.platform-capability.config.ts",
 		"e2e-test:browser-currency": "pnpm exec playwright test --config playwright.browser-currency.config.ts",
 		"e2e-test:protocol-v2": "pnpm exec playwright test --config packages/storage-browser/playwright.protocol-v2.config.ts --fail-on-flaky-tests",

@@ -320,12 +320,18 @@ importers:
 
   examples/grid:
     dependencies:
+      '@noble/curves':
+        specifier: 2.2.0
+        version: 2.2.0
       '@ts-drp/blueprint-catalog':
         specifier: workspace:*
         version: link:../../packages/blueprint-catalog
       '@ts-drp/canonical':
         specifier: 0.11.0
         version: link:../../packages/canonical
+      '@ts-drp/compaction':
+        specifier: workspace:*
+        version: link:../../packages/compaction
       '@ts-drp/ephemeral':
         specifier: workspace:*
         version: link:../../packages/ephemeral
@@ -356,6 +362,9 @@ importers:
       '@ts-drp/routing-browser':
         specifier: 0.11.0
         version: link:../../packages/routing-browser
+      '@ts-drp/sharding':
+        specifier: workspace:*
+        version: link:../../packages/sharding
       '@ts-drp/tracer':
         specifier: ^0.11.0
         version: link:../../packages/tracer
@@ -366,6 +375,9 @@ importers:
       '@types/node':
         specifier: ^22.5.4
         version: 22.14.0
+      '@types/ws':
+        specifier: 8.18.2
+        version: 8.18.2
       typescript:
         specifier: 6.0.3
         version: 6.0.3
@@ -375,6 +387,9 @@ importers:
       vite-plugin-node-polyfills:
         specifier: ^0.22.0
         version: 0.22.0(rollup@4.40.1)(vite@6.3.4(@types/node@22.14.0)(terser@5.49.0)(tsx@4.19.1)(yaml@2.9.1))
+      ws:
+        specifier: 8.21.0
+        version: 8.21.0
 
   examples/local-bootstrap:
     dependencies:
@@ -3347,6 +3362,9 @@ packages:
 
   '@types/webxr@0.5.24':
     resolution: {integrity: sha512-h8fgEd/DpoS9CBrjEQXR+dIDraopAEfu4wYVNY2tEPwk60stPWhvZMf4Foo5FakuQ7HFZoa8WceaWFervK2Ovg==}
+
+  '@types/ws@8.18.2':
+    resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
 
   '@typescript-eslint/eslint-plugin@8.74.0':
     resolution: {integrity: sha512-z3KXk1+Vm+d82ZRplOoC89ho4Rf1da5ju6sx8//92GnN532U62DGPjECXkkVqtYzIv0zoJlpO39SX2Z9tk6LVw==}
@@ -8980,6 +8998,10 @@ snapshots:
   '@types/unist@3.0.3': {}
 
   '@types/webxr@0.5.24': {}
+
+  '@types/ws@8.18.2':
+    dependencies:
+      '@types/node': 22.14.0
 
   '@typescript-eslint/eslint-plugin@8.74.0(@typescript-eslint/parser@8.74.0(eslint@9.23.0)(typescript@6.0.3))(eslint@9.23.0)(typescript@6.0.3)':
     dependencies:
