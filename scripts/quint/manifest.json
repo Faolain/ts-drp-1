@@ -17763,7 +17763,7 @@
 							],
 							"samples": 2000,
 							"maxSteps": 32,
-							"claim": "rows 493-498: negotiated binary AuthorSequenceVector v2 sync with windowed delta batches, Phase 7b RLE availability bitmap, and salted bloom-sync are purely advisory transport filters preserving zero silent drops, strict epoch-anchor binding, zero admission bypass, and exact DoS-bounded RLE decoding"
+							"claim": "rows 493-498: negotiated binary AuthorSequenceVector v2 sync with windowed delta batches and Phase 7b RLE availability bitmap are purely advisory transport filters preserving zero silent drops, strict epoch-anchor binding, zero admission bypass, and exact DoS-bounded RLE decoding"
 						},
 						{
 							"kind": "violate",

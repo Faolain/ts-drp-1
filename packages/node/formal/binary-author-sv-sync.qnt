@@ -1,7 +1,7 @@
-// Binary AuthorSequenceVector Sync (v2), Phase 7b RLE Availability Bitmap, and
-// Salted Bloom-Sync Advisory Transport Filter formal model (Track 12c, Wave 2 Rank 8, rows 493-498).
+// Binary AuthorSequenceVector Sync (v2) and Phase 7b RLE Availability Bitmap formal model
+// (Track 12c, Wave 2 Rank 8, rows 493-498).
 //
-// Models four core invariants across the three purely-advisory transport optimizations:
+// Models four core invariants across the two purely-advisory transport optimizations:
 //   1. Completeness / no silent drop (`invNoSilentDrop`):
 //      When an honest receiver builds an AuthorSequenceVector `(svAnchor, svHighSeq, svGaps)` from
 //      its admitted set on the same epoch anchor as an honest sender, every vertex held by the
@@ -12,8 +12,8 @@
 //      When `svAnchor != senderAnchor`, the sender NEVER mixes sequence vectors across epochs or
 //      emits SV v2 delta batches; instead it triggers automatic fallback to exact digest sync.
 //   3. Zero bypass of authenticated admission & lying-peer safety (`invZeroAdmissionBypass`):
-//      Forged or equivocating vertices injected onto the wire (via SV v2 delta batches or
-//      bloom-sync) are ALWAYS rejected by authenticated admission; a lying peer advertising an
+//      Forged or equivocating vertices injected onto the wire (via SV v2 delta batches)
+//      are ALWAYS rejected by authenticated admission; a lying peer advertising an
 //      inflated `highSeq` never mutates or poisons an honest peer's admitted state.
 //   4. Phase 7b RLE availability bitmap exactness & DoS bound (`invRleBitmapExactAndBounded`):
 //      An accepted RLE-encoded `probeManifest` decodes to the exact same available-segment bitset
@@ -25,8 +25,8 @@
 //                               silently dropping out-of-order holes (violates invNoSilentDrop).
 //   stepCrossEpochMixMutant   - sender emits SV delta batches across mismatched `svAnchor !=
 //                               senderAnchor` (violates invEpochAnchorBinding).
-//   stepBypassAdmissionMutant - receiver admits a forged/equivocating vertex from SV v2 or
-//                               bloom-sync without authenticated verification (violates
+//   stepBypassAdmissionMutant - receiver admits a forged/equivocating vertex from SV v2
+//                               without authenticated verification (violates
 //                               invZeroAdmissionBypass).
 //   stepRleOverflowMutant     - RLE decoder accepts an unbounded DoS expansion or mismatched
 //                               segment set (violates invRleBitmapExactAndBounded).
@@ -446,7 +446,7 @@ module binaryAuthorSvSync {
     }
   }
 
-  // Attacker injects a forged or equivocating vertex onto SV v2 / bloom-sync transport.
+  // Attacker injects a forged or equivocating vertex onto SV v2 transport.
   action injectForgedVertex: bool = all {
     not(forgedInFlight),
     senderAnchor' = senderAnchor,
@@ -477,7 +477,7 @@ module binaryAuthorSvSync {
     everRleProbeVerified' = everRleProbeVerified,
   }
 
-  // Receiver processes a forged/equivocating vertex arriving over SV v2 or bloom-sync.
+  // Receiver processes a forged/equivocating vertex arriving over SV v2.
   // In FIXED mode, full cryptographic admission ALWAYS rejects it (zero bypass).
   // In `bypassAdmission` mutant, the receiver skips admission and accepts the forged vertex!
   action processForgedVertex(mode: str): bool = all {

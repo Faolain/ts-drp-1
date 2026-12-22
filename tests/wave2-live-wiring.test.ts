@@ -24,21 +24,7 @@ import {
 	type VerifiedArchiveContentPageResult,
 } from "@ts-drp/compaction";
 import { durableIssuanceSequenceBlocksForStore } from "@ts-drp/issuance-store/maintenance";
-import {
-	createSaltedHeadBloomFilter,
-	decodeBloomSyncRequest,
-	DRP_BLOOM_SYNC_PROTOCOL,
-	DRP_BLOOM_SYNC_PROTOCOLS,
-	DRP_HEADS_CHUNK_PROTOCOL,
-	DRP_MESSAGE_PROTOCOL,
-	DRP_SYNC_PROTOCOLS,
-	DRPNetworkNode,
-	encodeBloomSyncRequest,
-	isDirectSyncIngress,
-	selectSyncProtocolsForHeads,
-	SYNC_BLOOM_MAX_ITEMS,
-	SYNC_BLOOM_SALT_BYTES,
-} from "@ts-drp/network";
+import { type DRPNetworkNode, isDirectSyncIngress } from "@ts-drp/network";
 import { vertexCanonicalBytes } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 import {
 	type ArchiveAppendDeclaration,
@@ -46,7 +32,7 @@ import {
 	type ArchiveStorage,
 	digestBlob,
 } from "@ts-drp/storage";
-import { Message, MessageType, Sync } from "@ts-drp/types";
+import { Message, MessageType } from "@ts-drp/types";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -100,7 +86,6 @@ const EMPTY_ROOT_HEX = hex(EMPTY_MERKLE_ROOT);
 const localDirs = new Set<string>();
 const openArchives = new Set<ArchiveStorage>();
 const openPorts = new Set<Readonly<{ close(): Promise<void> }>>();
-const openNodes = new Set<DRPNetworkNode>();
 
 afterEach(async () => {
 	for (const port of [...openPorts]) {
@@ -111,10 +96,7 @@ afterEach(async () => {
 		openArchives.delete(archive);
 		await archive.close().catch(() => undefined);
 	}
-	for (const node of [...openNodes]) {
-		openNodes.delete(node);
-		await node.stop().catch(() => undefined);
-	}
+
 	expect(await closeFixtures(), "native admitted work and owners join").toEqual([]);
 	for (const dir of [...localDirs]) {
 		localDirs.delete(dir);
@@ -284,7 +266,7 @@ function makeLoopbackNetworkPair(peerA: string, peerB: string, options?: Readonl
 	};
 }
 
-describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
+describe("Wave 2 Step B: Cross-Boundary Live Wirings", () => {
 	it("1 & 2 (Track 12a): SB4 issuedThrough cursor & warm finishing-capacity fallback stay active inside open sequence blocks", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "w2-lw-sb4-"));
 		fixtureDirectories.add(dir);
@@ -792,125 +774,6 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		).toBe(true);
 	});
 
-	it("5 (Track 12c): DRPNetworkNode opt-in bloom_sync negotiates /drp/message/1.1.0/bloom-sync for >32 heads and keeps default v1 unchanged when omitted", async () => {
-		const nodeA = new DRPNetworkNode({
-			bootstrap_peers: [],
-			listen_addresses: ["/ip4/127.0.0.1/tcp/0/ws"],
-			bloom_sync: true,
-			log_config: { level: "silent" },
-		});
-		const nodeB = new DRPNetworkNode({
-			bootstrap_peers: [],
-			listen_addresses: ["/ip4/127.0.0.1/tcp/0/ws"],
-			bloom_sync: true,
-			log_config: { level: "silent" },
-		});
-		const nodeDefault = new DRPNetworkNode({
-			bootstrap_peers: [],
-			listen_addresses: ["/ip4/127.0.0.1/tcp/0/ws"],
-			log_config: { level: "silent" },
-		});
-		openNodes.add(nodeA);
-		openNodes.add(nodeB);
-		openNodes.add(nodeDefault);
-
-		await nodeA.start();
-		await nodeB.start();
-		await nodeDefault.start();
-
-		const receivedB: Array<{ mode: string; protocol: string; data: Uint8Array }> = [];
-		nodeB.subscribeToMessageQueue((item) => {
-			if (isDirectSyncIngress(item)) {
-				receivedB.push({ mode: item.mode, protocol: item.protocol, data: new Uint8Array(item.message.data) });
-				item.completion.claim(Promise.resolve());
-			}
-		});
-		const receivedDefault: Array<{ mode: string; protocol: string }> = [];
-		nodeDefault.subscribeToMessageQueue((item) => {
-			if (isDirectSyncIngress(item)) {
-				receivedDefault.push({ mode: item.mode, protocol: item.protocol });
-				item.completion.claim(Promise.resolve());
-			}
-		});
-
-		const bAddr = nodeB.getMultiaddrs()?.[0]?.toString();
-		const defaultAddr = nodeDefault.getMultiaddrs()?.[0]?.toString();
-		expect(bAddr).toBeDefined();
-		expect(defaultAddr).toBeDefined();
-
-		await nodeA.connect([bAddr]);
-		await nodeA.connect([defaultAddr]);
-
-		// Wait for libp2p Identify protocol exchange to record peer protocols.
-		const deadline = Date.now() + 5_000;
-		while (Date.now() < deadline && !nodeA.peerAdvertisesProtocol(nodeB.peerId, DRP_BLOOM_SYNC_PROTOCOL)) {
-			await new Promise((r) => setTimeout(r, 25));
-		}
-		expect(nodeA.peerAdvertisesProtocol(nodeB.peerId, DRP_BLOOM_SYNC_PROTOCOL)).toBe(true);
-		expect(nodeA.peerAdvertisesProtocol(nodeDefault.peerId, DRP_BLOOM_SYNC_PROTOCOL)).toBe(false);
-
-		// (a) >32 heads to bloom_sync:true peer selects /drp/message/1.1.0/bloom-sync!
-		const heads64 = Array.from({ length: 64 }, (_, i) => hex(hashDomain("ts-drp/head/v1", encodeCanonical(i))));
-		const salt = new Uint8Array(SYNC_BLOOM_SALT_BYTES).fill(7);
-		let selectedWide: string | undefined;
-		await nodeA.sendSyncMessage(
-			nodeB.peerId,
-			(selection) => {
-				selectedWide = selection.protocol;
-				const filter = createSaltedHeadBloomFilter(heads64, { salt });
-				return Message.create({
-					objectId: "room:bloom-node-test",
-					sender: nodeA.peerId,
-					type: MessageType.MESSAGE_TYPE_SYNC,
-					data: encodeBloomSyncRequest(filter),
-				});
-			},
-			{ headCount: heads64.length }
-		);
-		expect(selectedWide).toBe(DRP_BLOOM_SYNC_PROTOCOL);
-		expect(receivedB.length).toBe(1);
-		expect(receivedB[0]?.mode).toBe("bloom-sync");
-		expect(receivedB[0]?.protocol).toBe(DRP_BLOOM_SYNC_PROTOCOL);
-		const decodedFilter = decodeBloomSyncRequest(receivedB[0].data);
-		expect(decodedFilter.itemCount).toBe(64);
-
-		// (b) <=32 heads to bloom_sync:true peer stays on heads-chunk!
-		let selectedSmall: string | undefined;
-		await nodeA.sendSyncMessage(
-			nodeB.peerId,
-			(selection) => {
-				selectedSmall = selection.protocol;
-				return Message.create({
-					objectId: "room:bloom-node-test",
-					sender: nodeA.peerId,
-					type: MessageType.MESSAGE_TYPE_SYNC,
-					data: Sync.encode(Sync.create({ heads: heads64.slice(0, 8) })).finish(),
-				});
-			},
-			{ headCount: 8 }
-		);
-		expect(selectedSmall).toBe(DRP_HEADS_CHUNK_PROTOCOL);
-
-		// (c) >32 heads to default (non-bloom-sync) peer keeps default v1 heads-chunk unchanged!
-		let selectedDefault: string | undefined;
-		await nodeA.sendSyncMessage(
-			nodeDefault.peerId,
-			(selection) => {
-				selectedDefault = selection.protocol;
-				return Message.create({
-					objectId: "room:bloom-node-test",
-					sender: nodeA.peerId,
-					type: MessageType.MESSAGE_TYPE_SYNC,
-					data: Sync.encode(Sync.create({ heads: heads64.slice(0, 16) })).finish(),
-				});
-			},
-			{ headCount: heads64.length }
-		);
-		expect(selectedDefault).toBe(DRP_HEADS_CHUNK_PROTOCOL);
-		expect(receivedDefault[0]?.mode).toBe("heads-chunk");
-		expect(DRP_SYNC_PROTOCOLS).toEqual([DRP_HEADS_CHUNK_PROTOCOL, DRP_MESSAGE_PROTOCOL]);
-	});
-
 	it("6 (Track 12c): @ts-drp/compaction root exports RLE availability bitmap codec and constants alongside ArchiveMirrorProbeResponse", () => {
 		expect(RLE_AVAILABILITY_BITMAP_VERSION).toBe(1);
 		expect(MAX_RLE_AVAILABILITY_SEGMENTS).toBe(1_000_000);
@@ -1131,12 +994,8 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		}
 	});
 
-	it("8 (Codex Pass 3 regressions): Bloom sync excludes >SYNC_BLOOM_MAX_ITEMS frontiers & content pager isolates cached preimage bytes from caller/extractor mutation", async () => {
-		// (a) Oversized >4,096-head frontiers fall back cleanly to exact DRP_SYNC_PROTOCOLS.
-		expect(selectSyncProtocolsForHeads(SYNC_BLOOM_MAX_ITEMS, true)).toEqual(DRP_BLOOM_SYNC_PROTOCOLS);
-		expect(selectSyncProtocolsForHeads(SYNC_BLOOM_MAX_ITEMS + 1, true)).toEqual(DRP_SYNC_PROTOCOLS);
-
-		// (b) Content pager isolates cached preimage bytes against both caller mutation and extractor mutation.
+	it("8 (Codex Pass 3 regression): content pager isolates cached preimage bytes from caller/extractor mutation", async () => {
+		// Content pager isolates cached preimage bytes against both caller mutation and extractor mutation.
 		const dir = makeTempDir("w2-lw-cache-iso-");
 		const objectId = "room:w2-cache-isolation";
 		const { anchor, segment, limits, records } = buildSignedV2ArchiveFixture(objectId, 8);
@@ -1596,10 +1455,10 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		expect(decodeAuthorSequenceVector(encodeAuthorSequenceVector(boundarySv))).toEqual(boundarySv);
 	});
 
-	it("11 (Codex Pass 19 regressions): restore currency uses durable issuedThrough inside open sequence blocks & Bloom sync is not advertised when sync traffic is structurally disabled", async () => {
-		// (a) Strict-mode writer inside an open sequence block (`issuedThrough = 2 < lineage.next = 64`):
-		//     On reopen, `confirmCurrent` MUST refuse `"behind-frontier"` when the room admitted seq 2
-		//     (which is `>= issuedThrough` even though `< lineage.next`!), and accept `"current"` when admitted is 1.
+	it("11 (Codex Pass 19 regression): restore currency uses durable issuedThrough inside open sequence blocks", async () => {
+		// Strict-mode writer inside an open sequence block (`issuedThrough = 2 < lineage.next = 64`):
+		// On reopen, `confirmCurrent` MUST refuse `"behind-frontier"` when the room admitted seq 2
+		// (which is `>= issuedThrough` even though `< lineage.next`!), and accept `"current"` when admitted is 1.
 		const dir = mkdtempSync(join(tmpdir(), "w2-pass19-restore-"));
 		fixtureDirectories.add(dir);
 		const fixture = await readinessHoldRoom({
@@ -1662,41 +1521,5 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		});
 		expect(currentVerdict).toBe("current");
 		await fixture.stop(writerCurrent);
-
-		// (b) DRPNetworkNode with `bloom_sync: true` + structural admission rejecting MESSAGE_TYPE_SYNC
-		//     MUST NOT advertise `/drp/message/1.1.0/bloom-sync` to peers!
-		const nodeProbe = new DRPNetworkNode({
-			bloom_sync: true,
-			bootstrap_peers: [],
-			listen_addresses: ["/ip4/127.0.0.1/tcp/0/ws"],
-			log_config: { level: "silent" },
-		});
-		const nodeBlocked = new DRPNetworkNode({
-			bloom_sync: true,
-			bootstrap_peers: [],
-			listen_addresses: ["/ip4/127.0.0.1/tcp/0/ws"],
-			log_config: { level: "silent" },
-		});
-		nodeBlocked.installMessageStructuralAdmission((structure) => {
-			if ((structure.typeMask & 0b1111_1110) !== 0) {
-				throw new Error("RETIRED_OBJECT_PROTOCOL");
-			}
-		});
-		await nodeProbe.start();
-		await nodeBlocked.start();
-		try {
-			const blockedAddr = nodeBlocked.getMultiaddrs()?.[0]?.toString();
-			expect(blockedAddr).toBeDefined();
-			await nodeProbe.connect([blockedAddr]);
-			const deadline = Date.now() + 5_000;
-			while (Date.now() < deadline && !nodeProbe.peerAdvertisesProtocol(nodeBlocked.peerId, DRP_HEADS_CHUNK_PROTOCOL)) {
-				await new Promise((r) => setTimeout(r, 25));
-			}
-			expect(nodeProbe.peerAdvertisesProtocol(nodeBlocked.peerId, DRP_HEADS_CHUNK_PROTOCOL)).toBe(true);
-			expect(nodeProbe.peerAdvertisesProtocol(nodeBlocked.peerId, DRP_BLOOM_SYNC_PROTOCOL)).toBe(false);
-		} finally {
-			await nodeProbe.stop();
-			await nodeBlocked.stop();
-		}
 	});
 });
