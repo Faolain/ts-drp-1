@@ -14,11 +14,14 @@ import {
 	interleavingParameters,
 	type InterleavingScheduler,
 } from "../../test-utils/src/property-harness.js";
+import { holdNativeWriter, nativeWriterHeld, nativeWriterWaits } from "../src/internal/native-writer-gate.js";
+import { createNodeRoomDurableIssuanceStore } from "../src/internal/node-issuance-store.js";
 import {
 	acquireNodeRoomOwnerLocks,
 	acquireNodeRoomOwnerWriteLock,
 	NODE_ROOM_LOCK_OWNERS,
 	NodeRoomOwnerReadReservation,
+	prepareNodeRoomDatabase,
 } from "../src/internal/room-database.js";
 import { createNodeDurableIssuanceStore } from "../src/issuance.js";
 
@@ -29,7 +32,8 @@ import { createNodeDurableIssuanceStore } from "../src/issuance.js";
 //
 // Contract (nativeWriterWaits): a writer that meets an in-process holder waits for it asynchronously, and no holder
 // can enter between its last look at the gate and its BEGIN IMMEDIATE. So while every holder releases well inside
-// the busy budget, no operation is ever refused busy.
+// the busy budget, no operation is ever refused busy. In a room database the holders hold the issuance owner's lock
+// file instead of the store's file, and the writers wait for both.
 
 const directories: string[] = [];
 afterAll(async () => {
@@ -61,6 +65,17 @@ function commitFor(sequence: number): DurableIssueCommit {
 		outboxEntry: { authorSequence: sequence, envelope, scope },
 	};
 }
+
+const LAYOUTS = {
+	"legacy-six-store": (directory: string): DurableIssuanceStore =>
+		createNodeDurableIssuanceStore({ primaryFilename: join(directory, "primary.sqlite") }),
+	"room-database": (directory: string): DurableIssuanceStore => {
+		const filename = join(directory, "room.sqlite");
+		prepareNodeRoomDatabase({ filename, initialization: "create" });
+		return createNodeRoomDurableIssuanceStore({ filename });
+	},
+} as const;
+type Layout = keyof typeof LAYOUTS;
 
 async function operate(
 	store: DurableIssuanceStore,
@@ -95,17 +110,19 @@ async function operate(
 
 /**
  * Runs the operations on a fresh store under one interleaving.
+ * @param layout - The store's layout.
  * @param scheduler - Decides the order.
  * @param operations - The concurrent operations.
  * @returns Each operation's outcome and the released order.
  */
 async function interleave(
+	layout: Layout,
 	scheduler: InterleavingScheduler,
 	operations: readonly Operation[]
 ): Promise<Readonly<{ outcomes: string[]; order: string }>> {
 	const directory = await mkdtemp(join(tmpdir(), "ts-drp-writer-gate-"));
 	directories.push(directory);
-	const store = createNodeDurableIssuanceStore({ primaryFilename: join(directory, "primary.sqlite") });
+	const store = LAYOUTS[layout](directory);
 	try {
 		const seeded = [
 			await store.transactIssue(scope, (sequence) => Promise.resolve(commitFor(sequence))),
@@ -129,6 +146,7 @@ async function interleave(
 }
 
 async function check(
+	layout: Layout,
 	operations: fc.Arbitrary<Operation[]>,
 	seed: number,
 	runs: number,
@@ -137,7 +155,7 @@ async function check(
 	const orders = new Set<string>();
 	await fc.assert(
 		fc.asyncProperty(fc.scheduler({ act: asHostTask }), operations, async (scheduler, selected) => {
-			const { outcomes, order } = await interleave(scheduler, selected);
+			const { outcomes, order } = await interleave(layout, scheduler, selected);
 			orders.add(order);
 			expect(outcomes).toEqual(selected.map((operation) => `${operation}: ok`));
 		}),
@@ -147,22 +165,70 @@ async function check(
 	assertDistinctInterleavings(orders, atLeast);
 }
 
-describe("one room's writers on its issuance file, in every order", () => {
-	test("a writer that meets one holder waits for it and is never refused", async () => {
-		const pairs = fc.constantFrom<Operation[][]>(
-			["issue", "reservation"],
-			["issue", "mark 0"],
-			["reservation", "mark 0"]
-		);
-		// 3 pairs; at most 6, 3 and 3 orders of their boundaries.
-		await check(pairs, 0x5c4ed001, 40, 8);
-	}, 30_000);
+describe.each(Object.keys(LAYOUTS) as Layout[])(
+	"one room's writers on its issuance file (%s), in every order",
+	(layout) => {
+		test("a writer that meets one holder waits for it and is never refused", async () => {
+			const pairs = fc.constantFrom<Operation[][]>(
+				["issue", "reservation"],
+				["issue", "mark 0"],
+				["reservation", "mark 0"]
+			);
+			// 3 pairs; at most 6, 3 and 3 orders of their boundaries.
+			await check(layout, pairs, 0x5c4ed001, 40, 8);
+		}, 30_000);
 
-	test("two writers waiting for the same holder both get their turn", async () => {
-		const several = fc.shuffledSubarray([...OPERATIONS], { minLength: 3 });
-		await check(several, 0x5c4ed002, 60, 30);
-	}, 30_000);
-});
+		test("two writers waiting for the same holder both get their turn", async () => {
+			const several = fc.shuffledSubarray([...OPERATIONS], { minLength: 3 });
+			await check(layout, several, 0x5c4ed002, 60, 30);
+		}, 30_000);
+	}
+);
+
+// A write that takes two files in one frame: a holder of either makes it wait, and during that wait the other file can
+// be taken. It may begin only when both are free at once.
+const HOLDERS: Readonly<Record<string, readonly number[]>> = {
+	"first A": [0],
+	"first B": [0],
+	"second A": [1],
+	"second B": [1],
+};
+
+test("a writer of two files never begins while either is held, in every order", async () => {
+	const orders = new Set<string>();
+	const holders = fc.shuffledSubarray(Object.keys(HOLDERS), { minLength: 3 });
+	await fc.assert(
+		fc.asyncProperty(fc.scheduler({ act: asHostTask }), holders, async (scheduler, selected) => {
+			const files = [0, 1].map((index) => join(tmpdir(), "ts-drp-two-gates", String(index)));
+			// Each takes the files it needs only once they are free, and keeps them across the scheduler's turn.
+			const operate = async (name: string, taken: readonly string[]): Promise<string> => {
+				await scheduler.schedule(Promise.resolve(), `${name}: start`);
+				for (const wait of nativeWriterWaits(taken, 10_000)) await wait;
+				if (taken.some(nativeWriterHeld)) return "began under a holder";
+				const releases = taken.map(holdNativeWriter);
+				await scheduler.schedule(Promise.resolve(), `${name}: held`);
+				for (const release of releases) release();
+				return "ok";
+			};
+			const operations = [
+				...selected.map((name) =>
+					operate(
+						name,
+						HOLDERS[name].map((index) => files[index])
+					)
+				),
+				operate("writer A", files),
+				operate("writer B", files),
+			];
+			const outcomes = await driveInterleaving(scheduler, Promise.all(operations));
+			orders.add(interleavingOrder(scheduler));
+			expect(outcomes).toEqual(operations.map(() => "ok"));
+			expect(files.some(nativeWriterHeld)).toBe(false);
+		}),
+		{ ...interleavingParameters(0x5c4ed004, 200), endOnFailure: true }
+	);
+	assertDistinctInterleavings(orders, 100);
+}, 30_000);
 
 // The same gate over a room database's owner lock files. Each operation holds its locks until the scheduler lets it
 // go on; the ones that take several locks wait for one while others wait for them.

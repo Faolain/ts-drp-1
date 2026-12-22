@@ -55,29 +55,38 @@ export function nativeWriterHeld(filename: string): boolean {
 }
 
 /**
- * The waits a writer makes, without blocking the event loop, before it may begin on the file:
+ * The waits a writer makes, without blocking the event loop, before it may begin on the file, or on all of several
+ * files that its one synchronous write takes (a room database's owner lock file, then the room file):
  *
- *     for (const wait of nativeWriterWaits(filename, boundMs)) await wait;
+ *     for (const wait of nativeWriterWaits(filenames, boundMs)) await wait;
  *     // no in-process holder here: begin (and register) before any further await
  *
  * One release wakes every waiter, and a caller resumes some microtasks after its wait settled, so another waiter
  * or a newcomer may hold again by then. The loop therefore looks at the holders again in the caller's own
  * synchronous frame and ends only when it finds none (formal/native-writer-gate-wakeup.qnt). Uncontended it yields
- * nothing and the caller never leaves its frame. Nothing is reserved for a waiter, so one that gives up, throws or
+ * nothing and the caller never leaves its frame. With several files each look covers all of them, because one can be
+ * taken again during the wait for another. Nothing is reserved for a waiter, so one that gives up, throws or
  * never begins delays no other. `boundMs` limits all the waits together, from the first.
- * @param filename - The SQLite file.
+ * @param filenames - The SQLite file, or every file the write takes.
  * @param boundMs - The longest total wait (the writer's busy budget).
  * @param expired - The refusal thrown into the loop when the bound expired with a holder still present.
  * @yields A wait that never rejects; await it before the next one.
  */
 export function* nativeWriterWaits(
-	filename: string,
+	filenames: string | readonly string[],
 	boundMs: number,
 	expired: () => Error = nativeWriterBusyError
 ): Generator<Promise<void>, void, undefined> {
-	const key = resolve(filename);
+	const keys = (typeof filenames === "string" ? [filenames] : filenames).map((filename) => resolve(filename));
+	const heldGate = (): Gate | undefined => {
+		for (const key of keys) {
+			const gate = gates.get(key);
+			if (gate !== undefined) return gate;
+		}
+		return undefined;
+	};
 	const deadline = performance.now() + boundMs;
-	for (let gate = gates.get(key); gate !== undefined; gate = gates.get(key)) {
+	for (let gate = heldGate(); gate !== undefined; gate = heldGate()) {
 		const remaining = deadline - performance.now();
 		if (remaining <= 0) throw expired();
 		yield released(gate, remaining);
