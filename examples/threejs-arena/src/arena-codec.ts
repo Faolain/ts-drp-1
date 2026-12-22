@@ -319,7 +319,11 @@ function validSubscription(s: SubscriptionFields): boolean {
 	);
 }
 
-/** Exact-size transferable subscription. Flags occupy the common header's fourth byte. */
+/**
+ * Exact-size transferable subscription. Flags occupy the common header's fourth byte.
+ * @param s - Subscription fields to encode.
+ * @returns A transferable subscription frame.
+ */
 export function encodeArenaAoiSub(s: SubscriptionFields): Uint8Array {
 	if (!validSubscription(s)) throw new TypeError("invalid arena subscription");
 	const bytes = new Uint8Array(ARENA_AOI_SUB_FRAME_BYTES);

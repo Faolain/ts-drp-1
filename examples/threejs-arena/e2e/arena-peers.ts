@@ -1,7 +1,15 @@
 import { expect, type Page, test } from "@playwright/test";
+
 import type { ArenaDebugApi, ArenaPageTelemetry } from "../src/arena-page";
 import type { ArenaSnapshot } from "../src/arena-room";
 
+/**
+ * Open the arena and wait for the debug API.
+ * @param page - Arena browser tab.
+ * @param errors - Collector for uncaught exceptions and console errors.
+ * @param path - Arena URL relative to the test server.
+ * @param startupTimeout - Milliseconds to wait for the debug API.
+ */
 export async function openArenaPage(page: Page, errors: string[], path = "/", startupTimeout = 30_000): Promise<void> {
 	page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
 	page.on("console", (msg) => {
@@ -15,6 +23,11 @@ export async function openArenaPage(page: Page, errors: string[], path = "/", st
 	);
 }
 
+/**
+ * Read local counters and avatar state.
+ * @param page - Arena browser tab.
+ * @returns Current page telemetry.
+ */
 export async function readTelemetry(page: Page): Promise<ArenaPageTelemetry> {
 	return page.evaluate(() => {
 		const api = (window as typeof window & { __TS_DRP_ARENA__?: ArenaDebugApi }).__TS_DRP_ARENA__;
@@ -23,6 +36,12 @@ export async function readTelemetry(page: Page): Promise<ArenaPageTelemetry> {
 	});
 }
 
+/**
+ * Read the room projection.
+ * @param page - Arena browser tab.
+ * @param refresh - Fetch a new snapshot from the bridge.
+ * @returns Cached or refreshed room snapshot.
+ */
 export async function readSnapshot(page: Page, refresh = false): Promise<ArenaSnapshot> {
 	return page.evaluate((shouldRefresh) => {
 		const api = (window as typeof window & { __TS_DRP_ARENA__?: ArenaDebugApi }).__TS_DRP_ARENA__;
@@ -31,6 +50,12 @@ export async function readSnapshot(page: Page, refresh = false): Promise<ArenaSn
 	}, refresh);
 }
 
+/**
+ * Connect two dialable arena tabs.
+ * @param creatorPage - Tab that creates the room.
+ * @param memberPage - Tab that joins by invitation.
+ * @returns Peer IDs for both participants.
+ */
 export async function connectCreatorAndMember(
 	creatorPage: Page,
 	memberPage: Page

@@ -1,6 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
-import type { ArenaAoiTelemetry } from "../src/arena-aoi-3d";
+
 import { connectCreatorAndMember, openArenaPage, readSnapshot, readTelemetry } from "./arena-peers";
+import type { ArenaAoiTelemetry } from "../src/arena-aoi-3d";
 
 const visible = (page: Page, id: string): Promise<boolean | undefined> =>
 	page.evaluate((peer) => window.__TS_DRP_ARENA__?.isRemoteVisible(peer), id);
@@ -37,7 +38,8 @@ for (const mode of ["worker", "main-thread"]) {
 			expect((await stats(creator)).posesSuppressed).toBe(before.posesSuppressed);
 			await creator.keyboard.press("Space");
 			await expect.poll(async () => (await stats(creator)).posesSuppressed).toBeGreaterThan(before.posesSuppressed);
-			await member.evaluate(() => window.__TS_DRP_ARENA__?.setAoiRadius(3));
+			await member.locator("#aoiRadius").fill("3");
+			await expect(member.locator("#arenaCanvas")).toBeFocused();
 			await expect.poll(() => visible(member, creatorPeerId)).toBe(false);
 			await expect.poll(async () => (await stats(member)).culledPeers).toBe(1);
 
@@ -63,6 +65,8 @@ for (const mode of ["worker", "main-thread"]) {
 			await expect.poll(async () => (await stats(creator)).pulsesSuppressed).toBe(sent.pulsesSuppressed + 1);
 			await expect.poll(async () => (await stats(creator)).posesSuppressed).toBeGreaterThan(sent.posesSuppressed + 5);
 			expect((await stats(member)).posesReceived).toBe(received.aoi.posesReceived);
+			// The reverse direction stays subscribed while this member is culled.
+			await expect.poll(async () => (await stats(creator)).posesReceived).toBeGreaterThan(sent.posesReceived);
 			expect((await readTelemetry(member)).pulsesReceived).toBe(received.pulsesReceived);
 			expect((await stats(creator)).bytesSaved).toBeGreaterThan(sent.bytesSaved);
 
@@ -81,6 +85,10 @@ for (const mode of ["worker", "main-thread"]) {
 			const fresh = (await readTelemetry(creator)).localPose;
 			for (const axis of ["x", "y", "z"] as const)
 				expect(restored.remoteAvatars[creatorPeerId]?.[axis]).toBeCloseTo(fresh[axis], 3);
+			await creator.evaluate(() => window.__TS_DRP_ARENA__?.firePulse());
+			await expect
+				.poll(async () => (await readTelemetry(member)).pulsesReceived)
+				.toBeGreaterThan(restored.pulsesReceived);
 			expect(errors).toEqual([]);
 		} finally {
 			await Promise.all([creator.close(), member.close()]);

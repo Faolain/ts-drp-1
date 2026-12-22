@@ -4,13 +4,10 @@
  * streaming over either the dedicated room worker (default) or main-thread fallback.
  */
 import type { HostMigrationState } from "@ts-drp/example-v3-room";
-import {
-	ROOM_WORKER_EPHEMERAL_MAX_RECIPIENTS,
-	type RoomWorkerEphemeralFrame,
-	type RoomWorkerEphemeralPublishInput,
-} from "@ts-drp/room-worker";
+import type { RoomWorkerEphemeralFrame, RoomWorkerEphemeralPublishInput } from "@ts-drp/room-worker";
 import * as THREE from "three";
 
+import { ArenaAoi, type ArenaAoiTelemetry } from "./arena-aoi-3d";
 import {
 	ARENA_BLOCK_STYLES,
 	ARENA_HALF_EXTENT,
@@ -18,7 +15,6 @@ import {
 	type ArenaCellInput,
 	worldToGridCell,
 } from "./arena-blocks";
-import { ArenaAoi, type ArenaAoiTelemetry } from "./arena-aoi-3d";
 import {
 	ARENA_COLOR_COUNT,
 	decodeArenaEphemeralFrame,
@@ -229,7 +225,11 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 		enableInput.checked = enabled;
 	};
 	radiusInput.oninput = (): void => setAoiRadius(radiusInput.valueAsNumber);
-	enableInput.onchange = (): void => setAoiEnabled(enableInput.checked);
+	dome.onchange = radiusInput.onchange = (): void => canvas.focus();
+	enableInput.onchange = (): void => {
+		setAoiEnabled(enableInput.checked);
+		canvas.focus();
+	};
 	let peers: readonly string[] = [];
 	let visible = new Set<string>();
 	const readAoi = (): ArenaPageTelemetry["aoi"] =>
@@ -432,24 +432,19 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 		updateHud(performance.now());
 	};
 
-	// Transfer the original only on the last batch. Earlier transfers detach their own slices.
-	const send = (recipients: readonly string[], key: string | null, payload: Uint8Array): void => {
-		const limit = ROOM_WORKER_EPHEMERAL_MAX_RECIPIENTS;
-		for (let start = 0; start < recipients.length; start += limit) {
-			bridge.sendEphemeral({
-				class: key === null ? "unreliable-unordered" : "unreliable-sequenced",
-				key,
-				recipients: recipients.slice(start, start + limit),
-				payload: start + limit < recipients.length ? payload.slice() : payload,
-				transfer: true,
-			});
-		}
+	let stopped = false;
+	const stopSimulation = (): void => {
+		stopped = true;
+		window.clearInterval(simulationTimer);
 	};
+	const send = (recipients: readonly string[], key: "pose" | "aoi-sub" | null, payload: Uint8Array): number =>
+		stopped ? 0 : aoi.send(bridge, recipients, key, payload, stopSimulation);
+
 	const publishPoseIfReady = (nowMs: number, force = false): void => {
 		if (!currentSnap.ready) return;
 		const poseKey = `${local.x.toFixed(3)},${local.y.toFixed(3)},${local.z.toFixed(3)},${local.yaw.toFixed(3)},${local.pitch.toFixed(3)},${local.grounded ? 1 : 0}`;
 		const moved = poseKey !== lastSentPoseKey;
-		const intervalMs = moved ? 16 : 100;
+		const intervalMs = moved ? 12 : 100;
 		if (!force && nowMs - lastPoseSentAtMs < intervalMs) return;
 
 		lastPoseSentAtMs = nowMs;
@@ -472,8 +467,9 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 			sprinting: local.sprinting,
 			colorIndex: local.colorIndex,
 		});
-		send(recipients, "pose", payload);
-		ephemeralSent += 1;
+		const sent = send(recipients, "pose", payload);
+		if (!sent) return;
+		ephemeralSent += sent;
 		sendTimestamps.push(nowMs);
 	};
 
@@ -507,9 +503,10 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 			if (wire?.kind !== "pulse") return;
 			const recipients = aoi.pulseRecipients(peers, wire);
 			if (!recipients.length) return;
-			send(recipients, null, payload);
-			ephemeralSent += 1;
-			pulsesSent += 1;
+			const sent = send(recipients, null, payload);
+			if (!sent) return;
+			ephemeralSent += sent;
+			pulsesSent += sent;
 			sendTimestamps.push(performance.now());
 		}
 	};
@@ -678,7 +675,9 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 
 	// Keyboard & Mouse Controls
 	const isTypingTarget = (target: EventTarget | null): boolean =>
-		target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement;
+		(target instanceof HTMLInputElement && !["range", "checkbox", "button", "radio"].includes(target.type)) ||
+		target instanceof HTMLTextAreaElement ||
+		target instanceof HTMLSelectElement;
 
 	const onKeyDown = (event: KeyboardEvent): void => {
 		if (isTypingTarget(event.target)) return;
@@ -828,7 +827,7 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 		if (currentSnap.ready) {
 			const selection = aoi.update(currentSnap.localPeerId, sub, peers, nowMs);
 			const binding = [currentSnap.epoch, currentSnap.ephemeral.generation, ...peers].join(",");
-			const announcement = aoi.announcement(sub, nowMs, binding, peers.length);
+			const announcement = aoi.announcement(sub, nowMs, binding);
 			if (announcement && peers.length) send(peers, "aoi-sub", encodeArenaAoiSub(announcement));
 			visible = selection.visible;
 			publishPoseIfReady(nowMs, selection.entered);
@@ -1020,12 +1019,16 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 			});
 		},
 		session: () => bridge.session(),
-		close: () => bridge.close(),
+		close: () => {
+			stopSimulation();
+			return bridge.close();
+		},
 	});
 
 	return () => {
+		if (disposed) return;
 		disposed = true;
-		clearInterval(simulationTimer);
+		stopSimulation();
 		cancelAnimationFrame(rafId);
 		unsubProjection();
 		unsubNetwork();

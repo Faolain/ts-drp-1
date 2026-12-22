@@ -1,4 +1,3 @@
-import type { ArenaAoiSubscription } from "./arena-codec";
 /**
  * Three.js 3D Arena Scene Renderer.
  *
@@ -17,6 +16,7 @@ import {
 	gridCellToWorld,
 	worldToGridCell,
 } from "./arena-blocks";
+import type { ArenaAoiSubscription } from "./arena-codec";
 
 export const AVATAR_PALETTE_HEX = [
 	0x00e5ff, // Cyan

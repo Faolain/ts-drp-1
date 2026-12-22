@@ -1,3 +1,5 @@
+import { RoomWorkerClosed, RoomWorkerCrashed, type RoomWorkerEphemeralPublishInput } from "@ts-drp/room-worker";
+
 import {
 	ARENA_POSE_FRAME_BYTES,
 	ARENA_PULSE_FRAME_BYTES,
@@ -8,6 +10,12 @@ import {
 type Point = Pick<ArenaAoiSubscription, "x" | "y" | "z">;
 type Cell = [number, number, number];
 
+/**
+ * Map world coordinates to a grid cell.
+ * @param p - World position.
+ * @param size - Cell width in world units.
+ * @returns Integer cell indices.
+ */
 export function cellOf(p: Point, size: number): Cell {
 	return [Math.floor(p.x / size), Math.floor(p.y / size), Math.floor(p.z / size)];
 }
@@ -28,7 +36,16 @@ function cellCount(lo: Cell, hi: Cell): number {
 /** Sparse grid for a single cell size. Scan occupied cells for large, mostly empty queries. */
 export class ArenaGrid {
 	private readonly cells = new Map<string, { cell: Cell; points: Map<string, Point> }>();
+	/**
+	 * Create an empty spatial index.
+	 * @param size - Cell width in world units.
+	 */
 	constructor(readonly size: number) {}
+	/**
+	 * Index a peer for this tick.
+	 * @param id - Remote peer ID.
+	 * @param p - World position.
+	 */
 	insert(id: string, p: Point): void {
 		const cell = cellOf(p, this.size);
 		const key = cell.join(",");
@@ -64,13 +81,23 @@ export class ArenaGrid {
 			yield points;
 		}
 	}
+	/**
+	 * Apply radius hysteresis before ranking eligible peers.
+	 * @param s - Observer subscription.
+	 * @param previous - Peers selected on the previous tick.
+	 * @param observer - Peer to exclude from its own view.
+	 * @returns Selected IDs in priority order.
+	 */
 	select(s: ArenaAoiSubscription, previous: ReadonlySet<string>, observer: string): Set<string> {
 		const matches: { id: string; d: number }[] = [];
 		for (const points of this.candidates(s)) {
 			for (const [id, p] of points) {
 				if (id === observer) continue;
 				const d = distanceSq(s, p, s.verticalFilter);
-				if (!s.enabled || d <= (previous.has(id) ? s.exitRadius : s.enterRadius) ** 2) matches.push({ id, d });
+				const retained = previous.has(id);
+				if (s.enabled && d > (retained ? s.exitRadius : s.enterRadius) ** 2) continue;
+				// Give incumbents 10 cm of slack at the K cutoff without expanding the radius.
+				matches.push({ id, d: Math.sqrt(d) - (s.enabled && retained ? 0.1 : 0) });
 			}
 		}
 		matches.sort((a, b) => a.d - b.d || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -78,6 +105,12 @@ export class ArenaGrid {
 	}
 }
 
+/**
+ * Test the finite beam against the exit radius.
+ * @param s - Observer subscription.
+ * @param p - Pulse defining the beam segment.
+ * @returns Whether the beam reaches the observer’s area.
+ */
 export function intersects(s: ArenaAoiSubscription, p: Omit<ArenaPulsePayload, "kind">): boolean {
 	if (!s.enabled) return true;
 	const dx = p.hitX - p.originX,
@@ -95,6 +128,7 @@ export function intersects(s: ArenaAoiSubscription, p: Omit<ArenaPulsePayload, "
 }
 
 export interface ArenaAoiTelemetry {
+	readonly sendFailures: number;
 	readonly posesSent: number;
 	readonly posesSuppressed: number;
 	readonly posesReceived: number;
@@ -125,6 +159,7 @@ export class ArenaAoi {
 	private binding = "";
 	private sequence = 0;
 	private counters = {
+		sendFailures: 0,
 		posesSent: 0,
 		posesSuppressed: 0,
 		posesReceived: 0,
@@ -134,6 +169,11 @@ export class ArenaAoi {
 		subscriptionsReceived: 0,
 	};
 
+	/**
+	 * Round the local position to wire precision.
+	 * @param p - World position.
+	 * @returns Subscription for the current settings.
+	 */
 	local(p: Point): ArenaAoiSubscription {
 		return {
 			kind: "aoi-sub",
@@ -151,18 +191,36 @@ export class ArenaAoi {
 		};
 	}
 
+	/**
+	 * Refresh a remote subscription and its expiry time.
+	 * @param id - Remote peer ID.
+	 * @param sub - Decoded subscription.
+	 * @param now - Monotonic time in milliseconds.
+	 */
 	receive(id: string, sub: ArenaAoiSubscription, now: number): void {
 		this.positions.set(id, sub);
 		this.subscriptions.set(id, { sub, received: now });
 		this.counters.subscriptionsReceived++;
 	}
 
+	/**
+	 * Update the indexed position between announcements.
+	 * @param id - Remote peer ID.
+	 * @param point - Latest avatar position.
+	 */
 	receivePose(id: string, point: Point): void {
 		this.positions.set(id, point);
 		this.counters.posesReceived++;
 	}
 
-	announcement(s: ArenaAoiSubscription, now: number, binding: string, peers: number): ArenaAoiSubscription | undefined {
+	/**
+	 * Schedule updates on movement, rebind or keepalive.
+	 * @param s - Observer subscription.
+	 * @param now - Monotonic time in milliseconds.
+	 * @param binding - Epoch, generation and authorized peer list.
+	 * @returns Sequenced announcement, or undefined while unchanged.
+	 */
+	announcement(s: ArenaAoiSubscription, now: number, binding: string): ArenaAoiSubscription | undefined {
 		const last = this.last;
 		if (
 			last &&
@@ -178,10 +236,17 @@ export class ArenaAoi {
 		this.lastTime = now;
 		this.sequence = (this.sequence + 1) >>> 0;
 		this.last = { ...s, seq: this.sequence, sentAtMs: Date.now() };
-		this.counters.subscriptionsSent += peers;
 		return this.last;
 	}
 
+	/**
+	 * Expire stale subscriptions and recompute both directions of visibility.
+	 * @param self - Local peer ID.
+	 * @param local - Local subscription.
+	 * @param peers - Authorized remote peer IDs.
+	 * @param now - Monotonic time in milliseconds.
+	 * @returns Local visibility and whether a new recipient needs a pose.
+	 */
 	update(
 		self: string,
 		local: ArenaAoiSubscription,
@@ -192,8 +257,11 @@ export class ArenaAoi {
 			if (now - entry.received >= 5000) {
 				this.subscriptions.delete(id);
 				this.positions.delete(id);
-				this.selections.delete(id);
+				if (!this.targets.has(id)) this.selections.delete(id);
 			}
+		}
+		for (const id of this.selections.keys()) {
+			if (id !== self && !peers.includes(id)) this.selections.delete(id);
 		}
 		for (const id of this.positions.keys()) {
 			if (!this.subscriptions.has(id) && !peers.includes(id)) this.positions.delete(id);
@@ -232,22 +300,80 @@ export class ArenaAoi {
 		return { entered, visible };
 	}
 
+	/**
+	 * Count per-peer bridge submissions. Unreliable transport has no delivery acknowledgement.
+	 * @param bridge - Active arena transport.
+	 * @param bridge.sendEphemeral - Submits one frame to the transport.
+	 * @param recipients - Selected remote peer IDs.
+	 * @param key - Sequencing key, or null for an unordered pulse.
+	 * @param payload - Encoded frame whose buffer may be transferred.
+	 * @param onStopped - Stops simulation when the worker becomes unavailable.
+	 * @returns Number of successful bridge submissions.
+	 */
+	send(
+		bridge: { sendEphemeral(input: RoomWorkerEphemeralPublishInput): void },
+		recipients: readonly string[],
+		key: "pose" | "aoi-sub" | null,
+		payload: Uint8Array,
+		onStopped: () => void
+	): number {
+		let sent = 0;
+		for (const [i, id] of recipients.entries()) {
+			try {
+				bridge.sendEphemeral({
+					class: key === null ? "unreliable-unordered" : "unreliable-sequenced",
+					key,
+					recipients: [id],
+					payload: i < recipients.length - 1 ? payload.slice() : payload,
+					transfer: true,
+				});
+				sent++;
+			} catch (error) {
+				if (error instanceof RoomWorkerClosed || error instanceof RoomWorkerCrashed) {
+					onStopped();
+					break;
+				}
+				this.counters.sendFailures++;
+			}
+		}
+		if (key === "pose") this.counters.posesSent += sent;
+		else if (key === null) this.counters.pulsesSent += sent;
+		else this.counters.subscriptionsSent += sent;
+		return sent;
+	}
+
+	/**
+	 * Account for pose suppression on this tick.
+	 * @param total - Number of authorized remote peers.
+	 * @returns Peers currently following the local avatar.
+	 */
 	poseRecipients(total: number): string[] {
-		this.counters.posesSent += this.targets.size;
 		this.counters.posesSuppressed += total - this.targets.size;
 		return [...this.targets];
 	}
 
+	/**
+	 * Route beams from visible avatars and beams crossing other views.
+	 * @param peers - Authorized remote peer IDs.
+	 * @param pulse - Beam endpoints and effects after codec clamping.
+	 * @returns Peers that should receive the pulse.
+	 */
 	pulseRecipients(peers: readonly string[], pulse: Omit<ArenaPulsePayload, "kind">): string[] {
 		const targets = peers.filter((id) => {
 			const entry = this.subscriptions.get(id);
-			return !entry || intersects(entry.sub, pulse);
+			return !entry || this.targets.has(id) || intersects(entry.sub, pulse);
 		});
-		this.counters.pulsesSent += targets.length;
 		this.counters.pulsesSuppressed += peers.length - targets.length;
 		return targets;
 	}
 
+	/**
+	 * Summarize traffic and local visibility.
+	 * @param s - Observer subscription.
+	 * @param total - Number of authorized remote peers.
+	 * @param visible - Number of visible remote peers.
+	 * @returns Current AOI counters and bounds.
+	 */
 	telemetry(s: ArenaAoiSubscription, total: number, visible: number): ArenaAoiTelemetry {
 		const [lo, hi] = bounds(s);
 		return {

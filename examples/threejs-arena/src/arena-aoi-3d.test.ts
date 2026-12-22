@@ -1,4 +1,6 @@
+import { RoomWorkerClosed, RoomWorkerCrashed, type RoomWorkerEphemeralPublishInput } from "@ts-drp/room-worker";
 import { expect, it } from "vitest";
+
 import { ArenaAoi, ArenaGrid, cellOf, intersects } from "./arena-aoi-3d";
 
 const origin = { x: 0, y: 0, z: 0 };
@@ -42,10 +44,10 @@ it("matches brute force in 300 seeded scenes with prior membership and varying K
 			grid.insert(id, p);
 			if (random() < 0.5) prior.add(id);
 			const d = Math.hypot(p.x - s.x, s.verticalFilter ? p.y - s.y : 0, p.z - s.z);
-			return { id, d };
+			return { id, d, rank: d - (prior.has(id) ? 0.1 : 0) };
 		})
 			.filter(({ id, d }) => d <= (prior.has(id) ? 13.5 : 12))
-			.sort((a, b) => a.d - b.d)
+			.sort((a, b) => a.rank - b.rank)
 			.slice(0, s.maxPeers)
 			.map((m) => m.id);
 		expect([...grid.select(s, prior, "self")]).toEqual(reference);
@@ -96,8 +98,9 @@ it("accounts for 32 entities and only suppresses missing beams", () => {
 	const peers = Array.from({ length: 31 }, (_, i) => String(i));
 	peers.forEach((id, i) => a.receive(id, { ...sub, z: i < 4 ? 1 : 10 }, 0));
 	a.update("me", sub, peers, 0);
-	expect(a.poseRecipients(31)).toHaveLength(4);
-	expect(a.pulseRecipients(peers, beam)).toHaveLength(4);
+	const bridge = { sendEphemeral: (): void => undefined };
+	a.send(bridge, a.poseRecipients(31), "pose", new Uint8Array(), stopUnexpectedly);
+	a.send(bridge, a.pulseRecipients(peers, beam), null, new Uint8Array(), stopUnexpectedly);
 	expect(a.telemetry(sub, 31, 4)).toMatchObject({
 		posesSent: 4,
 		pulsesSent: 4,
@@ -109,13 +112,13 @@ it("accounts for 32 entities and only suppresses missing beams", () => {
 
 it("announces on cell, motion, configuration, binding and keepalive changes", () => {
 	const a = new ArenaAoi();
-	expect(a.announcement(sub, 0, "1", 1)).toBeDefined();
-	expect(a.announcement(sub, 999, "1", 1)).toBeUndefined();
-	expect(a.announcement(sub, 1000, "1", 1)).toBeDefined();
-	expect(a.announcement({ ...sub, x: -0.01 }, 1001, "1", 1)).toBeDefined();
-	expect(a.announcement({ ...sub, x: -1 }, 1002, "1", 1)).toBeDefined();
-	expect(a.announcement({ ...sub, x: -1 }, 1003, "2", 1)).toBeDefined();
-	expect(a.announcement({ ...sub, x: -1, enabled: false }, 1004, "2", 1)).toBeDefined();
+	expect(a.announcement(sub, 0, "1")).toBeDefined();
+	expect(a.announcement(sub, 999, "1")).toBeUndefined();
+	expect(a.announcement(sub, 1000, "1")).toBeDefined();
+	expect(a.announcement({ ...sub, x: -0.01 }, 1001, "1")).toBeDefined();
+	expect(a.announcement({ ...sub, x: -1 }, 1002, "1")).toBeDefined();
+	expect(a.announcement({ ...sub, x: -1 }, 1003, "2")).toBeDefined();
+	expect(a.announcement({ ...sub, x: -1, enabled: false }, 1004, "2")).toBeDefined();
 });
 
 it("honors each observer's K independently and bypasses culling when disabled", () => {
@@ -129,4 +132,101 @@ it("honors each observer's K independently and bypasses culling when disabled", 
 	expect(a.poseRecipients(2)).toEqual(peers);
 	a.update("self", { ...sub, x: 10 }, peers, 2);
 	expect(a.poseRecipients(2)).toEqual(["nearer"]);
+});
+
+function stopUnexpectedly(): never {
+	throw new Error("Unexpected worker shutdown");
+}
+
+it("isolates a failing link while keeping out-of-AOI peers on discovery only", () => {
+	const a = new ArenaAoi();
+	const peers = ["B", "C", "D"];
+	a.receive("B", sub, 0);
+	a.receive("C", { ...sub, z: 10 }, 0);
+	a.update("A", sub, peers, 0);
+	const delivered: string[] = [];
+	const attempts: string[][] = [];
+	const bridge = {
+		sendEphemeral({ recipients = [], key, payload, transfer }: RoomWorkerEphemeralPublishInput): void {
+			attempts.push([...recipients]);
+			const data = structuredClone(payload, { transfer: transfer ? [payload.buffer] : [] });
+			if (recipients.includes("D")) throw new Error("no open link");
+			delivered.push(recipients.join() + "/" + (key ?? "pulse") + "/" + data[0]);
+		},
+	};
+	const payload = new Uint8Array([1]);
+	a.send(bridge, peers, "aoi-sub", payload, stopUnexpectedly);
+	expect(payload.byteLength).toBe(0);
+	a.send(bridge, a.poseRecipients(3), "pose", new Uint8Array([2]), stopUnexpectedly);
+	a.send(bridge, a.pulseRecipients(peers, beam).reverse(), null, new Uint8Array([3]), stopUnexpectedly);
+	expect(attempts).toEqual([["B"], ["C"], ["D"], ["B"], ["D"], ["D"], ["B"]]);
+	expect(delivered).toEqual(["B/aoi-sub/1", "C/aoi-sub/1", "B/pose/2", "B/pulse/3"]);
+	expect(a.telemetry(sub, 3, 2)).toMatchObject({
+		posesSent: 1,
+		pulsesSent: 1,
+		subscriptionsSent: 2,
+		posesSuppressed: 1,
+		pulsesSuppressed: 1,
+		sendFailures: 3,
+	});
+});
+
+it.each([new RoomWorkerClosed(), new RoomWorkerCrashed("test")])("stops sending on $name", (error) => {
+	let attempts = 0;
+	let stopped = false;
+	const sent = new ArenaAoi().send(
+		{
+			sendEphemeral() {
+				attempts++;
+				throw error;
+			},
+		},
+		["B", "C"],
+		"pose",
+		new Uint8Array(),
+		() => {
+			stopped = true;
+		}
+	);
+	expect({ attempts, stopped, sent }).toEqual({ attempts: 1, stopped: true, sent: 0 });
+});
+
+it("re-announces immediately on epoch rollover and generation rebind before keepalive", () => {
+	const a = new ArenaAoi();
+	a.announcement(sub, 0, "1,4,B");
+	expect(a.announcement(sub, 16, "1,4,B")).toBeUndefined();
+	expect(a.announcement(sub, 32, "2,4,B")).toMatchObject({ kind: "aoi-sub", seq: 2 });
+	expect(a.announcement(sub, 48, "2,5,B")).toMatchObject({ kind: "aoi-sub", seq: 3 });
+});
+
+it("sends outward beams from visible feet even when the muzzle misses the exit sphere", () => {
+	const a = new ArenaAoi();
+	a.receive("B", sub, 0);
+	a.update("A", sub, ["B"], 0);
+	a.update("A", { ...sub, x: 4.4 }, ["B"], 1);
+	const shot = { ...beam, originX: 4.4, originY: 1.38, hitY: 1.38 };
+	expect(intersects(sub, shot)).toBe(false);
+	expect(a.pulseRecipients(["B"], shot)).toEqual(["B"]);
+});
+
+it("keeps the 12–13.5 exit band across a lost subscription", () => {
+	const a = new ArenaAoi();
+	const observer = a.local(origin);
+	const local = { ...observer, x: 13 };
+	a.receive("B", observer, 0);
+	a.update("A", observer, ["B"], 0);
+	a.update("A", local, ["B"], 5001);
+	a.receive("B", observer, 5002);
+	a.update("A", local, ["B"], 5002);
+	expect(a.poseRecipients(1)).toEqual(["B"]);
+});
+
+it("retains a near-tied incumbent at the K cutoff until clearly overtaken", () => {
+	const grid = new ArenaGrid(4);
+	grid.insert("B", { ...origin, x: 2 });
+	grid.insert("C", { ...origin, x: 1.95 });
+	const retained = grid.select({ ...sub, maxPeers: 1 }, new Set(["B"]), "A");
+	expect([...retained]).toEqual(["B"]);
+	grid.insert("C", { ...origin, x: 1.8 });
+	expect([...grid.select({ ...sub, maxPeers: 1 }, retained, "A")]).toEqual(["C"]);
 });
