@@ -8,14 +8,20 @@ import {
 
 import { requestResult, transactionComplete } from "./seal-vote-store.js";
 import type { openSigningBackend } from "./signing-backend.js";
+import { readBrowserStorageManager } from "./storage-manager.js";
 
 /**
  * Durable, linearizable first-write-wins by all fields EXCEPT targetDigest.
  * Return true only after committing this digest or finding the identical reservation.
+ * Atomically bind (objectId, signerPeerId, epoch) to the first enrollmentId
+ * with any reservation. Return STORAGE_LOSS for every other enrollment,
+ * even for a different round or an identical digest. Never expire this binding
+ * while that epoch can still sign. Legacy unbound history must fail closed.
  * A witness must be independent of the browser and stable across seed recovery.
  */
 export interface ExternalVoteWitness {
-	reserve(slot: BrowserVoteSlot): Promise<boolean>;
+	readonly epochBinding: "first-enrollment";
+	reserve(slot: BrowserVoteSlot, enrollmentId: string): Promise<boolean | "STORAGE_LOSS">;
 }
 
 export type BrowserVoterPolicy =
@@ -27,6 +33,7 @@ export type BrowserVoterPolicy =
 	| Readonly<{
 			custodyMode: "external-witness";
 			witness: ExternalVoteWitness;
+			witnessTimeoutMs?: number;
 			signer: FinalitySigner;
 			signerPublicKey: Uint8Array;
 	  }>;
@@ -69,6 +76,7 @@ type Enrollment = {
 	incarnation: string;
 	publicKey: Uint8Array;
 	privateKey?: CryptoKey;
+	witnessEnrollmentId?: string;
 	mode: BrowserVoterPolicy["custodyMode"];
 	lastActiveAtMs: number;
 };
@@ -145,8 +153,43 @@ export interface BrowserVoterConfig {
 	health(nowMs?: number): BrowserVoterCustodyHealth;
 }
 
+async function bounded<T>(operation: Promise<T>, ms: number): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			operation,
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(() => reject(new Error("TIMEOUT")), ms);
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/**
+ * Checks an existing grant in workers and requests one where available.
+ * @returns False on denial, unsupported APIs or a pending permission prompt.
+ */
+export async function requestBrowserVoterPersistence(): Promise<boolean> {
+	try {
+		return await bounded(
+			(async (): Promise<boolean> => {
+				const storage = readBrowserStorageManager();
+				return (await storage?.persisted?.()) === true || (await storage?.persist?.()) === true;
+			})(),
+			1500
+		);
+	} catch {
+		return false;
+	}
+}
+
 /**
  * Restores an enrollment or creates a fresh browser identity.
+ * Option 3 covers single-origin eviction. Restoring a whole profile backup
+ * can roll back both key and log together. Full rollback protection requires
+ * Option 2 with an external witness that also guards the latest consensus state.
  * @param backend - Original signing connection.
  * @param policy - Requested key custody.
  * @returns Bound signer, admission checks and telemetry.
@@ -164,17 +207,18 @@ export async function enrollBrowserVoter(
 		)
 			throw new Error("BROWSER_CUSTODY_REQUIRED");
 	} else if (custodyMode !== "external-witness") throw new Error("BROWSER_CUSTODY_REQUIRED");
-	let storagePersisted = false;
-	try {
-		storagePersisted = (await globalThis.navigator?.storage?.persist?.()) === true;
-	} catch {
-		/* Denial and unavailable APIs both require explicit stall acceptance. */
-	}
+	const storagePersisted = await requestBrowserVoterPersistence();
 	const label = custodyMode === "fate-shared-webcrypto" ? policy.correlatedEvictionTrustLabel?.trim() : undefined;
 	if (custodyMode === "fate-shared-webcrypto" && !storagePersisted && !label)
 		throw new Error("PERSISTENT_STORAGE_REQUIRED");
 	const witness = custodyMode === "external-witness" ? policy.witness : undefined;
-	if (custodyMode === "external-witness" && typeof witness?.reserve !== "function")
+	const timeout = custodyMode === "external-witness" ? (policy.witnessTimeoutMs ?? 5000) : 5000;
+	if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 2147483647)
+		throw new RangeError("INVALID_WITNESS_TIMEOUT");
+	if (
+		custodyMode === "external-witness" &&
+		(witness?.epochBinding !== "first-enrollment" || typeof witness.reserve !== "function")
+	)
 		throw new Error("EXTERNAL_WITNESS_REQUIRED");
 	const expected = custodyMode === "external-witness" ? policy.signerPublicKey : policy.expectedPublicKey;
 	// Generate outside the writer transaction. Concurrent first opens must adopt only the winner.
@@ -195,7 +239,7 @@ export async function enrollBrowserVoter(
 			key: enrollmentKey,
 			incarnation: backend.incarnation,
 			publicKey: freshKey ?? expected ?? loss(),
-			...(pair ? { privateKey: pair.privateKey } : {}),
+			...(pair ? { privateKey: pair.privateKey } : { witnessEnrollmentId: crypto.randomUUID() }),
 			mode: custodyMode,
 			lastActiveAtMs: Date.now(),
 		};
@@ -228,7 +272,11 @@ export async function enrollBrowserVoter(
 		async reserve(slot) {
 			if (witness) {
 				try {
-					if ((await witness.reserve(slot)) !== true) return "VOTE_CONFLICT";
+					// Pre-binding enrollments can participate in fresh epochs only.
+					const id = enrollment.witnessEnrollmentId ?? enrollment.incarnation;
+					const result = await bounded(witness.reserve(slot, id), timeout);
+					if (result === "STORAGE_LOSS") return result;
+					if (result !== true) return "VOTE_CONFLICT";
 				} catch {
 					return "WITNESS_UNAVAILABLE";
 				}
@@ -259,7 +307,7 @@ export async function enrollBrowserVoter(
 				storagePersisted,
 				custodyMode,
 				trustLabel: witness
-					? "External exact-slot witness"
+					? "External epoch and vote witness"
 					: label || "Persistent browser custody · correlated eviction can stall quorum",
 			}),
 	};
