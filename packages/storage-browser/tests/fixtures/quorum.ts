@@ -35,6 +35,7 @@ export async function member(): Promise<Member> {
 	return { databaseName, config };
 }
 interface Member {
+	signGenesis?(digest: Uint8Array): Uint8Array;
 	databaseName: string;
 	config: Awaited<ReturnType<typeof openBrowserQuorumVoter>>;
 }
@@ -45,7 +46,7 @@ interface Roster {
 	trust: CertifiedAnchorTrust;
 	signerSet: SignerSet;
 	cut(reason: string, next?: SignerSet): Uint8Array;
-	certify(eligible: Voters, cut: Uint8Array, phase: "prepare" | "commit"): Promise<false | Uint8Array>;
+	certify(eligible: Voters, cut: Uint8Array, phase: "prepare" | "commit", round?: number): Promise<false | Uint8Array>;
 }
 /**
  * Simulates partial data loss.
@@ -119,7 +120,8 @@ export async function roster(members: Member[]): Promise<Roster> {
 	const digest = hashDomain("ts-drp/epoch-anchor/v3", exactCanonicalGenesisAnchorPreimageBytes);
 	const previousAnchor = hex(digest);
 	const signatures = await Promise.all(
-		members.map(async ({ databaseName }, i) => {
+		members.map(async ({ databaseName, signGenesis }, i) => {
+			if (signGenesis) return { ...signerSet[i], signature: signGenesis(digest) };
 			const db = await requestResult(indexedDB.open(databaseName));
 			try {
 				const { privateKey } = (await requestResult(
@@ -193,13 +195,14 @@ export async function activeRoster(
 	async function certify(
 		eligible: typeof voters,
 		exactCanonicalCutValueBytes: Uint8Array,
-		phase: "prepare" | "commit"
+		phase: "prepare" | "commit",
+		round = 0
 	): Promise<false | Uint8Array> {
 		const votes = [];
 		let proposalDigest = "",
 			proposalHash = "";
 		for (const { authority, voter } of eligible) {
-			const input = { phase, round: 0, exactCanonicalCutValueBytes };
+			const input = { phase, round, exactCanonicalCutValueBytes };
 			const result = await voter.vote({ ...input, expectedRevision: voter.status().revision });
 			if (!result.ok) continue;
 			const prepared = unwrap(prepareSealVote({ ...input, authority }));
@@ -219,7 +222,7 @@ export async function activeRoster(
 			phase,
 			proposalDigest,
 			proposalHash,
-			round: 0,
+			round,
 			votes: votes.slice(0, quorum),
 		});
 		for (const { authority, voter } of eligible) {

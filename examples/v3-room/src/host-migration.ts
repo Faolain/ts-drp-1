@@ -110,6 +110,7 @@ export interface HostMigrationState {
 	readonly failoverCount: number;
 	readonly failoverActive: boolean;
 	readonly lastTransition: HostMigrationTransitionRecord | null;
+	readonly quorumPeerIds: readonly string[];
 	readonly availablePeers: readonly HostMigrationPeerInfo[];
 	readonly pendingAction: HostMigrationActionKind | null;
 	readonly error: string | null;
@@ -364,6 +365,7 @@ export function emptyHostMigrationState(localPeerId = ""): HostMigrationState {
 		failoverCount: 0,
 		failoverActive: false,
 		lastTransition: null,
+		quorumPeerIds: Object.freeze([]),
 		availablePeers: Object.freeze([]),
 		pendingAction: null,
 		error: null,
@@ -849,6 +851,11 @@ export function createV3RoomHostMigrationController(
 			failoverCount,
 			failoverActive,
 			lastTransition,
+			quorumPeerIds: Object.freeze(
+				quorumKeys.has(localPeerId)
+					? availablePeers.filter((peer) => peer.connected && quorumKeys.has(peer.peerId)).map((peer) => peer.peerId)
+					: []
+			),
 			availablePeers,
 			pendingAction,
 			error: lastError,
@@ -1039,14 +1046,16 @@ export function createV3RoomHostMigrationController(
 					return;
 				}
 				activeSealStore = storeHandle;
-				localSigner = Object.freeze({
-					// Solo/backup creator recovery only. Never use this observation for a browser quorum.
-					...(hasIndexedDb ? { quorumSigner: quorumVoter ?? null } : {}),
+				const soloSigner = {
 					expectedStorageIncarnation: storeHandle.observation.incarnation,
 					signer: finalitySigner,
 					signerPublicKey: hexBytes(localPublicKeyHex),
 					store: storeHandle.store,
-				});
+				};
+				// Promotion reads the current enrollment even when solo startup finished first.
+				if (hasIndexedDb)
+					Object.defineProperty(soloSigner, "quorumSigner", { enumerable: true, get: () => quorumVoter ?? null });
+				localSigner = Object.freeze(soloSigner);
 			}
 		} catch (error) {
 			// In headless/stub test environments without IndexedDB, continue as observer without crashing.
@@ -1205,7 +1214,12 @@ export function createV3RoomHostMigrationController(
 	const pickTargetPeers = (count: number, explicitPeerIds?: readonly string[]): HostMigrationPeerInfo[] => {
 		const connectedSet = new Set(input.channel.peers());
 		const candidates = [...knownPeers.values()]
-			.filter((peer) => peer.connected && (connectedSet.size === 0 || connectedSet.has(peer.peerId)))
+			.filter(
+				(peer) =>
+					peer.connected &&
+					(count === 1 || quorumKeys.has(peer.peerId)) &&
+					(connectedSet.size === 0 || connectedSet.has(peer.peerId))
+			)
 			.sort((left, right) => compareUtf8(left.peerId, right.peerId));
 
 		const chosen: HostMigrationPeerInfo[] = [];
@@ -1218,6 +1232,7 @@ export function createV3RoomHostMigrationController(
 				if (found === undefined || !found.connected) {
 					throw new Error(`PEER_NOT_CONNECTED(${peerId})`);
 				}
+				if (count > 1 && !quorumKeys.has(peerId)) throw new Error("BROWSER_CUSTODY_REQUIRED");
 				used.add(found.peerId);
 				chosen.push(
 					Object.freeze({
@@ -1476,8 +1491,10 @@ export function createV3RoomHostMigrationController(
 					pinnedGenesisAnchorDigest: String(installInput.pinnedGenesisAnchorDigest ?? ""),
 				});
 
-				// If we already installed this exact generation, just replay any newer transitions & ack!
-				if (generation === currentGeneration && coordinator !== null) {
+				// The initial hello and the custody update can both trigger genesis sync.
+				// Recheck after queued opens so a duplicate cannot close a live coordinator.
+				const replay = async (): Promise<void> => {
+					if (!coordinator || currentGeneration !== generation) return;
 					const sorted = [...transitions].sort((left, right) => left.epoch - right.epoch);
 					for (const t of sorted) {
 						if (t.epoch >= coordinator.status().currentEpoch) {
@@ -1486,28 +1503,28 @@ export function createV3RoomHostMigrationController(
 					}
 					recordNewTransitionsFromCoordinator();
 					emitState();
-					void sendEnvelopeToPeer(sender, {
-						kind: "hm-genesis-ack",
-						generation,
-						peerId: localPeerId,
-						epoch: coordinator.status().currentEpoch,
+				};
+				if (generation === currentGeneration && coordinator !== null) await replay();
+				else {
+					await runSerialized(async () => {
+						if (closed || generation < currentGeneration) return;
+						if (generation === currentGeneration && coordinator !== null) return replay();
+						const installed = installCertifiedAnchorTrustRoot(candidateInstall);
+						if (!installed.ok) return;
+
+						const bundle: GenesisBundle = Object.freeze({
+							certifiedObjectId,
+							creatorPeerId,
+							creatorPublicKeyHex,
+							creatorSignerId,
+							generation,
+							installInput: candidateInstall,
+							profileId,
+						});
+						await openCoordinatorForGenesis(bundle, installed.trust, transitions);
 					});
-					return;
 				}
-
-				const installed = installCertifiedAnchorTrustRoot(candidateInstall);
-				if (!installed.ok) return;
-
-				const bundle: GenesisBundle = Object.freeze({
-					certifiedObjectId,
-					creatorPeerId,
-					creatorPublicKeyHex,
-					creatorSignerId,
-					generation,
-					installInput: candidateInstall,
-					profileId,
-				});
-				await runSerialized(() => openCoordinatorForGenesis(bundle, installed.trust, transitions));
+				if (closed || generation !== currentGeneration || !coordinator) return;
 				void sendEnvelopeToPeer(sender, {
 					kind: "hm-genesis-ack",
 					generation,
@@ -1690,44 +1707,50 @@ export function createV3RoomHostMigrationController(
 		});
 	};
 
+	const enrollQuorum = async (): Promise<void> => {
+		if (input.openSealStore !== undefined && typeof globalThis.indexedDB === "undefined")
+			quorumKeys.set(localPeerId, localPublicKeyHex);
+		else if (typeof globalThis.indexedDB !== "undefined") {
+			try {
+				const policy = input.browserCustody ?? { custodyMode: "fate-shared-webcrypto" as const };
+				const opened = await openBrowserQuorumVoter({
+					databaseName: sealStoreDatabaseName(input.objectId, localPublicKeyHex, 0) + "-quorum",
+					policy:
+						policy.custodyMode === "external-witness"
+							? {
+									...policy,
+									signer: (cachedFinalitySigner ??= await input.identity.acquireFinalitySigner()),
+									signerPublicKey: hexBytes(localPublicKeyHex),
+								}
+							: policy,
+				});
+				if (closed) {
+					await opened.close();
+					throw new Error("HOST_MIGRATION_CLOSED");
+				}
+				quorumVoter = opened;
+				quorumKeys.set(localPeerId, hex(opened.signerPublicKey));
+				emitState();
+				await broadcastEnvelope(makeHello());
+			} catch (error) {
+				if (closed) return;
+				lastError = String(error);
+				emitState();
+			}
+		}
+	};
 	return Object.freeze({
 		async start(): Promise<HostMigrationState> {
 			if (closed) throw new Error("HOST_MIGRATION_CLOSED");
 			if (started) return emitState();
 			started = true;
-			if (input.openSealStore !== undefined && typeof globalThis.indexedDB === "undefined")
-				quorumKeys.set(localPeerId, localPublicKeyHex);
-			else if (typeof globalThis.indexedDB !== "undefined") {
-				try {
-					const policy = input.browserCustody ?? { custodyMode: "fate-shared-webcrypto" as const };
-					quorumVoter = await openBrowserQuorumVoter({
-						databaseName: sealStoreDatabaseName(input.objectId, localPublicKeyHex, 0) + "-quorum",
-						policy:
-							policy.custodyMode === "external-witness"
-								? {
-										...policy,
-										signer: (cachedFinalitySigner ??= await input.identity.acquireFinalitySigner()),
-										signerPublicKey: hexBytes(localPublicKeyHex),
-									}
-								: policy,
-					});
-					if (closed) {
-						await quorumVoter.close();
-						throw new Error("HOST_MIGRATION_CLOSED");
-					}
-					quorumKeys.set(localPeerId, hex(quorumVoter.signerPublicKey));
-				} catch (error) {
-					if (closed) throw error;
-					lastError = String(error);
-				}
-			}
-
 			unlistenChannel = input.channel.listen((sender, bytes) => {
 				void handleIncomingEnvelope(sender, bytes);
 			});
 			unsubConnect = input.channel.onPeerConnected?.((peerId) => handlePeerConnected(peerId));
 			unsubDisconnect = input.channel.onPeerDisconnected?.((peerId) => handlePeerDisconnected(peerId));
 
+			void enrollQuorum();
 			if (input.isCreator) {
 				await runSerialized(async () => {
 					const certifiedObjectId = certifiedObjectIdFor(input.objectId, initialProfileId, 0);

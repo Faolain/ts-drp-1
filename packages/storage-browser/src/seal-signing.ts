@@ -362,6 +362,7 @@ function registerRoomSigningStores(databaseName: string, incarnation: string, st
 
 export {
 	browserVoterCustodyHealth,
+	requestBrowserVoterPersistence,
 	type BrowserVoterCustodyHealth,
 	type BrowserVoterPolicy,
 	type ExternalVoteWitness,

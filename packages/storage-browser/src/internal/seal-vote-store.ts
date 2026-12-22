@@ -349,6 +349,7 @@ export function createInternalSealVoteStore(
 			if (debt) return await refuse("PUBLICATION_DEBT_HELD");
 			const revision = state.revision + 1;
 			await requestResult(store.put({ ...state, retiredBeforeRound: raw.retiredBeforeRound, revision }));
+			await input.checkpoint?.(transaction);
 			await completion;
 			return Object.freeze({ ok: true, revision, retiredBeforeRound: raw.retiredBeforeRound });
 		} catch (cause) {
@@ -1129,6 +1130,7 @@ export function createInternalSealVoteStore(
 		}
 		const revision = state.revision + 1;
 		await requestResult(stateStore.put({ ...state, enteredRound: raw.round, revision }));
+		await input.checkpoint?.(transaction);
 		await completion;
 		return Object.freeze({ ok: true as const, revision });
 	};
@@ -1807,7 +1809,10 @@ export function createInternalSealVoteStore(
 				const revision = changed ? state.revision + 1 : state.revision;
 				const next = { ...state, retiredBeforeRound: raw.retiredBeforeRound, revision };
 				for (const { table, key } of selected) await requestResult(transaction.objectStore(table).delete(key));
-				if (changed) await requestResult(stateStore.put(next));
+				if (changed) {
+					await requestResult(stateStore.put(next));
+					await input.checkpoint?.(transaction);
+				}
 				// Same-transaction exact framing/readback before commit: every other
 				// captured native row survives byte-for-byte, only summary floor/rev
 				// may change. This is not a source-authentication or heap-size proof.

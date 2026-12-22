@@ -138,7 +138,7 @@ export interface BrowserVoteCustody {
 }
 
 export interface SealStoreAdapter {
-	readonly browserCustody?: BrowserVoteCustody | null;
+	readonly browserCustody: BrowserVoteCustody | null | "node";
 	acquireSigningDependencyObservation?(input: Readonly<{ objectId: string }>): Promise<SigningDependencyObservation>;
 	acquireSigningAdmission?(enrollment: SealVoterEnrollment): Promise<SigningNativeRead>;
 	acquireRetirementObservation?(input: Readonly<{ objectId: string }>): Promise<SigningRetirementObservation>;
@@ -347,7 +347,7 @@ export function mintSealStorePort(adapter: SealStoreAdapter): SealStorePort {
 	storeAdapters.set(
 		port,
 		Object.freeze({
-			...(adapter.browserCustody === undefined ? {} : { browserCustody: adapter.browserCustody }),
+			browserCustody: adapter.browserCustody ?? null,
 			...(adapter.acquireSigningDependencyObservation === undefined
 				? {}
 				: { acquireSigningDependencyObservation: adapter.acquireSigningDependencyObservation.bind(adapter) }),

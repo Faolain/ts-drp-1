@@ -257,7 +257,8 @@ export async function createSealVoter(
 			return failure("malformed-input");
 		}
 		const policy = sealAuthorityPolicy(authority);
-		const custody = policy?.quorum === 1 ? undefined : store.browserCustody;
+		const custody =
+			policy?.quorum === 1 || store.browserCustody === "node" ? undefined : (store.browserCustody ?? null);
 		if (custody === null || (custody !== undefined && custody.signer !== signer))
 			return failure("BROWSER_CUSTODY_REQUIRED");
 		try {
@@ -658,6 +659,22 @@ export async function createSealVoter(
 					});
 					if (!prepared.ok) return failure(prepared.reason);
 					if (custody !== undefined) {
+						// Reject locally ineligible votes before consuming an irreversible witness slot.
+						if (
+							phase === "commit" &&
+							(!prepared.prepareQC ||
+								prepared.prepareQC.digest !== highestPrepareQcDigest ||
+								prepared.prepareQC.round !== round ||
+								lockedValueDigest !== prepared.valueDigest)
+						)
+							return failure("PREPARE_QC_REQUIRED");
+						if (lockedValueDigest !== null && lockedValueDigest !== prepared.valueDigest) {
+							if (durableCommitQcCount > 0) return failure("COMMITTED_VALUE_CONFLICT");
+							const lock =
+								highestPrepareQcBytes && verifySealQC({ authority, exactCanonicalQcBytes: highestPrepareQcBytes });
+							if (!prepared.prepareQC || !lock?.ok || prepared.prepareQC.round < lock.round)
+								return failure("LOCKED_VALUE_CONFLICT");
+						}
 						const refusal = await reserve(phase, round, prepared.registeredDigest);
 						if (refusal !== undefined) {
 							if (refusal === "STORAGE_LOSS") terminal = true;

@@ -39,6 +39,7 @@ import { createInternalVoteDispatcher } from "../../src/internal/seal-vote-dispa
 import { openInternalSealVoteStore, VOTE_TRANSACTION_STORES } from "../../src/internal/seal-vote-store.js";
 import { openBrowserQuorumVoter } from "../../src/seal-signing.js";
 import { openBrowserSealVoteStore } from "../../src/seal-vote.js";
+import { epochWitness } from "../fixtures/epoch-witness.js";
 
 // Browser stores type their port through the built seal package; this entry
 // calls the seal source, whose port type carries its own brand.
@@ -54,24 +55,20 @@ type BrowserSealVoteStore = Awaited<ReturnType<typeof openBrowserQuorumVoter>>;
 
 // The deterministic test key is recoverable. Keep the fixture witness outside
 // the IndexedDB database being exercised, across closes and cold reopens.
-const reservations = new Map<string, string>();
+const witnesses = new Map<string, ReturnType<typeof epochWitness>>();
 function openWitnessedFixture(
 	databaseName: string,
 	finality: Awaited<ReturnType<typeof createRecoverableFinalitySigner>>
 ): Promise<BrowserSealVoteStore> {
+	const witness = witnesses.get(databaseName) ?? epochWitness();
+	witnesses.set(databaseName, witness);
 	return openBrowserQuorumVoter({
 		databaseName,
 		policy: {
 			custodyMode: "external-witness",
 			signer: finality.signer,
 			signerPublicKey: finality.publicKey,
-			witness: {
-				reserve({ targetDigest, ...slot }) {
-					const key = JSON.stringify([databaseName, slot]);
-					if (!reservations.has(key)) reservations.set(key, targetDigest);
-					return Promise.resolve(reservations.get(key) === targetDigest);
-				},
-			},
+			witness,
 		},
 	});
 }

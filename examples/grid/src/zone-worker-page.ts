@@ -15,6 +15,7 @@ import { acquireBrowserIdentity } from "@ts-drp/example-browser-network";
 import {
 	createV3RoomWorkerReservations,
 	forwardV3RoomWorkerObservation,
+	requestBrowserVoterPersistence,
 	V3_ROOM_WORKER_ERROR_CODECS,
 	V3RoomNotReachingHost,
 	V3RoomReadOnly,
@@ -149,6 +150,7 @@ interface OpenedZoneWorker {
  * Open the Grid zone in a room worker: the default page, with the main-thread page
  * as its fallback when this browser cannot host the room in a worker.
  * @param fallback - Opens the zone on the main thread (main-thread.ts's main).
+ * @returns Completion of worker startup or fallback.
  */
 export async function mainWithRoomWorker(fallback: () => Promise<void>): Promise<void> {
 	const identity = await acquireBrowserIdentity({
@@ -177,6 +179,8 @@ export async function mainWithRoomWorker(fallback: () => Promise<void>): Promise
 	const config = getNetworkConfigFromEnv(env, window.location.origin);
 	const init: ZoneWorkerInit = { seed: identity.seed, origin: window.location.origin };
 	const refusals: { id: number; command: string; name: string; message: string }[] = [];
+	// Workers can observe persistence but only the page can request it.
+	void requestBrowserVoterPersistence();
 	const onDiagnostic = forwardV3RoomWorkerObservation();
 
 	let current: OpenedZoneWorker | undefined;
