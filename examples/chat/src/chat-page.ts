@@ -64,9 +64,9 @@ export interface ChatPageRoom {
 }
 
 /**
- *
- * @param message
- * @param state
+ * Display the connection status.
+ * @param message - Text to show.
+ * @param state - Connection state used for styling.
  */
 export function status(message: string, state: ChatStatusState): void {
 	const element = document.getElementById("chatStatus") as HTMLElement;
@@ -131,7 +131,8 @@ export interface ChatPage {
 }
 
 /**
- *
+ * Bind the room controls and message list.
+ * @returns The page controller.
  */
 export function createChatPage(): ChatPage {
 	initializeToastContainer();
@@ -267,6 +268,11 @@ export function createChatPage(): ChatPage {
 		(document.getElementById("sendHint") as HTMLElement).textContent = blocked ?? "";
 		const admin = current?.admin === true;
 		membershipPanel.hidden = !admin;
+		const warning = document.getElementById("shareWarning") as HTMLElement;
+		warning.textContent =
+			admin && current?.shareCapReached && current.unsharedWriters.length > 0
+				? `Share limit reached (${current.shareHoldersCount}/${current.maxShareHolders} installed). Writers without a share cannot send. Waiting author IDs — ${current.unsharedWriters.join(", ")}`
+				: "";
 		grantButton.disabled = revokeButton.disabled = closing || memberTask !== undefined || !admin;
 		// A joiner's reopen as a Writer runs inside its Send, with no room open for a moment.
 		createButton.disabled =

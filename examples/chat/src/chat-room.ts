@@ -61,6 +61,12 @@ import {
 	type ShippingChatHistoryMessage,
 	type ShippingChatLocalArchive,
 } from "./v3-chat-archive";
+import {
+	chatShareTelemetry,
+	type ChatShareTelemetry,
+	SHIPPING_CHAT_RETAINED_BYTES_V7,
+	type ShippingChatSharesStateVersion,
+} from "./v3-chat-shares";
 
 export type ChatHeadFactory = (
 	context: Readonly<{
@@ -102,7 +108,7 @@ export interface ChatRoomHost {
 }
 
 /** The chat as the page renders it. */
-export interface ChatView {
+export interface ChatView extends ChatShareTelemetry {
 	readonly roomId: string | undefined;
 	readonly invite: string;
 	/** This device's author ID. */
@@ -178,6 +184,7 @@ interface ChatOpenContext {
 	readonly invite: string | V3RoomCreatorInviteMaterial;
 	readonly application: ShippingChatApplication;
 	readonly shares: boolean;
+	readonly shareVersion: ShippingChatSharesStateVersion | undefined;
 	readonly databaseName: string;
 	readonly archive: ShippingChatLocalArchive | undefined;
 }
@@ -194,7 +201,7 @@ function bytes(value: string): Uint8Array {
 	if (!/^(?:[0-9a-f]{2})+$/u.test(value)) throw new TypeError("Chat bytes are invalid");
 	return Uint8Array.from(value.match(/../gu) as string[], (byte) => Number.parseInt(byte, 16));
 }
-// New rooms sign the membership-aware shares format (v5); rooms whose genesis signed the window
+// New rooms sign the membership-aware shares format (v7); rooms whose genesis signed the window
 // (v4) or lifetime (v3) format keep it.
 const catalogs = openShippingChatCatalogs();
 
@@ -323,21 +330,26 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 			return undefined;
 		}
 	};
+	const telemetry = (acl: unknown): ChatShareTelemetry =>
+		chatShareTelemetry(openContext?.shares ? (projection?.capacity as ShippingChatShares | undefined) : undefined, acl);
 	/**
-	 * Whether this device may send now, and if not, why. In a shares (v5) room a Writer sends from the
+	 * Whether this device may send now, and if not, why. In a shares room a Writer sends from the
 	 * checkpoint its share row names; a joiner's page opened receive-only reopens as a Writer on Send.
 	 * Rooms of the window and lifetime formats keep their rule: genesis Writers only.
+	 * @param acl - Current latched membership.
+	 * @param shares - Share occupancy for the same snapshot.
 	 * @returns `undefined` when sending is open, else the reason shown beside the message box.
 	 */
-	const sendBlocked = (): string | undefined => {
+	const sendBlocked = (acl = currentAcl(), shares = telemetry(acl)): string | undefined => {
 		if (room === undefined || openContext === undefined) return "";
-		if (!isWriter(currentAcl(), author))
-			return "Read-only. To send, ask the room's admin to make your author ID a Writer.";
+		if (!isWriter(acl, author)) return "Read-only. To send, ask the room's admin to make your author ID a Writer.";
 		if (!openContext.shares)
 			return observer ? "Read-only: this room's format admits its genesis Writers only." : undefined;
 		const row = (projection?.capacity as ShippingChatShares | undefined)?.allocations.find(
 			(value) => value[0] === author
 		);
+		if (row === undefined && shares.shareCapReached)
+			return `You are a Writer, but this room has reached its limit of ${shares.maxShareHolders} share holders. You can send when a share becomes available.`;
 		if (row === undefined) return "You are a Writer; waiting for the admin's page to give you a share of the window.";
 		const epoch = projection?.epoch ?? 0;
 		if (row[2] > epoch) return `You are a Writer; you can send from checkpoint ${row[2]} (now ${epoch}).`;
@@ -363,14 +375,17 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 				? { ...m, verifiedEpoch: match.epoch }
 				: m;
 		});
+		const acl = currentAcl();
+		const shares = telemetry(acl);
 		return {
+			...shares,
 			roomId: room?.objectId,
 			epoch: projection?.epoch ?? 0,
 			invite: room?.invite ?? "",
 			author,
 			observer,
 			messages,
-			sendBlocked: sendBlocked(),
+			sendBlocked: sendBlocked(acl, shares),
 			admin: room !== undefined && isAdmin(),
 		};
 	};
@@ -488,9 +503,12 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 			? undefined
 			: createV3RoomRolloverPolicy({
 					role: operation === "create" ? "creator" : "member",
-					budget: shippingChatRolloverBudget({ objectId, shares: context.shares }),
+					budget: shippingChatRolloverBudget({ objectId, shares: context.shares, version: context.shareVersion }),
 					// The room parameters' dependency bound (exactCanonicalParametersCarrierBytes below).
-					writerCapacity: { maxDependencies: 16, profileId: CHAT_GENESIS_PROFILE.profileId },
+					writerCapacity: {
+						maxDependencies: 16,
+						profileId: CHAT_GENESIS_PROFILE.profileId,
+					},
 					hooks: {
 						publishSuccessor: publishSuccessor ?? ((offer, epoch): Promise<void> => successors.publish(offer, epoch)),
 						requestSuccessor: () => successors.request(),
@@ -632,11 +650,11 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 			let objectId: string;
 			let invite: string | V3RoomCreatorInviteMaterial;
 			let exactCanonicalLatchedAclBytes: Uint8Array;
-			// The room's format: new rooms sign the shared catalog (v6); a joined room is whichever
+			// The room's format: new rooms sign the shared catalog (v7); a joined room is whichever
 			// catalog its signed genesis names.
 			let format: ShippingChatCatalog;
 			if (operation === "create") {
-				format = catalogs.shared;
+				format = catalogs.v7;
 				objectId = started.networkNode.peerId + ":" + hex(crypto.getRandomValues(new Uint8Array(16)));
 				exactCanonicalLatchedAclBytes = encodeCanonical({
 					epoch: 0,
@@ -652,10 +670,11 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 					blueprintDigest: format.blueprintDigest,
 					exactCanonicalApplicationStateBytes: createShippingChatSharesGenesisStateBytes({
 						exactCanonicalLatchedAclBytes,
-						version: 6,
+						version: 7,
 					}),
 					exactCanonicalLatchedAclBytes,
 					exactCanonicalParametersCarrierBytes: encodeCanonical({
+						maxApplicationStateBytes: SHIPPING_CHAT_RETAINED_BYTES_V7,
 						maxDependencies: 16,
 						maxEpochBytes: 8_388_608,
 						maxEpochVertices: 8192,
@@ -691,30 +710,16 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 						return undefined;
 					}
 				};
-				const sharedIdentity = authenticate(catalogs.shared);
-				const sharesIdentity = sharedIdentity === undefined ? authenticate(catalogs.shares) : undefined;
-				const windowIdentity =
-					sharedIdentity === undefined && sharesIdentity === undefined ? authenticate(catalogs.window) : undefined;
-				const identity =
-					sharedIdentity ??
-					sharesIdentity ??
-					windowIdentity ??
-					authenticateV3RoomCreatorInvite({
-						creatorInvite,
-						application: {
-							catalog: catalogs.lifetime.catalog,
-							canonicalBlueprintPackageBytes: catalogs.lifetime.catalog.resolve(catalogs.lifetime.blueprintDigest)
-								.canonicalBlueprintPackageBytes,
-						},
-					});
-				format =
-					sharedIdentity !== undefined
-						? catalogs.shared
-						: sharesIdentity !== undefined
-							? catalogs.shares
-							: windowIdentity !== undefined
-								? catalogs.window
-								: catalogs.lifetime;
+				let identity: ReturnType<typeof authenticate>;
+				format = catalogs.lifetime;
+				for (const candidate of [catalogs.v7, catalogs.shared, catalogs.shares, catalogs.window, catalogs.lifetime]) {
+					identity = authenticate(candidate);
+					if (identity !== undefined) {
+						format = candidate;
+						break;
+					}
+				}
+				if (identity === undefined) throw new TypeError("Chat invite does not authenticate against a trusted catalog");
 				objectId = identity.objectId;
 				const material = decodeCanonical(bytes(invite)) as Record<string, unknown>;
 				if (!(material.exactCanonicalLatchedAclBytes instanceof Uint8Array))
@@ -742,7 +747,9 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 				objectId,
 				invite,
 				application,
-				shares: format === catalogs.shared || format === catalogs.shares,
+				shares: format === catalogs.v7 || format === catalogs.shared || format === catalogs.shares,
+				shareVersion:
+					format === catalogs.v7 ? 7 : format === catalogs.shared ? 6 : format === catalogs.shares ? 5 : undefined,
 				databaseName,
 				archive: openedArchive,
 			});
