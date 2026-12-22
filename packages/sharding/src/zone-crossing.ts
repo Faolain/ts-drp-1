@@ -34,7 +34,7 @@ function exactFields(value: object, fields: readonly string[]): void {
 function spatial(pos: ZonePosition): ZonePosition {
 	exactFields(pos, ["x", "y"]);
 	const { x, y } = pos;
-	if (!Number.isFinite(x) || !Number.isFinite(y)) throw new TypeError("invalid position");
+	if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y)) throw new TypeError("invalid position");
 	return { x, y };
 }
 

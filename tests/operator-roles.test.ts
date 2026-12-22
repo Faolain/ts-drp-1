@@ -125,6 +125,7 @@ it("mirrors verified segments across restart and releases only with authenticate
 			generationRevision: 1,
 			policyRevision: 1,
 			usableRollbackIds: ["a", "b", "c"],
+			unreconciledReserveEpochs: [],
 			minMirrorReceipts: 1,
 			receiptTtlMs: 60000,
 			mirrors: new Map([[receipt.payload.mirrorPeerId, { publicKey: receipt.mirrorPublicKey, transport: local }]]),

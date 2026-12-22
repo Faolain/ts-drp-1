@@ -1,7 +1,15 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { verifyArchiveIndexEntry } from "@ts-drp/compaction";
-import { deriveCreatorBoundObjectId, verifyEpochSealCert } from "@ts-drp/sharding/authority-chain";
+import {
+	canonicalDomainHashHex,
+	computeReservationDigest,
+	createDestinationSagaShard,
+	deriveCreatorBoundObjectId,
+	destinationRedeemTransferCert,
+	verifyEpochSealCert,
+	verifyTransferCert,
+} from "@ts-drp/sharding";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -243,18 +251,15 @@ describe("S4 inventory continuity across zone handoffs", () => {
 		const bytes = encodeCanonical({
 			pending,
 			zones: zones.map((z) => z.serialize()),
-			a: a.serialize(),
-			b: b.serialize(),
+			pair: BilateralInventoryTradeCoordinator.checkpointPair(a, b),
 		});
 		const snapshot = decodeCanonical(bytes) as {
 			pending: typeof pending;
 			zones: Uint8Array[];
-			a: Uint8Array;
-			b: Uint8Array;
+			pair: Uint8Array;
 		};
 		const [start, , end] = snapshot.zones.map((z) => ZoneWorldShard.restore(z));
-		const first = PlayerInventoryObject.restore(snapshot.a, a.pin);
-		const second = PlayerInventoryObject.restore(snapshot.b, b.pin);
+		const [first, second] = BilateralInventoryTradeCoordinator.restorePair(snapshot.pair, [a.pin, b.pin]);
 		const resumed = new ZoneCrossingController(key("world", 3));
 		const swap = new BilateralInventoryTradeCoordinator(first, second, terms);
 		const check = (): void => {
@@ -376,5 +381,274 @@ describe("S4 inventory continuity across zone handoffs", () => {
 		expect(A.playerPositions.has("alice")).toBe(true);
 		expect(C.playerPositions.size).toBe(0);
 		check();
+	});
+});
+
+function rotated(signer: ReturnType<typeof key>): PlayerInventoryObject["pin"]["genesisAuthority"] {
+	return {
+		profile: "creator-certified" as const,
+		quorum: 1,
+		signers: [{ id: signer.signerId, publicKey: signer.publicKey }],
+	};
+}
+
+describe("inventory proof and authority boundaries", () => {
+	it("re-attests Alice's real digest after a forged abort without changing the durable tombstone", async () => {
+		const { a, b, check } = setup();
+		const actual = a.reserve(sword, b.pin, "target", 4);
+		const reservation = { ...actual.reservation, assetId: "fake" };
+		const fake = b.attestNonRedemption(
+			{ ...actual, reservation, reservationDigest: computeReservationDigest(reservation) },
+			[bob]
+		);
+		expect(() => a.abort(fake)).toThrow(/settlement/);
+		await a.sealEpoch([alice]);
+		const cert = a.mintTransferCert("target");
+		const before = b.serialize();
+		expect(() => b.redeem(cert, a.pin, [bob])).toThrow(/tombstone/);
+		const genuine = b.attestNonRedemption(actual, [bob]);
+		expect(genuine.reservationDigest).toBe(actual.reservationDigest);
+		expect(b.serialize()).toEqual(before);
+		a.abort(genuine);
+		expect(a.activeAssets).toEqual([asset(sword, "alice")]);
+		expect(() => b.redeem(cert, a.pin, [bob])).toThrow(/tombstone/);
+		check();
+	});
+
+	it("redeems real live and archived inventory proofs directly into independent S3 shards", async () => {
+		const { a, b } = setup();
+		a.reserve(sword, b.pin, "bridge", 5);
+		await a.sealEpoch([alice]);
+		const live = a.mintTransferCert("bridge");
+		await a.archiveEpoch(live.epoch, [alice]);
+		const archived = a.mintTransferCert("bridge");
+		expect([live.cutProof.mode, archived.cutProof.mode]).toEqual(["live", "archived"]);
+		for (const cert of [live, archived]) {
+			expect(verifyTransferCert(cert, a.pin, { expectedDstObjectId: b.inventoryObjectId }).ok).toBe(true);
+			const dst = createDestinationSagaShard({ objectId: b.inventoryObjectId });
+			expect(destinationRedeemTransferCert(dst, cert, a.pin)).toEqual({ status: "redeemed" });
+			expect(dst.ownedAssets.get(sword)).toBe("bob");
+			const changed = { ...cert, asset: { ...cert.asset, quantity: 1000000 } };
+			expect(() => b.redeem(changed, a.pin, [bob])).toThrow(/commitment/);
+			const altered = { ...cert, intentDigest: "b".repeat(64) };
+			expect(() => b.redeem(altered, a.pin, [bob])).toThrow(/commitment/);
+		}
+	});
+
+	it("requires the external 2-of-3 realm even at genesis and after restore", async () => {
+		const voters = [key("realm1", 11), key("realm2", 12), key("realm3", 13)];
+		const realm = {
+			profile: "bft-quorum" as const,
+			quorum: 2,
+			signers: voters.map(({ signerId, publicKey }) => ({ id: signerId, publicKey })),
+		};
+		const a = new PlayerInventoryObject("alice", alice.publicKey, [asset(sword, "alice")], 0, realm);
+		const { b } = setup();
+		a.reserve(sword, b.pin, "realm", 4);
+		await expect(a.sealEpoch([alice])).rejects.toThrow(/quorum/);
+		await expect(a.sealEpoch([voters[0]])).rejects.toThrow(/quorum/);
+		await a.sealEpoch(voters.slice(1));
+		const restored = PlayerInventoryObject.restore(a.serialize(), a.pin);
+		expect(restored.pin.genesisAuthority).toEqual(realm);
+		const receipt = b.redeem(restored.mintTransferCert("realm"), a.pin, [bob]);
+		restored.finalize(receipt);
+		expect(assertGlobalAssetConservation([restored, b]).get(sword)).toBe(1);
+	});
+
+	it("requires current trade consent after a key rotation", async () => {
+		const { a, trade, check } = setup();
+		const old = trade.coSign(alice.secretKey, bob.secretKey);
+		const successor = key("next", 15);
+		a.rotateAuthority(rotated(successor), [alice]);
+		expect(() => trade.reserve(old)).toThrow(/agreement/);
+		expect(() => trade.coSign(alice.secretKey, bob.secretKey)).toThrow(/approval/);
+		trade.reserve(trade.coSign(successor.secretKey, bob.secretKey));
+		const keys = [[successor], [bob]] as const;
+		await trade.seal(keys);
+		trade.finalize(trade.redeem(trade.certificates(), keys));
+		expect(a.activeAssets).toEqual([asset(shield, "alice")]);
+		check();
+	});
+
+	it("retains source rotations across destination pruning and restore", async () => {
+		const { a, b } = setup([gem, sword], []);
+		const stale = PlayerInventoryObject.restore(a.serialize(), a.pin);
+		const next = key("next", 17);
+		a.rotateAuthority(rotated(next), [alice]);
+		a.reserve(gem, b.pin, "current", 5);
+		await a.sealEpoch([next]);
+		b.redeem(a.mintTransferCert("current"), a.pin, [bob]);
+		await b.sealEpoch([bob]);
+		b.pruneEpoch(42);
+		const restored = PlayerInventoryObject.restore(b.serialize(), b.pin);
+		stale.reserve(sword, b.pin, "omitted", 5);
+		await stale.sealEpoch([alice]);
+		const forged = stale.mintTransferCert("omitted");
+		expect(verifyTransferCert(forged, a.pin).ok).toBe(true);
+		expect(() => restored.redeem(forged, a.pin, [bob])).toThrow(/superseded/);
+		expect(restored.activeAssets).toEqual([asset(gem, "bob")]);
+	});
+
+	it.each(["receipt", "attestation"])("retains destination rotations when settling a %s", async (mode) => {
+		const { a, b } = setup([gem, sword], []);
+		const stale = PlayerInventoryObject.restore(b.serialize(), b.pin);
+		const next = key("next", 18);
+		b.rotateAuthority(rotated(next), [bob]);
+		const first = a.reserve(gem, b.pin, "learn", 5);
+		await a.sealEpoch([alice]);
+		if (mode === "receipt") a.abort(b.attestNonRedemption(first, [next]));
+		else a.finalize(b.redeem(a.mintTransferCert("learn"), a.pin, [next]));
+		a.pruneEpoch(7);
+		const restored = PlayerInventoryObject.restore(a.serialize(), a.pin);
+		const second = restored.reserve(sword, b.pin, "omitted", 5);
+		await restored.sealEpoch([alice]);
+		if (mode === "receipt") {
+			const receipt = stale.redeem(restored.mintTransferCert("omitted"), a.pin, [bob]);
+			expect(() => restored.finalize(receipt)).toThrow(/superseded/);
+		} else {
+			const no = stale.attestNonRedemption(second, [bob]);
+			expect(() => restored.abort(no)).toThrow(/superseded/);
+		}
+		expect(restored.reservations[0].phase).toBe("reserved");
+	});
+});
+
+describe("bilateral recovery", () => {
+	const Coordinator = BilateralInventoryTradeCoordinator;
+	function restart(
+		a: PlayerInventoryObject,
+		b: PlayerInventoryObject
+	): { first: PlayerInventoryObject; second: PlayerInventoryObject; swap: BilateralInventoryTradeCoordinator } {
+		const bytes = Coordinator.checkpointPair(a, b);
+		const [first, second] = Coordinator.restorePair(bytes, [a.pin, b.pin]);
+		expect(Coordinator.checkpointPair(first, second)).toEqual(bytes);
+		return { first, second, swap: new Coordinator(first, second, terms) };
+	}
+
+	it("recovers both reservations together and rejects a damaged pair", async () => {
+		const { a, b, trade } = setup();
+		trade.reserve(trade.coSign(alice.secretKey, bob.secretKey));
+		const bytes = Coordinator.checkpointPair(a, b);
+		const damaged = decodeCanonical(bytes) as { pair: Uint8Array[] };
+		damaged.pair.reverse();
+		expect(() => Coordinator.restorePair(encodeCanonical(damaged))).toThrow(/pair checkpoint/);
+		const { first, second, swap } = restart(a, b);
+		await swap.seal(authorities);
+		swap.finalize(swap.redeem(swap.certificates(), authorities));
+		expect(first.activeAssets).toEqual([asset(shield, "alice")]);
+		expect(second.activeAssets).toEqual([asset(sword, "bob")]);
+		expect(assertGlobalAssetConservation([first, second]).size).toBe(2);
+	});
+
+	it("completes a legacy split checkpoint with one durable delivery even after both TTLs", async () => {
+		const { a, b, trade } = setup();
+		trade.reserve(trade.coSign(alice.secretKey, bob.secretKey));
+		await trade.seal(authorities);
+		const certs = trade.certificates();
+		const before = a.serialize();
+		const delivered = trade.redeem(certs, authorities);
+		// Reproduce the old two-write crash: only Bob's delivery made it to disk.
+		const oldA = PlayerInventoryObject.restore(before, a.pin);
+		const savedB = PlayerInventoryObject.restore(b.serialize(), b.pin);
+		expect(oldA.activeAssets).toEqual([]);
+		expect(savedB.activeAssets).toEqual([asset(sword, "bob")]);
+		for (let i = 1; i < terms.ttlEpochs; i++) {
+			await oldA.sealEpoch([alice]);
+			await savedB.sealEpoch([bob]);
+		}
+		const { first, second, swap } = restart(oldA, savedB);
+		expect(() => swap.abort(authorities)).toThrow();
+		const receipts = swap.redeem(certs, authorities);
+		expect(receipts[0]).toEqual(delivered[0]);
+		swap.finalize(receipts);
+		expect(first.activeAssets).toEqual([asset(shield, "alice")]);
+		expect(second.activeAssets).toEqual([asset(sword, "bob")]);
+		expect(assertGlobalAssetConservation([first, second]).size).toBe(2);
+	});
+
+	it("checks the second clock before either new delivery", async () => {
+		const { a, b, trade, check } = setup();
+		trade.reserve(trade.coSign(alice.secretKey, bob.secretKey));
+		await trade.seal(authorities);
+		for (let i = 1; i < terms.ttlEpochs; i++) await b.sealEpoch([bob]);
+		expect(() => trade.redeem(trade.certificates(), authorities)).toThrow(/expired/);
+		expect(a.activeAssets).toEqual([]);
+		expect(b.activeAssets).toEqual([]);
+		check();
+	});
+
+	it("forbids single-leg aborts and restores both tombstones after joint abort", async () => {
+		const { a, b, trade } = setup();
+		const [record] = trade.reserve(trade.coSign(alice.secretKey, bob.secretKey));
+		await trade.seal(authorities);
+		const certs = trade.certificates();
+		const no = b.attestNonRedemption(record, [bob]);
+		expect(() => a.abort(no)).toThrow(/settlement/);
+		trade.abort(authorities);
+		const { first, second, swap } = restart(a, b);
+		expect(() => swap.redeem(certs, authorities)).toThrow(/tombstone/);
+		expect(first.activeAssets).toEqual([asset(sword, "alice")]);
+		expect(second.activeAssets).toEqual([asset(shield, "bob")]);
+		expect(assertGlobalAssetConservation([first, second]).size).toBe(2);
+	});
+});
+
+describe("checkpoint and position validation", () => {
+	interface Snapshot {
+		active: InventoryAsset[];
+		spentNonces: string[];
+		escrows: { record: { reservationDigest: string }; proof?: unknown }[];
+		redeemedNonces: unknown[];
+		abortedNonces: unknown[];
+		observedPeerHandoffs: [string, { effectiveEpoch: number }[]][];
+		cuts: unknown[];
+	}
+	function corrupt(object: PlayerInventoryObject, mutate: (snapshot: Snapshot) => void): void {
+		const { state } = decodeCanonical(object.serialize()) as { state: Snapshot };
+		mutate(state);
+		const checksum = canonicalDomainHashHex("ts-drp/inventory-checkpoint/v1", state);
+		expect(() => PlayerInventoryObject.restore(encodeCanonical({ state, checksum }), object.pin)).toThrow();
+	}
+	it("rejects inconsistent escrow, proofs, nonce history and ownership with recomputed checksums", async () => {
+		const { a, b } = setup([sword, gem]);
+		a.reserve(sword, b.pin, "held", 3);
+		await a.sealEpoch([alice]);
+		corrupt(a, (s) => s.active.push(asset(sword, "alice")));
+		corrupt(a, (s) => s.active.push(s.active[0]));
+		corrupt(a, (s) => {
+			s.active[0] = { ...s.active[0], quantity: 1000000 };
+		});
+		corrupt(a, (s) => s.spentNonces.pop());
+		corrupt(a, (s) => s.escrows.pop());
+		corrupt(a, (s) => s.cuts.pop());
+		corrupt(a, (s) => {
+			delete s.escrows[0].proof;
+		});
+		corrupt(a, (s) => {
+			s.escrows[0].record.reservationDigest = "f".repeat(64);
+		});
+	});
+	it("rejects conflicting signed decisions, deleted receipts and altered handoffs", async () => {
+		const { a, b } = setup();
+		const next = key("next", 25);
+		a.rotateAuthority(rotated(next), [alice]);
+		const r = a.reserve(sword, b.pin, "once", 4);
+		await a.sealEpoch([next]);
+		const fork = PlayerInventoryObject.restore(b.serialize(), b.pin);
+		const conflicting = fork.attestNonRedemption(r, [bob]);
+		b.redeem(a.mintTransferCert("once"), a.pin, [bob]);
+		corrupt(b, (s) => s.abortedNonces.push(conflicting));
+		corrupt(b, (s) => s.redeemedNonces.pop());
+		corrupt(b, (s) => {
+			s.observedPeerHandoffs[0][1][0].effectiveEpoch++;
+		});
+		corrupt(b, (s) => s.observedPeerHandoffs.pop());
+	});
+	it.each([2 ** 60, NaN, Infinity, 0.5])("rejects unsafe zone coordinates %s on either axis", (value) => {
+		const { A } = setup();
+		const before = A.serialize();
+		expect(() => A.movePlayer("alice", { x: value, y: 1 })).toThrow(/position/);
+		expect(() => A.movePlayer("alice", { x: 1, y: value })).toThrow(/position/);
+		expect(A.serialize()).toEqual(before);
 	});
 });

@@ -1,4 +1,4 @@
-import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { compareBytes, decodeCanonical, deepCloneCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
 	type ArchiveSegment,
 	buildMerkleTree,
@@ -22,6 +22,7 @@ import {
 import {
 	type AuthorityChain,
 	type ObjectTrustPin,
+	type ObservedAuthorityHandoff,
 	SHARDING_DOMAINS,
 	type TransferArchivedCutProof,
 	type TransferCert,
@@ -112,18 +113,27 @@ export function computeTransferCutDigest(
 	objectId: string,
 	epoch: number,
 	opMerkleRoot: string,
-	aclDigest: string
+	aclDigest: string,
+	opTreeSize: number
 ): string {
 	if (
 		!isValidObjectId(objectId) ||
 		!Number.isSafeInteger(epoch) ||
 		epoch < 0 ||
 		!isDigestHex(opMerkleRoot) ||
+		!Number.isSafeInteger(opTreeSize) ||
+		opTreeSize < 0 ||
 		!isDigestHex(aclDigest)
 	) {
 		throw new TypeError("invalid-transfer-cut");
 	}
-	return canonicalDomainHashHex("ts-drp/sharding-transfer-cut/v1", { objectId, epoch, opMerkleRoot, aclDigest });
+	return canonicalDomainHashHex("ts-drp/sharding-transfer-cut/v1", {
+		objectId,
+		epoch,
+		opMerkleRoot,
+		aclDigest,
+		opTreeSize,
+	});
 }
 
 /** Build a CT tree from the exact, ordered operation encodings. */
@@ -150,7 +160,7 @@ export function transferCutRecord(
 	readonly cutDigest: string;
 	readonly opTreeSize: number;
 } {
-	if (!isDigestHex(cutDigest) || !Number.isSafeInteger(opTreeSize) || opTreeSize < 1)
+	if (!isDigestHex(cutDigest) || !Number.isSafeInteger(opTreeSize) || opTreeSize < 0)
 		throw new TypeError("invalid-transfer-cut-record");
 	return { kind: "ts-drp-transfer-cut", version: 1, cutDigest, opTreeSize };
 }
@@ -214,11 +224,12 @@ function verifyArchiveBinding(
 
 /** Verify from the caller's source pin alone. TTL enforcement belongs to the saga. */
 export function verifyTransferCert(
-	cert: TransferCert,
+	input: TransferCert,
 	expectedSrcPin: ObjectTrustPin,
-	options?: { expectedDstObjectId?: string }
+	options?: { expectedDstObjectId?: string; observedHandoffs?: readonly ObservedAuthorityHandoff[] | undefined }
 ): TransferCertVerifyResult {
 	try {
+		const cert = deepCloneCanonical(input);
 		if (cert.kind !== "ts-drp-transfer-cert" || cert.version !== 1)
 			return { ok: false, reason: "invalid-transfer-cert-header" };
 		const {
@@ -242,20 +253,26 @@ export function verifyTransferCert(
 		if (!isValidIdentifier(cert.opRef)) return { ok: false, reason: "invalid-op-ref" };
 		if (!(leaf instanceof Uint8Array) || compareBytes(leaf, encodeTransferOpLeaf(cert)) !== 0)
 			return { ok: false, reason: "op-leaf-mismatch" };
-		const seal = verifyEpochSealCert(sealCert, authorityChain, expectedSrcPin);
+		const seal = verifyEpochSealCert(sealCert, authorityChain, expectedSrcPin, options?.observedHandoffs);
 		if (!seal.ok) return seal;
 		if (proof.mode !== "live" && proof.mode !== "archived") return { ok: false, reason: "invalid-cut-proof-mode" };
 		const root = proof.mode === "live" ? proof.opMerkleRoot : proof.archivedOpMerkleRoot;
 		if (
 			!isDigestHex(root) ||
-			computeTransferCutDigest(srcObjectId, epoch, root, sealCert.aclDigest) !== sealCert.cutDigest
+			computeTransferCutDigest(srcObjectId, epoch, root, sealCert.aclDigest, proof.opInclusionProof.treeSize) !==
+				sealCert.cutDigest
 		) {
 			return { ok: false, reason: "cut-digest-mismatch" };
 		}
 		if (proof.mode === "archived") {
 			if (proof.archivedEpoch !== epoch) return { ok: false, reason: "archived-epoch-mismatch" };
 			if (proof.archivedCutDigest !== sealCert.cutDigest) return { ok: false, reason: "archived-cut-digest-mismatch" };
-			const archived = verifyEpochSealCert(proof.archiveRootSealCert, authorityChain, expectedSrcPin);
+			const archived = verifyEpochSealCert(
+				proof.archiveRootSealCert,
+				authorityChain,
+				expectedSrcPin,
+				options?.observedHandoffs
+			);
 			if (!archived.ok) return { ok: false, reason: "archive-root:" + archived.reason };
 			if (archived.cert.epoch <= epoch) return { ok: false, reason: "archive-root-epoch-not-later" };
 			const bindingError = verifyArchiveBinding(proof, srcObjectId);
@@ -264,7 +281,13 @@ export function verifyTransferCert(
 		const rootBytes = hexToBytes(root);
 		if (!rootBytes || !verifyInclusion(leaf, proof.opInclusionProof, rootBytes))
 			return { ok: false, reason: "invalid-op-inclusion" };
-		return { ok: true, cert, mode: proof.mode, verifiedAuthority: seal.authority };
+		// Only authenticated reservation fields cross the verification boundary.
+		return {
+			ok: true,
+			cert: { ...baseCert(cert), cutProof: proof },
+			mode: proof.mode,
+			verifiedAuthority: seal.authority,
+		};
 	} catch {
 		return { ok: false, reason: "malformed-transfer-cert" };
 	}
