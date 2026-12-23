@@ -10090,6 +10090,80 @@
 			]
 		},
 		{
+			"file": "packages/storage-node/formal/room-file-writer-gate.qnt",
+			"modules": [
+				{
+					"main": "roomFileWriterGate",
+					"step": "step",
+					"tests": [
+						"ownersWaitForTheSignatureTest",
+						"otherFileTakenDuringTheWaitTest",
+						"retirementBehindBirthBehindIssueTest",
+						"unregisteredIssueSleepsTheThreadTest",
+						"issueWaitsForItselfTest",
+						"roomFirstDeadlocksTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"issueHeldWhileOwnersWaitWitness",
+								"waitsHoldingItsLockWitness",
+								"lockAndRoomHeldApartWitness",
+								"allEndedWitness"
+							],
+							"samples": 2000,
+							"timeoutMs": 900000,
+							"maxSteps": 50,
+							"claim": "with the issue registered on the room file, no owner's write begins under its signature, and no wait among owner locks and the room file closes a cycle, not even with itself"
+						},
+						{
+							"kind": "violate",
+							"init": "initUnregistered",
+							"invariants": [
+								"threadNeverSleeps"
+							],
+							"maxSteps": 20,
+							"claim": "before the fix: the issue registers its owner lock only; another owner's write begins under its reservation and sleeps the thread"
+						},
+						{
+							"kind": "violate",
+							"init": "initSelfWait",
+							"invariants": [
+								"noDeadlock"
+							],
+							"maxSteps": 20,
+							"claim": "an issue that looks at the gate again inside its own transaction waits for itself"
+						},
+						{
+							"kind": "violate",
+							"init": "initRoomFirst",
+							"invariants": [
+								"noDeadlock"
+							],
+							"maxSteps": 20,
+							"claim": "a retirement that takes the room file before the owner locks deadlocks with a journal write that holds its lock and waits for the room file"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 4,
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "Apalache: the same safety to 4 steps; the model's header records the exhaustive TLC run"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/storage-browser/formal/issuance-entered-fold.qnt",
 			"modules": [
 				{

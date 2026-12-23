@@ -13,9 +13,11 @@ import {
 	nativeLocalSessionSchemaRows,
 } from "./local-session-lifetime.js";
 import { heldCheckDebug, SqliteNativeReadReservationOwner } from "./native-read-reservation.js";
+import { nativeWriterBusyError, nativeWriterHeld, nativeWriterWaits } from "./native-writer-gate.js";
 import {
 	acquireNodeRoomOwnerWriteLockSync,
 	NodeRoomOwnerReadReservation,
+	nodeRoomOwnerWriteFiles,
 	openNodeRoomOwnerDatabase,
 	verifyNodeRoomDatabaseCatalog,
 } from "./room-database.js";
@@ -86,6 +88,8 @@ export class SqliteSigningDatabase {
 	readonly #reads: SqliteNativeReadReservationOwner | NodeRoomOwnerReadReservation;
 	readonly #filename: string;
 	readonly #roomMode: boolean;
+	/** The files a write takes: the signing file, or in a room database the signing lock file, then the room file. */
+	readonly #writeFiles: readonly string[];
 	readonly #fileIdentity: Readonly<{ dev: number; ino: number }>;
 	#closed = false;
 	#transaction = false;
@@ -221,6 +225,7 @@ export class SqliteSigningDatabase {
 		}
 		this.#database = database;
 		this.#filename = filename;
+		this.#writeFiles = roomMode ? nodeRoomOwnerWriteFiles(filename, "signing") : [filename];
 		const identity = statSync(filename);
 		this.#fileIdentity = { dev: identity.dev, ino: identity.ino };
 		// No disposable session here: the per-move signing image reservation reuses one idle connection.
@@ -312,7 +317,20 @@ export class SqliteSigningDatabase {
 	}
 
 	/**
-	 * The synchronous body and commit are one actual SQLite atomic transaction.
+	 * The waits an asynchronous caller makes directly before `transact(true, ...)`, in the same synchronous frame:
+	 * a read reservation of this thread (this database's own, for either store of the room) or, in a room database,
+	 * a retirement or another owner's write holds the files that write takes. After each wait the caller looks at its
+	 * own currency again; what the write depends on in the database it reads inside the transaction. A caller that
+	 * itself holds a read must release it first, or it waits for itself until the busy budget ends.
+	 * @returns The waits; none when nothing in this process holds the files.
+	 */
+	writerWaits(): Generator<Promise<void>, void, undefined> {
+		return nativeWriterWaits(this.#writeFiles, 1000);
+	}
+
+	/**
+	 * The synchronous body and commit are one actual SQLite atomic transaction. A write that meets a holder in this
+	 * process is refused busy at once: SQLite would sleep the only thread that can release it (see writerWaits).
 	 * @param write
 	 * @param action
 	 */
@@ -327,6 +345,7 @@ export class SqliteSigningDatabase {
 		if (write) this.#heldRevision.drop();
 		// Taken before BEGIN (no await between): a read transaction begun inside this proven hold (HeldRevision).
 		this.#transactionHold = write ? undefined : this.#reads.heldProof();
+		if (write && this.#writeFiles.some(nativeWriterHeld)) throw nativeWriterBusyError();
 		const releaseRoomLock =
 			write && this.#roomMode ? acquireNodeRoomOwnerWriteLockSync(this.#filename, "signing") : undefined;
 		try {

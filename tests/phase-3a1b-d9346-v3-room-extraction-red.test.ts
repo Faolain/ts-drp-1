@@ -190,6 +190,7 @@ describe("D.93.46a shared v3-room extraction", () => {
 			"openV3RoomSuccessorDelivery",
 			"prepareV3RoomPlayerDatabase",
 			"publishEphemeral",
+			"requestBrowserVoterPersistence",
 			"subscribeEphemeral",
 			"trackPresence",
 			"v3RoomCreatorPeer",

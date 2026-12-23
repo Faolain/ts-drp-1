@@ -44,6 +44,7 @@ import {
 	type LocalSessionLifetime,
 	nativeLocalSessionSchemaRows,
 } from "./internal/local-session-lifetime.js";
+import { nativeWriterHeld, nativeWriterWaits } from "./internal/native-writer-gate.js";
 import { type NodeRoomRetirementSession, openNodeRoomOwnerDatabase } from "./internal/room-database.js";
 import {
 	chargeRetentionRow,
@@ -833,6 +834,35 @@ export function createNodeSnapshotQuarantineStore(
 		);
 		return session ? session.run(() => selected) : selected;
 	};
+	// The other owners of a room database write the same file, and a signing issue holds it across its signature:
+	// a transaction that begins BEGIN IMMEDIATE waits for it here, in the frame in which it begins
+	// (native-writer-gate.ts). The key is the path the other owners register, not the canonical one.
+	const roomFile = roomMode ? resolve(primaryFilename) : undefined;
+	// `check` refuses an operation that was aborted or whose scope ended, before each wait and at each wake: the bound
+	// of the wait must not answer for it.
+	const roomFileWaits = function* (check: () => void): Generator<Promise<void>, void, undefined> {
+		if (roomFile === undefined) return;
+		for (const wait of nativeWriterWaits(roomFile, 1000)) {
+			check();
+			yield wait;
+			if (terminated) throw failure("closed", "snapshot quarantine store is closed");
+			check();
+		}
+	};
+	const afterRoomWriter = <Result>(
+		check: () => void,
+		begin: () => Result | Promise<Result>
+	): Result | Promise<Result> => {
+		if (roomFile === undefined || !nativeWriterHeld(roomFile)) return begin();
+		return (async (): Promise<Result> => {
+			for (const wait of roomFileWaits(check)) await wait;
+			return begin();
+		})();
+	};
+	// `operation` makes its own checks in the frame in which it begins.
+	const scheduleWrite = <Result>(check: () => void, operation: () => Result | Promise<Result>): Promise<Result> =>
+		schedule(() => afterRoomWriter(check, operation));
+	const unconditional = (): void => undefined;
 
 	const requireMutable = (): void => {
 		if (ownerStatus(database).migration !== "ready")
@@ -919,7 +949,8 @@ export function createNodeSnapshotQuarantineStore(
 	};
 	const acquireDependencyLocks = async (
 		scopes: readonly SnapshotQuarantineScopeKey[],
-		mode: "shared" | "exclusive"
+		mode: "shared" | "exclusive",
+		check = unconditional
 	): Promise<SnapshotRecoveryProtection> => {
 		session?.assertCurrent();
 		if (closed) throw failure("closed", "snapshot quarantine store is closed");
@@ -1045,7 +1076,7 @@ export function createNodeSnapshotQuarantineStore(
 		try {
 			for (const scope of scopes) {
 				if (!alive || closed) throw failure("closed", "snapshot quarantine store is closed");
-				const binding = await schedule(() => runTransaction(database, () => allocateDependencySlot(scope)));
+				const binding = await scheduleWrite(check, () => runTransaction(database, () => allocateDependencySlot(scope)));
 				if (!alive || closed) throw failure("closed", "snapshot quarantine store is closed");
 				try {
 					native.push(acquireSnapshotDependencyLock(lockFilename(binding.slot), mode));
@@ -1229,7 +1260,8 @@ export function createNodeSnapshotQuarantineStore(
 			const declaration = captureDeclaration(input);
 			const signal = options.signal;
 			throwIfAborted(signal);
-			return schedule(() =>
+			const check = (): void => throwIfAborted(signal);
+			return scheduleWrite(check, () =>
 				runTransaction(database, (): SnapshotRecoveryInspection => {
 					throwIfAborted(signal);
 					const row = recorded(declaration);
@@ -1551,7 +1583,7 @@ export function createNodeSnapshotQuarantineStore(
 						const scopes = snapshotQuarantineContract.captureRecoveryRetirementScopes({ scopes: exclusionScopes });
 						let owner = [...dependencyGuards].find((guard) => guard.owns(scopes));
 						if (owner === undefined) {
-							acquiredProtection = await acquireDependencyLocks(scopes, "exclusive");
+							acquiredProtection = await acquireDependencyLocks(scopes, "exclusive", () => throwIfAborted(signal));
 							owner = [...dependencyGuards].find(
 								(guard) => guard.protection === acquiredProtection && guard.owns(scopes)
 							);
@@ -1753,6 +1785,10 @@ export function createNodeSnapshotQuarantineStore(
 						let result: ReturnType<typeof perform> | undefined;
 						const errors: unknown[] = [];
 						try {
+							for (const wait of roomFileWaits(() => throwIfAborted(signal))) {
+								await wait;
+								await borrowed?.check();
+							}
 							result = perform();
 						} catch (error) {
 							errors.push(error);
@@ -2004,7 +2040,8 @@ export function createNodeSnapshotQuarantineStore(
 			const declaration = captureDeclaration(declarationInput);
 			const signal = optionsInput.signal;
 			throwIfAborted(signal);
-			return schedule(() => {
+			const check = (): void => throwIfAborted(signal);
+			return scheduleWrite(check, () => {
 				throwIfAborted(signal);
 
 				let incarnation = "";
@@ -2121,7 +2158,7 @@ export function createNodeSnapshotQuarantineStore(
 								return promiseCapture(() => {
 									const descriptor = descriptorAt(descriptorInput);
 									ensurePort();
-									return schedule(() =>
+									return scheduleWrite(ensurePort, () =>
 										runTransaction(database, () => {
 											ensurePort();
 											if (recorded(declaration, incarnation) === undefined) return undefined;
@@ -2151,7 +2188,7 @@ export function createNodeSnapshotQuarantineStore(
 										throw failure("malformed-input", "snapshot chunk length is invalid");
 									}
 									ensurePort();
-									return schedule(() => {
+									return scheduleWrite(ensurePort, () => {
 										ensurePort();
 										let conflict = false;
 										try {
@@ -2216,9 +2253,12 @@ export function createNodeSnapshotQuarantineStore(
 							throwIfAborted(cancelOptions.signal);
 							if (closed) throw failure("closed", "snapshot quarantine store is closed");
 							if (canceled) return Promise.resolve();
-							return schedule(() => {
+							const check = (): void => {
 								ensureSession();
 								throwIfAborted(cancelOptions.signal);
+							};
+							return scheduleWrite(check, () => {
+								check();
 								try {
 									runTransaction(database, () => {
 										const row = recorded(declaration, incarnation);
@@ -2251,9 +2291,12 @@ export function createNodeSnapshotQuarantineStore(
 						completeOptions: Readonly<{ readonly signal?: AbortSignal }> = {}
 					) => {
 						throwIfAborted(completeOptions.signal);
-						return schedule(() => {
+						const check = (): void => {
 							ensureSession();
 							throwIfAborted(completeOptions.signal);
+						};
+						return scheduleWrite(check, () => {
+							check();
 							try {
 								return runTransaction(database, () => {
 									const row = liveRow();
@@ -2312,9 +2355,12 @@ export function createNodeSnapshotQuarantineStore(
 					},
 					missingIndices: (missingOptions: Readonly<{ readonly signal?: AbortSignal }> = {}) => {
 						throwIfAborted(missingOptions.signal);
-						return schedule(() => {
+						const check = (): void => {
 							ensureSession();
 							throwIfAborted(missingOptions.signal);
+						};
+						return scheduleWrite(check, () => {
+							check();
 							return runTransaction(database, () => queryStatus().missingIndices);
 						});
 					},
@@ -2328,9 +2374,12 @@ export function createNodeSnapshotQuarantineStore(
 								snapshotQuarantineContract.captureRetentionOptions(options);
 							ensureSession();
 							throwIfAborted(signal);
-							return schedule(() => {
+							const check = (): void => {
 								ensureSession();
 								throwIfAborted(signal);
+							};
+							return scheduleWrite(check, () => {
+								check();
 								return runTransaction(database, () => {
 									const row = liveRow();
 									const owner = ownerStatus(database);
@@ -2430,9 +2479,12 @@ export function createNodeSnapshotQuarantineStore(
 					scope: declaration.scope,
 					status: (statusOptions: Readonly<{ readonly signal?: AbortSignal }> = {}) => {
 						throwIfAborted(statusOptions.signal);
-						return schedule(() => {
+						const check = (): void => {
 							ensureSession();
 							throwIfAborted(statusOptions.signal);
+						};
+						return scheduleWrite(check, () => {
+							check();
 							return runTransaction(database, queryStatus);
 						});
 					},
@@ -2445,7 +2497,8 @@ export function createNodeSnapshotQuarantineStore(
 
 	const sweepExpired = (options: Readonly<{ readonly signal?: AbortSignal }> = {}): Promise<number> => {
 		throwIfAborted(options.signal);
-		return schedule(() => {
+		const check = (): void => throwIfAborted(options.signal);
+		return scheduleWrite(check, () => {
 			throwIfAborted(options.signal);
 			try {
 				return runTransaction(database, () => sweep(Date.now()));
@@ -2487,7 +2540,7 @@ export function createNodeSnapshotQuarantineStore(
 	> = (input) =>
 		promiseCapture(() => {
 			const objectId = snapshotRetirementContract.captureObject(input);
-			return schedule(() => {
+			const acquire = (): ReturnType<typeof snapshotRetirementContract.createRead> => {
 				const captured = runTransaction(
 					database,
 					() => ({ control: readControl(objectId), image: nativeImage(objectId) }),
@@ -2542,7 +2595,7 @@ export function createNodeSnapshotQuarantineStore(
 					control,
 					captured.image,
 					(next) =>
-						schedule(() => {
+						scheduleWrite(unconditional, () => {
 							let primary: unknown;
 							try {
 								runTransaction(database, () => {
@@ -2580,7 +2633,19 @@ export function createNodeSnapshotQuarantineStore(
 						}),
 					() => Promise.resolve()
 				);
-			});
+			};
+			// Only the birth of an installed object's control writes; every other acquisition waits for nobody.
+			const bears = (): boolean =>
+				runTransaction(
+					database,
+					() => readControl(objectId) === null && nativeImage(objectId).scopeCount !== 0,
+					"readonly"
+				);
+			return schedule(() =>
+				roomFile !== undefined && nativeWriterHeld(roomFile) && bears()
+					? afterRoomWriter(unconditional, acquire)
+					: acquire()
+			);
 		});
 	const close = (): Promise<void> => {
 		if (closing !== undefined) return closing;

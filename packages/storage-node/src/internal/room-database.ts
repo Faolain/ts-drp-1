@@ -459,7 +459,9 @@ export function prepareNodeRoomDatabase(
 		if (Number(cachedStatement(database, "PRAGMA synchronous").get()?.synchronous) !== 2)
 			throw new Error("ROOM_DATABASE_UNSUPPORTED_DURABILITY");
 
-		if (input.initialization === "create") {
+		// A room that is ready needs no write, and its file may be held across another owner's signature. (Every
+		// in-process holder of the file holds a ready room.)
+		if (input.initialization === "create" && !verifyNodeRoomDatabaseCatalog(database)) {
 			database.exec("BEGIN IMMEDIATE");
 			try {
 				const existingTables = cachedStatement(
@@ -756,6 +758,20 @@ export function isNodeRoomOwnerLockHeldInProcess(roomFilename: string, owner: No
  */
 export function acquireNodeRoomOwnerWriteLockSync(roomFilename: string, owner: NodeRoomLockOwner): () => void {
 	return acquireNativeOwnerLockSync(ownerLockFilename(roomFilename, owner), roomFilename);
+}
+
+/**
+ * Releases an owner's lock after a write whose own outcome must be the one its caller learns (a retirement
+ * transition's readback, a reclamation's receipt). A failed release has freed the in-process gate already; if its
+ * lock connection survived, later writers of that owner are refused busy.
+ * @param release - The lock's release, if it was taken.
+ */
+export function releaseNodeRoomOwnerWriteLockAfterOutcome(release: (() => void) | undefined): void {
+	try {
+		release?.();
+	} catch {
+		// The write's outcome is reported.
+	}
 }
 
 /**

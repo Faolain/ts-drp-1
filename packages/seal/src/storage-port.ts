@@ -23,6 +23,8 @@ export {
 	resolveCapturedSigningRetirementDataImage,
 	releaseCapturedSigningRetirementDataImage,
 	signingRetirementFrameDigest,
+	type BrowserVoteCustody,
+	type BrowserVoteSlot,
 	type SealStoreAdapter,
 	type SealDetailRetirementIntentData,
 	type SealDetailRetirementResult,
@@ -46,3 +48,4 @@ export {
 	type SigningRetirementResult,
 	type SigningNativeRead,
 } from "./internal/seal-vote-intent.js";
+export { mintBrowserSealSigner } from "@ts-drp/keychain/internal/browser-seal";

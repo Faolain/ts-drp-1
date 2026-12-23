@@ -123,7 +123,22 @@ export type VoterSoloSealBatchResult = Readonly<
 	  }
 >;
 
+export interface BrowserVoteSlot {
+	readonly objectId: string;
+	readonly signerPeerId: string;
+	readonly epoch: number;
+	readonly round: number;
+	readonly step: "prepare" | "commit" | "round-change";
+	readonly targetDigest: string;
+}
+export interface BrowserVoteCustody {
+	readonly signer: object;
+	check(publicKey: Uint8Array): Promise<void>;
+	reserve(slot: BrowserVoteSlot): Promise<string | undefined>;
+}
+
 export interface SealStoreAdapter {
+	readonly browserCustody: BrowserVoteCustody | null | "node";
 	acquireSigningDependencyObservation?(input: Readonly<{ objectId: string }>): Promise<SigningDependencyObservation>;
 	acquireSigningAdmission?(enrollment: SealVoterEnrollment): Promise<SigningNativeRead>;
 	acquireRetirementObservation?(input: Readonly<{ objectId: string }>): Promise<SigningRetirementObservation>;
@@ -332,6 +347,7 @@ export function mintSealStorePort(adapter: SealStoreAdapter): SealStorePort {
 	storeAdapters.set(
 		port,
 		Object.freeze({
+			browserCustody: adapter.browserCustody ?? null,
 			...(adapter.acquireSigningDependencyObservation === undefined
 				? {}
 				: { acquireSigningDependencyObservation: adapter.acquireSigningDependencyObservation.bind(adapter) }),
@@ -729,9 +745,20 @@ export function captureSigningRetirementDataImage(
 // Nominal membership only: the original capture remains the sole byte owner.
 // No content, authorization or native currency is retained in this registry.
 const signingRetirementDataCaptures = new WeakSet<object>();
+/**
+ * Revokes recognition of one captured retirement image.
+ * @param value - Capture to release.
+ */
 export function releaseCapturedSigningRetirementDataImage(value: unknown): void {
 	if (value !== null && typeof value === "object") signingRetirementDataCaptures.delete(value);
 }
+/**
+ * Checks the original capture against the current exact rows.
+ * @param value - Candidate capture.
+ * @param rows - Exact canonical row bytes.
+ * @param objectId - Object owning the rows.
+ * @returns Recognized matching capture, if any.
+ */
 export function resolveCapturedSigningRetirementDataImage(
 	value: unknown,
 	rows: readonly Uint8Array[],
@@ -915,8 +942,10 @@ export interface SigningDependencyObservation {
 	readonly imageDigest: string;
 	readonly logicalBytes: number;
 	readExactCanonicalRows(): readonly Uint8Array[];
-	/** Original exact-byte syntax capture only; never authentication/currency.
-	 * Absent on external producers, which retain their full unknown-byte path. */
+	/**
+	 * Captures exact byte syntax. Authentication and currency are checked separately.
+	 * External producers retain their full unknown-byte path.
+	 */
 	readRetirementDataImage?(): ReturnType<typeof captureSigningRetirementDataImage>;
 	check(): Promise<void>;
 	release(): Promise<void>;
@@ -958,7 +987,12 @@ export function resolveSealStorePort(value: unknown): SealStoreAdapter | undefin
 	return storeAdapters.get(value as SealStorePort);
 }
 
-/** Original actor composition only: no public caller provider or scope fallback. */
+/**
+ * Binds native admission to the original voter and store.
+ * @param port - Enrolled storage port.
+ * @param enrollment - Original voter enrollment.
+ * @returns Admission factory for protocol-authored requests.
+ */
 export function nativeSigningAdmissionFactory(
 	port: SealStorePort,
 	enrollment: SealVoterEnrollment

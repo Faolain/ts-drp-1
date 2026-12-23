@@ -28,6 +28,11 @@ import { type CertifiedAnchorTrust, installCertifiedAnchorTrustRoot } from "@ts-
 import { validateCertifiedSignerRotation } from "@ts-drp/protocol-v3/creator-close";
 import { type AheDurableStore, createMemoryAheDurableStore } from "@ts-drp/storage";
 import { createBrowserAheDurableStore } from "@ts-drp/storage-browser";
+import {
+	type BrowserVoterCustodyHealth,
+	type ExternalVoteWitness,
+	openBrowserQuorumVoter,
+} from "@ts-drp/storage-browser/seal-signing";
 import { openBrowserSealVoteStore } from "@ts-drp/storage-browser/seal-vote";
 import { Message, MessageType } from "@ts-drp/types";
 
@@ -97,6 +102,7 @@ export interface HostMigrationState {
 	readonly signerIds: readonly string[];
 	readonly signerPeers: readonly string[];
 	readonly localPeerId: string;
+	readonly custodyHealth?: BrowserVoterCustodyHealth;
 	readonly localSignerId: string;
 	readonly localRole: HostMigrationLocalRole;
 	readonly topology: HostMigrationTopologyKind;
@@ -104,6 +110,7 @@ export interface HostMigrationState {
 	readonly failoverCount: number;
 	readonly failoverActive: boolean;
 	readonly lastTransition: HostMigrationTransitionRecord | null;
+	readonly quorumPeerIds: readonly string[];
 	readonly availablePeers: readonly HostMigrationPeerInfo[];
 	readonly pendingAction: HostMigrationActionKind | null;
 	readonly error: string | null;
@@ -170,6 +177,10 @@ export interface CreateV3RoomHostMigrationControllerInput {
 	readonly objectId: string;
 	onStateChange?(state: HostMigrationState): void;
 	readonly openSealStore?: HostMigrationSealStoreFactory;
+	readonly browserCustody?: Readonly<
+		| { custodyMode: "fate-shared-webcrypto"; correlatedEvictionTrustLabel?: string }
+		| { custodyMode: "external-witness"; witness: ExternalVoteWitness }
+	>;
 }
 
 export interface V3RoomHostMigrationController {
@@ -211,6 +222,7 @@ interface GenesisBundle {
 type HostMigrationWireEnvelope =
 	| Readonly<{
 			kind: "hm-hello";
+			quorumPublicKeyHex?: string;
 			peerId: string;
 			publicKeyHex: string;
 			signerId: string;
@@ -353,6 +365,7 @@ export function emptyHostMigrationState(localPeerId = ""): HostMigrationState {
 		failoverCount: 0,
 		failoverActive: false,
 		lastTransition: null,
+		quorumPeerIds: Object.freeze([]),
 		availablePeers: Object.freeze([]),
 		pendingAction: null,
 		error: null,
@@ -623,6 +636,10 @@ export function openV3RoomHostMigration(
 		readonly objectId: string;
 		onStateChange?(state: HostMigrationState): void;
 		readonly openSealStore?: HostMigrationSealStoreFactory;
+		readonly browserCustody?: Readonly<
+			| { custodyMode: "fate-shared-webcrypto"; correlatedEvictionTrustLabel?: string }
+			| { custodyMode: "external-witness"; witness: ExternalVoteWitness }
+		>;
 		roomPeers?(): readonly string[];
 	}>
 ): V3RoomHostMigrationController {
@@ -640,6 +657,7 @@ export function openV3RoomHostMigration(
 		...(input.leaderTimeoutMs === undefined ? {} : { leaderTimeoutMs: input.leaderTimeoutMs }),
 		objectId: input.objectId,
 		...(input.onStateChange === undefined ? {} : { onStateChange: input.onStateChange }),
+		...(input.browserCustody === undefined ? {} : { browserCustody: input.browserCustody }),
 		...(input.openSealStore === undefined ? {} : { openSealStore: input.openSealStore }),
 	});
 }
@@ -690,6 +708,13 @@ export function createV3RoomHostMigrationController(
 	let activeHeadStore: AheDurableStore | null = null;
 	let coordinator: CertifiedV3RoomSession | null = null;
 	let activeSealStore: HostMigrationSealStoreHandle | null = null;
+	let quorumVoter: Awaited<ReturnType<typeof openBrowserQuorumVoter>> | undefined;
+	const quorumKeys = new Map<string, string>();
+	const quorumKey = (peerId: string): string => {
+		const key = quorumKeys.get(peerId);
+		if (!key) throw new Error("BROWSER_CUSTODY_REQUIRED");
+		return key;
+	};
 	let cachedFinalitySigner: MultiSignerLocalSignerConfig["signer"] | null = null;
 
 	let failoverCount = 0;
@@ -812,6 +837,7 @@ export function createV3RoomHostMigrationController(
 
 		return Object.freeze({
 			ready: coordinator !== null,
+			...(quorumVoter ? { custodyHealth: quorumVoter.health() } : {}),
 			profileId,
 			epoch,
 			quorum,
@@ -825,6 +851,11 @@ export function createV3RoomHostMigrationController(
 			failoverCount,
 			failoverActive,
 			lastTransition,
+			quorumPeerIds: Object.freeze(
+				quorumKeys.has(localPeerId)
+					? availablePeers.filter((peer) => peer.connected && quorumKeys.has(peer.peerId)).map((peer) => peer.peerId)
+					: []
+			),
 			availablePeers,
 			pendingAction,
 			error: lastError,
@@ -946,6 +977,7 @@ export function createV3RoomHostMigrationController(
 	const makeHello = (): HostMigrationWireEnvelope =>
 		Object.freeze({
 			kind: "hm-hello" as const,
+			...(quorumKeys.has(localPeerId) ? { quorumPublicKeyHex: quorumKey(localPeerId) } : {}),
 			peerId: localPeerId,
 			publicKeyHex: localPublicKeyHex,
 			signerId: localSignerId,
@@ -1014,12 +1046,16 @@ export function createV3RoomHostMigrationController(
 					return;
 				}
 				activeSealStore = storeHandle;
-				localSigner = Object.freeze({
+				const soloSigner = {
 					expectedStorageIncarnation: storeHandle.observation.incarnation,
 					signer: finalitySigner,
 					signerPublicKey: hexBytes(localPublicKeyHex),
 					store: storeHandle.store,
-				});
+				};
+				// Promotion reads the current enrollment even when solo startup finished first.
+				if (hasIndexedDb)
+					Object.defineProperty(soloSigner, "quorumSigner", { enumerable: true, get: () => quorumVoter ?? null });
+				localSigner = Object.freeze(soloSigner);
 			}
 		} catch (error) {
 			// In headless/stub test environments without IndexedDB, continue as observer without crashing.
@@ -1178,7 +1214,12 @@ export function createV3RoomHostMigrationController(
 	const pickTargetPeers = (count: number, explicitPeerIds?: readonly string[]): HostMigrationPeerInfo[] => {
 		const connectedSet = new Set(input.channel.peers());
 		const candidates = [...knownPeers.values()]
-			.filter((peer) => peer.connected && (connectedSet.size === 0 || connectedSet.has(peer.peerId)))
+			.filter(
+				(peer) =>
+					peer.connected &&
+					(count === 1 || quorumKeys.has(peer.peerId)) &&
+					(connectedSet.size === 0 || connectedSet.has(peer.peerId))
+			)
 			.sort((left, right) => compareUtf8(left.peerId, right.peerId));
 
 		const chosen: HostMigrationPeerInfo[] = [];
@@ -1191,6 +1232,7 @@ export function createV3RoomHostMigrationController(
 				if (found === undefined || !found.connected) {
 					throw new Error(`PEER_NOT_CONNECTED(${peerId})`);
 				}
+				if (count > 1 && !quorumKeys.has(peerId)) throw new Error("BROWSER_CUSTODY_REQUIRED");
 				used.add(found.peerId);
 				chosen.push(
 					Object.freeze({
@@ -1368,6 +1410,9 @@ export function createV3RoomHostMigrationController(
 				const generation = typeof decoded.generation === "number" ? decoded.generation : 0;
 				if (peerId !== sender || !PUBLIC_KEY_HEX.test(publicKeyHex) || signerId.length === 0) return;
 
+				if (typeof decoded.quorumPublicKeyHex === "string" && PUBLIC_KEY_HEX.test(decoded.quorumPublicKeyHex))
+					quorumKeys.set(sender, decoded.quorumPublicKeyHex);
+				else quorumKeys.delete(sender);
 				const prev = knownPeers.get(sender);
 				const isNewPeer = prev === undefined || !prev.connected;
 				knownPeers.set(sender, {
@@ -1446,8 +1491,10 @@ export function createV3RoomHostMigrationController(
 					pinnedGenesisAnchorDigest: String(installInput.pinnedGenesisAnchorDigest ?? ""),
 				});
 
-				// If we already installed this exact generation, just replay any newer transitions & ack!
-				if (generation === currentGeneration && coordinator !== null) {
+				// The initial hello and the custody update can both trigger genesis sync.
+				// Recheck after queued opens so a duplicate cannot close a live coordinator.
+				const replay = async (): Promise<void> => {
+					if (!coordinator || currentGeneration !== generation) return;
 					const sorted = [...transitions].sort((left, right) => left.epoch - right.epoch);
 					for (const t of sorted) {
 						if (t.epoch >= coordinator.status().currentEpoch) {
@@ -1456,28 +1503,28 @@ export function createV3RoomHostMigrationController(
 					}
 					recordNewTransitionsFromCoordinator();
 					emitState();
-					void sendEnvelopeToPeer(sender, {
-						kind: "hm-genesis-ack",
-						generation,
-						peerId: localPeerId,
-						epoch: coordinator.status().currentEpoch,
+				};
+				if (generation === currentGeneration && coordinator !== null) await replay();
+				else {
+					await runSerialized(async () => {
+						if (closed || generation < currentGeneration) return;
+						if (generation === currentGeneration && coordinator !== null) return replay();
+						const installed = installCertifiedAnchorTrustRoot(candidateInstall);
+						if (!installed.ok) return;
+
+						const bundle: GenesisBundle = Object.freeze({
+							certifiedObjectId,
+							creatorPeerId,
+							creatorPublicKeyHex,
+							creatorSignerId,
+							generation,
+							installInput: candidateInstall,
+							profileId,
+						});
+						await openCoordinatorForGenesis(bundle, installed.trust, transitions);
 					});
-					return;
 				}
-
-				const installed = installCertifiedAnchorTrustRoot(candidateInstall);
-				if (!installed.ok) return;
-
-				const bundle: GenesisBundle = Object.freeze({
-					certifiedObjectId,
-					creatorPeerId,
-					creatorPublicKeyHex,
-					creatorSignerId,
-					generation,
-					installInput: candidateInstall,
-					profileId,
-				});
-				await runSerialized(() => openCoordinatorForGenesis(bundle, installed.trust, transitions));
+				if (closed || generation !== currentGeneration || !coordinator) return;
 				void sendEnvelopeToPeer(sender, {
 					kind: "hm-genesis-ack",
 					generation,
@@ -1660,18 +1707,50 @@ export function createV3RoomHostMigrationController(
 		});
 	};
 
+	const enrollQuorum = async (): Promise<void> => {
+		if (input.openSealStore !== undefined && typeof globalThis.indexedDB === "undefined")
+			quorumKeys.set(localPeerId, localPublicKeyHex);
+		else if (typeof globalThis.indexedDB !== "undefined") {
+			try {
+				const policy = input.browserCustody ?? { custodyMode: "fate-shared-webcrypto" as const };
+				const opened = await openBrowserQuorumVoter({
+					databaseName: sealStoreDatabaseName(input.objectId, localPublicKeyHex, 0) + "-quorum",
+					policy:
+						policy.custodyMode === "external-witness"
+							? {
+									...policy,
+									signer: (cachedFinalitySigner ??= await input.identity.acquireFinalitySigner()),
+									signerPublicKey: hexBytes(localPublicKeyHex),
+								}
+							: policy,
+				});
+				if (closed) {
+					await opened.close();
+					throw new Error("HOST_MIGRATION_CLOSED");
+				}
+				quorumVoter = opened;
+				quorumKeys.set(localPeerId, hex(opened.signerPublicKey));
+				emitState();
+				await broadcastEnvelope(makeHello());
+			} catch (error) {
+				if (closed) return;
+				lastError = String(error);
+				emitState();
+			}
+		}
+	};
 	return Object.freeze({
 		async start(): Promise<HostMigrationState> {
 			if (closed) throw new Error("HOST_MIGRATION_CLOSED");
 			if (started) return emitState();
 			started = true;
-
 			unlistenChannel = input.channel.listen((sender, bytes) => {
 				void handleIncomingEnvelope(sender, bytes);
 			});
 			unsubConnect = input.channel.onPeerConnected?.((peerId) => handlePeerConnected(peerId));
 			unsubDisconnect = input.channel.onPeerDisconnected?.((peerId) => handlePeerDisconnected(peerId));
 
+			void enrollQuorum();
 			if (input.isCreator) {
 				await runSerialized(async () => {
 					const certifiedObjectId = certifiedObjectIdFor(input.objectId, initialProfileId, 0);
@@ -1721,8 +1800,8 @@ export function createV3RoomHostMigrationController(
 		async upgradeToLobbyQuorum(targetPeerIds?: readonly string[]): Promise<HostMigrationState> {
 			const peers = pickTargetPeers(2, targetPeerIds);
 			const nextSignerSet = sortedCanonicalSignerSet([
-				{ publicKey: localPublicKeyHex, signerId: localSignerId },
-				...peers.map((peer) => ({ publicKey: peer.publicKeyHex, signerId: peer.signerId })),
+				{ publicKey: quorumKey(localPeerId), signerId: localSignerId },
+				...peers.map((peer) => ({ publicKey: quorumKey(peer.peerId), signerId: peer.signerId })),
 			]);
 			return executeSealAction("quorum-2of3", "host-migration:quorum-2of3", {
 				nextQuorum: 2,
@@ -1735,8 +1814,8 @@ export function createV3RoomHostMigrationController(
 		async upgradeToBft(targetPeerIds?: readonly string[]): Promise<HostMigrationState> {
 			const peers = pickTargetPeers(3, targetPeerIds);
 			const nextSignerSet = sortedCanonicalSignerSet([
-				{ publicKey: localPublicKeyHex, signerId: localSignerId },
-				...peers.map((peer) => ({ publicKey: peer.publicKeyHex, signerId: peer.signerId })),
+				{ publicKey: quorumKey(localPeerId), signerId: localSignerId },
+				...peers.map((peer) => ({ publicKey: quorumKey(peer.peerId), signerId: peer.signerId })),
 			]);
 			return executeSealAction("bft-3of4", "host-migration:bft-3of4", {
 				nextQuorum: 3,
@@ -1819,6 +1898,7 @@ export function createV3RoomHostMigrationController(
 			unsubDisconnect = undefined;
 			input.channel.close();
 			await runSerialized(() => closeCurrentCoordinator());
+			await quorumVoter?.close();
 			listeners.clear();
 		},
 	});

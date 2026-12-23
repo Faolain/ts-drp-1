@@ -23,6 +23,10 @@
 			"types": "./dist/src/rotation.d.ts",
 			"import": "./dist/src/rotation.js"
 		},
+		"./internal/browser-seal": {
+			"types": "./dist/src/browser-seal-port.d.ts",
+			"import": "./dist/src/browser-seal-port.js"
+		},
 		"./finality": {
 			"types": "./dist/src/finality.d.ts",
 			"import": "./dist/src/finality.js"

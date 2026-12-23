@@ -1,8 +1,9 @@
 import "fake-indexeddb/auto";
 
 import { Keychain } from "@ts-drp/keychain";
+import { resolveCertifiedSigners } from "@ts-drp/protocol-v3/creator-close";
 import { openSealAuthority, verifySealQC } from "@ts-drp/protocol-v3/seal";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
 	createV3RoomHostMigrationController,
@@ -134,6 +135,7 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 	async function spawnPeer(
 		mesh: TestMesh,
 		options: Readonly<{
+			readonly withoutCustody?: boolean;
 			readonly initialProfileId?: "attested-bft-v1" | "delegated-trusted-v1";
 			readonly isCreator: boolean;
 			readonly objectId: string;
@@ -153,6 +155,10 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 			signDigest: (digest: Uint8Array) => keychain.signWithLocalAuthor(digest),
 		});
 		const controller = createV3RoomHostMigrationController({
+			browserCustody: {
+				custodyMode: "fate-shared-webcrypto",
+				...(!options.withoutCustody && { correlatedEvictionTrustLabel: "Test browser quorum accepts eviction stalls" }),
+			},
 			channel: mesh.connect(options.peerId),
 			disconnectDebounceMs: 60,
 			heartbeatIntervalMs: 200,
@@ -167,6 +173,39 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 		return Object.freeze({ controller, identity });
 	}
 
+	it("starts solo and hears peers while a persistence prompt is pending", async () => {
+		vi.stubGlobal("navigator", { storage: { persist: () => new Promise(() => {}) } });
+		try {
+			const mesh = createTestMesh(),
+				objectId = crypto.randomUUID();
+			const { controller } = await spawnPeer(mesh, { isCreator: true, objectId, peerId: "host", seed: "prompt-host" });
+			await spawnPeer(mesh, { isCreator: false, objectId, peerId: "peer", seed: "prompt-peer" });
+			await waitFor(() => controller.state().availablePeers.length === 1);
+			expect(controller.state()).toMatchObject({ ready: true, quorum: 1, quorumPeerIds: [] });
+			expect(controller.state().custodyHealth).toBeUndefined();
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+	it("skips a connected peer without a quorum key when selecting two backups", async () => {
+		const mesh = createTestMesh(),
+			objectId = crypto.randomUUID();
+		const { controller } = await spawnPeer(mesh, { isCreator: true, objectId, peerId: "host", seed: "selection-host" });
+		for (const peerId of ["a", "b", "c"])
+			await spawnPeer(mesh, {
+				isCreator: false,
+				objectId,
+				peerId,
+				seed: "selection-" + peerId,
+				withoutCustody: peerId === "a",
+			});
+		await waitFor(
+			() => controller.state().quorumPeerIds.length === 2 && controllers.every((peer) => peer.state().ready)
+		);
+		expect(controller.state().availablePeers).toHaveLength(3);
+		expect(controller.state().quorumPeerIds).toEqual(["b", "c"]);
+		expect((await controller.upgradeToLobbyQuorum()).signerPeers).not.toContain("a");
+	});
 	it("Mode 1: Add Backup Co-Host (1-of-2, delegated-trusted-v1) -> Creator drops abruptly -> automatic pacemaker failover -> Backup promotes to leader and seals Epoch 1->2 & 2->3", async () => {
 		const mesh = createTestMesh();
 		const objectId = `hm-unit-backup-${Date.now()}`;
@@ -281,7 +320,7 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 
 		await waitFor(
 			() =>
-				creator.controller.state().availablePeers.filter((p) => p.connected).length === 2 &&
+				creator.controller.state().quorumPeerIds.length === 2 &&
 				p1.controller.state().ready &&
 				p2.controller.state().ready,
 			5_000,
@@ -324,7 +363,12 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 
 		// Verify real 2-signature CommitQC independently
 		const tFailover = p1.controller.transitions()[1];
-		const auth1 = openSealAuthority({ signerPublicKey: hexBytes(p1.identity.localAuthorId), trust: epoch1Trust });
+		const roster = resolveCertifiedSigners(epoch1Trust);
+		if (!roster.ok) throw new Error(roster.reason);
+		const enrolled = roster.signers.find((entry) => entry.signerId === p1.controller.state().localSignerId);
+		if (!enrolled) throw new Error("missing certified voter");
+		expect(enrolled.publicKey).not.toBe(p1.identity.localAuthorId);
+		const auth1 = openSealAuthority({ signerPublicKey: enrolled.publicKeyBytes, trust: epoch1Trust });
 		expect(auth1.ok).toBe(true);
 		if (auth1.ok && tFailover !== undefined) {
 			const verified = verifySealQC({
@@ -350,7 +394,7 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 
 		await waitFor(
 			() =>
-				creator.controller.state().availablePeers.filter((p) => p.connected).length === 3 &&
+				creator.controller.state().quorumPeerIds.length === 3 &&
 				p1.controller.state().ready &&
 				p2.controller.state().ready &&
 				p3.controller.state().ready,
@@ -395,7 +439,12 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 
 		// Independently verify real 3-signature BFT CommitQC!
 		const tFailover = p1.controller.transitions()[1];
-		const auth1 = openSealAuthority({ signerPublicKey: hexBytes(p1.identity.localAuthorId), trust: epoch1Trust });
+		const roster = resolveCertifiedSigners(epoch1Trust);
+		if (!roster.ok) throw new Error(roster.reason);
+		const enrolled = roster.signers.find((entry) => entry.signerId === p1.controller.state().localSignerId);
+		if (!enrolled) throw new Error("missing certified voter");
+		expect(enrolled.publicKey).not.toBe(p1.identity.localAuthorId);
+		const auth1 = openSealAuthority({ signerPublicKey: enrolled.publicKeyBytes, trust: epoch1Trust });
 		expect(auth1.ok).toBe(true);
 		if (auth1.ok && tFailover !== undefined) {
 			const verified = verifySealQC({

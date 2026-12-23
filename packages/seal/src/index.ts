@@ -1,7 +1,10 @@
 import { decodeCanonical } from "@ts-drp/canonical";
 import { type FinalitySigner, signSealRegisteredDigest } from "@ts-drp/keychain/finality";
 import { verifyEd25519Async } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
-import { resolveSealAuthorityIdentity } from "@ts-drp/protocol-v3/internal/seal-authority-identity";
+import {
+	resolveSealAuthorityIdentity,
+	sealAuthorityPolicy,
+} from "@ts-drp/protocol-v3/internal/seal-authority-identity";
 import { bindSealSigningRequest, SigningAdmissionRefusal } from "@ts-drp/protocol-v3/internal/seal-signing-request";
 import {
 	prepareRoundChange,
@@ -253,6 +256,39 @@ export async function createSealVoter(
 		) {
 			return failure("malformed-input");
 		}
+		const policy = sealAuthorityPolicy(authority);
+		const custody =
+			policy?.quorum === 1 || store.browserCustody === "node" ? undefined : (store.browserCustody ?? null);
+		if (custody === null || (custody !== undefined && custody.signer !== signer))
+			return failure("BROWSER_CUSTODY_REQUIRED");
+		try {
+			if (custody) {
+				if (!policy) return failure("STORAGE_LOSS");
+				await custody.check(policy.publicKey);
+			}
+		} catch {
+			return failure("STORAGE_LOSS");
+		}
+		const reserve = async (
+			step: "prepare" | "commit" | "round-change",
+			round: number,
+			digest: Uint8Array
+		): Promise<string | undefined> => {
+			try {
+				return await custody?.reserve(
+					Object.freeze({
+						objectId: authorityIdentity.objectId,
+						signerPeerId: authorityIdentity.signerId,
+						epoch: authorityIdentity.epoch,
+						round,
+						step,
+						targetDigest: bytesToHex(digest),
+					})
+				);
+			} catch {
+				return "STORAGE_LOSS";
+			}
+		};
 		const enrollment = mintSealVoterEnrollment({
 			...authorityIdentity,
 			expectedIncarnation: expectedStorageIncarnation,
@@ -525,6 +561,13 @@ export async function createSealVoter(
 						round: roundInput.round,
 					});
 					if (!prepared.ok) return failure(prepared.reason);
+					if (custody !== undefined) {
+						const refusal = await reserve("round-change", roundInput.round, prepared.registeredDigest);
+						if (refusal !== undefined) {
+							if (refusal === "STORAGE_LOSS") terminal = true;
+							return failure(refusal);
+						}
+					}
 					bindSealSigningRequest(prepared.signingRequest, nativeSigningAdmissionFactory(input.store, enrollment));
 					const signature = await signSealRegisteredDigest({
 						request: prepared.signingRequest,
@@ -615,6 +658,29 @@ export async function createSealVoter(
 						round,
 					});
 					if (!prepared.ok) return failure(prepared.reason);
+					if (custody !== undefined) {
+						// Reject locally ineligible votes before consuming an irreversible witness slot.
+						if (
+							phase === "commit" &&
+							(!prepared.prepareQC ||
+								prepared.prepareQC.digest !== highestPrepareQcDigest ||
+								prepared.prepareQC.round !== round ||
+								lockedValueDigest !== prepared.valueDigest)
+						)
+							return failure("PREPARE_QC_REQUIRED");
+						if (lockedValueDigest !== null && lockedValueDigest !== prepared.valueDigest) {
+							if (durableCommitQcCount > 0) return failure("COMMITTED_VALUE_CONFLICT");
+							const lock =
+								highestPrepareQcBytes && verifySealQC({ authority, exactCanonicalQcBytes: highestPrepareQcBytes });
+							if (!prepared.prepareQC || !lock?.ok || prepared.prepareQC.round < lock.round)
+								return failure("LOCKED_VALUE_CONFLICT");
+						}
+						const refusal = await reserve(phase, round, prepared.registeredDigest);
+						if (refusal !== undefined) {
+							if (refusal === "STORAGE_LOSS") terminal = true;
+							return failure(refusal);
+						}
+					}
 					bindSealSigningRequest(prepared.signingRequest, nativeSigningAdmissionFactory(input.store, enrollment));
 					const signature = await signSealRegisteredDigest({
 						request: prepared.signingRequest,

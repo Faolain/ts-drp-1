@@ -24,23 +24,12 @@ import {
 	type SigningNativeAdmission,
 } from "@ts-drp/protocol-v3/internal/seal-signing-request";
 
+import { type FinalitySignerState, resolveBrowserSealSigner } from "./browser-seal.js";
+
 declare const finalitySignerBrand: unique symbol;
 
 export interface FinalitySigner {
 	readonly [finalitySignerBrand]: true;
-}
-
-interface FinalitySignerState {
-	privateKey: Ed25519PrivateKey | undefined;
-	webCryptoKey: CryptoKey | undefined;
-	readonly publicKey: Uint8Array;
-	readonly localCustody?: LocalFinalitySigningCustody;
-	readonly execution: {
-		readonly pending: Set<Promise<Uint8Array>>;
-		exclusion: object | undefined;
-		retired: boolean;
-		retirement: Promise<void> | undefined;
-	};
 }
 
 /** Native lifetime mechanics only; never wire/profile authority. */
@@ -80,7 +69,8 @@ function executionState(input: unknown): FinalitySignerState {
 }
 
 function assertSigningAdmission(state: FinalitySignerState): void {
-	if (state.execution.retired || state.privateKey === undefined) throw new TypeError("finality signer is retired");
+	if (state.execution.retired || (state.privateKey === undefined && state.webCryptoKey === undefined))
+		throw new TypeError("finality signer is retired");
 	if (state.execution.exclusion !== undefined) throw new TypeError("finality signing is excluded");
 	state.localCustody?.assertCurrent();
 }
@@ -102,7 +92,7 @@ function executeSignature(
 	assertSigningAdmission(state);
 	const privateKey = state.privateKey;
 	const webCryptoKey = state.webCryptoKey;
-	if (privateKey === undefined) throw new TypeError("finality signer is retired");
+
 	const finish = state.localCustody?.enterOwnedSigning();
 	// Register the entire operation before entering external crypto. Revocation
 	// blocks new admissions synchronously; already admitted work still owns its
@@ -122,11 +112,10 @@ function executeSignature(
 					held = await captured.admission(captured.scope);
 					await held.check();
 				}
-				signature = copyLibrarySignature(
-					webCryptoKey !== undefined
-						? await signWithWebCryptoEd25519Key(webCryptoKey, digest)
-						: await privateKey.sign(digest)
-				);
+				if (webCryptoKey !== undefined)
+					signature = copyLibrarySignature(await signWithWebCryptoEd25519Key(webCryptoKey, digest));
+				else if (privateKey !== undefined) signature = copyLibrarySignature(await privateKey.sign(digest));
+				else throw new TypeError("finality signer is retired");
 				if (held !== undefined) await held.check();
 			} catch (cause) {
 				failed = true;
@@ -174,7 +163,8 @@ export async function acquireFinalitySigningExclusion(
 	const token = Object.freeze({});
 	state.execution.exclusion = token;
 	await Promise.allSettled([...state.execution.pending]);
-	if (state.execution.retired || state.privateKey === undefined) throw new TypeError("finality signer is retired");
+	if (state.execution.retired || (state.privateKey === undefined && state.webCryptoKey === undefined))
+		throw new TypeError("finality signer is retired");
 	if (state.execution.exclusion !== token) throw new TypeError("finality signing exclusion is released");
 	let released = false;
 	const held: FinalitySigningExclusion = Object.freeze({
@@ -266,6 +256,7 @@ function copyLibrarySignature(value: unknown): Uint8Array {
 /**
  * Creates opaque recoverable finality-key custody from an exact Ed25519 seed.
  * @param input - Exact private seed carrier.
+ * @param localCustody - Optional native admission and lifetime owner.
  * @returns Detached public key and opaque signing authority.
  */
 export async function createRecoverableFinalitySigner(
@@ -310,9 +301,12 @@ export async function createRecoverableFinalitySigner(
 	return Object.freeze({ publicKey: Uint8Array.from(publicKey), signer });
 }
 
-/** One-use authored operation/genesis signing through the same owned key.
+/**
+ * One-use authored operation/genesis signing through the same owned key.
  * No private material is returned; original room/issuance/ACL owners still own
  * admission. A borrowed account signer cannot use this local-custody seam.
+ * @param input - Owned request and original signing capability.
+ * @returns Detached signature bytes.
  */
 export async function signOwnedLocalRequest(
 	input: Readonly<{ signer: FinalitySigner; request: OwnedSigningRequest }>
@@ -396,7 +390,7 @@ export async function signSealRegisteredDigest(
 	) {
 		throw new TypeError("finality signing input is malformed");
 	}
-	const state = signerStates.get(input.signer);
+	const state = signerStates.get(input.signer) ?? resolveBrowserSealSigner(input.signer);
 	if (state === undefined) throw new TypeError("untrusted finality signer");
 	assertSigningAdmission(state);
 	const consumed = consumeSealSigningRequest(input.request);

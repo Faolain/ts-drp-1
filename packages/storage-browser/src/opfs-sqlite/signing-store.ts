@@ -89,6 +89,11 @@ const signingSessions = new WeakMap<
 	Readonly<{ session: OpfsRoomDatabaseSession; incarnation: string; isClosed(): boolean }>
 >();
 
+/**
+ * @param store - Signing capability to resolve.
+ * @param databaseName - Expected room database name.
+ * @returns The matching live session and incarnation, if available.
+ */
 export function resolveOpfsRoomSigningSession(
 	store: unknown,
 	databaseName: string
@@ -237,6 +242,13 @@ export interface OpfsSigningImage {
 	readonly pendingEpochs: readonly number[];
 }
 
+/**
+ * @param db - Open SQLite database.
+ * @param objectId - Object whose signing history is read.
+ * @param incarnation - Expected storage incarnation.
+ * @param allowAbsent - Whether the signing state may be absent.
+ * @returns The current signing image for the object.
+ */
 export function loadOpfsSigningImage(
 	db: SqliteSyncDb,
 	objectId: string,
@@ -301,6 +313,10 @@ export function loadOpfsSigningImage(
 // Signing Room Retention Section
 // ============================================================================
 
+/**
+ * @param input - Database and retention selection.
+ * @returns The signing portion of the retention plan.
+ */
 export async function prepareOpfsSigningRetentionSection(
 	input: Readonly<{
 		db: SqliteSyncDb;
@@ -662,6 +678,16 @@ function loadCachedOpfsSigningImage(
 	});
 }
 
+/**
+ * @param session - Shared database session.
+ * @param incarnation - Expected storage incarnation.
+ * @param input - Object whose signing state is observed.
+ * @param allowAbsent - Whether the signing state may be absent.
+ * @param tx - Optional active retirement transaction.
+ * @param store - Signing capability to resolve.
+ * @param acquireReservation - Acquires a read reservation for the observation.
+ * @returns A reservation-backed observation for retirement.
+ */
 export async function acquireOpfsSigningRetirementObservation(
 	session: OpfsRoomDatabaseSession,
 	incarnation: string,
@@ -934,6 +960,10 @@ type OpfsSigningStore = Readonly<{
 		store: CreatorCloseEvidenceStore;
 	}>;
 }>;
+/**
+ * @param options - Room database configuration.
+ * @returns The paired vote and evidence stores.
+ */
 export async function openOpfsBrowserRoomSealSigningStore(
 	options: Readonly<{ databaseName: string }>
 ): Promise<OpfsSigningStore> {
@@ -1851,6 +1881,7 @@ export async function openOpfsBrowserRoomSealSigningStore(
 		};
 
 		const voteStore: SealStorePort = mintSealStorePort({
+			browserCustody: null,
 			acquireSigningDependencyObservation: (input: Readonly<{ objectId: string }>) => {
 				assertOpen();
 				return acquireOpfsSigningDependencyObservation(
@@ -2052,6 +2083,10 @@ export async function openOpfsBrowserRoomSealSigningStore(
 	}
 }
 
+/**
+ * @param options - Room database configuration.
+ * @returns The vote store and its close handle.
+ */
 export async function openOpfsBrowserRoomSealVoteStore(options: Readonly<{ databaseName: string }>): Promise<
 	Readonly<{
 		close(): Promise<void>;
@@ -2067,6 +2102,10 @@ export async function openOpfsBrowserRoomSealVoteStore(options: Readonly<{ datab
 	});
 }
 
+/**
+ * @param options - Room database configuration.
+ * @returns The evidence store and its close handle.
+ */
 export async function openOpfsBrowserRoomSealEvidenceStore(
 	options: Readonly<{ databaseName: string }>
 ): Promise<OpfsSigningStore["evidence"] & Readonly<{ close(): Promise<void> }>> {

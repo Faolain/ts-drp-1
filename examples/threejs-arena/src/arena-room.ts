@@ -460,6 +460,10 @@ export function createArenaRoom(
 			});
 
 			hostMigration = openV3RoomHostMigration({
+				browserCustody: {
+					custodyMode: "fate-shared-webcrypto",
+					correlatedEvictionTrustLabel: "Browser quorum · simultaneous eviction may stall the room",
+				},
 				isCreator,
 				node,
 				objectId: selectedArenaId,

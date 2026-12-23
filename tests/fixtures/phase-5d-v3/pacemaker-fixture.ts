@@ -144,7 +144,7 @@ export function exactKeys(value: object): readonly string[] {
  */
 export async function loadPacemakerCandidateModules(): Promise<PacemakerCandidateModules> {
 	const specifiers = [
-		"@ts-drp/storage-browser/seal-vote",
+		"@ts-drp/storage-browser/seal-signing",
 		"@ts-drp/keychain/finality",
 		"@ts-drp/seal/pacemaker",
 		"@ts-drp/protocol-v3/seal",
@@ -224,12 +224,42 @@ export async function createProductTraceDriver(
 	const exactValueDigest = Buffer.from(hashDomain("ts-drp/hard-epoch-cut/v3", exactCanonicalCutValueBytes)).toString(
 		"hex"
 	);
-	let browser: Awaited<ReturnType<typeof modules.browser.openBrowserSealVoteStore>> | undefined;
+	let browser: Awaited<ReturnType<typeof modules.browser.openBrowserQuorumVoter>> | undefined;
 	let pacemaker: SealPacemakerHandle;
 	let trust: unknown;
 	const productEvents: PacemakerEvent[] = [];
+	const witnessOwners = new Map<string, string>();
+	const witnessSlots = new Map<string, string>();
+	const witness = Object.freeze({
+		epochBinding: "first-enrollment" as const,
+		reserve(
+			{
+				targetDigest,
+				...slot
+			}: Readonly<{
+				objectId: string;
+				signerPeerId: string;
+				epoch: number;
+				round: number;
+				step: string;
+				targetDigest: string;
+			}>,
+			enrollmentId: string
+		): Promise<boolean | "STORAGE_LOSS"> {
+			const epochKey = JSON.stringify([slot.objectId, slot.signerPeerId, slot.epoch]);
+			if (witnessOwners.has(epochKey) && witnessOwners.get(epochKey) !== enrollmentId) {
+				return Promise.resolve("STORAGE_LOSS" as const);
+			}
+			witnessOwners.set(epochKey, enrollmentId);
+			const slotKey = JSON.stringify(slot);
+			if (!witnessSlots.has(slotKey)) witnessSlots.set(slotKey, targetDigest);
+			return Promise.resolve(witnessSlots.get(slotKey) === targetDigest);
+		},
+	});
 
-	const openAuthority = async (index: number): Promise<Readonly<{ authority: unknown; signer: unknown }>> => {
+	const openAuthority = async (
+		index: number
+	): Promise<Readonly<{ authority: unknown; publicKey: Uint8Array; signer: unknown }>> => {
 		const selected = material.signers[index];
 		if (selected === undefined) throw new Error("missing certified signer");
 		const finality = await modules.keychain.createRecoverableFinalitySigner({ seed: selected.privateKey });
@@ -240,7 +270,7 @@ export async function createProductTraceDriver(
 		if (!opened.ok || opened.authority === undefined || opened.signerId !== selected.signerId) {
 			throw new Error(opened.reason ?? "authority-open-failed");
 		}
-		return Object.freeze({ authority: opened.authority, signer: finality.signer });
+		return Object.freeze({ authority: opened.authority, publicKey: finality.publicKey, signer: finality.signer });
 	};
 
 	const signedVote = async (
@@ -396,11 +426,19 @@ export async function createProductTraceDriver(
 		if (!installed.ok) throw new Error("certified trust install failed");
 		trust = installed.trust;
 		const local = await openAuthority(0);
-		browser = await modules.browser.openBrowserSealVoteStore({ databaseName });
+		browser = await modules.browser.openBrowserQuorumVoter({
+			databaseName,
+			policy: {
+				custodyMode: "external-witness",
+				signer: local.signer,
+				signerPublicKey: local.publicKey,
+				witness,
+			},
+		});
 		const created = await modules.seal.createSealVoter({
 			authority: local.authority,
-			expectedStorageIncarnation: browser.observation.incarnation,
-			signer: local.signer,
+			expectedStorageIncarnation: browser.expectedStorageIncarnation,
+			signer: browser.signer,
 			store: browser.store,
 		});
 		if (!created.ok) throw new Error(created.reason);

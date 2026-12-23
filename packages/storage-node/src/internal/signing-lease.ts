@@ -90,16 +90,33 @@ export function acquireSqliteSigningLease(
 		session
 	);
 	let closed = false;
+	const assertCurrent = (): void => {
+		session?.assertCurrent();
+		if (closed) throw new Error("STORE_CLOSED");
+	};
+	// Uncontended this commits in the caller's own frame.
+	const write = async <T>(operation: () => T): Promise<T> => {
+		for (const wait of captured.database.writerWaits()) {
+			await wait;
+			assertCurrent();
+		}
+		return captured.database.transact(true, operation);
+	};
 	return Object.freeze({
 		database: captured.database,
 		retirement,
-		run<T>(write: boolean, operation: () => T): Promise<T> {
+		run<T>(writes: boolean, operation: () => T): Promise<T> {
 			try {
-				session?.assertCurrent();
-				if (closed) throw new Error("STORE_CLOSED");
+				assertCurrent();
+				if (writes) {
+					const written = session ? session.run(() => write(operation)) : write(operation);
+					// Close joins an admitted write, which may be waiting; its failure is its caller's, not the close's.
+					void retirement.track(Promise.allSettled([written]));
+					return written;
+				}
 				return session
-					? session.run(() => captured.database.transact(write, operation))
-					: Promise.resolve(captured.database.transact(write, operation));
+					? session.run(() => captured.database.transact(false, operation))
+					: Promise.resolve(captured.database.transact(false, operation));
 			} catch (cause) {
 				return Promise.reject(cause);
 			}

@@ -8,7 +8,7 @@ import {
 	test,
 	webkit,
 } from "@playwright/test";
-import { encodeCanonical } from "@ts-drp/canonical";
+import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -93,6 +93,10 @@ async function loadOwnedHarness(): Promise<OwnedHarness> {
 }
 
 const GREEN_READY = browserRuntimeReady();
+// State changes advance the custody checkpoint in the same transaction.
+function isProtectedFrame(frame: { table: string; key: unknown }): boolean {
+	return frame.table !== "signerState" && !(frame.table === "storageMeta" && frame.key === "browser-voter:image");
+}
 const FOUR_STORES = ["signerState", "storageMeta", "voteOutbox", "voteSlots"];
 const QC_TRANSACTION_STORES = [...VOTE_TRANSACTION_STORES].sort();
 
@@ -274,7 +278,7 @@ test("complete prepare and commit QCs become durable before lock and finalizatio
 		({ mode, stores, writtenStores, terminal }) =>
 			mode === "readwrite" &&
 			stores.join(",") === QC_TRANSACTION_STORES.join(",") &&
-			writtenStores.join(",") === "signerState" &&
+			writtenStores.join(",") === "signerState,storageMeta" &&
 			terminal === "complete"
 	);
 	expect(matching).toHaveLength(2);
@@ -578,7 +582,7 @@ test("genuine voter retires authenticated lower-round detail after joined public
 	expect(result.retirement.revision).toBe(result.after.revision);
 	expect(result.after.safety).toBe(result.before.safety);
 	const protectedFrames = (image: typeof result.before): readonly unknown[] =>
-		image.frames.filter((frame) => frame.table !== "signerState" && !lowerDetail(frame));
+		image.frames.filter((frame) => isProtectedFrame(frame) && !lowerDetail(frame));
 	expect(protectedFrames(result.after)).toEqual(protectedFrames(result.before));
 	expect(result.reopened).toEqual(result.after);
 	expect(result.futureVote).toMatchObject({ ok: true });
@@ -955,19 +959,30 @@ for (const cut of ["first-delete-success", "native-complete-before-delivery"] as
 					floor: 0,
 					safety: Buffer.from(encodeCanonical({ ...state, revision: 0, retiredBeforeRound: 0 })).toString("hex"),
 				};
+				const remaining = native
+					.filter((row) => !eligible(row))
+					.map((row) =>
+						row.table === "signerState"
+							? { ...row, row: { ...row.row, revision: Number(state.revision) + 1, retiredBeforeRound: 2 } }
+							: row
+					);
+				const checkpointValue = JSON.stringify([
+					remaining.filter((row) => row.table === "voteSlots").length,
+					remaining
+						.filter((row) => row.table === "signerState")
+						.map(({ row }) => Array.from(hashDomain("browser-voter/state/v1", encodeCanonical(row)))),
+				]);
 				const newImage = {
 					...oldImage,
 					revision: Number(state.revision) + 1,
 					floor: 2,
-					frames: native
-						.filter((row) => !eligible(row))
-						.map((row) =>
-							frame(
-								row.table === "signerState"
-									? { ...row, row: { ...row.row, revision: Number(state.revision) + 1, retiredBeforeRound: 2 } }
-									: row
-							)
-						),
+					frames: remaining.map((row) =>
+						frame(
+							row.table === "storageMeta" && row.key === "browser-voter:image"
+								? { ...row, row: { ...row.row, value: checkpointValue } }
+								: row
+						)
+					),
 				};
 				if (cut === "native-complete-before-delivery") expect(resumed.beforeAnyOwner).toEqual(newImage);
 				else expect([oldImage, newImage]).toContainEqual(resumed.beforeAnyOwner);
@@ -1155,7 +1170,7 @@ test("genuine voter joins atomic abort and cold 16 plus 2 lower-round detail bat
 	expect(result.secondRetirement.revision).toBe(result.afterSecond.revision);
 	expect(result.afterSecond.safety).toBe(result.before.safety);
 	const protectedFrames = (image: Image): readonly Frame[] =>
-		image.frames.filter((frame) => frame.table !== "signerState" && !lowerDetail(frame));
+		image.frames.filter((frame) => isProtectedFrame(frame) && !lowerDetail(frame));
 	expect(protectedFrames(result.afterFirst)).toEqual(protectedFrames(result.before));
 	expect(protectedFrames(result.afterSecond)).toEqual(protectedFrames(result.before));
 	for (const [phase, expected] of [
@@ -1317,7 +1332,7 @@ test("genuine voter retires dispatched round-change detail without enabling old 
 	expect(result.retirement.revision).toBe(result.after.revision);
 	expect(result.after.safety).toBe(result.before.safety);
 	const protectedFrames = (image: typeof result.before): readonly unknown[] =>
-		image.frames.filter((frame) => frame.table !== "signerState" && !exactRc(frame));
+		image.frames.filter((frame) => isProtectedFrame(frame) && !exactRc(frame));
 	expect(protectedFrames(result.after)).toEqual(protectedFrames(result.before));
 	expect(result.inlineRc.signature).toMatch(/^[0-9a-f]{128}$/u);
 	expect(result.inlineVerification).toMatchObject({ ok: true, round: 1, highestPrepareQcRound: 0 });
@@ -1501,7 +1516,7 @@ test("original publisher native custody refuses undispatched retirement debt and
 	expect(result.freshRetirement.revision).toBe(result.afterRetirement.revision);
 	expect(result.afterRetirement.safety).toBe(result.afterJoinedPublication.safety);
 	const protectedFrames = (image: Image): readonly Frame[] =>
-		image.frames.filter((frame) => frame.table !== "signerState" && !oldDetail(frame));
+		image.frames.filter((frame) => isProtectedFrame(frame) && !oldDetail(frame));
 	expect(protectedFrames(result.afterRetirement)).toEqual(protectedFrames(result.afterJoinedPublication));
 	expect(result.futureVote).toMatchObject({ ok: true });
 	expect(result.futurePublication.sentKeys).toHaveLength(1);
@@ -1673,7 +1688,7 @@ test("genuine final QC limits detail retirement and stale native currency refuse
 	expect(result.after.revision).toBe(result.before.revision + 1);
 	expect(result.after.safety).toBe(result.before.safety);
 	const protectedFrames = (image: Image): readonly Frame[] =>
-		image.frames.filter((frame) => frame.table !== "signerState" && !roundDetail(0)(frame));
+		image.frames.filter((frame) => isProtectedFrame(frame) && !roundDetail(0)(frame));
 	expect(protectedFrames(result.after)).toEqual(protectedFrames(result.before));
 	const retirementWrites = result.retirementTransactions.filter((transaction) => transaction.mode === "readwrite");
 	expect(retirementWrites).toHaveLength(1);
@@ -1797,7 +1812,7 @@ test("original pre-opened voter refuses retired QC restoration and stale current
 	expect(result.after.revision).toBe(result.before.revision + 1);
 	expect(result.after.safety).toBe(result.before.safety);
 	const protectedFrames = (image: Image): readonly Frame[] =>
-		image.frames.filter((frame) => frame.table !== "signerState" && !detail(0)(frame));
+		image.frames.filter((frame) => isProtectedFrame(frame) && !detail(0)(frame));
 	expect(protectedFrames(result.after)).toEqual(protectedFrames(result.before));
 	expect(result.currentStatus).toMatchObject({ enteredRound: 2, revision: result.after.revision, terminal: false });
 	expect(result.negatives.map((item) => item.operation)).toEqual([
@@ -1842,8 +1857,8 @@ test("original pre-opened voter refuses retired QC restoration and stale current
 	expect(result.afterFuture.frames.filter(detail(2))).toHaveLength(2);
 	expect(result.afterFuture.floor).toBe(2);
 	expect(result.afterFuture.revision).toBe(result.after.revision + 1);
-	expect(result.afterFuture.frames.filter((frame) => frame.table !== "signerState" && !detail(2)(frame))).toEqual(
-		result.after.frames.filter((frame) => frame.table !== "signerState")
+	expect(result.afterFuture.frames.filter((frame) => isProtectedFrame(frame) && !detail(2)(frame))).toEqual(
+		result.after.frames.filter((frame) => isProtectedFrame(frame))
 	);
 	expect(result.published).toHaveLength(2);
 	expect(new Set(result.published).size).toBe(2);

@@ -45,13 +45,20 @@ import {
 import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 
+import { nativeWriterWaits } from "./native-writer-gate.js";
 import {
 	admitNodeRetirementControl,
 	advanceNodeRetirementControl,
 	readNodeRetirementControl,
 	readNodeRetirementControlRecord,
 } from "./retirement-control.js";
-import { aheTablesFor } from "./room-database.js";
+import {
+	acquireNodeRoomOwnerWriteLockSync,
+	aheTablesFor,
+	nodeRoomConnectionInfo,
+	nodeRoomOwnerWriteFiles,
+	releaseNodeRoomOwnerWriteLockAfterOutcome,
+} from "./room-database.js";
 import {
 	chargeRetentionRow,
 	type NodeRoomRetentionDraftDelete,
@@ -184,18 +191,33 @@ class NodeAheReclamationMaintenance implements AheReclamationMaintenance {
 		private readonly lifecycle: Lifecycle
 	) {}
 
-	public async reclaimClosedEpoch(input: unknown): Promise<AheReclamationReceipt> {
-		await Promise.resolve();
-		const captured = captureAheReclamationInput(input);
+	#requireAvailable(): void {
 		if (this.lifecycle.isClosed()) {
 			throw createAheReclamationError("AHE_RECLAMATION_STORE_CLOSED", "store is closed");
 		}
 		if (this.lifecycle.isPoisoned()) {
 			throw createAheReclamationError("AHE_RECLAMATION_STORE_POISONED", "store is poisoned");
 		}
+	}
+
+	public async reclaimClosedEpoch(input: unknown): Promise<AheReclamationReceipt> {
+		await Promise.resolve();
+		const captured = captureAheReclamationInput(input);
+		this.#requireAvailable();
+		let releaseOwner: (() => void) | undefined;
 		let transaction = false;
 		let committed = false;
 		try {
+			// As every AHE write of a room database: the owner's lock (a read reservation holds it) and the room file
+			// (another owner's signing issue does), in the frame that found both free (native-writer-gate.ts).
+			const roomFilename = nodeRoomConnectionInfo(this.connection)?.roomFilename;
+			if (roomFilename !== undefined) {
+				for (const wait of nativeWriterWaits(nodeRoomOwnerWriteFiles(roomFilename, "ahe"), 1000)) {
+					await wait;
+					this.#requireAvailable();
+				}
+				releaseOwner = acquireNodeRoomOwnerWriteLockSync(roomFilename, "ahe");
+			}
 			this.connection.exec("BEGIN IMMEDIATE");
 			transaction = true;
 			const objectId = parseStorageObjectId(captured.objectId);
@@ -254,6 +276,8 @@ class NodeAheReclamationMaintenance implements AheReclamationMaintenance {
 			if (committed)
 				throw createAheReclamationError("AHE_RECLAMATION_SUBSTRATE_FAILURE", "post-commit observer failed", error);
 			throw createAheReclamationError("AHE_RECLAMATION_SUBSTRATE_FAILURE", "SQLite reclamation failed", error);
+		} finally {
+			releaseNodeRoomOwnerWriteLockAfterOutcome(releaseOwner);
 		}
 	}
 }

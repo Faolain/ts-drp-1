@@ -74,10 +74,11 @@ import {
 	readNodeRetirementControlRecord,
 } from "./retirement-control.js";
 import {
-	acquireNodeRoomOwnerWriteLock,
+	acquireNodeRoomOwnerWriteLockSync,
 	aheTablesFor,
 	isNodeRoomConnection,
 	NodeRoomOwnerReadReservation,
+	nodeRoomOwnerWriteFiles,
 	type NodeRoomRetirementSession,
 	openNodeRoomOwnerDatabase,
 } from "./room-database.js";
@@ -170,6 +171,8 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	private readonly readReservations: SqliteNativeReadReservationOwner | NodeRoomOwnerReadReservation;
 	readonly #filename: string;
 	readonly #roomMode: boolean;
+	// What one write takes, in one frame with its BEGIN (#afterWriterFree).
+	readonly #writeFiles: readonly string[];
 	#heldRetirementImage?: HeldAheRetirementAdmissionImage;
 	// AHE reads answered by this connection's exact revision (ahe-admission-image-revision-memo.qnt): every creator
 	// quote reads the retirement admission image, which changes only when the AHE file does (adoption, retirement,
@@ -190,6 +193,7 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	) {
 		this.#filename = filename;
 		this.#roomMode = isNodeRoomConnection(connection);
+		this.#writeFiles = this.#roomMode ? nodeRoomOwnerWriteFiles(filename, "ahe") : [filename];
 		// Every retained replay turn and the steady move path take this reservation. Without a disposable session it
 		// reuses one idle private connection (owner decision 2026-12-03, decision row 121): a native close failure
 		// of that connection is this store's close rejection, not a release's.
@@ -942,35 +946,23 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 
 	/**
 	 * A main-connection BEGIN IMMEDIATE must not busy-wait on this file's in-process writer
-	 * reservations (a native read reservation holds one across awaits; see native-writer-gate.ts):
+	 * reservations (a native read reservation, or in a room database another owner's signing issue,
+	 * holds one across awaits; see native-writer-gate.ts):
 	 * the busy handler would sleep the thread their release needs and always fail after
 	 * busy_timeout. Uncontended, the transaction begins synchronously as before. Contended, it
 	 * waits for the holders asynchronously within the same busy budget, then begins at once (no
 	 * await in between) or answers the busy substrate failure the synchronous wait would have.
+	 * In a room database it waits for the AHE owner's lock file and the room file together, holding
+	 * neither meanwhile, and takes both in the frame that found them free.
 	 * @param begin - The synchronous transaction (begins BEGIN IMMEDIATE before any await).
 	 * @returns Its result.
 	 */
 	#afterWriterFree<Value>(begin: () => StoreResult<Value>): Promise<StoreResult<Value>> {
-		if (this.#roomMode) {
-			return (async (): Promise<StoreResult<Value>> => {
-				let releaseOwner: (() => void) | undefined;
-				try {
-					releaseOwner = await acquireNodeRoomOwnerWriteLock(this.#filename, "ahe");
-					for (const wait of nativeWriterWaits(this.#filename, 1000)) await wait;
-					if (this.closed) return { ok: false, reason: "STORE_CLOSED" };
-					if (this.poisoned) return { ok: false, reason: "STORE_POISONED" };
-					return begin();
-				} catch (cause) {
-					return { ok: false, reason: "SUBSTRATE_FAILURE", cause };
-				} finally {
-					releaseOwner?.();
-				}
-			})();
-		}
-		if (!nativeWriterHeld(this.#filename)) return Promise.resolve(begin());
+		const write = this.#roomMode ? (): Promise<StoreResult<Value>> => this.#underOwnerLock(begin) : begin;
+		if (!this.#writeFiles.some(nativeWriterHeld)) return Promise.resolve(write());
 		return (async (): Promise<StoreResult<Value>> => {
 			try {
-				for (const wait of nativeWriterWaits(this.#filename, 1000)) {
+				for (const wait of nativeWriterWaits(this.#writeFiles, 1000)) {
 					await wait;
 					if (this.closed) return { ok: false, reason: "STORE_CLOSED" };
 					if (this.poisoned) return { ok: false, reason: "STORE_POISONED" };
@@ -978,8 +970,22 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 			} catch (cause) {
 				return { ok: false, reason: "SUBSTRATE_FAILURE", cause };
 			}
-			return begin();
+			return write();
 		})();
+	}
+
+	// Runs whole in its caller's frame; async only so that a lock whose release fails rejects.
+	// eslint-disable-next-line @typescript-eslint/require-await -- nothing here may await.
+	async #underOwnerLock<Value>(begin: () => StoreResult<Value>): Promise<StoreResult<Value>> {
+		let releaseOwner: (() => void) | undefined;
+		try {
+			releaseOwner = acquireNodeRoomOwnerWriteLockSync(this.#filename, "ahe");
+			return begin();
+		} catch (cause) {
+			return { ok: false, reason: "SUBSTRATE_FAILURE", cause };
+		} finally {
+			releaseOwner?.();
+		}
 	}
 
 	public beginGeneration(input: {

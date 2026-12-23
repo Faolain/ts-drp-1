@@ -138,8 +138,10 @@ export interface ZoneBlock {
 	readonly y: number;
 }
 
-/** Presentation-only positions from the already admitted ephemeral channel.
- * This carries no room, signing, migration or cross-epoch authority. */
+/**
+ * Presentation-only positions from the already admitted ephemeral channel.
+ * This carries no room, signing, migration or cross-epoch authority.
+ */
 export interface ZoneTransientSnapshot {
 	readonly ready: boolean;
 	readonly zoneId: string;
@@ -477,6 +479,7 @@ export interface V3ZoneApi {
  * @param node Authenticated node that owns the room transport and signer.
  * @param onProjection Observer for deterministic durable and transient projections.
  * @param roomHeadAuthorityForOpen Host-owned authority acquisition; initialization belongs to the host.
+ * @param approveSettlementSourceSelection - Host approval hook for the settlement source.
  * @param onTransient Optional UI-only position observer; full public snapshots remain fresh.
  * @param publishSuccessor Test override of the creator's successor announcement. By default the
  * zone's successor delivery (examples/v3-room) announces each adopted offer to the zone's members
@@ -1069,6 +1072,10 @@ export function createV3ZoneApi(
 			migrationMembers = Object.freeze(bootstrapMembers.map((member) => Object.freeze({ ...member })));
 			if (typeof Reflect.get(node, "messageQueueManager")?.subscribe === "function") {
 				const hm = openV3RoomHostMigration({
+					browserCustody: {
+						custodyMode: "fate-shared-webcrypto",
+						correlatedEvictionTrustLabel: "Browser quorum · simultaneous eviction may stall the room",
+					},
 					isCreator: creatorFinalitySigner !== undefined,
 					node,
 					objectId: zoneId,
@@ -1773,6 +1780,7 @@ export function createV3ZoneApi(
 /**
  * Encodes the durable zone projection shared by genesis and migration.
  * @param projection - Product-owned durable zone state.
+ * @param spatial - Whether to use the spatial state format.
  * @returns Exact canonical durable zone state bytes.
  */
 function canonicalZoneStateBytes(projection: ZoneProjection, spatial = true): Uint8Array {
@@ -1799,6 +1807,7 @@ function projectionState(projection: ZoneProjection, spatial: boolean): ZoneStat
  * @param members - Ordered creator-approved bootstrap roster.
  * @param creatorPeerId - Transport identity bound to the creator roster entry.
  * @param creatorAuthor - Durable creator author bound to the signed invite.
+ * @param blueprintDigest - Blueprint to use for the zone.
  * @returns Exact blueprint, catalog, bootstrap and projection authority.
  */
 export function createV3ZoneApplication(
@@ -1886,9 +1895,11 @@ export function createV3ZoneApplication(
 					quoteWindow: (declaration: Parameters<typeof projection.quoteWindow>[0]) =>
 						resourceFootprint(projection.quoteWindow(declaration)),
 				});
-	/** Local numerical policy only. The original source owner authenticates the
+	/**
+	 * Local numerical policy only. The original source owner authenticates the
 	 * exact catalog/material and retains one source-bound projection. Neither
-	 * complete nor delta planning grants admission, authority or proof credit. */
+	 * complete nor delta planning grants admission, authority or proof credit.
+	 */
 	const resourceBoundReader = Object.assign(
 		(input: ResourceInput<ZonePlacementGrowthMaterial>): CanonicalResourceFootprint | undefined => {
 			try {
@@ -1992,6 +2003,7 @@ export function createV3ZoneApplication(
 /**
  * A fold record for a projection with no kept fold: its own state and accepted digests, never continuable.
  * @param projection - The projection to continue.
+ * @param spatial - Whether to use the spatial state format.
  * @returns Its fold record.
  */
 function carriedFold(projection: ZoneProjection, spatial: boolean): ZoneFold {
@@ -2017,6 +2029,10 @@ type ZoneFold = Readonly<{
  * The prior fold, when the new projection only appends to it: equal base bytes, and the prior
  * operations are the new list's prefix by identity of frozen accepted-operation records (whose
  * operation is a frozen detached copy). Otherwise undefined: the caller folds from the base.
+ * @param prior - Cached fold from the last projection.
+ * @param baseBytes - Canonical projection base, when present.
+ * @param operations - Accepted operations in projection order.
+ * @returns The reusable fold, or undefined when a fresh fold is needed.
  */
 function continuableFold(
 	prior: ZoneFold | undefined,
@@ -2234,6 +2250,10 @@ function creatorAuthorFromInvite(invite: string | V3RoomCreatorInviteMaterial): 
 	return creatorAuthorFromSignerSet(signerSet);
 }
 
+/**
+ * @param invite - Encoded invite or decoded creator material.
+ * @returns The blueprint digest from the invite.
+ */
 export function blueprintDigestFromInvite(invite: string | V3RoomCreatorInviteMaterial): string {
 	const decoded =
 		typeof invite === "string"
@@ -2250,6 +2270,11 @@ export function blueprintDigestFromInvite(invite: string | V3RoomCreatorInviteMa
 	return selected;
 }
 
+/**
+ * @param creatorAuthor - Creator author identifier.
+ * @param creatorPeerId - Creator transport identifier.
+ * @returns The initial projection for this creator.
+ */
 export function emptyProjection(creatorAuthor: string, creatorPeerId: string): ZoneProjection {
 	return zoneProjection([], emptyZoneState(creatorAuthor, creatorPeerId));
 }
@@ -2520,6 +2545,10 @@ const PREDECESSOR_ZONE_CATALOG = openTrustedBlueprintCatalogBytes({
 	),
 });
 
+/**
+ * @param selectedDigest - Requested blueprint digest.
+ * @returns The artifact and blueprint for the selected version.
+ */
 export function applicationMaterial(selectedDigest?: string): Readonly<{
 	readonly artifactVersion: "current" | "predecessor" | "spatial";
 	readonly blueprintDigest: string;
