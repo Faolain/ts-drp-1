@@ -36,7 +36,8 @@ describe("2a native SQLite declaration discovery RED", () => {
 				case: name,
 				setupValidated: true,
 			});
-	});
+		// Every case's durable setup in turn, on a disk that other test files share: a bound for a hang, not a speed.
+	}, 120_000);
 	for (const name of DISCOVERY_CASES)
 		it(name, async () => {
 			expect(await runDiscoveryCase(name, sqliteEnvironment(primary()))).toMatchObject({ case: name, passed: true });

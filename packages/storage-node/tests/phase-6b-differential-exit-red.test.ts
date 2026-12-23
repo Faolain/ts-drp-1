@@ -373,7 +373,8 @@ describe("D.109f Node differential exit RED", () => {
 		} finally {
 			await Promise.all([archival.close(), compacted.close()]);
 		}
-	});
+		// About 1,500 fsyncs, on a disk that other test files share: a bound for a hang, not a speed.
+	}, 120_000);
 
 	it("crosses the 64-row issuance boundary twice and preserves a numeric watermark", async () => {
 		const modules = await issuanceModules();

@@ -15,6 +15,14 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { closeFixtures, directories, hex, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
+import {
+	controlSaveTimer,
+	eventually,
+	holdSaves,
+	owedGapOnDisk,
+	type OwnRows,
+	savedSequences,
+} from "./fixtures/track-x/save-timers.js";
 import { linkSuccessorProtocol } from "./fixtures/track-x/successor-link.js";
 import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
 
@@ -22,10 +30,12 @@ import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-roo
 // Proves Node SQLite Slice 14b (`storageLayout: "room-database"`, single-DB + roomRetention)
 // composes seamlessly with Reserved Sequence Blocks SB1-SB10 (`authorSequenceBlocks: 1`),
 // including single-DB schema tables (`issuance_sequence_block_lineages`, `issuance_sequence_block_gaps`),
-// write-behind 0-commit moves, cold reopen + SIGKILL gap recovery + R1 exact-byte adopt,
+// write-behind 0-commit moves, cold reopen + SIGKILL gap recovery with 0, 1 or 2 of the 3 moves already
+// saved by the idle flush + R1 exact-byte adopt,
 // settlement frontier gap-stepping, and multi-epoch rollover with single-tx room retirement.
 
 const INNER = process.env.C16_ROOM_DB_SB_SIGKILL_INNER === "1";
+const SEQUENCE_BLOCK_SIZE = 64;
 
 afterEach(async () => {
 	expect(await closeFixtures(), "native admitted work and owners join").toEqual([]);
@@ -83,8 +93,10 @@ interface CapturedChildEnvelope {
 }
 
 it.runIf(INNER)(
-	"inner SIGKILL worker (room-database): sign unsaved write-behind burst and die via SIGKILL",
+	"inner SIGKILL worker (room-database): sign a write-behind burst, save its first moves, and die via SIGKILL",
 	async () => {
+		const savedBeforeCrash = Number(required(process.env.C16_ROOM_DB_SB_SIGKILL_SAVED));
+		const saveTimer = controlSaveTimer("scheduleWriteBehindFlush");
 		const dir = required(process.env.C16_ROOM_DB_SB_SIGKILL_DIR);
 		const fixture = await readinessHoldRoom({
 			directory: dir,
@@ -119,6 +131,12 @@ it.runIf(INNER)(
 		});
 		for (let i = 0; i < 3; i += 1) {
 			await writer.room.issue(placeBlock("roomdb-sigkill", i));
+			if (i + 1 !== savedBeforeCrash) continue;
+			saveTimer.expire();
+			const own = ownRows(dir, 1, fixture);
+			await eventually(`${savedBeforeCrash} moves saved`, () =>
+				savedSequences(own).includes(required(captured[i]).authorSequence)
+			);
 		}
 		writeFileSync(
 			join(dir, "sent.json"),
@@ -133,8 +151,22 @@ it.runIf(INNER)(
 	60_000
 );
 
+const ownRows = (
+	directory: string,
+	peer: number,
+	{ identities, objectId }: Pick<Awaited<ReturnType<typeof readinessHoldRoom>>, "identities" | "objectId">
+): OwnRows =>
+	Object.freeze({
+		author: required(identities[peer]).author,
+		directory,
+		layout: "room-database" as const,
+		objectId,
+		peer,
+	});
+
 async function runRoomDbSigkillChild(
-	directory: string
+	directory: string,
+	savedBeforeCrash: number
 ): Promise<Readonly<{ author: string; objectId: string; envelopes: readonly CapturedChildEnvelope[] }>> {
 	const child = spawn(
 		"npx",
@@ -144,6 +176,7 @@ async function runRoomDbSigkillChild(
 				...process.env,
 				C16_ROOM_DB_SB_SIGKILL_INNER: "1",
 				C16_ROOM_DB_SB_SIGKILL_DIR: directory,
+				C16_ROOM_DB_SB_SIGKILL_SAVED: String(savedBeforeCrash),
 			},
 			stdio: ["ignore", "pipe", "pipe"],
 		}
@@ -201,6 +234,120 @@ function makeSignedCommit(
 		issuedRecord: Object.freeze({ authorSequence, envelope, scope }),
 		outboxEntry: Object.freeze({ authorSequence, envelope, scope }),
 	});
+}
+
+/**
+ * Crashes a Writer by SIGKILL after 3 write-behind moves of which the idle flush saved the first `savedBeforeCrash`,
+ * reopens it next to a Creator, and has it re-adopt the first unsaved move, which reached the Creator.
+ * @param savedBeforeCrash - How many of the 3 moves are saved at the crash.
+ * @returns The two peers, the owed gap read from disk after the crash, and the gap records the Writer sent.
+ */
+async function recoverAfterSigkill(savedBeforeCrash: 0 | 1 | 2) {
+	const dir = mkdtempSync(join(tmpdir(), "c16-roomdb-sb-e2e-"));
+	directories.add(dir);
+
+	// 1. Real child-process SIGKILL with unsaved write-behind normal moves on room-database!
+	const crashed = await runRoomDbSigkillChild(dir, savedBeforeCrash);
+	const baseSeq = required(crashed.envelopes[0]).authorSequence;
+	expect(crashed.envelopes.map((envelope) => envelope.authorSequence)).toEqual([baseSeq, baseSeq + 1, baseSeq + 2]);
+
+	const fixture = await readinessHoldRoom({
+		directory: dir,
+		storageLayout: "room-database",
+		writers: 1,
+		parameters: { authorSequenceBlocks: 1 } as never,
+		wrapApplication: (zone) =>
+			Object.freeze({
+				...zone,
+				writeBehindOperationActions: Object.freeze(["placeBlock"]),
+			}) as typeof zone,
+	});
+
+	// What the crash left on disk decides the gap: the saved prefix ends inside the block the moves were signed in.
+	const own = ownRows(dir, 1, fixture);
+	const owed = owedGapOnDisk(own);
+	expect(owed).toEqual({ from: baseSeq + savedBeforeCrash, to: baseSeq + SEQUENCE_BLOCK_SIZE });
+	const savedRows = await fixture.publishedAfter(1, null);
+	expect(savedRows).toHaveLength(owed.from);
+
+	// 2. Open Creator + Reopen Writer on room-database!
+	const creator = await fixture.open(0);
+	// Deliver one escaped wire envelope (the first unsaved crashed move) directly to Creator BEFORE writer reopens.
+	const escaped = Object.freeze({
+		blockId: `roomdb-sigkill-blk-${savedBeforeCrash}`,
+		envelope: required(crashed.envelopes[savedBeforeCrash]),
+	});
+	expect(escaped.envelope.authorSequence).toBe(owed.from);
+	const escapedWire = new Uint8Array(Buffer.from(escaped.envelope.wireHex, "hex"));
+	const gapBroadcasts: Array<{ authorSequence: number; from?: number; to?: number }> = [];
+	const signing: { before?(): Promise<void> } = {};
+	const writer = await fixture.open(1, {
+		reopen: true,
+		onNetwork: (networkNode) => {
+			const origPublish = networkNode.publishMessage.bind(networkNode);
+			networkNode.publishMessage = async (topic, message) => {
+				const meta = decodeEnvelopeMeta(message);
+				if (meta?.action === AUTHOR_GAP_ACTION) {
+					gapBroadcasts.push({ authorSequence: meta.authorSequence, from: meta.from, to: meta.to });
+				}
+				return origPublish(topic, message);
+			};
+		},
+		sign: async (digest, _request, sign) => {
+			await signing.before?.();
+			return sign(digest);
+		},
+	});
+
+	linkSuccessorProtocol(creator, writer);
+
+	const deliverEscaped = async (target: typeof creator, senderIndex: number): Promise<void> => {
+		target.deliver(
+			Message.create({
+				data: escapedWire,
+				objectId: escaped.envelope.topic,
+				sender: required(fixture.roster[senderIndex]).peerId,
+				type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
+			})
+		);
+		await eventually(`${target.name} projects ${escaped.blockId}`, () =>
+			target.room.projection().blocks.some((block) => block.id === escaped.blockId)
+		);
+	};
+
+	// Deliver writer's saved rows (startup rows, then the moves saved before the crash) + escaped wire envelope.
+	creator.inject(savedRows, 1);
+	await new Promise((r) => setTimeout(r, 150));
+	await deliverEscaped(creator, 1);
+
+	// Deliver escaped own envelope back to reopened writer -> R1 exact-byte adopt!
+	await deliverEscaped(writer, 0);
+
+	/**
+	 * Stops the Writer after `issued` more moves and checks its gap record against the disk state at the crash.
+	 * @param issued - How many moves the Writer issued since it reopened.
+	 * @returns The Writer's durable rows.
+	 */
+	const stopAndCheckGap = async (issued: number) => {
+		// Every gap record it sent is the one the disk owed: exactly the unsaved rest of the block.
+		expect(gapBroadcasts.length).toBeGreaterThanOrEqual(1);
+		for (const gap of gapBroadcasts) expect(gap).toEqual({ authorSequence: owed.to, ...owed });
+		await fixture.stop(writer);
+		const rows = await fixture.publishedAfter(1, null);
+		// No number is reused and none is missing without an explanation: the saved prefix, the one re-adopted row,
+		// the gap record, then the new moves.
+		expect(rows.map((row) => row.commit.authorSequence)).toEqual([
+			...Array.from({ length: owed.from + 1 }, (_, sequence) => sequence),
+			...Array.from({ length: 1 + issued }, (_, index) => owed.to + index),
+		]);
+		const signature = (row: (typeof rows)[number] | undefined): string => hex(required(row).commit.envelope.signature);
+		expect(rows.slice(0, owed.from).map(signature), "the saved rows are untouched").toEqual(savedRows.map(signature));
+		expect(signature(rows[owed.from]), "the escaped row is adopted, not signed again").toBe(
+			escaped.envelope.signatureHex
+		);
+		return rows;
+	};
+	return { creator, dir, fixture, own, signing, stopAndCheckGap, writer };
 }
 
 describe.runIf(!INNER)("Cross-feature: Slice 14b room-database x Reserved Sequence Blocks SB1-SB10", () => {
@@ -326,138 +473,95 @@ describe.runIf(!INNER)("Cross-feature: Slice 14b room-database x Reserved Sequen
 		}
 	}, 30_000);
 
+	it.each([1, 2] as const)(
+		"a SIGKILL after the idle flush saved %i of 3 moves: the gap record covers exactly the unsaved rest of the block",
+		async (savedBeforeCrash) => {
+			const { creator, stopAndCheckGap, writer } = await recoverAfterSigkill(savedBeforeCrash);
+			await writer.room.issue(placeBlock("post-crash-roomdb", 0));
+			await creator.receive(await stopAndCheckGap(1), 1);
+			expect(
+				creator.room
+					.projection()
+					.blocks.map((block) => block.id)
+					.sort()
+			).toEqual([
+				"post-crash-roomdb-blk-0",
+				...Array.from({ length: savedBeforeCrash + 1 }, (_, i) => `roomdb-sigkill-blk-${i}`),
+			]);
+		},
+		90_000
+	);
+
 	it("v3-room on room-database + authorSequenceBlocks: 1 survives SIGKILL, gap recovery, R1 adopt, and multi-epoch single-tx retirement", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "c16-roomdb-sb-e2e-"));
-		directories.add(dir);
+		const { creator, dir, own, signing, stopAndCheckGap, writer } = await recoverAfterSigkill(0);
 
-		// 1. Real child-process SIGKILL with unsaved write-behind normal moves on room-database!
-		const crashed = await runRoomDbSigkillChild(dir);
-		expect(crashed.envelopes.length).toBe(3);
-
-		// 2. Open Creator + Reopen Writer on room-database!
-		const fixture = await readinessHoldRoom({
-			directory: dir,
-			storageLayout: "room-database",
-			writers: 1,
-			parameters: { authorSequenceBlocks: 1 } as never,
-			wrapApplication: (zone) =>
-				Object.freeze({
-					...zone,
-					writeBehindOperationActions: Object.freeze(["placeBlock"]),
-				}) as typeof zone,
-		});
-
-		const creator = await fixture.open(0);
-		// Deliver one escaped wire envelope (seq 1st crashed move) directly to Creator BEFORE writer reopens.
-		const escapedEnv = crashed.envelopes[0];
-		const escapedWire = new Uint8Array(Buffer.from(escapedEnv.wireHex, "hex"));
-		const writerGapBroadcasts: Array<{ authorSequence: number; from?: number; to?: number }> = [];
-		const writer = await fixture.open(1, {
-			reopen: true,
-			onNetwork: (networkNode) => {
-				const origPublish = networkNode.publishMessage.bind(networkNode);
-				networkNode.publishMessage = async (topic, message) => {
-					const meta = decodeEnvelopeMeta(message);
-					if (meta?.action === AUTHOR_GAP_ACTION) {
-						writerGapBroadcasts.push({
-							authorSequence: meta.authorSequence,
-							from: meta.from,
-							to: meta.to,
-						});
-					}
-					return origPublish(topic, message);
-				};
-			},
-		});
-
-		linkSuccessorProtocol(creator, writer);
-
-		const deliverRawWire = async (
-			target: Awaited<ReturnType<typeof fixture.open>>,
-			wireBytes: Uint8Array,
-			senderIndex: number,
-			until?: () => boolean,
-			timeoutMs = 5_000
-		) => {
-			const msg = Message.create({
-				data: wireBytes,
-				objectId: escapedEnv.topic,
-				sender: required(fixture.roster[senderIndex]).peerId,
-				type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
-			});
-			target.deliver(msg);
-			if (until === undefined) {
-				await new Promise((r) => setTimeout(r, 150));
-				return;
-			}
-			const deadline = Date.now() + timeoutMs;
-			while (!until() && Date.now() < deadline) {
-				await new Promise((r) => setTimeout(r, 20));
-			}
-		};
-
-		// Deliver writer's pre-crash startup rows (< baseSeq; ends with control op $drp.author-fence.v1) + escaped wire envelope to Creator.
-		const baseSeq = escapedEnv.authorSequence;
-		const writerStartupRows = (await fixture.publishedAfter(1, null)).filter((r) => r.commit.authorSequence < baseSeq);
-		if (writerStartupRows.length > 0) {
-			creator.inject(writerStartupRows, 1);
-			await new Promise((r) => setTimeout(r, 150));
-		}
-		await deliverRawWire(creator, escapedWire, 1, () =>
-			creator.room.projection().blocks.some((b) => b.id === "roomdb-sigkill-blk-0")
-		);
-		expect(creator.room.projection().blocks.map((b) => b.id)).toContain("roomdb-sigkill-blk-0");
-
-		// Deliver escaped own envelope back to reopened writer -> R1 exact-byte adopt!
-		await deliverRawWire(writer, escapedWire, 0, () =>
-			writer.room.projection().blocks.some((b) => b.id === "roomdb-sigkill-blk-0")
-		);
-		expect(writer.room.projection().blocks.map((b) => b.id)).toContain("roomdb-sigkill-blk-0");
-
-		// Track SQLite COMMITs on steady-state post-recovery write-behind moves on room-database.
-		const commitsBeforeSend: number[] = [];
-		let activeCommits = 0;
-		let tracking = false;
+		// Track SQLite COMMITs and the saved rows at the send of steady-state post-recovery write-behind moves.
+		const saveTimer = controlSaveTimer("scheduleWriteBehindFlush");
+		const sends: { commits: number; sequence: number; saved: number }[] = [];
+		let commits = 0;
 		const originalExec = DatabaseSync.prototype.exec;
 		DatabaseSync.prototype.exec = function (sql: string): void {
-			if (tracking && /^\s*COMMIT\b/iu.test(sql)) activeCommits += 1;
+			if (/^\s*COMMIT\b/iu.test(sql)) commits += 1;
 			return originalExec.call(this, sql);
 		};
+		const lastSaved = () => required(savedSequences(own).at(-1));
+		let releaseSaves: (() => void) | undefined;
 		try {
 			const origPub = writer.networkNode.publishMessage.bind(writer.networkNode);
 			writer.networkNode.publishMessage = async (topic, message) => {
 				const meta = decodeEnvelopeMeta(message);
-				if (meta?.action === "placeBlock" && tracking) {
-					commitsBeforeSend.push(activeCommits);
+				if (meta?.action === "placeBlock") {
+					sends.push({ commits, sequence: meta.authorSequence, saved: lastSaved() });
 				}
 				return origPub(topic, message);
 			};
+			const issue = async (ordinal: number) => {
+				commits = 0;
+				await writer.room.issue(placeBlock("post-crash-roomdb", ordinal));
+				return required(sends[ordinal]);
+			};
 
+			// The save timer does not expire, so any COMMIT here is the move's own: it makes none, before or after its send.
 			for (let i = 0; i < 4; i += 1) {
-				activeCommits = 0;
-				tracking = true;
-				await writer.room.issue(placeBlock("post-crash-roomdb", i));
-				tracking = false;
+				await issue(i);
+				if (i > 0) expect(commits, `move ${i} commits nothing`).toBe(0);
 			}
+			expect(sends.slice(1).map((send) => send.commits)).toEqual([0, 0, 0]);
+
+			// The timer expires while move 4 is being signed, and the save lands before the send. That one COMMIT is the
+			// earlier moves': the move is sent although its own row is not saved.
+			signing.before = async () => {
+				delete signing.before;
+				saveTimer.expire();
+				await eventually("the idle flush commits", () => commits > 0);
+			};
+			const overlapped = await issue(4);
+			expect(overlapped).toEqual({ commits: 1, sequence: overlapped.sequence, saved: overlapped.sequence - 1 });
+			expect(lastSaved()).toBe(overlapped.sequence - 1);
+
+			// The timer expires while move 5 is being signed, and the save cannot finish until it is released below: the
+			// move is sent all the same.
+			signing.before = () => {
+				delete signing.before;
+				releaseSaves = holdSaves(own);
+				saveTimer.expire();
+				return Promise.resolve();
+			};
+			const moving = issue(5);
+			await eventually("move 5 is sent while the save waits", () => sends.length === 6);
+			releaseSaves?.();
+			const unblocked = await moving;
+			expect(unblocked).toEqual({ commits: 0, sequence: overlapped.sequence + 1, saved: overlapped.sequence - 1 });
+			await eventually("the waiting save commits", () => lastSaved() >= overlapped.sequence);
 		} finally {
-			tracking = false;
 			DatabaseSync.prototype.exec = originalExec;
+			releaseSaves?.();
+			saveTimer.release();
 		}
-		// Reopened writer emitted gap record covering the abandoned range!
-		expect(writerGapBroadcasts.length).toBeGreaterThanOrEqual(1);
-		expect(writerGapBroadcasts[0]).toMatchObject({
-			authorSequence: baseSeq + 64,
-			from: baseSeq,
-			to: baseSeq + 64,
-		});
-		// Steady-state normal moves after gap+reserve make 0 pre-send SQLite commits!
-		expect(commitsBeforeSend.slice(1)).toEqual([0, 0, 0]);
 
 		// Flush writer moves by closing & reopening cleanly or issuing an important sync point, then deliver to Creator.
-		await fixture.stop(writer);
-		const writerAllRows = await fixture.publishedAfter(1, null);
-		await creator.receive(writerAllRows, 1);
-		for (let i = 0; i < 4; i += 1) {
+		await creator.receive(await stopAndCheckGap(6), 1);
+		for (let i = 0; i < 6; i += 1) {
 			expect(creator.room.projection().blocks.map((b) => b.id)).toContain(`post-crash-roomdb-blk-${i}`);
 		}
 

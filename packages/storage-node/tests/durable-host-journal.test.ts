@@ -103,6 +103,8 @@ describe("the room host's journal commits off the JS thread", () => {
 		must(await journal.installGenesis(material.install));
 		const file = journalFile(root, "room");
 		expect(committedRows(file)).toBe(0);
+		// The worker's commit is held back: on a fast disk it could otherwise land before the look below.
+		await armDurableHostFault("appendAccepted", "slowCommit", 1000);
 		const appended = journal.appendAccepted(append(0));
 		// Inline, the store ran BEGIN..COMMIT (and its fsync) inside this very call, on this thread.
 		expect(committedRows(file)).toBe(0);

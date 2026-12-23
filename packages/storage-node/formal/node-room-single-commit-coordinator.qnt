@@ -20,6 +20,10 @@
 //      the coordinator acquires `issuance` before `journal`, deadlock-free with Step B retirement.
 //   5. Single `BEGIN DEFERRED` Creator maintenance snapshot consistency: cross-store reads
 //      across room tables observe one mutually consistent committed version with zero torn reads.
+//   6. A strict move makes exactly one transaction of its own. The idle flush of `markPublished` marks is a
+//      separate transaction that may land at any time, also between a move's signature and its commit, so
+//      "N moves, N transactions in the process" is NOT guaranteed (`oldOnlyMovesCommit`, violated by the clean
+//      step). A test must count the strict move's own transactions, not every BEGIN or COMMIT.
 module nodeRoomSingleCommitCoordinator {
   pure val MAX_SEQ: int = 3
   pure val BLOCK_SIZE: int = 2
@@ -69,6 +73,11 @@ module nodeRoomSingleCommitCoordinator {
   var tornMaintenanceRead: bool
   var publishedBeforeDurable: bool
 
+  // Ghost transaction counts by source, over the whole history. A process-wide BEGIN/COMMIT count sees both, plus
+  // reservations and gap records; only the first is bounded by the number of moves.
+  var strictMoveTxs: int
+  var idleFlushTxs: int
+
   action init = all {
     durableSyncFull' = true,
     durableNext' = 0,
@@ -96,6 +105,8 @@ module nodeRoomSingleCommitCoordinator {
     lockOrderViolated' = false,
     tornMaintenanceRead' = false,
     publishedBeforeDurable' = false,
+    strictMoveTxs' = 0,
+    idleFlushTxs' = 0,
   }
 
   // Open a cold session against the single-DB room database.
@@ -128,6 +139,8 @@ module nodeRoomSingleCommitCoordinator {
     lockOrderViolated' = lockOrderViolated,
     tornMaintenanceRead' = tornMaintenanceRead,
     publishedBeforeDurable' = publishedBeforeDurable,
+    strictMoveTxs' = strictMoveTxs,
+    idleFlushTxs' = idleFlushTxs,
   }
 
   // Cold recovery of an abandoned reserved sequence block [durableIssuedThrough, durableNext).
@@ -165,6 +178,8 @@ module nodeRoomSingleCommitCoordinator {
       lockOrderViolated' = lockOrderViolated,
       tornMaintenanceRead' = tornMaintenanceRead,
       publishedBeforeDurable' = publishedBeforeDurable,
+      strictMoveTxs' = strictMoveTxs,
+      idleFlushTxs' = idleFlushTxs,
     }
   }
 
@@ -203,6 +218,8 @@ module nodeRoomSingleCommitCoordinator {
       lockOrderViolated' = lockOrderViolated,
       tornMaintenanceRead' = tornMaintenanceRead,
       publishedBeforeDurable' = publishedBeforeDurable,
+      strictMoveTxs' = strictMoveTxs,
+      idleFlushTxs' = idleFlushTxs,
     }
   }
 
@@ -243,6 +260,8 @@ module nodeRoomSingleCommitCoordinator {
       lockOrderViolated' = lockOrderViolated,
       tornMaintenanceRead' = tornMaintenanceRead,
       publishedBeforeDurable' = publishedBeforeDurable,
+      strictMoveTxs' = strictMoveTxs,
+      idleFlushTxs' = idleFlushTxs,
     }
   }
 
@@ -288,6 +307,8 @@ module nodeRoomSingleCommitCoordinator {
       lockOrderViolated' = lockOrderViolated,
       tornMaintenanceRead' = tornMaintenanceRead,
       publishedBeforeDurable' = publishedBeforeDurable,
+      strictMoveTxs' = strictMoveTxs + 1,
+      idleFlushTxs' = idleFlushTxs,
     }
   }
 
@@ -324,6 +345,8 @@ module nodeRoomSingleCommitCoordinator {
     lockOrderViolated' = lockOrderViolated,
     tornMaintenanceRead' = tornMaintenanceRead,
     publishedBeforeDurable' = publishedBeforeDurable,
+    strictMoveTxs' = strictMoveTxs,
+    idleFlushTxs' = idleFlushTxs,
   }
 
   // 50 ms idle timer / clean close / epoch close fence: flushes buffered `markPublished` marks durably.
@@ -358,6 +381,8 @@ module nodeRoomSingleCommitCoordinator {
     lockOrderViolated' = lockOrderViolated,
     tornMaintenanceRead' = tornMaintenanceRead,
     publishedBeforeDurable' = publishedBeforeDurable,
+    strictMoveTxs' = strictMoveTxs,
+    idleFlushTxs' = idleFlushTxs + 1,
   }
 
   // Creator maintenance single `BEGIN DEFERRED` snapshot: captures one mutually consistent
@@ -391,6 +416,8 @@ module nodeRoomSingleCommitCoordinator {
     lockOrderViolated' = lockOrderViolated,
     tornMaintenanceRead' = tornMaintenanceRead,
     publishedBeforeDurable' = publishedBeforeDurable,
+    strictMoveTxs' = strictMoveTxs,
+    idleFlushTxs' = idleFlushTxs,
   }
 
   // Finish the `BEGIN DEFERRED` maintenance snapshot: verifies issuance & journal versions agree.
@@ -423,6 +450,8 @@ module nodeRoomSingleCommitCoordinator {
     splitCommitObserved' = splitCommitObserved,
     lockOrderViolated' = lockOrderViolated,
     publishedBeforeDurable' = publishedBeforeDurable,
+    strictMoveTxs' = strictMoveTxs,
+    idleFlushTxs' = idleFlushTxs,
   }
 
   // SIGKILL at ANY point: wipes all volatile memory, leaving only committed SQLite WAL state.
@@ -454,6 +483,8 @@ module nodeRoomSingleCommitCoordinator {
     lockOrderViolated' = lockOrderViolated,
     tornMaintenanceRead' = tornMaintenanceRead,
     publishedBeforeDurable' = publishedBeforeDurable,
+    strictMoveTxs' = strictMoveTxs,
+    idleFlushTxs' = idleFlushTxs,
   }
 
   action stutter = all {
@@ -483,6 +514,8 @@ module nodeRoomSingleCommitCoordinator {
     lockOrderViolated' = lockOrderViolated,
     tornMaintenanceRead' = tornMaintenanceRead,
     publishedBeforeDurable' = publishedBeforeDurable,
+    strictMoveTxs' = strictMoveTxs,
+    idleFlushTxs' = idleFlushTxs,
   }
 
   action step = any {
@@ -537,6 +570,8 @@ module nodeRoomSingleCommitCoordinator {
       lockOrderViolated' = lockOrderViolated,
       tornMaintenanceRead' = tornMaintenanceRead,
       publishedBeforeDurable' = publishedBeforeDurable,
+      strictMoveTxs' = strictMoveTxs,
+      idleFlushTxs' = idleFlushTxs,
     }
   }
 
@@ -573,6 +608,8 @@ module nodeRoomSingleCommitCoordinator {
       lockOrderViolated' = lockOrderViolated,
       tornMaintenanceRead' = tornMaintenanceRead,
       publishedBeforeDurable' = publishedBeforeDurable,
+      strictMoveTxs' = strictMoveTxs + 1,
+      idleFlushTxs' = idleFlushTxs,
     }
   }
 
@@ -607,6 +644,8 @@ module nodeRoomSingleCommitCoordinator {
     splitCommitObserved' = splitCommitObserved,
     tornMaintenanceRead' = tornMaintenanceRead,
     publishedBeforeDurable' = publishedBeforeDurable,
+    strictMoveTxs' = strictMoveTxs,
+    idleFlushTxs' = idleFlushTxs,
   }
 
   // Mutant 4: Creator maintenance reads issuance and journal in two separate transactions across a commit -> torn read.
@@ -640,6 +679,8 @@ module nodeRoomSingleCommitCoordinator {
     splitCommitObserved' = splitCommitObserved,
     lockOrderViolated' = lockOrderViolated,
     publishedBeforeDurable' = publishedBeforeDurable,
+    strictMoveTxs' = strictMoveTxs,
+    idleFlushTxs' = idleFlushTxs,
   }
 
   // Mutant 5: publishes strict move on wire BEFORE the atomic SQLite commit completes.
@@ -651,6 +692,8 @@ module nodeRoomSingleCommitCoordinator {
     all {
       wirePublishedSeqs' = wirePublishedSeqs.union(Set(seq)),
       publishedBeforeDurable' = true,
+      strictMoveTxs' = strictMoveTxs,
+      idleFlushTxs' = idleFlushTxs,
       durableSyncFull' = durableSyncFull,
       durableNext' = durableNext,
       durableIssuedThrough' = durableIssuedThrough,
@@ -678,11 +721,51 @@ module nodeRoomSingleCommitCoordinator {
     }
   }
 
+  // Mutant 6: a strict move writes its own `published` mark in a second transaction instead of buffering it.
+  action mutantSecondStrictTransaction(seq: int): bool = all {
+    sessionOpen,
+    not(txActive),
+    seq.in(piggybackPublishedMarks),
+    durablePublishedSeqs' = durablePublishedSeqs.union(Set(seq)),
+    piggybackPublishedMarks' = piggybackPublishedMarks.exclude(Set(seq)),
+    durableSyncFull' = durableSyncFull,
+    durableNext' = durableNext,
+    durableIssuedThrough' = durableIssuedThrough,
+    durableIssuanceSeqs' = durableIssuanceSeqs,
+    durableJournalSeqs' = durableJournalSeqs,
+    durableGapClosedSeqs' = durableGapClosedSeqs,
+    wirePublishedSeqs' = wirePublishedSeqs,
+    everSignedSeqs' = everSignedSeqs,
+    sessionOpen' = sessionOpen,
+    hasActiveBlock' = hasActiveBlock,
+    blockCursor' = blockCursor,
+    blockEnd' = blockEnd,
+    signedPendingSeq' = signedPendingSeq,
+    txActive' = txActive,
+    lockHeldRank' = lockHeldRank,
+    snapshotActive' = snapshotActive,
+    snapshotIssuanceVer' = snapshotIssuanceVer,
+    snapshotJournalVer' = snapshotJournalVer,
+    republishCount' = republishCount,
+    equivocationDetected' = equivocationDetected,
+    splitCommitObserved' = splitCommitObserved,
+    lockOrderViolated' = lockOrderViolated,
+    tornMaintenanceRead' = tornMaintenanceRead,
+    publishedBeforeDurable' = publishedBeforeDurable,
+    strictMoveTxs' = strictMoveTxs + 1,
+    idleFlushTxs' = idleFlushTxs,
+  }
+
   action stepSkipSequenceBlockCheck = any { step, mutantSkipSequenceBlockCheck }
   action stepSplitIssuanceJournalCommit = any { step, mutantSplitIssuanceJournalCommit }
   action stepViolateLockOrder = any { step, mutantViolateLockOrder }
   action stepTornMaintenanceRead = any { step, mutantTornMaintenanceRead }
   action stepPublishBeforeDurableCommit = any { step, mutantPublishBeforeDurableCommit }
+  action stepSecondStrictTransaction = any {
+    step,
+    nondet seq = SEQ_SET.oneOf()
+    mutantSecondStrictTransaction(seq),
+  }
 
   // ============================================================================
   // SAFETY INVARIANTS & UNBOUNDED INDUCTIVE INVARIANT
@@ -715,6 +798,17 @@ module nodeRoomSingleCommitCoordinator {
 
   val invStrictDurability: bool = durableSyncFull
 
+  // Every strict move that is durable made exactly one transaction of its own; idle flushes are counted apart, and
+  // each one saves at least one mark, so they are bounded too.
+  val invOneTransactionPerStrictMove: bool = and {
+    strictMoveTxs == durableIssuanceSeqs.size(),
+    idleFlushTxs <= durablePublishedSeqs.size(),
+  }
+
+  // The assumption tests/w2-node-single-commit-coordinator.test.ts once made: only the moves' own transactions
+  // run. It is false: the CLEAN step violates it (an idle flush landed as an 11th BEGIN IMMEDIATE in 10 moves).
+  val oldOnlyMovesCommit: bool = strictMoveTxs + idleFlushTxs == durableIssuanceSeqs.size()
+
   val safety: bool = and {
     invNoEquivocation,
     invExactCrashAtomicity,
@@ -722,6 +816,7 @@ module nodeRoomSingleCommitCoordinator {
     invCanonicalLockOrder,
     invMaintenanceSnapshotConsistent,
     invStrictDurability,
+    invOneTransactionPerStrictMove,
   }
 
   val typeOK: bool = and {
@@ -751,6 +846,8 @@ module nodeRoomSingleCommitCoordinator {
     lockOrderViolated == false,
     tornMaintenanceRead == false,
     publishedBeforeDurable == false,
+    strictMoveTxs.in(BOUND_SET),
+    idleFlushTxs.in(BOUND_SET),
   }
 
   val inductiveSafety: bool = and {
@@ -821,6 +918,10 @@ module nodeRoomSingleCommitCoordinator {
   val witnessConsistentDeferredSnapshotAcrossCommit: bool =
     snapshotActive and (snapshotIssuanceVer == 0) and (snapshotJournalVer == 0) and (durableIssuanceSeqs.size() >= 1)
 
+  // An idle flush committed between a strict move's signature and that move's own commit.
+  val witnessIdleFlushInsideStrictMove: bool =
+    signedPendingSeq == 1 and idleFlushTxs == 1 and strictMoveTxs == 1
+
   // ============================================================================
   // DETERMINISTIC RUN TESTS
   // ============================================================================
@@ -872,6 +973,29 @@ module nodeRoomSingleCommitCoordinator {
       .expect(safety and witnessConsistentDeferredSnapshotAcrossCommit)
       .then(finishDeferredMaintenanceSnapshot)
       .expect(safety and not(snapshotActive))
+
+  run idleFlushInsideStrictMoveIsASeparateTransactionTest =
+    init
+      .then(openSession)
+      .then(reserveBlock)
+      .then(signStrictFromBlock)
+      .then(atomicCommitIssuanceAndJournal)
+      .then(publishAndBufferMark(0))
+      .then(signStrictFromBlock)
+      .then(idleFlushPublishedMarks)
+      .expect(safety and witnessIdleFlushInsideStrictMove)
+      .then(atomicCommitIssuanceAndJournal)
+      .expect(safety and strictMoveTxs == 2 and idleFlushTxs == 1 and not(oldOnlyMovesCommit))
+
+  run mutantSecondStrictTransactionViolatesTest =
+    init
+      .then(openSession)
+      .then(reserveBlock)
+      .then(signStrictFromBlock)
+      .then(atomicCommitIssuanceAndJournal)
+      .then(publishAndBufferMark(0))
+      .then(mutantSecondStrictTransaction(0))
+      .expect(not(invOneTransactionPerStrictMove))
 
   run mutantSkipSequenceBlockCheckViolatesTest =
     init

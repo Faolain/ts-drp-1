@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
+import { controlSaveTimer } from "./fixtures/track-x/save-timers.js";
 
 // Track 2e SB4 (Owner #35, decision row 215):
 // End-to-end native verification of `authorSequenceBlocks: 1` + host-local
@@ -59,6 +60,8 @@ describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch 
 				}) as typeof zone,
 		});
 
+		// The save timer does not expire, so a COMMIT during a move is the move's own.
+		controlSaveTimer("scheduleWriteBehindFlush");
 		const creator = await fixture.open(0);
 		const sentEnvelopes: { action: string; authorSequence: number; commitsBeforeSend: number }[] = [];
 		const capturedMessages: Message[] = [];
@@ -145,6 +148,9 @@ describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch 
 				}) as typeof zone,
 		});
 
+		// The save timer does not expire: a COMMIT during a move is the move's own, and the important action below
+		// finds all three normal moves unsaved.
+		const saveTimer = controlSaveTimer("scheduleWriteBehindFlush");
 		const sentLog: { action: string; authorSequence: number; commitsBeforeSend: number }[] = [];
 		let activeCommits = 0;
 		let tracking = false;
@@ -201,6 +207,7 @@ describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch 
 				Array.from({ length: baseCount + 4 }, (_, i) => i)
 			);
 
+			saveTimer.release();
 			// Issue one more unsaved normal move, then sealEpoch + adoptCreatorSuccessor: pre-seal flush succeeds!
 			await creator.room.issue(placeBlock("creator", 99));
 			const sealed = await creator.room.sealEpoch();

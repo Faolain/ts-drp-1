@@ -1,7 +1,7 @@
 import { encodeCanonical } from "@ts-drp/canonical";
 import { encodeJournalRetirementControl } from "@ts-drp/live-journal";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
@@ -102,7 +102,8 @@ async function recordAtImage(store: Store, round: number): ReturnType<Store["rec
 
 describe("row 277: a node:sqlite run hook on the JS thread reaches the durable worker's statements", () => {
 	test("RED: the hook fails exactly the worker's write it saw; the store answers as the inline store", async () => {
-		const root = await mkdtemp(join(tmpdir(), "ts-drp-durable-run-gate-"));
+		// SQLite reports a file by its real path, and macOS's temporary directory is behind a symlink.
+		const root = await realpath(await mkdtemp(join(tmpdir(), "ts-drp-durable-run-gate-")));
 		directories.push(root);
 		let failing = true;
 		const hook = installHook(() => failing);

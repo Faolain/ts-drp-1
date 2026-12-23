@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { closeFixtures, directories, hex, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
+import { controlSaveTimer, owedGapOnDisk } from "./fixtures/track-x/save-timers.js";
 import { linkSuccessorProtocol } from "./fixtures/track-x/successor-link.js";
 import { deriveCreatorIssuanceRetirementBoundary } from "../packages/node/src/internal/creator-issuance-retirement-boundary.js";
 import registryJson from "../packages/protocol-v3/registry/registry-v1.json" with { type: "json" };
@@ -96,13 +97,14 @@ interface CapturedChildEnvelope {
 
 // Inner SIGKILL worker: opens the sequence-block room in `SB10_SIGKILL_DIR`, issues 3 unsaved
 // write-behind normal moves (signed in memory with 0 pre-send commits!), writes their exact wire
-// envelopes to `sent.json`, and immediately terminates itself with kernel `SIGKILL` before any
-// idle flush or graceful close can execute!
+// envelopes to `sent.json`, and terminates itself with kernel `SIGKILL`. Its save timer never expires, so none
+// of the moves is saved (seq-blocks-room-database-native.test.ts crashes with 1 and 2 moves saved).
 it.runIf(INNER)(
 	"inner SIGKILL worker: sign unsaved write-behind burst and die via SIGKILL",
 	async () => {
 		const dir = required(process.env.SB10_SIGKILL_DIR);
 		const role = required(process.env.SB10_SIGKILL_ROLE) as "creator" | "writer";
+		controlSaveTimer("scheduleWriteBehindFlush");
 		const fixture = await readinessHoldRoom({
 			directory: dir,
 			writers: 1,
@@ -424,6 +426,16 @@ describe.skipIf(INNER)(
 					}) as typeof zone,
 			});
 
+			// The gap record is owed from the first number that is not on disk; here that is the first of the three moves.
+			const owed = owedGapOnDisk({
+				author: required(fixture.identities[0]).author,
+				directory: dir,
+				layout: "legacy-six-store",
+				objectId: fixture.objectId,
+				peer: 0,
+			});
+			expect(owed).toEqual({ from: baseSeq, to: baseSeq + 64 });
+
 			const broadcastMetas: Array<{ action: string; authorSequence: number; from?: number; to?: number }> = [];
 			const creator = await fixture.open(0, {
 				reopen: true,
@@ -442,9 +454,8 @@ describe.skipIf(INNER)(
 			expect(gapBroadcast).toBeDefined();
 			expect(gapBroadcast).toMatchObject({
 				action: AUTHOR_GAP_ACTION,
-				authorSequence: baseSeq + 64,
-				from: baseSeq,
-				to: baseSeq + 64,
+				authorSequence: owed.to,
+				...owed,
 			});
 
 			// Verify next normal move signs at slot baseSeq + 65 (NEVER reusing any slot in [baseSeq, baseSeq + 64)!)
@@ -553,6 +564,8 @@ describe.skipIf(INNER)(
 			// 8. Steady-state burst of 12 normal write-behind moves in Epoch 1: 0 pre-send SQLite commits + low p50!
 			// Let writer2's post-install background fence/checkpoint settle before hooking global SQLite commits.
 			await new Promise((r) => setTimeout(r, 100));
+			// The save timer does not expire within the window: a COMMIT during a move is the move's own.
+			const saveTimer = controlSaveTimer("scheduleWriteBehindFlush");
 			let activeCommits = 0;
 			let tracking = false;
 			const commitCounts: number[] = [];
@@ -575,6 +588,7 @@ describe.skipIf(INNER)(
 			} finally {
 				tracking = false;
 				DatabaseSync.prototype.exec = origExec;
+				saveTimer.release();
 			}
 			expect(commitCounts.slice(1)).toEqual(Array(11).fill(0));
 			const sorted = [...latenciesMs].sort((a, b) => a - b);
@@ -655,6 +669,16 @@ describe.skipIf(INNER)(
 					}) as typeof zone,
 			});
 
+			// The gap record is owed from the first number that is not on disk; here that is the first of the three moves.
+			const owed = owedGapOnDisk({
+				author: required(fixture.identities[1]).author,
+				directory: dir,
+				layout: "legacy-six-store",
+				objectId: fixture.objectId,
+				peer: 1,
+			});
+			expect(owed).toEqual({ from: baseSeq, to: baseSeq + 64 });
+
 			const creator = await fixture.open(0);
 			// Deliver Writer's durable startup rows (< baseSeq) to Creator first so move0's causal dependencies are installed!
 			// Note: startup rows end with `$drp.author-fence.v1` (control op), which does not trigger `onAcceptedVertex`, so inject + settle!
@@ -719,9 +743,8 @@ describe.skipIf(INNER)(
 			expect(gapBroadcast).toBeDefined();
 			expect(gapBroadcast).toMatchObject({
 				action: AUTHOR_GAP_ACTION,
-				authorSequence: baseSeq + 64,
-				from: baseSeq,
-				to: baseSeq + 64,
+				authorSequence: owed.to,
+				...owed,
 			});
 			const postCrashMove = writerBroadcasts.find((m) => m.action === "placeBlock");
 			expect(postCrashMove?.authorSequence).toBe(baseSeq + 65);
@@ -861,6 +884,8 @@ describe.skipIf(INNER)("SB9: epoch-boundary rollover activation & mixed-version 
 			await new Promise((r) => setTimeout(r, 100));
 
 			// Issue 6 normal moves on Creator in Epoch 2: move 0 reserves block, moves 1..5 make ZERO pre-send commits!
+			// The save timer does not expire within the window: a COMMIT during a move is the move's own.
+			const saveTimer = controlSaveTimer("scheduleWriteBehindFlush");
 			const ep2Commits: number[] = [];
 			for (let i = 0; i < 6; i += 1) {
 				activeCommits = 0;
@@ -869,6 +894,7 @@ describe.skipIf(INNER)("SB9: epoch-boundary rollover activation & mixed-version 
 				tracking = false;
 				ep2Commits.push(activeCommits);
 			}
+			saveTimer.release();
 			expect(ep2Commits.slice(1)).toEqual([0, 0, 0, 0, 0]);
 
 			// Monotonicity check: Epoch 2 -> Epoch 3 cut keeps `authorSequenceBlocks: 1` even if advertisement map clears!
