@@ -178,7 +178,6 @@ test("the shipped chat page: a late joiner made Writer mid-room sends; a revoked
 		});
 	}
 	const started = Date.now();
-	let joinerFollows = true;
 	let epoch = 0;
 	const records: unknown[] = [];
 
@@ -228,19 +227,15 @@ test("the shipped chat page: a late joiner made Writer mid-room sends; a revoked
 		// Checkpoints the page closed by itself since the harness's last one.
 		expect(result.before).toBeGreaterThanOrEqual(epoch);
 		const selfRolled = result.before - epoch;
-		let install: number | string | null = null;
-		if (joinerFollows) {
-			const begun = Date.now();
-			try {
-				await expect
-					.poll(() => roomEpoch(joiner), { timeout: CONVERGE_MS })
-					.toBeGreaterThanOrEqual(result.close.successorEpoch);
-				install = Date.now() - begun;
-			} catch (error) {
-				install = `failed: ${String(error).slice(0, 300)}`;
-				joinerFollows = false;
-			}
-		}
+		// The joiner installs every checkpoint, also once its Writer grant is revoked.
+		const begun = Date.now();
+		await expect
+			.poll(() => roomEpoch(joiner), {
+				message: `the joiner follows the room to checkpoint ${result.close.successorEpoch} (${JSON.stringify(note)})`,
+				timeout: CONVERGE_MS,
+			})
+			.toBeGreaterThanOrEqual(result.close.successorEpoch);
+		const install = Date.now() - begun;
 		epoch = result.close.successorEpoch;
 		if (selfRolled > 0) note = { ...note, selfRolled };
 		const view = await seen(creator);
@@ -256,15 +251,13 @@ test("the shipped chat page: a late joiner made Writer mid-room sends; a revoked
 		};
 		records.push(record);
 		process.stdout.write(`TRACK_W2_EPOCH ${JSON.stringify(record)}\n`);
-		if (joinerFollows && typeof install === "number") {
-			// Every peer that follows shows the creator's window and rows after the install (the
-			// creator's page may add its share update meanwhile; the joiner receives it live).
-			await expect
-				.poll(async () => JSON.stringify(await seen(joiner)) === JSON.stringify(await seen(creator)), {
-					timeout: CONVERGE_MS,
-				})
-				.toBe(true);
-		}
+		// The joiner shows the creator's window and rows after the install (the creator's page may add
+		// its share update meanwhile; the joiner receives it live).
+		await expect
+			.poll(async () => JSON.stringify(await seen(joiner)) === JSON.stringify(await seen(creator)), {
+				timeout: CONVERGE_MS,
+			})
+			.toBe(true);
 	};
 
 	try {
@@ -355,7 +348,7 @@ test("the shipped chat page: a late joiner made Writer mid-room sends; a revoked
 		await expect
 			.poll(async () => (await seen(creator)).capacity.allocations.map((row) => row[0]), { timeout: CONVERGE_MS })
 			.toEqual([creatorAuthor]);
-		if (joinerFollows) await expect(joiner.locator("#messageInput")).toBeDisabled({ timeout: CONVERGE_MS });
+		await expect(joiner.locator("#messageInput")).toBeDisabled({ timeout: CONVERGE_MS });
 		const spokenIds = (await seen(creator)).messages
 			.filter((row) => row.author === joinerAuthor)
 			.map((row) => row.clientOperationId);
@@ -474,7 +467,7 @@ test("the shipped chat page: a late joiner made Writer mid-room sends; a revoked
 		expect((await seen(creator)).messages.filter((row) => row.author === joinerAuthor)).toEqual([]);
 		expect(reclaimedAt).toBeDefined();
 		process.stdout.write(
-			`TRACK_W2_RESULT ${JSON.stringify({ epochs: epoch, reclaimedAt, joinerFollows, ms: Date.now() - started, errors })}\n`
+			`TRACK_W2_RESULT ${JSON.stringify({ epochs: epoch, reclaimedAt, ms: Date.now() - started, errors })}\n`
 		);
 		expect(errors).toEqual([]);
 	} finally {
