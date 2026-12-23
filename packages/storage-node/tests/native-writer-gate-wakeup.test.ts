@@ -15,10 +15,13 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { createSqliteAheDurableStore } from "../src/index.js";
 import { SqliteNativeReadReservationOwner } from "../src/internal/native-read-reservation.js";
 import { holdNativeWriter, nativeWriterHeld, nativeWriterWaits } from "../src/internal/native-writer-gate.js";
+import { createNodeRoomDurableIssuanceStore } from "../src/internal/node-issuance-store.js";
 import {
 	acquireNodeRoomOwnerLocks,
 	acquireNodeRoomOwnerWriteLock,
+	isNodeRoomOwnerLockHeldInProcess,
 	NodeRoomOwnerReadReservation,
+	prepareNodeRoomDatabase,
 } from "../src/internal/room-database.js";
 import { createNodeDurableIssuanceStore } from "../src/issuance.js";
 
@@ -78,18 +81,11 @@ const outcomeOf = (operation: Promise<unknown>): Promise<string> =>
 	);
 
 /**
- * Releases the holder every flow is waiting for, and joins the flows.
- * @param held - The holder.
- * @param flows - The waiting flows.
- * @returns Their outcomes and the longest time this thread was not serving timers, in ms (a busy handler sleeping
- * it for busy_timeout shows as 1000).
+ * Watches this thread's timers.
+ * @returns Stops, and answers the longest time they were not served, in ms (a busy handler sleeping the thread for
+ * busy_timeout shows as 1000).
  */
-async function wake(
-	held: Readonly<{ release(): Promise<void> }>,
-	flows: readonly Promise<string>[]
-): Promise<Readonly<{ outcomes: string[]; longestFreezeMs: number }>> {
-	await hostTurn();
-	await hostTurn(); // a flow that awaits before it waits is waiting by now
+function watchThread(): () => number {
 	let last = performance.now();
 	let longestFreezeMs = 0;
 	const tick = (): void => {
@@ -98,14 +94,59 @@ async function wake(
 		last = now;
 	};
 	const ticker = setInterval(tick, 5);
+	return () => {
+		tick();
+		clearInterval(ticker);
+		return longestFreezeMs;
+	};
+}
+
+/**
+ * Releases the holder every flow is waiting for, and joins the flows.
+ * @param held - The holder.
+ * @param flows - The waiting flows.
+ * @returns Their outcomes and the thread's longest freeze from the release on.
+ */
+async function wake(
+	held: Readonly<{ release(): Promise<void> }>,
+	flows: readonly Promise<string>[]
+): Promise<Readonly<{ outcomes: string[]; longestFreezeMs: number }>> {
+	await hostTurn();
+	await hostTurn(); // a flow that awaits before it waits is waiting by now
+	const longestFreeze = watchThread();
 	await held.release();
 	const outcomes = await Promise.all(flows);
-	tick();
-	clearInterval(ticker);
-	return { outcomes, longestFreezeMs };
+	return { outcomes, longestFreezeMs: longestFreeze() };
 }
 
 describe("the gate", () => {
+	test("a writer of two files begins only when both are free in its own frame, within one bound", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+		const directory = await temporaryDirectory();
+		const files = [join(directory, "owner.lock"), join(directory, "room.sqlite")];
+		const started = performance.now();
+		const flow = async (boundMs: number): Promise<string> => {
+			for (const wait of nativeWriterWaits(files, boundMs)) await wait;
+			return `${files.filter(nativeWriterHeld).length} held after ${performance.now() - started}`;
+		};
+		let release = holdNativeWriter(files[1]);
+		const expiring = flow(1000).catch(
+			(error: unknown) => `${(error as Error).message} after ${performance.now() - started}`
+		);
+		const patient = flow(5000);
+		// While a writer waits for one file the other is taken, so neither look at a single file would do.
+		for (const file of [files[0], files[1], files[0]]) {
+			await vi.advanceTimersByTimeAsync(400);
+			const next = holdNativeWriter(file);
+			release();
+			release = next;
+		}
+		expect(await expiring).toBe("database is locked after 1000");
+		release();
+		expect(await patient).toBe("0 held after 1200");
+		expect([...nativeWriterWaits(files, 1000)]).toEqual([]);
+	});
+
 	test("a free file needs no wait, so the caller begins in its own frame", async () => {
 		expect([...nativeWriterWaits(join(await temporaryDirectory(), "free.sqlite"), 1000)]).toEqual([]);
 	});
@@ -209,9 +250,10 @@ describe("native read reservations", () => {
 
 const scope: DurableIssueScope = Object.freeze({ objectId: "writer-gate-room", author: "author" });
 
-function commitFor(authorSequence: number): DurableIssueCommit {
+function commitFor(authorSequence: number, author = scope.author): DurableIssueCommit {
+	const issued = { objectId: scope.objectId, author };
 	const canonicalPreimageBytes = encodeCanonical({
-		author: scope.author,
+		author,
 		authorSequence,
 		epoch: 0,
 		kind: "drp-vertex",
@@ -226,8 +268,8 @@ function commitFor(authorSequence: number): DurableIssueCommit {
 	return {
 		authorSequence,
 		envelope,
-		issuedRecord: { authorSequence, envelope, scope },
-		outboxEntry: { authorSequence, envelope, scope },
+		issuedRecord: { authorSequence, envelope, scope: issued },
+		outboxEntry: { authorSequence, envelope, scope: issued },
 	};
 }
 
@@ -235,11 +277,12 @@ function commitFor(authorSequence: number): DurableIssueCommit {
  * An issue whose private connection holds the file across its signature.
  * @param store - The issuance store.
  * @param room - Whether the room's own native sign admission holds, instead of the issue job's.
+ * @param author - Who issues.
  * @returns The issue.
  */
-function issue(store: DurableIssuanceStore, room = false): Promise<unknown> {
-	return store.transactIssue(scope, async (sequence, ownAdmission) => {
-		const commit = commitFor(sequence);
+function issue(store: DurableIssuanceStore, room = false, author = scope.author): Promise<unknown> {
+	return store.transactIssue({ objectId: scope.objectId, author }, async (sequence, ownAdmission) => {
+		const commit = commitFor(sequence, author);
 		const admit = room ? nativeIssuanceSignAdmissionForStore(store, scope) : ownAdmission;
 		if (admit === undefined) throw new Error("native sign admission is unavailable");
 		await admit(commit.envelope.canonicalPreimageBytes, async () => {
@@ -250,12 +293,37 @@ function issue(store: DurableIssuanceStore, room = false): Promise<unknown> {
 	});
 }
 
-// Every operation reaches #writerWaits at another call site of the store.
+/**
+ * A batch of two.
+ * @param store - The issuance store.
+ * @param admitted - Whether its private connection holds the file across the signatures.
+ * @returns The batch.
+ */
+function issueBatch(store: DurableIssuanceStore, admitted: boolean): Promise<unknown> {
+	if (store.transactIssueBatch === undefined) throw new Error("batches are unavailable");
+	return store.transactIssueBatch({ scope, count: 2, expectedPlanRevision: null }, async (first, admit) => {
+		const commits = [commitFor(first), commitFor(first + 1)];
+		if (!admitted) return commits;
+		if (admit === undefined) throw new Error("native batch sign admission is unavailable");
+		await admit(
+			commits.map(({ envelope }) => ({ exactCanonicalUnsignedVertexBytes: envelope.canonicalPreimageBytes })),
+			async (index) => {
+				await hostTurn();
+				return commits[index].envelope.signature;
+			}
+		);
+		return commits;
+	});
+}
+
+// Every operation reaches the store's writer waits at another call site.
 const WRITES: Readonly<Record<string, (store: DurableIssuanceStore, seeded: DurableIssueCommit) => Promise<unknown>>> =
 	{
 		"issue's signing connection": (store) => issue(store),
 		"room's native sign admission": (store) => issue(store, true),
 		"issue's own commit": (store) => store.transactIssue(scope, (sequence) => Promise.resolve(commitFor(sequence))),
+		"batch's signing connection": (store) => issueBatch(store, true),
+		"batch's own commit": (store) => issueBatch(store, false),
 		"published mark": (store, { authorSequence, envelope }) =>
 			store.compareAndMarkOutboxPublished({ scope, authorSequence, digest: envelope.digest }),
 		"settlement plan": (store, { authorSequence, envelope }) => {
@@ -460,6 +528,154 @@ describe("a room database's owner locks", () => {
 		const flows = [closing, behind].map(reserve);
 		const closed = closing.close();
 		expect((await wake(held, flows)).outcomes).toEqual(["STORE_CLOSED", "ok"]);
+		await closed;
+	});
+});
+
+// In a room database a writer needs two files free: its owner's lock file, which a reservation, a signing issue or a
+// sign admission holds, and the room file, which the coordinator and the retirement hold as well. The store looked at
+// the room file only, so its synchronous BEGIN EXCLUSIVE on the lock file slept the thread the holder needed.
+describe("a room database's issuance store", () => {
+	const busy = "ISSUANCE_SUBSTRATE_FAILURE, transient";
+
+	interface Room {
+		readonly room: string;
+		readonly store: DurableIssuanceStore;
+		readonly seeded: DurableIssueCommit;
+	}
+
+	async function open(): Promise<Room> {
+		const room = join(await temporaryDirectory(), "room.sqlite");
+		prepareNodeRoomDatabase({ filename: room, initialization: "create" });
+		const store = createNodeRoomDurableIssuanceStore({ filename: room });
+		cleanups.push(() => store.close());
+		const seeded = await store.transactIssue(scope, (sequence) => Promise.resolve(commitFor(sequence)));
+		return { room, store, seeded };
+	}
+
+	async function reserveBlock(store: DurableIssuanceStore): Promise<void> {
+		const blocks = durableIssuanceSequenceBlocksForStore(store);
+		if (blocks === undefined) throw new Error("sequence blocks are unavailable");
+		await blocks.reserveBlock({ scope, blockSize: 4 });
+	}
+
+	const refusalOf = (operation: Promise<unknown>): Promise<string> =>
+		operation.then(
+			() => "ok",
+			(error: unknown) =>
+				[Reflect.get(error as Error, "code"), Reflect.get(error as Error, "retryClass")].filter(Boolean).join(", ")
+		);
+
+	/**
+	 * Writes while the store's own read reservation is held and another one already waits.
+	 * @param opened - The open room.
+	 * @param write - The write.
+	 */
+	async function expectWaits(opened: Room, write: () => Promise<unknown>): Promise<void> {
+		const { room, store } = opened;
+		const acquire = Reflect.get(store, "acquireNativeReadReservation") as (
+			input: Readonly<{ objectId: string }>
+		) => ReturnType<Reservations["acquire"]>;
+		const longestFreeze = watchThread();
+		const held = await acquire({ objectId: scope.objectId });
+		let ended = false;
+		const ahead = reserve(new NodeRoomOwnerReadReservation(room, "issuance"));
+		const written = outcomeOf(write()).finally(() => {
+			ended = true;
+		});
+		// The thread still runs its timers while the write waits, and the holder is still held.
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(ended).toBe(false);
+		await held.release();
+		expect([await ahead, await written]).toEqual(["ok", "ok"]);
+		expect(longestFreeze()).toBeLessThan(900);
+		expect(isNodeRoomOwnerLockHeldInProcess(room, "issuance")).toBe(false);
+	}
+
+	// The writes that hold the owner lock around their own look at the room file are here too: they must not wait for
+	// themselves.
+	test.each(Object.entries(WRITES))("a %s waits for a read reservation, then succeeds", async (_name, write) => {
+		const opened = await open();
+		await expectWaits(opened, () => write(opened.store, opened.seeded));
+	});
+
+	test.each(["issue's signing connection", "issue's own commit"])(
+		"an active sequence block: a %s waits for a read reservation, then succeeds",
+		async (name) => {
+			const opened = await open();
+			await reserveBlock(opened.store);
+			await expectWaits(opened, () => WRITES[name](opened.store, opened.seeded));
+		}
+	);
+
+	test("issues that meet another issue's signature each get their turn", async () => {
+		const { room, store } = await open();
+		const other = createNodeRoomDurableIssuanceStore({ filename: room });
+		cleanups.push(() => other.close());
+		const longestFreeze = watchThread();
+		const issues = ["a", "b", "c", "d"].map((author, index) =>
+			outcomeOf(issue(index % 2 ? other : store, false, author))
+		);
+		expect(await Promise.all(issues)).toEqual(["ok", "ok", "ok", "ok"]);
+		expect(longestFreeze()).toBeLessThan(900);
+	});
+
+	test("an uncontended issue enters its signature in its own frame", async () => {
+		const { room, store } = await open();
+		let signing = false;
+		const issued = store.transactIssue(scope, async (sequence, admit) => {
+			const commit = commitFor(sequence);
+			const signed = admit?.(commit.envelope.canonicalPreimageBytes, () => Promise.resolve(commit.envelope.signature));
+			signing = isNodeRoomOwnerLockHeldInProcess(room, "issuance");
+			await signed;
+			return commit;
+		});
+		expect(signing).toBe(true);
+		await issued;
+	});
+
+	test.each(["issue's signing connection", "room's native sign admission", "issue's own commit"])(
+		"a %s behind a reservation that outlives the busy budget fails transient without a freeze",
+		async (name) => {
+			const { room, store, seeded } = await open();
+			const held = await new NodeRoomOwnerReadReservation(room, "issuance").acquire();
+			const longestFreeze = watchThread();
+			const started = performance.now();
+			expect(await refusalOf(WRITES[name](store, seeded))).toBe(busy);
+			expect(performance.now() - started).toBeGreaterThanOrEqual(990);
+			expect(longestFreeze()).toBeLessThan(900);
+			await held.release();
+			expect(await outcomeOf(WRITES[name](store, seeded))).toBe("ok");
+		}
+	);
+
+	test("the busy budget spans the owner's lock file and the room file together", async () => {
+		const { room, store, seeded } = await open();
+		const held = await new NodeRoomOwnerReadReservation(room, "issuance").acquire();
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+		const started = performance.now();
+		const refused = refusalOf(WRITES["issue's own commit"](store, seeded)).then(
+			(refusal) => `${refusal}, after ${performance.now() - started}`
+		);
+		await vi.advanceTimersByTimeAsync(600);
+		const releaseRoom = holdNativeWriter(room);
+		await held.release();
+		await vi.advanceTimersByTimeAsync(1100);
+		expect(await refused).toBe(`${busy}, after 1000`);
+		releaseRoom();
+		expect(await outcomeOf(WRITES["issue's own commit"](store, seeded))).toBe("ok");
+	});
+
+	test("an issue waiting when its store closes is refused as closed, and the waiter behind it still acquires", async () => {
+		const { room, store, seeded } = await open();
+		const [holder, behind] = [0, 1].map(() => new NodeRoomOwnerReadReservation(room, "issuance"));
+		const held = await holder.acquire();
+		const flows = [refusalOf(WRITES["issue's own commit"](store, seeded)), reserve(behind)];
+		await hostTurn();
+		const closed = store.close();
+		const { outcomes, longestFreezeMs } = await wake(held, flows);
+		expect(outcomes).toEqual(["ISSUANCE_STORE_CLOSED", "ok"]);
+		expect(longestFreezeMs).toBeLessThan(900);
 		await closed;
 	});
 });

@@ -182,6 +182,7 @@ import {
 	isNodeRoomOwnerLockHeldInProcess,
 	type NodeRoomIssuanceCoordinatorParticipant,
 	NodeRoomOwnerReadReservation,
+	nodeRoomOwnerWriteFiles,
 	type NodeRoomRetirementSession,
 	type NodeRoomSingleCommitIssuanceInput,
 	openNodeRoomOwnerDatabase,
@@ -2763,6 +2764,8 @@ class NodeIssuanceImplementation {
 	);
 	readonly #filename: string;
 	readonly #roomMode: boolean;
+	// What a write that takes the issuance lock itself, in one frame with its BEGIN, needs free (#ownerWriterWaits).
+	readonly #writeFiles: readonly string[];
 	readonly #mainIdentity?: Readonly<{ dev: number; ino: number }>;
 	readonly #readReservations: SqliteNativeReadReservationOwner | NodeRoomOwnerReadReservation;
 	// Persistent (session-less) stores keep the last issue job's private writer connection for the
@@ -2838,6 +2841,7 @@ class NodeIssuanceImplementation {
 		this.#database = database;
 		this.#filename = filename;
 		this.#roomMode = isNodeRoomConnection(database);
+		this.#writeFiles = this.#roomMode ? nodeRoomOwnerWriteFiles(filename, "issuance") : [filename];
 		if (session === undefined) {
 			try {
 				const st = statSync(filename);
@@ -3474,7 +3478,7 @@ class NodeIssuanceImplementation {
 				this.#assertAvailable();
 				if (released) throw issuanceRetirementRefusal("native sign reservation released");
 				if (!began) {
-					for (const wait of this.#writerWaits("native sign admission failed")) {
+					for (const wait of this.#ownerWriterWaits("native sign admission failed")) {
 						await wait;
 						this.#assertAvailable();
 						if (released) throw issuanceRetirementRefusal("native sign reservation released");
@@ -4954,10 +4958,10 @@ class NodeIssuanceImplementation {
 				if (!waited) {
 					// Another private writer in this thread holds across awaits: its BEGIN
 					// IMMEDIATE would sleep the thread it needs. Admit once it releases.
-					if (nativeWriterHeld(this.#filename)) {
+					if (this.#writeFiles.some(nativeWriterHeld)) {
 						admissionDeferred = true;
 						signing = (async (): Promise<Uint8Array> => {
-							for (const wait of this.#writerWaits("issuance write failed")) await wait;
+							for (const wait of this.#ownerWriterWaits("issuance write failed")) await wait;
 							return admitSign(bytes, sign, context, true);
 						})();
 						void signing.catch(() => undefined);
@@ -5294,7 +5298,7 @@ class NodeIssuanceImplementation {
 				throw invalid("native issue candidate differs from admitted unsigned bytes");
 			if (database === undefined) {
 				// Main-connection commit: another job's writer reservation may be held.
-				for (const wait of this.#writerWaits("issuance write failed")) await wait;
+				for (const wait of this.#ownerWriterWaits("issuance write failed")) await wait;
 			}
 			return this.#commitCandidate(detached, prior, candidate, database, database !== undefined, issueWriterIdentity);
 		} catch (error) {
@@ -5406,10 +5410,10 @@ class NodeIssuanceImplementation {
 				if (captured.sequence !== targetSequence || typeof sign !== "function")
 					throw invalid("native issue sign input changed");
 				if (!waited) {
-					if (nativeWriterHeld(this.#filename)) {
+					if (this.#writeFiles.some(nativeWriterHeld)) {
 						admissionDeferred = true;
 						signing = (async (): Promise<Uint8Array> => {
-							for (const wait of this.#writerWaits("issuance write failed")) await wait;
+							for (const wait of this.#ownerWriterWaits("issuance write failed")) await wait;
 							return admitSign(bytes, sign, context, true);
 						})();
 						void signing.catch(() => undefined);
@@ -5539,7 +5543,7 @@ class NodeIssuanceImplementation {
 			)
 				throw invalid("native issue candidate differs from admitted unsigned bytes");
 			if (database === undefined) {
-				for (const wait of this.#writerWaits("issuance write failed")) await wait;
+				for (const wait of this.#ownerWriterWaits("issuance write failed")) await wait;
 			}
 			const commitDb = database ?? this.#database;
 			const alreadyBegan = database !== undefined;
@@ -5843,7 +5847,7 @@ class NodeIssuanceImplementation {
 					};
 				});
 				assertDurableIssueBatchEffects(capturedIntents.map((intent) => intent.planEffect));
-				for (const wait of this.#writerWaits("issuance batch write failed")) await wait;
+				for (const wait of this.#ownerWriterWaits("issuance batch write failed")) await wait;
 				enter();
 				const idle = this.#takeIdleIssueWriter();
 				if (idle !== undefined) {
@@ -6065,7 +6069,7 @@ class NodeIssuanceImplementation {
 			)
 				throw invalid("native batch candidates differ from admitted unsigned bytes");
 			if (database === undefined) {
-				for (const wait of this.#writerWaits("issuance batch write failed")) await wait;
+				for (const wait of this.#ownerWriterWaits("issuance batch write failed")) await wait;
 			}
 			return this.#commitBatch(
 				scope,
@@ -7839,15 +7843,34 @@ class NodeIssuanceImplementation {
 	 * total, then throws the transient busy failure the synchronous wait would have
 	 * produced, without freezing the event loop. A store closed or poisoned meanwhile
 	 * refuses at the next wake.
+	 *
+	 * In a room database this waits for the room file only: its callers already hold the issuance
+	 * lock (`wrapWrite`), or wait for it next. See #ownerWriterWaits for the others.
 	 * @param message - The write's substrate failure message.
+	 * @param files - The files the write takes.
 	 * @yields A wait to await before the next one.
 	 */
-	*#writerWaits(message: string): Generator<Promise<void>, void, undefined> {
+	*#writerWaits(
+		message: string,
+		files: string | readonly string[] = this.#filename
+	): Generator<Promise<void>, void, undefined> {
 		const expired = (): Error => createDurableIssuanceFailure("ISSUANCE_SUBSTRATE_FAILURE", message, "transient");
-		for (const wait of nativeWriterWaits(this.#filename, BUSY_TIMEOUT, expired)) {
+		for (const wait of nativeWriterWaits(files, BUSY_TIMEOUT, expired)) {
 			yield wait;
 			this.#assertAvailable();
 		}
+	}
+
+	/**
+	 * #writerWaits for a write that takes the issuance lock itself, synchronously, in one frame with
+	 * its BEGIN (#acquireWriterLock): in a room database it waits for that lock's in-process holder too
+	 * (a read reservation, another issue or a sign admission holds it across awaits, and not the room
+	 * file). A caller that already holds the lock would wait for itself.
+	 * @param message - The write's substrate failure message.
+	 * @returns The waits.
+	 */
+	#ownerWriterWaits(message: string): Generator<Promise<void>, void, undefined> {
+		return this.#writerWaits(message, this.#writeFiles);
 	}
 
 	#mapOperationError(error: unknown, message: string): Error {
