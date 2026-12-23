@@ -48,6 +48,7 @@ import {
 	PEER_NAMESPACE_PREFIX,
 	type PeerCache,
 	type PeerCacheStore,
+	RecordAddressesUnavailableError,
 	type RecordRejectionCode,
 	RecordSigner,
 	RecordValidator,
@@ -875,6 +876,17 @@ export class DRPNode extends TypedEventEmitter<NodeEvents> implements IDRPNode {
 				...(reason === undefined ? {} : { reason }),
 			});
 		} catch (error) {
+			// Nothing was sent, so this says nothing about the backends' health.
+			if (error instanceof RecordAddressesUnavailableError) {
+				this._emitRendezvousEvent({
+					acceptedSourceCount: 0,
+					failedSourceCount: 0,
+					kind: "rendezvous-registration",
+					outcome: "failed",
+					reason: "no-addresses",
+				});
+				return !lifecycleSignal.aborted;
+			}
 			const attempts = error instanceof RegistryExhaustedError ? error.attempts.length : endpointCount;
 			const reason =
 				error instanceof RegistryExhaustedError
