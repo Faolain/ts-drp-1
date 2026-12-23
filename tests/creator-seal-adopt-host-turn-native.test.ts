@@ -13,6 +13,7 @@ import {
 import { creatorDeliveryRoom, eventually } from "./fixtures/track-aa/creator-delivery-room.js";
 import { closeFixtures, ports } from "./fixtures/track-m/room-retention-fixture.js";
 import { settlementDelivery } from "./fixtures/track-m/settlement-room.js";
+import { V3_ROOM_LOCAL_BACKLOG_LIMIT, V3RoomLocalBacklogFull } from "../packages/node/src/v3-room.js";
 
 // Statements prepared before this are not attributed, so it runs before any store opens.
 installNativeStatementOwners();
@@ -31,17 +32,48 @@ afterEach(async () => {
 	network = undefined;
 });
 
+// Each peer's moves before a test's own work.
+const OPENING_MOVES = 4;
+
 async function openRoom() {
 	network = await nativePlayNetwork();
 	const fixture = await creatorDeliveryRoom({ profile: "settlement", network, peerIds: network.peerIds });
 	const creator = await fixture.open(0),
 		writer = await fixture.open(1);
-	for (let i = 0; i < 4; i++) {
+	for (let i = 0; i < OPENING_MOVES; i++) {
 		await writer.room.issue({ action: "placeBlock", id: `w-${i}`, kind: "stone", x: i, y: 1 });
 		await creator.room.issue({ action: "placeBlock", id: `c-${i}`, kind: "stone", x: i, y: 2 });
 	}
-	expect(await eventually(() => creator.room.projection().blocks.length === 8, 20_000)).toBe(true);
+	expect(await eventually(() => creator.room.projection().blocks.length === 2 * OPENING_MOVES, 20_000)).toBe(true);
 	return { fixture, creator, writer };
+}
+
+type WriterOutcome = Readonly<{ id: string; ok: boolean; cause?: unknown }>;
+
+/**
+ * The writer moves the room accepted, in issue order. While the creator seals or adopts it makes no move, so
+ * nothing proves the writer's moves admitted, and the room holds at most V3_ROOM_LOCAL_BACKLOG_LIMIT of them. A
+ * slow transition has more host turns than that: a move past the bound is refused as V3RoomLocalBacklogFull.
+ * Any other refusal, or that one before the bound is reached, fails.
+ * @param outcomes - Every writer move's outcome, in issue order (`cause`: what refused it).
+ * @returns The accepted and the refused move ids.
+ */
+function writerMoves(outcomes: readonly WriterOutcome[]) {
+	const accepted: string[] = [],
+		refused: string[] = [];
+	for (const { id, ok, cause } of outcomes) {
+		if (ok) {
+			accepted.push(id);
+			continue;
+		}
+		expect(cause, `${id} refused after ${accepted.length} accepted`).toBeInstanceOf(V3RoomLocalBacklogFull);
+		// The writer's opening moves count until a creator row proves them admitted.
+		expect(accepted.length + OPENING_MOVES, `${id} refused below the bound`).toBeGreaterThanOrEqual(
+			V3_ROOM_LOCAL_BACKLOG_LIMIT
+		);
+		refused.push(id);
+	}
+	return { accepted, refused };
 }
 
 async function install(fixture: Fixture, writer: Peer) {
@@ -176,15 +208,20 @@ it("each durable phase of the seal actor ends at a host boundary", async () => {
 	}
 }, 300_000);
 
-it("work arriving at seal host turns is refused, deferred or resettled, never admitted into the sealed epoch", async () => {
+/**
+ * Writer, creator, maintenance and retained work joins every host turn of one seal.
+ * @param movesPerTurn - Writer moves issued at each turn.
+ * @returns The refused writer moves (none of them placed on either peer).
+ */
+async function workAtSealTurns(movesPerTurn: number) {
 	const { fixture, creator, writer } = await openRoom();
 	const sealedBlocks = () => creator.room.projection().blocks.map((block) => block.id);
 	const before = sealedBlocks();
-	const outcomes: Promise<{ kind: string; ok: boolean; error?: string }>[] = [];
-	const settle = (kind: string, job: Promise<unknown>) => {
+	const outcomes: Promise<{ kind: string; id: string; ok: boolean; error?: string; cause?: unknown }>[] = [];
+	const settle = (kind: string, id: string, job: Promise<unknown>) => {
 		const outcome = job.then(
-			() => ({ kind, ok: true }),
-			(cause: unknown) => ({ kind, ok: false, error: String(cause) })
+			() => ({ kind, id, ok: true }),
+			(cause: unknown) => ({ kind, id, ok: false, error: String(cause), cause })
 		);
 		outcomes.push(outcome);
 	};
@@ -199,17 +236,17 @@ it("work arriving at seal host turns is refused, deferred or resettled, never ad
 			// Writer moves reach the creator as real ingress 20 ms later, inside
 			// later seal turns, and its local issue lands in its own epoch.
 			const skip = process.env.ADOPT_SKIP ?? "";
-			if (!skip.includes("w"))
-				settle(
-					"writer-issue",
-					writer.room.issue({ action: "placeBlock", id: `mid-${writes}`, kind: "stone", x: writes++, y: 3 })
-				);
+			for (let move = 0; move < movesPerTurn && !skip.includes("w"); move++) {
+				const id = `mid-${writes}`;
+				settle("writer-issue", id, writer.room.issue({ action: "placeBlock", id, kind: "stone", x: writes++, y: 3 }));
+			}
 			settle(
 				"creator-issue",
+				"",
 				creator.room.issue({ action: "placeBlock", id: `refused-${turns}`, kind: "stone", x: turns, y: 4 })
 			);
-			if (turns % 2 === 1) settle("maintenance", creator.room.maintainRecoveryPool());
-			settle("retained", creator.room.queryRetainedHashes({ limit: 1 }));
+			if (turns % 2 === 1) settle("maintenance", "", creator.room.maintainRecoveryPool());
+			settle("retained", "", creator.room.queryRetainedHashes({ limit: 1 }));
 		},
 	});
 	const sealed = await creator.room.sealEpoch();
@@ -219,7 +256,9 @@ it("work arriving at seal host turns is refused, deferred or resettled, never ad
 	await creator.room.adoptCreatorSuccessor();
 	await install(fixture, writer);
 	const settled = await Promise.all(outcomes);
-	console.info(JSON.stringify({ sealTurns, writes, settled }));
+	console.info(
+		JSON.stringify({ sealTurns, turns, writes, settled: settled.map(({ cause: _cause, ...rest }) => rest) })
+	);
 	expect(writes).toBeGreaterThan(0);
 	// Nothing waited on or failed over a native reservation.
 	expect(settled.filter((outcome) => lockFailure.test(outcome.error ?? ""))).toEqual([]);
@@ -230,29 +269,41 @@ it("work arriving at seal host turns is refused, deferred or resettled, never ad
 		expect(outcome.error).toMatch(/not-active|not accepting|not authorized|sealed|closing|unavailable/);
 	}
 	expect(creator.room.projection().blocks.filter(({ id }) => id.startsWith("refused-"))).toEqual([]);
-	// Every writer move accepted during the seal reaches the successor on both peers.
-	const accepted = settled.filter(({ kind, ok }) => kind === "writer-issue" && ok).length;
-	expect(accepted).toBe(writes);
-	const reached = (peer: Peer) =>
-		Array.from({ length: writes }, (_, index) => `mid-${index}`).every((id) =>
-			peer.room.projection().blocks.some((block) => block.id === id)
-		);
+	// Every writer move accepted during the seal reaches the successor on both peers, and no refused one does.
+	const { accepted, refused } = writerMoves(settled.filter(({ kind }) => kind === "writer-issue"));
+	expect(accepted.length).toBeGreaterThan(0);
+	const placed = (peer: Peer) => new Set(peer.room.projection().blocks.map(({ id }) => id));
+	const reached = (peer: Peer) => {
+		const blocks = placed(peer);
+		return accepted.every((id) => blocks.has(id));
+	};
 	expect(await eventually(() => reached(writer) && reached(creator), 30_000)).toBe(true);
+	for (const peer of [writer, creator]) expect(refused.filter((id) => placed(peer).has(id))).toEqual([]);
 	// One successor, adopted by the creator and installed by the writer.
 	expect(creator.room.authority()?.epoch).toBe(1);
 	expect(writer.room.authority()?.epoch).toBe(1);
 	expect((await creator.room.maintainRecoveryPool()) !== undefined).toBe(true);
+	return refused;
+}
+
+it("work arriving at seal host turns is refused, deferred or resettled, never admitted into the sealed epoch", async () => {
+	await workAtSealTurns(1);
+}, 300_000);
+
+it("a writer whose backlog fills at seal host turns is refused past the bound, and keeps every accepted move", async () => {
+	// 16 a turn fill the backlog in any seal, as one a turn does in a seal slow enough to have over 60 turns.
+	expect((await workAtSealTurns(16)).length).toBeGreaterThan(0);
 }, 300_000);
 
 it("work arriving at adoption host turns never waits on the adoption's native custody", async () => {
 	const { fixture, creator, writer } = await openRoom();
 	expect((await creator.room.sealEpoch()).ok).toBe(true);
-	const outcomes: Promise<{ kind: string; id: string; ok: boolean; error?: string }>[] = [];
+	const outcomes: Promise<{ kind: string; id: string; ok: boolean; error?: string; cause?: unknown }>[] = [];
 	const settle = (kind: string, id: string, job: Promise<unknown>) => {
 		outcomes.push(
 			job.then(
 				() => ({ kind, id, ok: true }),
-				(cause: unknown) => ({ kind, id, ok: false, error: String(cause) })
+				(cause: unknown) => ({ kind, id, ok: false, error: String(cause), cause })
 			)
 		);
 	};
@@ -280,7 +331,9 @@ it("work arriving at adoption host turns never waits on the adoption's native cu
 	);
 	const adoptTurns = summarizeNativeTurns(meter.stop());
 	const settled = await Promise.all(outcomes);
-	console.info(JSON.stringify({ adopted, adoptTurns, turns, settled }));
+	console.info(
+		JSON.stringify({ adopted, adoptTurns, turns, settled: settled.map(({ cause: _cause, ...rest }) => rest) })
+	);
 	expect(adopted).toBeUndefined();
 	await install(fixture, writer);
 	expect(turns).toBeGreaterThan(5);
@@ -290,7 +343,7 @@ it("work arriving at adoption host turns never waits on the adoption's native cu
 	expect(creator.room.authority()?.epoch).toBe(1);
 	expect(writer.room.authority()?.epoch).toBe(1);
 	// Every move the writer accepted reaches both projections exactly once.
-	const accepted = settled.filter(({ kind, ok }) => ok && kind === "writer-issue").map(({ id }) => id);
+	const { accepted } = writerMoves(settled.filter(({ kind }) => kind === "writer-issue"));
 	expect(accepted.length).toBeGreaterThan(0);
 	const reached = (peer: Peer) =>
 		accepted.every((id) => peer.room.projection().blocks.filter((block) => block.id === id).length === 1);

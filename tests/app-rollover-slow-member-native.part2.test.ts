@@ -138,6 +138,8 @@ it("a member whose install outlasts the creator's epoch carries its held moves o
 	type Install = {
 		from: number;
 		startedAt: number;
+		/** Material requests the install sent to the creator. */
+		requests: number;
 		endedAt?: number;
 		displaced?: number;
 		rolledDuring?: boolean;
@@ -154,7 +156,7 @@ it("a member whose install outlasts the creator's epoch carries its held moves o
 				connectedPeers: () => room.connectedPeers(),
 				installCreatorSuccessor: async (request) => {
 					if (!gating) return room.installCreatorSuccessor(request);
-					const record: Install = { from: room.authority()?.epoch ?? 0, startedAt: performance.now() };
+					const record: Install = { from: room.authority()?.epoch ?? 0, startedAt: performance.now(), requests: 0 };
 					installs.push(record);
 					try {
 						await room.installCreatorSuccessor(request);
@@ -168,6 +170,8 @@ it("a member whose install outlasts the creator's epoch carries its held moves o
 			// outlasts the creator's epoch) the creator's rollover, happen here, after the creator served
 			// the material.
 			relay: async (_request, forward) => {
+				const requesting = installs.at(-1);
+				if (gating && requesting !== undefined && requesting.endedAt === undefined) requesting.requests++;
 				const reply = await forward();
 				const install = installs.at(-1);
 				if (gating && install !== undefined && install.endedAt === undefined && install.displaced === undefined)
@@ -333,16 +337,13 @@ it("a member whose install outlasts the creator's epoch carries its held moves o
 				installs.slice(1, INSTALLS).map((install) => install.replaced),
 				"rows replaced by each later install"
 			).toEqual(installs.slice(1, INSTALLS).map(() => 0));
-			// Install time returns to its unloaded level: the later installs (nothing to replace) take
-			// less than the first one, which the creator's rollover ran during (median, host noise).
-			const installMs = (install: Install) => (install.endedAt ?? Infinity) - install.startedAt;
-			const later = installs
-				.slice(1, INSTALLS)
-				.map(installMs)
-				.sort((left, right) => left - right);
-			expect(later[Math.floor(later.length / 2)], "median later install vs the first install (ms)").toBeLessThan(
-				installMs(installs[0])
-			);
+			// The later installs (nothing to replace) fetch their material in no more requests than the first
+			// one did. Counted, not timed: the duration of an unloaded install varies more between installs
+			// than the creator's rollover adds to the first.
+			expect(
+				Math.max(...installs.slice(1, INSTALLS).map((install) => install.requests)),
+				"material requests of a later install vs the first install"
+			).toBeLessThanOrEqual(installs[0].requests);
 			// Each move made during the installs was signed once.
 			const rowsPerMove = moves.map((move) => own.filter((row) => row.id === move.id).length);
 			expect(rowsPerMove, "rows signed per move").toEqual(moves.map(() => 1));
