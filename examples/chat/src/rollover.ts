@@ -1,20 +1,16 @@
 import { canonicalWidth } from "@ts-drp/canonical/exact";
 import type { V3RoomAcceptedVertex, V3RoomRolloverBudget } from "@ts-drp/example-v3-room";
 
-import { shippingChatSharesAllowanceBytes } from "./v3-chat-shares.js";
+import { shippingChatSharesAllowanceBytes, type ShippingChatSharesStateVersion } from "./v3-chat-shares.js";
 
 /**
  * When the shipped Chat's creator rolls its room over (the shared scheduling is
  * `createV3RoomRolloverPolicy` in examples/v3-room). Tests import this so they follow the
  * shipped choice.
  *
- * In the membership-aware format (v5) the shipped Chat signs into new rooms, Chat's own rule binds
- * long before the native one: each share holder may add its allowance (about 1,950 canonical
- * message bytes, sized for 16 holders) per checkpoint, which is 14 one-word messages and 4 of 280
- * characters (measured: the 15th one-word message is refused at admission). The native ceiling of
- * 40 own moves per epoch stays as a backstop count. The budget is half of each: the creator rolls
- * over once any author, itself or a Writer, has used half its allowance in the current epoch, so a
- * Writer that keeps typing while the rollover runs still has room. Messages are human-paced and a
+ * Shares rooms roll over at half the v6-sized allowance (about 975 canonical bytes)
+ * or half the native 40-move ceiling per author. In larger v7 rooms a smaller share
+ * can run out first, in which case a capacity refusal triggers rollover. A
  * new Writer can post only from the checkpoint after the admin's share update, so an epoch is
  * also closed 15 s after the last message.
  */
@@ -50,12 +46,12 @@ export function shippingChatVertexCharge(vertex: Pick<V3RoomAcceptedVertex, "aut
 
 /**
  * The shipped Chat's rollover budget for one room.
- * @param input - The room's object id, and whether its genesis signed the shares format (v5).
+ * @param input - The room's object id, and whether its genesis signed the shares format.
  * Earlier formats have no per-checkpoint allowance and keep the move count only.
  * @returns The budget.
  */
 export function shippingChatRolloverBudget(
-	input: Readonly<{ objectId: string; shares: boolean }>
+	input: Readonly<{ objectId: string; shares: boolean; version?: ShippingChatSharesStateVersion }>
 ): V3RoomRolloverBudget {
 	return Object.freeze({
 		movesPerAuthor: SHIPPING_CHAT_ROLLOVER_MOVES,
@@ -63,7 +59,9 @@ export function shippingChatRolloverBudget(
 		...(input.shares
 			? {
 					weight: Object.freeze({
-						perAuthor: Math.floor(shippingChatSharesAllowanceBytes(input.objectId) / 2),
+						perAuthor: Math.floor(
+							shippingChatSharesAllowanceBytes(input.objectId, input.version === 7 ? 6 : input.version) / 2
+						),
 						of: shippingChatVertexCharge,
 					}),
 				}

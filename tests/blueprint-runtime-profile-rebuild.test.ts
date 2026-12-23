@@ -27,6 +27,7 @@ const AUTHORING = [
 	"examples/chat/window-blueprint",
 	"examples/chat/shares-blueprint",
 	"examples/chat/shares-v6-blueprint",
+	"examples/chat/shares-v7-blueprint",
 	"examples/grid/blueprint",
 	"examples/grid/spatial-blueprint",
 	"examples/richtext-editor/blueprint",
@@ -42,6 +43,7 @@ const MATERIALS = [
 	"examples/chat/src/chat-window-catalog-material.json",
 	"examples/chat/src/chat-shares-catalog-material.json",
 	"examples/chat/src/chat-shared-catalog-material.json",
+	"examples/chat/src/chat-v7-catalog-material.json",
 	"examples/grid/src/zone-catalog-material.json",
 	"examples/grid/src/zone-catalog-predecessor-material.json",
 	"examples/grid/src/zone-spatial-catalog.json",
@@ -97,7 +99,7 @@ function expectedLintAfterUpgrade(bytes: Uint8Array): Uint8Array {
 	return encodeCanonical({ ...evidence, parserVersion: "8.74.0", lintContractSha256: hash(3) });
 }
 
-/** Every pinned output, keyed by its kind, mapped to where it is pinned. */
+/** @returns Every pinned output by kind and the location of its pin. */
 function pinned(): Map<Kind, Map<string, string>> {
 	const pins = new Map<Kind, Map<string, string>>(KINDS.map((kind) => [kind, new Map()]));
 	for (const path of MATERIALS) {

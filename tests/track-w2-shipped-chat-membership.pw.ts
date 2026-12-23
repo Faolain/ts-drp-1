@@ -3,16 +3,17 @@ import { resolve } from "node:path";
 
 import { installGridRoomHeadAuthority } from "./fixtures/phase-3a1b/grid-room-head-authority";
 import { importWorkspacePackageExportFile } from "./fixtures/shared/workspace-package-export-file.mjs";
+import { shippingChatSharesAllowanceBytes } from "../examples/chat/src/v3-chat-shares.js";
 
 // Track W2: the shipped Chat page (examples/chat) in Chromium with real browser networking (two
 // relays, libp2p gossip and direct streams), on the pattern of
 // tests/track-x-shipped-app-long-room.pw.ts. The creator creates a room through the page (new rooms
-// sign the v5 shares format), and a second, independent peer joins it with the invite. Mid-room:
+// sign the v7 shares format), and a second, independent peer joins it with the invite. Mid-room:
 // - the creator makes the joiner a Writer with the page's "Make Writer" control; the creator's page
 //   issues the share update by itself, and once the joiner's share is in force, the joiner's page
 //   sends (it reopens as a Writer on that first Send), and the creator shows the message;
 // - the creator revokes the joiner with "Revoke Writer"; the creator's page drops its share, and
-//   the creator then fills the window: the departed member's messages stay until the window needs
+//   the creator and additional Writers then fill the window: the departed member's messages stay until the window needs
 //   their space, then leave first, oldest first, before any of the creator's own.
 // The pages expose no room handle, so the harness adds two read-only accessors to the page's room
 // module (src/chat-room.ts) as served, on the main-thread page (`?mainThread`: the page hosts the room
@@ -43,7 +44,6 @@ const ACCESSOR = "\n;globalThis.__TRACK_W2_ROOM__ = () => room;\n";
 const ROLLOVER_ACCESSOR =
 	" globalThis.__TRACK_W2_ROLLOVER__ = () => (room === undefined ? undefined : rollovers.get(room));";
 const CONVERGE_MS = 60_000;
-const MAX_FILL_EPOCHS = 40;
 
 interface Row {
 	readonly author: string;
@@ -52,7 +52,7 @@ interface Row {
 	readonly text: string;
 }
 interface Shares {
-	readonly allowanceBytes: number;
+	readonly basisObjectId: string;
 	readonly windowBytes: number;
 	readonly allocations: readonly (readonly [string, number, number])[];
 }
@@ -165,6 +165,7 @@ test("the shipped chat page: a late joiner made Writer mid-room sends; a revoked
 	await exposeRoom(joinerContext);
 	const creator = await creatorContext.newPage();
 	const joiner = await joinerContext.newPage();
+	const fillers: Page[] = [];
 	const errors: string[] = [];
 	for (const [label, page] of [
 		["creator", creator],
@@ -290,7 +291,8 @@ test("the shipped chat page: a late joiner made Writer mid-room sends; a revoked
 		await expect(joiner.locator("#membershipPanel")).toBeHidden();
 		const genesis = await seen(creator);
 		expect(genesis.capacity.allocations.map((row) => row[0])).toEqual([creatorAuthor]);
-		const allowance = genesis.capacity.allowanceBytes;
+		// This test has at most five active holders, each with the full v6-sized allowance.
+		const allowance = shippingChatSharesAllowanceBytes(genesis.capacity.basisObjectId, 6);
 		process.stdout.write(
 			`TRACK_W2_OPENED ${JSON.stringify({ ms: Date.now() - started, allowance, budget: genesis.capacity.windowBytes })}\n`
 		);
@@ -334,24 +336,22 @@ test("the shipped chat page: a late joiner made Writer mid-room sends; a revoked
 		joinerSent.push("w2 hello from the late joiner");
 		await expect.poll(() => shows(creator, "w2 hello from the late joiner"), { timeout: CONVERGE_MS }).toBe(true);
 		process.stdout.write(`TRACK_W2_JOINER_FIRST_SEND ${JSON.stringify({ ms: firstSendMs, epoch })}\n`);
-		// Both of the joiner's messages in this checkpoint fit its allowance together.
-		const joinerText = (index: number): string => `w2 joiner ${index} ` + "j".repeat(allowance - 500);
-		joinerSent.push(joinerText(1));
-		await send(joiner, joinerText(1));
-		await expect.poll(() => shows(creator, joinerText(1)), { timeout: CONVERGE_MS }).toBe(true);
 		await rollover({ event: "joiner spoke" });
-		// Checkpoint 4: the joiner, now a Writer replica, speaks again after a checkpoint.
-		joinerSent.push(joinerText(2));
-		await send(joiner, joinerText(2));
-		await expect.poll(() => shows(creator, joinerText(2)), { timeout: CONVERGE_MS }).toBe(true);
-		await rollover();
+		// Keep each send below the automatic rollover threshold. The harness
+		// verifies delivery before closing each checkpoint.
+		for (const index of [1, 2]) {
+			const text = `w2 joiner ${index} `.padEnd(Math.floor(allowance / 2) - 180, "j");
+			joinerSent.push(text);
+			await send(joiner, text);
+			await expect.poll(() => shows(creator, text), { timeout: CONVERGE_MS }).toBe(true);
+			await rollover();
+		}
 
-		// Checkpoint 5: the creator revokes the joiner (it latches at checkpoint 6).
+		// Revoke the joiner and wait for the creator to drop the share.
 		await creator.locator("#memberInput").fill(joinerAuthor);
 		await creator.locator("#revokeWriter").click();
 		await expect(creator.getByRole("status", { name: "Chat connection status" })).toContainText(/Writer revoked/u);
 		await rollover({ event: "revoke latches" });
-		// Checkpoint 6: the creator's page drops the departed member's share, by itself.
 		await expect
 			.poll(async () => (await seen(creator)).capacity.allocations.map((row) => row[0]), { timeout: CONVERGE_MS })
 			.toEqual([creatorAuthor]);
@@ -361,24 +361,97 @@ test("the shipped chat page: a late joiner made Writer mid-room sends; a revoked
 			.map((row) => row.clientOperationId);
 		expect(spokenIds).toHaveLength(joinerSent.length);
 
-		// The creator fills the window, one allowance-sized message per checkpoint. The departed
-		// member's messages leave only when the window needs their space, oldest first, and before
-		// any of the creator's own.
+		// The allowance is cumulative per writer. Add independent writers through the
+		// shipped controls so each checkpoint can contribute several allowances.
+		const fillAuthors = [creatorAuthor];
+		const additional = await Promise.all(
+			Array.from({ length: 4 }, async (_, index) => {
+				const context = await browser.newContext();
+				contexts.push(context);
+				await installGridRoomHeadAuthority([context], HEAD_FACTORY, "create");
+				await exposeRoom(context);
+				const page = await context.newPage();
+				fillers.push(page);
+				page.on("pageerror", (error) => errors.push(`fill ${index} pageerror ${error.message}`));
+				await openPage(page);
+				await page.locator("#roomInput").fill(invite);
+				await page.locator("#joinRoom").click();
+				await expect(page.locator("#chatId")).toHaveAttribute("data-full-id", /.+/u);
+				await expect.poll(() => connectedPeers(page), { timeout: CONVERGE_MS }).toContain(creatorPeer);
+				const author = (await page.locator("#authorId").getAttribute("data-author")) ?? "";
+				expect(author).toMatch(/^[0-9a-f]{64}$/u);
+				return author;
+			})
+		);
+		for (const author of additional) {
+			fillAuthors.push(author);
+			await creator.locator("#memberInput").fill(author);
+			await creator.locator("#grantWriter").click();
+			await expect(creator.locator("#memberInput")).toHaveValue("", { timeout: CONVERGE_MS });
+		}
+		await rollover({ event: "fill grants latch" });
+		await expect
+			.poll(async () => (await seen(creator)).capacity.allocations.map((row) => row[0]), { timeout: CONVERGE_MS })
+			.toEqual([...fillAuthors].sort());
+		// A receive-only replica needs a populated predecessor to reopen as a Writer.
+		// Confirm live delivery in this checkpoint before sealing it for all four.
+		const marker = "w2 writers ready";
+		await Promise.all(fillers.map((page) => expect.poll(() => roomEpoch(page), { timeout: CONVERGE_MS }).toBe(epoch)));
+		await send(creator, marker);
+		await Promise.all(
+			fillers.map((page) => expect.poll(() => shows(page, marker), { timeout: CONVERGE_MS }).toBe(true))
+		);
+		await rollover({ event: "fill shares active" });
+		const senders = [creator, ...fillers];
+		// Stay below the automatic half-allowance rollover for every sender.
+		// Reserve space for the page's UUID, timestamp and canonical record header.
+		const { capacity } = await seen(creator);
+		const payload = Math.floor(allowance / 2) - 180;
+		expect(payload).toBeGreaterThan(0);
+		const minimumCharge = size({
+			author: creatorAuthor,
+			clientOperationId: "0".repeat(36),
+			displayTimeMs: 0,
+			text: "c".repeat(payload),
+		});
+		const maxRounds = Math.ceil(capacity.windowBytes / (minimumCharge * senders.length)) + 1;
 		const creatorSent: string[] = [];
 		let reclaimedAt: number | undefined;
-		for (let index = 0; index < MAX_FILL_EPOCHS; index++) {
+		for (let index = 0; index < maxRounds; index++) {
 			const before = await seen(creator);
 			const departedBefore = before.messages.filter((row) => row.author === joinerAuthor);
 			if (departedBefore.length === 0) break;
-			const text = `w2 fill ${index} ` + "c".repeat(allowance - 260);
-			await send(creator, text);
-			creatorSent.push(text);
+			const fillText = (sender: number): string => `w2 fill ${index} ${sender} `.padEnd(payload, "c");
+			const texts = senders.map((_, sender) => fillText(sender));
+			// Wait for all replicas before starting the round. Let observers reopen
+			// together before the creator's own send starts its idle timer.
+			await Promise.all(
+				fillers.map((page) => expect.poll(() => roomEpoch(page), { timeout: CONVERGE_MS }).toBe(before.epoch))
+			);
+			await Promise.all(
+				fillers.map(async (page, index) => {
+					const text = fillText(index + 1);
+					await send(page, text);
+					await expect.poll(() => shows(creator, text), { timeout: CONVERGE_MS }).toBe(true);
+				})
+			);
+			await send(creator, fillText(0));
+			creatorSent.push(fillText(0));
 			const after = await seen(creator);
-			const added = after.messages.find((row) => row.text === text);
-			if (added === undefined) throw new Error("TRACK_W2_FILL_NOT_IN_WINDOW");
-			expect(size(added)).toBeLessThanOrEqual(allowance);
+			const added = after.messages.filter((row) => texts.includes(row.text));
+			expect(added.map((row) => row.author).sort()).toEqual([...fillAuthors].sort());
+			for (const row of added) expect(size(row)).toBeLessThan(Math.floor(allowance / 2));
 			const departedAfter = after.messages.filter((row) => row.author === joinerAuthor);
-			const needed = windowTotal(before) + size(added) > before.capacity.windowBytes;
+			const excess = windowTotal(before) + added.reduce((sum, row) => sum + size(row), 0) - before.capacity.windowBytes;
+			const needed = excess > 0;
+			let remaining = excess;
+			const expected = departedBefore.slice();
+			for (const row of departedBefore) {
+				if (remaining <= 0) break;
+				remaining -= size(row);
+				expected.shift();
+			}
+			expect(departedAfter).toEqual(expected);
 			if (departedAfter.length < departedBefore.length) {
 				expect(needed).toBe(true);
 				reclaimedAt ??= epoch;
@@ -406,7 +479,7 @@ test("the shipped chat page: a late joiner made Writer mid-room sends; a revoked
 		expect(errors).toEqual([]);
 	} finally {
 		process.stdout.write(`TRACK_W2_RECORDS ${JSON.stringify(records)}\n`);
-		const closes = [creator, joiner].map((page) =>
+		const closes = [creator, joiner, ...fillers].map((page) =>
 			page.evaluate(() =>
 				(Reflect.get(globalThis, "__TRACK_W2_ROOM__") as () => { close(): Promise<void> } | undefined)()?.close()
 			)

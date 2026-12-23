@@ -24,6 +24,7 @@ import type {
 	ChatSuccessorPublisher,
 	ChatView,
 } from "./chat-room";
+import { renderShareHints } from "./chat-share-view";
 import { setupCopyButton } from "./util/clipboard";
 import { createPeerNameElement, formatPeerItem, shortenId, styleMessageElement } from "./util/peerIdentity";
 import { initializeToastContainer, showToast, ToastType } from "./util/toast";
@@ -64,9 +65,9 @@ export interface ChatPageRoom {
 }
 
 /**
- *
- * @param message
- * @param state
+ * Display the connection status.
+ * @param message - Text to show.
+ * @param state - Connection state used for styling.
  */
 export function status(message: string, state: ChatStatusState): void {
 	const element = document.getElementById("chatStatus") as HTMLElement;
@@ -131,7 +132,8 @@ export interface ChatPage {
 }
 
 /**
- *
+ * Bind the room controls and message list.
+ * @returns The page controller.
  */
 export function createChatPage(): ChatPage {
 	initializeToastContainer();
@@ -264,9 +266,9 @@ export function createChatPage(): ChatPage {
 		const blocked = current === undefined ? "" : current.sendBlocked;
 		sendButton.disabled = closing || issueTask !== undefined || blocked !== undefined;
 		messageInput.disabled = closing || blocked !== undefined;
-		(document.getElementById("sendHint") as HTMLElement).textContent = blocked ?? "";
 		const admin = current?.admin === true;
 		membershipPanel.hidden = !admin;
+		renderShareHints(document, current);
 		grantButton.disabled = revokeButton.disabled = closing || memberTask !== undefined || !admin;
 		// A joiner's reopen as a Writer runs inside its Send, with no room open for a moment.
 		createButton.disabled =

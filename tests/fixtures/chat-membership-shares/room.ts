@@ -19,6 +19,7 @@ import {
 	openShippingChatLocalArchive,
 	type ShippingChatLocalArchive,
 } from "../../../examples/chat/src/v3-chat-archive.js";
+import { SHIPPING_CHAT_RETAINED_BYTES_V7 } from "../../../examples/chat/src/v3-chat-shares.js";
 import {
 	createBrowserV3RoomDatabaseStorageHost,
 	createV3RoomCreatorInviteMaterial,
@@ -49,7 +50,10 @@ import { ScriptedSnapshotChunkPort } from "../phase-4c-v3/snapshot-pull-transpor
 // the current one. Observation helpers (census, export read) open their own handles and grant
 // nothing.
 
-/** Lower-case hex of bytes. */
+/**
+ * @param bytes - Bytes to display.
+ * @returns Lowercase hexadecimal text.
+ */
 export const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
 /**
  * The value, or a fixture failure when it is missing.
@@ -121,7 +125,10 @@ const track = Object.freeze({
 	archives: new Set<ShippingChatLocalArchive>(),
 });
 
-/** Joins every owner the fixture opened; returns the rejections. */
+/**
+ * Join every owner opened by the fixture.
+ * @returns Any cleanup errors.
+ */
 export async function closeChatSharesRooms(): Promise<unknown[]> {
 	const joined = await Promise.allSettled([...track.rooms].map((room) => room.close()));
 	track.rooms.clear();
@@ -183,7 +190,11 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 		const seed = new Uint8Array(32).fill(0x41 + index);
 		identities.push({ seed, author: hex(ed25519.getPublicKey(seed)) });
 	}
-	/** Runs one observation through a reopen alias of a local member's session. */
+	/**
+	 * @param index - Local member index.
+	 * @param action - Observation through a reopen alias.
+	 * @returns The observation result.
+	 */
 	const withLocalAlias = async <T>(
 		index: number,
 		action: (host: LocalLease["storageHost"]) => Promise<T>
@@ -239,7 +250,11 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 		blueprintDigest: format.blueprintDigest,
 		exactCanonicalApplicationStateBytes: genesis,
 		exactCanonicalLatchedAclBytes,
-		exactCanonicalParametersCarrierBytes: encodeCanonical(PARAMETERS),
+		exactCanonicalParametersCarrierBytes: encodeCanonical(
+			options.format === "v7"
+				? { ...PARAMETERS, maxApplicationStateBytes: SHIPPING_CHAT_RETAINED_BYTES_V7 }
+				: PARAMETERS
+		),
 		exactCanonicalProfileBytes: encodeCanonical({
 			cryptoSuiteId: "ed25519-sha256-v3",
 			profileId: "creator-trusted-settlement-v1",
@@ -279,22 +294,20 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 	};
 
 	/**
-	 * Opens one peer. `receiveOnly` opens it as an observer (the shipped page's joiner);
-	 * `reopen` recreates the owners over the SAME databases, floor and archive file.
-	 * `promote` reopens a replica that was receive-only until now as a Writer: its stores reopen,
-	 * and a store only a Writer uses (seal votes and evidence) is created the first time, as the
-	 * browser's IndexedDB host creates a missing store when it opens it.
-	 * `name` lets one identity open a second, independent replica.
-	 * `currency: false` skips confirming the open creator's currency statement (sync before sending).
-	 * `localIssueCurrencyHoldMs` shortens how long a not-yet-current move is held.
-	 * @param index
-	 * @param openOptions
-	 * @param openOptions.reopen
-	 * @param openOptions.promote
-	 * @param openOptions.receiveOnly
-	 * @param openOptions.name
-	 * @param openOptions.currency
-	 * @param openOptions.localIssueCurrencyHoldMs
+	 * Open a replica over the selected peer’s stores.
+	 * @param index - Peer index.
+	 * @param openOptions - Replica mode and timing options.
+	 * @param openOptions.reopen - Reuse existing databases, floor and archive.
+	 * @param openOptions.promote - Reopen an observer as a Writer, creating missing Writer stores.
+	 * @param openOptions.receiveOnly - Open an observer.
+	 * @param openOptions.name - Select an independent replica for this identity.
+	 * @param openOptions.currency - Confirm the creator’s currency statement unless false.
+	 * @param openOptions.localIssueCurrencyHoldMs - Hold time for a move pending confirmation.
+	 * @param openOptions.creatorMemberView - Source of member views on creator restore.
+	 * @param openOptions.creatorRestoreCurrencyBoundMs - Restore currency deadline.
+	 * @param openOptions.creatorRestoreCurrencyAnswerBoundMs - Member response deadline.
+	 * @param openOptions.creatorRestoreCurrencyHoldMs - Restore hold duration.
+	 * @returns The opened peer and observation helpers.
 	 */
 	const open = async (
 		index: number,
@@ -468,9 +481,10 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 		/**
 		 * Delivers authenticated signed rows of another peer in issue order and waits until the
 		 * final row is accepted (or `timeoutMs` passes). Resolves whether it was accepted.
-		 * @param rows
-		 * @param sender
-		 * @param timeoutMs
+		 * @param rows - Signed records in issue order.
+		 * @param sender - Sending peer index.
+		 * @param timeoutMs - Acceptance deadline.
+		 * @returns Whether the last record was accepted.
 		 */
 		const receive = async (
 			rows: readonly DurableIssuanceOutboxRecord[],
@@ -493,7 +507,9 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 			}
 		};
 		const wasAccepted = (row: DurableIssuanceOutboxRecord) => accepted.has(hex(row.commit.envelope.digest));
-		/** The canonical state bytes this peer shows (its current projection). */
+		/**
+		 * @returns Canonical bytes of this peer’s projection.
+		 */
 		const stateBytes = () => required(application.migration).canonicalStateBytes(room.projection());
 		return {
 			index,
@@ -513,7 +529,7 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 
 	/**
 	 * Ordinary close of one peer's owners.
-	 * @param peer
+	 * @param peer - Replica to close.
 	 */
 	const stop = async (peer: Peer) => {
 		if (peer.room === creatorRoom) creatorRoom = undefined;
@@ -533,9 +549,10 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 
 	/**
 	 * Every row of `index` (database `name`) above `after`, in issue order (observation handle).
-	 * @param index
-	 * @param after
-	 * @param name
+	 * @param index - Issuing peer index.
+	 * @param after - Exclusive lower sequence bound.
+	 * @param name - Replica database name.
+	 * @returns The matching records.
 	 */
 	const issuedAfter = async (index: number, after: number | null, name = `peer-${index}`) => {
 		if (localMembers.has(index))
@@ -600,7 +617,10 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 		}
 	};
 
-	/** Reads exact native head carriers for verification; supplies no trust capability. */
+	/**
+	 * @param index - Peer index.
+	 * @returns Native head carriers for inspection.
+	 */
 	const readHead = async (index: number) => {
 		const object = parseStorageObjectId(objectId);
 		if (!object.ok) throw new TypeError("CHAT_SHARES_INVALID_OBJECT");
@@ -621,7 +641,9 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 		}
 	};
 
-	/** The application state a joiner installs from the creator's current successor export. */
+	/**
+	 * @returns The application state installed from the current successor export.
+	 */
 	const exportedApplicationStateBytes = async () => {
 		const exported = await readExport();
 		const payload = new Uint8Array(exported.chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0));
@@ -705,7 +727,7 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 
 	/**
 	 * Installs the creator's current successor on one recipient peer.
-	 * @param peer
+	 * @param peer - Recipient replica.
 	 */
 	const install = async (peer: Peer) => {
 		const transfer = await successorDelivery(peer.index);
@@ -720,7 +742,11 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 		});
 	};
 
-	/** Observation-only native issuance owner for one peer (a reopen alias for local members). */
+	/**
+	 * @param index - Peer index.
+	 * @param action - Observation on the native issuance store.
+	 * @returns The observation result.
+	 */
 	const withIssuance = async <T>(
 		index: number,
 		action: (store: Awaited<ReturnType<typeof host.openIssuance>>) => Promise<T>

@@ -6,11 +6,7 @@ import type { V3RoomApplication } from "@ts-drp/node/v3-room";
 import { prepareBlueprintAdmission, prepareBlueprintRuntime } from "@ts-drp/protocol-v3";
 
 import type { ShippingChatApplication, ShippingChatProjection } from "./v3-chat-application.js";
-import {
-	SHIPPING_CHAT_CAPACITY_STATE_LIMITS,
-	SHIPPING_CHAT_RETAINED_BYTES,
-	shippingChatWriters,
-} from "./v3-chat-capacity.js";
+import { SHIPPING_CHAT_CAPACITY_STATE_LIMITS, shippingChatWriters } from "./v3-chat-capacity.js";
 import { captureShippingChatOperation, type ShippingChatMessage } from "./v3-chat-message.js";
 import { shippingChatProjector } from "./v3-chat-projection-fold.js";
 import { shippingChatCeilingResourceBound } from "./v3-chat-resource-bound.js";
@@ -19,15 +15,15 @@ import type { ShippingChatResourceBoundBases } from "./v3-chat-window.js";
 // Track W2: the shipped Chat's membership-aware format (state version 5, artifact
 // `v3-shipping-chat.v5`, examples/chat/shares-blueprint), the owner's "guarantee and borrow"
 // rule. The replicated state is a rolling window within one budget (`windowBytes`):
-// - allowance: every share holder may add `allowanceBytes` per checkpoint, fixed for the room
-//   from SHIPPING_CHAT_SHARE_HOLDERS holders, so a displaced holder's rebase always re-fits;
+// - allowance: v5/v6 use the fixed room allowance. In v7 it is a floor, and holders may
+//   add up to their checkpoint-base guarantee capped at the v6 allowance;
 // - guarantee: an equal split of the budget among current holders (never below the allowance);
 // - borrowing: the window keeps any messages up to the budget; when one does not fit, departed
 //   members' messages leave first, oldest first, then the oldest message of an author above
 //   their guarantee (the compiled reducer owns this rule);
 // - membership: an admin's share update (`capacityAllocation`), a pure idempotent function of
 //   the checkpoint's latched ACL and the current rows, keeps rows of ACL members, adds rows for
-//   new Writers from the next checkpoint (while there are fewer than 16) and drops the rest. It
+//   new Writers from the next checkpoint (while shares remain) and drops the rest. It
 //   expires when it misses its checkpoint (it has an identity), and the admin's page issues it
 //   again in the next one.
 // This module owns the state's validation, the genesis, the share formula, the native admission
@@ -43,29 +39,45 @@ export const SHIPPING_CHAT_SHARES_ARTIFACT_ID = "v3-shipping-chat.v5" as const;
  * (including the hoisted 64-byte author field and key), and its share record is version 3.
  */
 export const SHIPPING_CHAT_SHARED_ARTIFACT_ID = "v3-shipping-chat.v6" as const;
-/** The most share holders a room has at once (the owner's N_max); the allowance is sized for it. */
+/** The most share holders a v5 or v6 room has at once (the owner's N_max); the allowance is sized for it. */
 export const SHIPPING_CHAT_SHARE_HOLDERS = 16;
+export const SHIPPING_CHAT_V7_ARTIFACT_ID = "v3-shipping-chat.v7" as const;
+export const SHIPPING_CHAT_SHARE_HOLDERS_V7 = 64;
+// Four full 64-writer epochs must fit the native creator issuance proof.
+// At 128 KiB the second epoch required 1,346,333 of 1,310,720 bytes.
+// At 64 KiB the third epoch required 1,311,245 bytes before all writers had contributed.
+// At 40 KiB the fourth epoch exhausted the closed rollback proof.
+export const SHIPPING_CHAT_RETAINED_BYTES_V7 = 32_768;
+// Bound departed lanes too. At most floor(32768/124) = 264 messages.
+// Adjacent chunks have at least nine rows together, so C <= 72 + 2*264/9.
+// Items <= 64 header + 8*64 allocations + 26*72 lanes + 2*C + 12*264 < 16384.
+const MAX_LANES_V7 = 72;
 
-/** The shares state versions: 5 (artifact v5) and 6 (artifact v6, per-author chunked lanes). */
-export type ShippingChatSharesStateVersion = 5 | 6;
+/** The shares state versions: 5 (flat), 6 and 7 (per-author chunked lanes). */
+export type ShippingChatSharesStateVersion = 5 | 6 | 7;
 /**
- * The share record version of each state version: 2 for state 5, 3 for state 6.
+ * The share record version of each state version: 2 for state 5, 3 for state 6, 4 for state 7.
  * @param version - The shares state version.
  * @returns The share record version.
  */
-const capacityVersionOf = (version: ShippingChatSharesStateVersion): 2 | 3 => (version === 6 ? 3 : 2);
+const capacityVersionOf = (version: ShippingChatSharesStateVersion): 2 | 3 | 4 =>
+	version === 7 ? 4 : version === 6 ? 3 : 2;
+const stateVersionOf = (recordVersion: ShippingChatShares["version"]): ShippingChatSharesStateVersion =>
+	recordVersion === 4 ? 7 : recordVersion === 3 ? 6 : 5;
+const holderLimit = (version: ShippingChatSharesStateVersion): number =>
+	version === 7 ? SHIPPING_CHAT_SHARE_HOLDERS_V7 : SHIPPING_CHAT_SHARE_HOLDERS;
 
 /** One share row: the holder, its guarantee, and the first checkpoint whose base holds the row. */
 export type ShippingChatShareRow = readonly [author: string, guaranteeBytes: number, sinceEpoch: number];
 export interface ShippingChatShares {
-	/** 2 in a version-5 state, 3 in a version-6 state (whose budget also reserves the charges). */
-	readonly version: 2 | 3;
+	/** 2 in a version-5 state, 3 in v6, 4 in v7. */
+	readonly version: 2 | 3 | 4;
 	readonly basisObjectId: string;
-	/** What each holder may add per checkpoint, and the largest message; fixed for the room. */
+	/** Fixed per-checkpoint allowance in v5/v6, minimum holder allowance in v7. */
 	readonly allowanceBytes: number;
 	/** The window budget for this many rows: canonical message records never exceed it. */
 	readonly windowBytes: number;
-	/** At most 16 rows, sorted by author; the guarantees are the equal split of `windowBytes`. */
+	/** Bounded by the signed format, sorted by author; the guarantees are the equal split of `windowBytes`. */
 	readonly allocations: readonly ShippingChatShareRow[];
 }
 /** Version 6: exact sum of flat per-row canonical message record bytes across all lanes. */
@@ -90,9 +102,9 @@ export type ShippingChatLane = readonly [
 	rows: readonly ShippingChatLaneChunk[],
 	index: readonly (readonly number[])[],
 ];
-/** Pure canonical wire shape of a version-6 lanes state (no extra properties). */
+/** Pure canonical wire shape of a v6/v7 lanes state (no extra properties). */
 export interface ShippingChatSharesV6Wire {
-	readonly version: 6;
+	readonly version: 6 | 7;
 	readonly capacity: ShippingChatShares;
 	readonly charges: Readonly<{ total: number }>;
 	readonly lanes: readonly ShippingChatLane[];
@@ -103,11 +115,11 @@ export interface ShippingChatSharesState {
 	/** The window, in application order (oldest first); identities are unique (lazily materialized for v6 lanes). */
 	readonly messages: readonly ShippingChatMessage[];
 	readonly capacity: ShippingChatShares;
-	/** Version 6 only. */
+	/** Versions 6 and 7 only. */
 	readonly charges?: ShippingChatSharesCharges;
-	/** Version 6 only: per-author chunked lanes sorted by author. */
+	/** Versions 6 and 7 only: per-author chunked lanes sorted by author. */
 	readonly lanes?: readonly ShippingChatLane[];
-	/** Version 6 only: next sequence number to assign. */
+	/** Versions 6 and 7 only: next sequence number to assign. */
 	readonly seq?: number;
 }
 // A type alias (not an interface), so an update passes as a room operation record as it is.
@@ -121,13 +133,16 @@ export type ShippingChatShareUpdate = Readonly<{
 // The same state limits as the v3 and v4 formats (32,768 bytes, 16,384 items, depth 16): Track
 // Q's approved ordinary resource bound rests on every Chat state passing a capture under them.
 const LIMITS = SHIPPING_CHAT_CAPACITY_STATE_LIMITS;
+const V7_LIMITS = Object.freeze({ ...LIMITS, maxBytes: SHIPPING_CHAT_RETAINED_BYTES_V7 });
+const limitsFor = (version: ShippingChatSharesStateVersion): typeof LIMITS | typeof V7_LIMITS =>
+	version === 7 ? V7_LIMITS : LIMITS;
 type ResourceBoundReader = NonNullable<V3RoomApplication["readOrdinaryApplicationResourceBound"]>;
 type ResourceCatalog = Parameters<ResourceBoundReader>[0]["catalog"];
 const OPERATION_LIMITS = Object.freeze({ maxBytes: 65_536, maxDepth: 16, maxItems: 16_384 });
 const AUTHOR = /^[0-9a-f]{64}$/u;
 const DIGEST = /^[0-9a-f]{64}$/u;
 const CLIENT_OPERATION_ID = /^[A-Za-z0-9._:-]{1,128}$/u;
-const WIDEST = SHIPPING_CHAT_RETAINED_BYTES;
+
 const hex = (bytes: Uint8Array): string => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 const rejected = (reason?: "capacity"): V3OperationAdmissionReservation =>
 	Object.freeze(reason === undefined ? { kind: "rejected" as const } : { kind: "rejected" as const, reason });
@@ -179,11 +194,9 @@ const sameValue = (left: unknown, right: unknown): boolean => canonicalValuesEqu
 // The window budget depends only on the basis and the row count; cached per (count, basis).
 const budgets = new Map<string, number>();
 /**
- * The window budget for `holders` share rows: 32,768 bytes less the empty state with that many
- * rows at their widest values (every integer at its largest; in a version-6 state also the
- * charges, each at most the budget and so at most 32,768), less two bytes for the growth of the
- * messages array's count. Every state with at most that many rows and at most this many bytes of
- * message records therefore encodes within 32,768 bytes.
+ * Subtract the widest empty state and two bytes from the signed format's ceiling.
+ * Legacy formats retain their exact framing reserves. In v7 the two spare bytes
+ * ensure a strict bound, since the lanes array count always fits one byte.
  * @param basisObjectId - The room's object id (the capacity basis).
  * @param holders - The number of share rows.
  * @param version - The state version (5 unless given).
@@ -197,40 +210,45 @@ export function shippingChatSharesWindowBytes(
 	const key = `${version}\u0000${holders}\u0000${basisObjectId}`;
 	const cached = budgets.get(key);
 	if (cached !== undefined) return cached;
+	// V7 uses the actual lane header at maximum widths. The lanes count stays
+	// below 128. For n >= 1 rows a lane costs <= 93 fixed bytes (array 2,
+	// author 66, charge 4, chunks 3, index 2 and eight bucket headers 16)
+	// plus <= 23 per row (chunk 2, tuple and tags 6, seq 8, hash 6, one
+	// bucket count extension), plus the same variable bytes charged flat.
+	// 93 + 23n <= 119n, so flat charges dominate even singleton lanes.
+	const widest = limitsFor(version).maxBytes;
 	const empty = canonicalWidth(
 		{
 			version,
-			messages: [],
+			...(version === 7 ? { lanes: [], seq: Number.MAX_SAFE_INTEGER, charges: { total: widest } } : { messages: [] }),
 			capacity: {
 				version: capacityVersionOf(version),
 				basisObjectId: objectId(basisObjectId),
-				allowanceBytes: WIDEST,
-				windowBytes: WIDEST,
-				allocations: Array.from({ length: holders }, () => ["0".repeat(64), WIDEST, Number.MAX_SAFE_INTEGER]),
+				allowanceBytes: widest,
+				windowBytes: widest,
+				allocations: Array.from({ length: holders }, () => ["0".repeat(64), widest, Number.MAX_SAFE_INTEGER]),
 			},
-			...(version === 6 ? { charges: { total: WIDEST, byHolder: Array.from({ length: holders }, () => WIDEST) } } : {}),
+			...(version === 6 ? { charges: { total: widest, byHolder: Array.from({ length: holders }, () => widest) } } : {}),
 		},
-		LIMITS
+		limitsFor(version)
 	);
-	const budget = SHIPPING_CHAT_RETAINED_BYTES - 2 - empty;
+	const budget = widest - 2 - empty;
 	if (budgets.size > 256) budgets.clear();
 	budgets.set(key, budget);
 	return budget;
 }
 /**
- * The room's fixed allowance: the guarantee at SHIPPING_CHAT_SHARE_HOLDERS holders, so every
+ * The room's fixed allowance: the guarantee at the holder limit, so every
  * guarantee (at most that many holders) is at least the allowance.
  * @param basisObjectId - The room's object id.
  * @param version - The state version (5 unless given).
- * @returns What each holder may add per checkpoint, and the largest message record.
+ * @returns The fixed allowance for v5/v6, or the minimum holder allowance for v7.
  */
 export function shippingChatSharesAllowanceBytes(
 	basisObjectId: string,
 	version: ShippingChatSharesStateVersion = 5
 ): number {
-	return Math.floor(
-		shippingChatSharesWindowBytes(basisObjectId, SHIPPING_CHAT_SHARE_HOLDERS, version) / SHIPPING_CHAT_SHARE_HOLDERS
-	);
+	return Math.floor(shippingChatSharesWindowBytes(basisObjectId, holderLimit(version), version) / holderLimit(version));
 }
 /**
  * The equal split of the budget for these rows, already sorted by author.
@@ -259,15 +277,16 @@ function split(
 }
 
 /**
- * Validates a share record: at most 16 rows sorted by author, the allowance and budget of the
- * formula, and the exact equal split (version 2 for a version-5 state, 3 for a version-6 state).
+ * Validates a share record: bounded rows sorted by author, the allowance and budget of the
+ * formula, and the exact equal split.
  * @param value - Untrusted capacity record.
  * @returns The captured, frozen record.
  */
 function captureShares(value: unknown): ShippingChatShares {
 	const capacity = record(value, ["version", "basisObjectId", "allowanceBytes", "windowBytes", "allocations"]);
-	if (capacity.version !== 2 && capacity.version !== 3) throw new TypeError("Chat shares version is invalid");
-	const version: ShippingChatSharesStateVersion = capacity.version === 3 ? 6 : 5;
+	if (capacity.version !== 2 && capacity.version !== 3 && capacity.version !== 4)
+		throw new TypeError("Chat shares version is invalid");
+	const version = stateVersionOf(capacity.version);
 	const basisObjectId = objectId(capacity.basisObjectId);
 	const rows: (readonly [string, number, number])[] = [];
 	let previous = "";
@@ -278,7 +297,7 @@ function captureShares(value: unknown): ShippingChatShares {
 		previous = row[0];
 		rows.push([row[0], integer(row[1]), integer(row[2])]);
 	}
-	if (rows.length > SHIPPING_CHAT_SHARE_HOLDERS) throw new TypeError("Chat shares have too many holders");
+	if (rows.length > holderLimit(version)) throw new TypeError("Chat shares have too many holders");
 	const expected = split(
 		basisObjectId,
 		rows.map(([author, , since]) => [author, since] as const),
@@ -541,7 +560,7 @@ function mergeLanesMessages(lanes: readonly ShippingChatLane[]): readonly Shippi
 }
 
 /**
- * Builds a canonical frozen version-6 lanes state from an ordered list of flat messages and a version-3 share record.
+ * Builds a canonical frozen v6/v7 lanes state from an ordered list of flat messages and a matching share record.
  * @param input - Ordered messages (oldest first) and share record.
  * @returns Pure canonical v6 lanes wire state.
  */
@@ -580,7 +599,7 @@ export function shippingChatV6LanesState(
 		return Object.freeze([author, entry.charge, Object.freeze(chunks), index] as const);
 	});
 	return Object.freeze({
-		version: 6 as const,
+		version: input.capacity.version === 4 ? 7 : 6,
 		capacity: input.capacity,
 		charges: Object.freeze({ total }),
 		lanes: Object.freeze(lanes),
@@ -598,7 +617,7 @@ function claimedVersion(value: unknown, expected?: ShippingChatSharesStateVersio
 	const descriptor =
 		value !== null && typeof value === "object" ? Object.getOwnPropertyDescriptor(value, "version") : undefined;
 	const version = descriptor !== undefined && "value" in descriptor ? (descriptor.value as unknown) : undefined;
-	if ((version !== 5 && version !== 6) || (expected !== undefined && version !== expected))
+	if ((version !== 5 && version !== 6 && version !== 7) || (expected !== undefined && version !== expected))
 		throw new TypeError("Chat shares version is invalid");
 	return version;
 }
@@ -689,7 +708,12 @@ function sameBucket(raw: unknown, known: readonly number[]): boolean {
 	}
 	return true;
 }
-function captureLaneRow(raw: unknown, stateSeq: number, trustedFrozen = false): LaneRowProof {
+function captureLaneRow(
+	raw: unknown,
+	stateSeq: number,
+	version: ShippingChatSharesStateVersion,
+	trustedFrozen = false
+): LaneRowProof {
 	const fields = trustedFrozen && Array.isArray(raw) ? (raw as readonly unknown[]) : dense(raw);
 	if (
 		fields.length !== 4 ||
@@ -713,7 +737,7 @@ function captureLaneRow(raw: unknown, stateSeq: number, trustedFrozen = false): 
 	const textVarint = varintBytes(textBytes);
 	const charge = 119 + idVarint + idBytes + displayTimeVarint + textVarint + textBytes;
 	const rawBytes = 6 + idVarint + idBytes + displayTimeVarint + textVarint + textBytes + varintBytes(rowSeq * 2);
-	if (rawBytes > LIMITS.maxBytes) throw new TypeError("Chat shares row is not canonical");
+	if (rawBytes > limitsFor(version).maxBytes) throw new TypeError("Chat shares row is not canonical");
 	const reuseRaw = trustedFrozen && Object.isFrozen(raw) && !Object.is(fields[1], -0) && !Object.is(fields[3], -0);
 	const row: ShippingChatLaneRow = reuseRaw
 		? (raw as ShippingChatLaneRow)
@@ -755,14 +779,16 @@ function captureV6StateWire(value: unknown, trustedFrozen = false): ShippingChat
 	const existing = value !== null && typeof value === "object" ? v6WireMap.get(value) : undefined;
 	if (existing !== undefined) return existing;
 	const state = record(value, STATE_KEYS[6]);
-	if (state.version !== 6) throw new TypeError("Chat shares version is invalid");
+	if (state.version !== 6 && state.version !== 7) throw new TypeError("Chat shares version is invalid");
 	const capacity = captureShares(state.capacity);
-	if (capacity.version !== 3) throw new TypeError("Chat shares record version is invalid");
+	if (capacity.version !== capacityVersionOf(state.version))
+		throw new TypeError("Chat shares record version is invalid");
 	const rawCharges = record(state.charges, ["total"]);
 	const claimedTotal = integer(rawCharges.total);
 	const stateSeq = integer(state.seq);
 	if (stateSeq < 1) throw new TypeError("Chat shares sequence is invalid");
 	const rawLanes = dense(state.lanes);
+	if (state.version === 7 && rawLanes.length > MAX_LANES_V7) throw new TypeError("Too many Chat lanes");
 	const seenSeq = new Set<number>();
 	const lanes: ShippingChatLane[] = [];
 	let previousAuthor = "";
@@ -804,7 +830,7 @@ function captureV6StateWire(value: unknown, trustedFrozen = false): ShippingChat
 			let chunkCharge = 0;
 			let chunkBytes = 1 + varintBytes(chunkEntries.length);
 			for (const rawRow of chunkEntries) {
-				const proof = captureLaneRow(rawRow, stateSeq, trustedFrozen);
+				const proof = captureLaneRow(rawRow, stateSeq, state.version, trustedFrozen);
 				const row = proof.row;
 				if (row !== rawRow) allRowsReused = false;
 				if (row[3] <= prevSeq) throw new TypeError("Chat shares lane sequence order is invalid");
@@ -903,7 +929,7 @@ function captureV6StateWire(value: unknown, trustedFrozen = false): ShippingChat
 	if (total > capacity.windowBytes) throw new TypeError("Chat shares window exceeds its budget");
 	if (claimedTotal !== total) throw new TypeError("Chat shares charges differ from the window");
 	const wire: ShippingChatSharesV6Wire = Object.freeze({
-		version: 6 as const,
+		version: state.version,
 		capacity,
 		charges:
 			trustedFrozen && Object.isFrozen(rawCharges) && !Object.is(rawCharges.total, -0)
@@ -915,13 +941,13 @@ function captureV6StateWire(value: unknown, trustedFrozen = false): ShippingChat
 				: Object.freeze(lanes),
 		seq: stateSeq,
 	});
-	canonicalWidth(wire, LIMITS);
+	canonicalWidth(wire, limitsFor(wire.version));
 	v6WireMap.set(wire, wire);
 	return wire;
 }
 
 /**
- * Validates a complete version-5 or version-6 state; no capacity authority is inferred from
+ * Validates a complete version-5, version-6 or version-7 state; no capacity authority is inferred from
  * unverified bytes. Messages of authors without a row (departed members) are allowed, within the
  * budget. A version-6 state's lanes, chunks, charges, sequences, and hash indexes are checked in full.
  * @param value - Untrusted state.
@@ -933,7 +959,7 @@ export function captureShippingChatSharesState(
 	expected?: ShippingChatSharesStateVersion
 ): ShippingChatSharesState {
 	const version = claimedVersion(value, expected);
-	if (version === 6) return wrapV6State(captureV6StateWire(value));
+	if (version !== 5) return wrapV6State(captureV6StateWire(value));
 	return captureV5State(value);
 }
 function captureV5State(value: unknown): ShippingChatSharesState {
@@ -1032,11 +1058,11 @@ function emptySharesBytes(capacity: ShippingChatShares): number {
 	const known = emptySharesBytesByCapacity.get(capacity);
 	if (known !== undefined) return known;
 	const bytes = canonicalWidth(
-		capacity.version === 3
+		capacity.version !== 2
 			? {
-					version: 6,
+					version: stateVersionOf(capacity.version),
 					capacity,
-					charges: { total: WIDEST },
+					charges: { total: limitsFor(stateVersionOf(capacity.version)).maxBytes },
 					lanes: [],
 					seq: MAX_SAFE,
 				}
@@ -1051,9 +1077,10 @@ const debugFull = (): boolean => {
 	return env?.TS_DRP_DEBUG_PROJECTION_FOLD === "1" || env?.TS_DRP_DEBUG_BLUEPRINT_PERSISTENT === "1";
 };
 
-function restoreV6Wire(bytes: Uint8Array): ShippingChatSharesV6Wire {
-	const wire = captureV6StateWire(decodeCanonical(bytes, LIMITS));
-	if (compareBytes(encodeCanonical(wire, LIMITS), bytes) !== 0)
+function restoreV6Wire(bytes: Uint8Array, version: 6 | 7): ShippingChatSharesV6Wire {
+	const limits = limitsFor(version);
+	const wire = captureV6StateWire(decodeCanonical(bytes, limits));
+	if (wire.version !== version || compareBytes(encodeCanonical(wire, limits), bytes) !== 0)
 		throw new TypeError("Chat shares state is not canonical");
 	return wire;
 }
@@ -1179,7 +1206,7 @@ function trustedChargesRecord(value: unknown): Readonly<Record<string, unknown>>
 }
 
 /**
- * Vertical Slice H (rows 321-324): O(1) version-6 lanes capture continuation.
+ * Vertical Slice H (rows 321-324): O(1) v6/v7 lanes capture continuation.
  * Returns the exact same canonical frozen `ShippingChatSharesV6Wire` as `restoreV6Wire(encodeCanonical(captureV6StateWire(value)))`
  * and throws wherever the full capture throws, while proving untouched lanes and chunks in O(1) via WeakMap proofs
  * and checking only modified chunks and buckets.
@@ -1194,9 +1221,10 @@ function continueSharedCaptureWire(
 	trustedFrozen = false
 ): ShippingChatSharesV6Wire {
 	const capacity = prior.capacity;
-	const full = (): ShippingChatSharesV6Wire => restoreV6Wire(shippingChatSharesStateBytes(value, 6));
+	const full = (): ShippingChatSharesV6Wire =>
+		restoreV6Wire(shippingChatSharesStateBytes(value, prior.version), prior.version);
 	const state = trustedFrozen ? trustedV6StateRecord(value) : record(value, STATE_KEYS[6]);
-	if (state.version !== 6 || !sameShares(state.capacity, capacity)) return full();
+	if (state.version !== prior.version || !sameShares(state.capacity, capacity)) return full();
 	const rawCharges = trustedFrozen ? trustedChargesRecord(state.charges) : record(state.charges, ["total"]);
 	const claimedTotal = integer(rawCharges.total);
 	if (Object.is(rawCharges.total, -0)) return full();
@@ -1204,6 +1232,7 @@ function continueSharedCaptureWire(
 	if (stateSeq < 1 || Object.is(state.seq, -0)) return full();
 	const rawLanes =
 		trustedFrozen && Array.isArray(state.lanes) ? (state.lanes as readonly unknown[]) : dense(state.lanes);
+	if (prior.version === 7 && rawLanes.length > MAX_LANES_V7) throw new TypeError("Too many Chat lanes");
 	const canReuseLanes = trustedFrozen && Object.isFrozen(rawLanes);
 	let lanes: ShippingChatLane[] | undefined = canReuseLanes ? undefined : [];
 	let freshSeq0 = -1;
@@ -1386,7 +1415,7 @@ function continueSharedCaptureWire(
 				}
 				if (rp === undefined) {
 					if (Array.isArray(rawRow) && (Object.is(rawRow[1], -0) || Object.is(rawRow[3], -0))) return full();
-					rp = captureLaneRow(rawRow, stateSeq, trustedFrozen);
+					rp = captureLaneRow(rawRow, stateSeq, prior.version, trustedFrozen);
 					isFresh = true;
 				}
 				const row = rp.row;
@@ -1819,7 +1848,7 @@ function continueSharedCaptureWire(
 	}
 	if (totalCharge !== claimedTotal) throw new TypeError("Chat shares charges differ from the window");
 	if (totalCharge > capacity.windowBytes) throw new TypeError("Chat shares window exceeds its budget");
-	if (totalRawBytes + 8 > LIMITS.maxBytes || totalItems + 64 > LIMITS.maxItems) return full();
+	if (totalRawBytes + 8 > limitsFor(prior.version).maxBytes || totalItems + 64 > LIMITS.maxItems) return full();
 
 	const frozenLanes: readonly ShippingChatLane[] =
 		lanes === undefined ? (rawLanes as readonly ShippingChatLane[]) : Object.freeze(lanes);
@@ -1836,7 +1865,7 @@ function continueSharedCaptureWire(
 		frozenLanes === rawLanes
 			? (value as ShippingChatSharesV6Wire)
 			: Object.freeze({
-					version: 6 as const,
+					version: prior.version,
 					capacity,
 					charges: frozenCharges,
 					lanes: frozenLanes,
@@ -1844,7 +1873,7 @@ function continueSharedCaptureWire(
 				});
 	if (debugFull()) {
 		const expected = full();
-		if (!canonicalValuesEqual(expected, result, LIMITS))
+		if (!canonicalValuesEqual(expected, result, limitsFor(prior.version)))
 			throw new Error("Chat shares capture continuation diverged from the full capture");
 	}
 	v6WireMap.set(result, result);
@@ -1866,12 +1895,13 @@ export function continueShippingChatSharesCapture(
 	}>,
 	value: unknown
 ): ShippingChatSharesState {
-	if (prior.capacity.version === 3) {
+	if (prior.capacity.version !== 2) {
+		const version: 6 | 7 = prior.capacity.version === 4 ? 7 : 6;
 		const priorWire =
 			v6WireMap.get(prior as object) ??
 			(prior.lanes !== undefined && prior.seq !== undefined
 				? Object.freeze({
-						version: 6 as const,
+						version,
 						capacity: prior.capacity,
 						charges: Object.freeze({
 							total: prior.lanes.reduce((sum, lane) => sum + lane[1], 0),
@@ -1881,7 +1911,7 @@ export function continueShippingChatSharesCapture(
 					})
 				: undefined);
 		if (priorWire !== undefined) return wrapV6State(continueSharedCaptureWire(priorWire, value));
-		return restoreShippingChatSharesState(shippingChatSharesStateBytes(value, 6), 6);
+		return restoreShippingChatSharesState(shippingChatSharesStateBytes(value, version), version);
 	}
 	const full = (): ShippingChatSharesState => restoreShippingChatSharesState(shippingChatSharesStateBytes(value, 5), 5);
 	const state = record(value, ["version", "messages", "capacity"]);
@@ -1948,11 +1978,12 @@ export function continueShippingChatSharesCapture(
 export function shippingChatSharesStateBytes(value: unknown, expected?: ShippingChatSharesStateVersion): Uint8Array {
 	const existingV6 = value !== null && typeof value === "object" ? v6WireMap.get(value) : undefined;
 	if (existingV6 !== undefined) {
-		if (expected !== undefined && expected !== 6) throw new TypeError("Chat shares version is invalid");
-		return encodeCanonical(existingV6, LIMITS);
+		if (expected !== undefined && expected !== existingV6.version)
+			throw new TypeError("Chat shares version is invalid");
+		return encodeCanonical(existingV6, limitsFor(existingV6.version));
 	}
 	const version = claimedVersion(value, expected);
-	if (version === 6) return encodeCanonical(captureV6StateWire(value), LIMITS);
+	if (version !== 5) return encodeCanonical(captureV6StateWire(value), limitsFor(version));
 	return encodeCanonical(captureV5State(value), LIMITS);
 }
 /**
@@ -1964,11 +1995,11 @@ export function restoreShippingChatSharesState(
 	bytes: Uint8Array,
 	expected?: ShippingChatSharesStateVersion
 ): ShippingChatSharesState {
-	const decoded = decodeCanonical(bytes, LIMITS);
+	const decoded = decodeCanonical(bytes, limitsFor(expected ?? 7));
 	const version = claimedVersion(decoded, expected);
-	if (version === 6) {
+	if (version !== 5) {
 		const wire = captureV6StateWire(decoded);
-		if (compareBytes(encodeCanonical(wire, LIMITS), bytes) !== 0)
+		if (compareBytes(encodeCanonical(wire, limitsFor(version)), bytes) !== 0)
 			throw new TypeError("Chat shares state is not canonical");
 		return wrapV6State(wire);
 	}
@@ -2011,11 +2042,68 @@ function readAcl(exactCanonicalLatchedAclBytes: Uint8Array): ChatAcl {
 	});
 }
 
+// Existing members retain custody even after losing Writer. Departures free slots
+// before the remaining writers are considered in canonical ACL order.
+function shareQueue(
+	capacity: ShippingChatShares,
+	members: ReadonlySet<string>,
+	writers: readonly string[]
+): { retained: readonly ShippingChatShareRow[]; next: readonly string[]; overflow: readonly string[] } {
+	const retained = capacity.allocations.filter(([author]) => members.has(author));
+	const held = new Set(retained.map(([author]) => author));
+	const waiting = writers.filter((author) => !held.has(author));
+	const slots = holderLimit(stateVersionOf(capacity.version)) - retained.length;
+	return { retained, next: waiting.slice(0, slots), overflow: waiting.slice(slots) };
+}
+
+export interface ChatShareTelemetry {
+	readonly shareHoldersCount: number;
+	readonly maxShareHolders: number;
+	readonly unsharedWriters: readonly string[];
+	readonly overflowWriters: readonly string[];
+	readonly shareCapReached: boolean;
+}
+
+/**
+ * Count installed shares, including custody rows retained by non-writers.
+ * @param capacity - Current shares, absent before open and on lifetime or fixed-window rooms.
+ * @param acl - Current latched ACL.
+ * @returns Current occupancy and writers without installed shares.
+ */
+export function chatShareTelemetry(capacity: ShippingChatShares | undefined, acl: unknown): ChatShareTelemetry {
+	const held = new Set(capacity?.allocations.map(([author]) => author));
+	const maxShareHolders = capacity === undefined ? 0 : holderLimit(stateVersionOf(capacity.version));
+	const members: unknown = acl && typeof acl === "object" ? Reflect.get(acl, "members") : undefined;
+	const active = new Set<string>();
+	const writers: string[] = [];
+	if (capacity && acl && typeof acl === "object" && Array.isArray(members)) {
+		for (const member of members) {
+			if (!member || typeof member !== "object") continue;
+			const author: unknown = Reflect.get(member, "author"),
+				groups: unknown = Reflect.get(member, "groups");
+			if (typeof author === "string") active.add(author);
+			if (
+				typeof author === "string" &&
+				(Reflect.get(acl, "permissionless") === true || (Array.isArray(groups) && groups.includes("writer")))
+			)
+				writers.push(author);
+		}
+	}
+	const overflowWriters = Object.freeze(capacity ? shareQueue(capacity, active, writers.sort()).overflow : []);
+	return {
+		overflowWriters,
+		shareHoldersCount: held.size,
+		maxShareHolders,
+		unsharedWriters: Object.freeze(writers.filter((author) => !held.has(author))),
+		shareCapReached: maxShareHolders > 0 && (held.size === maxShareHolders || overflowWriters.length > 0),
+	};
+}
+
 /**
  * Sole NEW-genesis owner of the shares formats: a share from checkpoint 0 for each genesis Writer
- * (the first 16 in author order). It grants no portable authentication.
+ * (in author order up to the format limit). It grants no portable authentication.
  * @param input - The exact canonical genesis ACL, and the state version (5, artifact v5, unless
- * given; 6 for artifact v6, whose empty window carries zero charges).
+ * given; 6 or 7 for the lane formats).
  * @returns The exact canonical genesis state.
  */
 export function createShippingChatSharesGenesisStateBytes(
@@ -2023,11 +2111,11 @@ export function createShippingChatSharesGenesisStateBytes(
 ): Uint8Array {
 	const version = input.version ?? 5;
 	const acl = readAcl(input.exactCanonicalLatchedAclBytes);
-	const rows = acl.writers.slice(0, SHIPPING_CHAT_SHARE_HOLDERS).map((author) => [author, 0] as const);
+	const rows = acl.writers.slice(0, holderLimit(version)).map((author) => [author, 0] as const);
 	const capacity = split(acl.objectId, rows, version);
 	return shippingChatSharesStateBytes(
-		version === 6
-			? { version: 6, capacity, charges: { total: 0 }, lanes: [], seq: 1 }
+		version !== 5
+			? { version, capacity, charges: { total: 0 }, lanes: [], seq: 1 }
 			: { version: 5, messages: [], capacity },
 		version
 	);
@@ -2036,7 +2124,7 @@ export function createShippingChatSharesGenesisStateBytes(
 /**
  * The share formula for a checkpoint: keep the row of every ACL member (Writer, or a member that
  * lost `writer` and keeps custody of its old work), add a row from the next checkpoint for each
- * Writer without one, in author order, while there are fewer than 16 rows, drop rows of authors
+ * Writer without one, in author order, while shares remain, drop rows of authors
  * absent from the ACL, and split the budget equally. It reads no messages, and it is idempotent:
  * applied to its own result it returns that result, so every share update admitted in a
  * checkpoint has the same content.
@@ -2049,16 +2137,11 @@ export function shareShippingChatWindow(
 	const current = captureShares(input.capacity);
 	const acl = readAcl(input.exactCanonicalLatchedAclBytes);
 	if (acl.objectId !== current.basisObjectId) throw new TypeError("Chat shares basis differs from the ACL");
-	const rows: (readonly [string, number])[] = current.allocations
-		.filter(([author]) => acl.members.has(author))
-		.map(([author, , since]) => [author, since] as const);
-	const held = new Set(rows.map(([author]) => author));
-	for (const writer of acl.writers) {
-		if (rows.length >= SHIPPING_CHAT_SHARE_HOLDERS) break;
-		if (!held.has(writer)) rows.push([writer, acl.epoch + 1]);
-	}
+	const { retained, next } = shareQueue(current, acl.members, acl.writers);
+	const rows: (readonly [string, number])[] = retained.map(([author, , since]) => [author, since] as const);
+	for (const writer of next) rows.push([writer, acl.epoch + 1]);
 	rows.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
-	return split(current.basisObjectId, rows, current.version === 3 ? 6 : 5);
+	return split(current.basisObjectId, rows, stateVersionOf(current.version));
 }
 
 /**
@@ -2097,7 +2180,7 @@ function windowSize(message: ShippingChatMessage): number {
 function reclaimV6Lanes(lanes: ShippingChatLane[], capacity: ShippingChatShares, total: number): number {
 	const allocs = capacity.allocations;
 	let currentTotal = total;
-	while (currentTotal > capacity.windowBytes) {
+	while (currentTotal > capacity.windowBytes || (capacity.version === 4 && lanes.length > MAX_LANES_V7)) {
 		let depIdx = -1;
 		let depSeq = MAX_SAFE + 1;
 		let surIdx = -1;
@@ -2152,7 +2235,7 @@ function applyV6Step(state: ShippingChatSharesV6Wire, step: Step): ShippingChatS
 	if (step.kind === "update") {
 		if (state.charges.total <= step.capacity.windowBytes) {
 			return Object.freeze({
-				version: 6 as const,
+				version: state.version,
 				capacity: step.capacity,
 				charges: state.charges,
 				lanes: state.lanes,
@@ -2162,7 +2245,7 @@ function applyV6Step(state: ShippingChatSharesV6Wire, step: Step): ShippingChatS
 		const lanes = [...state.lanes];
 		const total = reclaimV6Lanes(lanes, step.capacity, state.charges.total);
 		return Object.freeze({
-			version: 6 as const,
+			version: state.version,
 			capacity: step.capacity,
 			charges: Object.freeze({ total }),
 			lanes: Object.freeze(lanes),
@@ -2187,7 +2270,7 @@ function applyV6Step(state: ShippingChatSharesV6Wire, step: Step): ShippingChatS
 						const nextLanes = [...state.lanes];
 						nextLanes[lanePos] = Object.freeze([lane[0], lane[1], refreshed, lane[3]] as const);
 						return Object.freeze({
-							version: 6 as const,
+							version: state.version,
 							capacity: state.capacity,
 							charges: state.charges,
 							lanes: Object.freeze(nextLanes),
@@ -2199,6 +2282,10 @@ function applyV6Step(state: ShippingChatSharesV6Wire, step: Step): ShippingChatS
 		}
 	}
 	const bytes = flatRecordBytes(message.clientOperationId, message.displayTimeMs, message.text);
+	if (state.version === 7) {
+		const share = state.capacity.allocations.find(([author]) => author === message.author);
+		if (share === undefined || bytes > share[1]) throw new TypeError("Chat message exceeds the current share");
+	}
 	const row: ShippingChatLaneRow = Object.freeze([
 		message.clientOperationId,
 		message.displayTimeMs,
@@ -2229,7 +2316,7 @@ function applyV6Step(state: ShippingChatSharesV6Wire, step: Step): ShippingChatS
 	}
 	const total = reclaimV6Lanes(nextLanes, state.capacity, state.charges.total + bytes);
 	return Object.freeze({
-		version: 6 as const,
+		version: state.version,
 		capacity: state.capacity,
 		charges: Object.freeze({ total }),
 		lanes: Object.freeze(nextLanes),
@@ -2374,8 +2461,7 @@ type Step =
  * One exact native reservation owner per checkpoint. Writer identity, signatures and causal order
  * stay native. A holder whose row is in the checkpoint's base (from an earlier checkpoint) may add
  * at most the allowance in canonical message bytes within the checkpoint (distinct identities,
- * exact retries of window messages included). The allowance is at most every guarantee, so the
- * reclaim rule never removes a message admitted in the same checkpoint. A share update is
+ * exact retries of window messages included). Each allowance fits its holder's base guarantee. A share update is
  * admitted from an admin, for this checkpoint's epoch and ACL, with exactly the formula's rows;
  * the formula reads no messages and is idempotent, so the result never depends on order, and
  * journal replay and the creator's closed-postimage transcript check accept what was admitted.
@@ -2407,12 +2493,13 @@ export function createShippingChatSharesAdmissionPolicy(
 		input.authenticatedApplicationStateBytes ??
 		input.authenticatedClosedApplicationStateBytes ??
 		input.exactCanonicalGenesisStateBytes;
-	const baseV6Wire = version === 6 ? restoreV6Wire(baseBytes) : undefined;
+	const baseV6Wire = version !== 5 ? restoreV6Wire(baseBytes, version) : undefined;
 	const base = baseV6Wire !== undefined ? wrapV6State(baseV6Wire) : restoreShippingChatSharesState(baseBytes, version);
 	// Who may add work in this checkpoint: rows of its base from an earlier checkpoint. (In the
 	// creator's check over the closed postimage, rows added in this checkpoint carry the next one.)
-	const holders = new Map(base.capacity.allocations.map(([author, , since]) => [author, since]));
-	const allowance = base.capacity.allowanceBytes;
+	const holders = new Map(base.capacity.allocations.map((row) => [row[0], row]));
+	const ceiling =
+		version === 7 ? shippingChatSharesAllowanceBytes(base.capacity.basisObjectId, 6) : base.capacity.allowanceBytes;
 	// The only share update this checkpoint admits.
 	let updateRows: ShippingChatShares | undefined;
 	let updateBytes: Uint8Array | undefined;
@@ -2514,7 +2601,7 @@ export function createShippingChatSharesAdmissionPolicy(
 						() => {
 							if (released) throw new TypeError("Chat shares inheritance was released");
 							capacity = inherited.capacity;
-							if (version === 6) {
+							if (version !== 5) {
 								v6State = v6WireMap.get(inherited) ?? captureV6StateWire(recordValue.applicationState);
 							} else {
 								window = [...inherited.messages];
@@ -2567,15 +2654,15 @@ export function createShippingChatSharesAdmissionPolicy(
 				}
 				if (planned.size > 0) {
 					// Only a holder whose row is in this checkpoint's base adds messages.
-					const since = holders.get(author);
-					if (since === undefined || since > input.epoch) return rejected("capacity");
+					const holder = holders.get(author);
+					if (holder === undefined || holder[2] > input.epoch) return rejected("capacity");
 					// This checkpoint's charge: every distinct identity of this author reserved in the
 					// checkpoint (pending or committed), exact retries of window messages included. The
 					// carried charge holds the entries' part; the reservation adds its identities new to it.
 					checkCharges();
 					let used = checkpointCharges.get(author) ?? 0;
 					for (const [key, value] of planned) if (!entries.has(key)) used += value.bytes.byteLength;
-					if (used > allowance) return rejected("capacity");
+					if (used > Math.min(holder[1], ceiling)) return rejected("capacity");
 				}
 				// The joined window (committed work plus this reservation) passes the state check under LIMITS before
 				// anything is admitted. For version 6, persistent chunked lanes keep reserve and commit O(1) in the
@@ -2716,7 +2803,7 @@ function displacedOperationIdentity(operation: Readonly<Record<string, unknown>>
 }
 
 /**
- * The v5 application: one genuine compiled kernel (`v3-shipping-chat.v5`); the native policy owns
+ * The shares application: one genuine compiled kernel per format; the native policy owns
  * per-checkpoint admission and the share-update check.
  * @param input - The shares catalog, its digest and the exact genesis ACL.
  * @param readResourceBases - Track Q's exact catalog-entry and material check for the ordinary
@@ -2736,17 +2823,23 @@ export async function createShippingChatSharesApplication(
 	const resolved = catalog.resolve(blueprintDigest);
 	if (
 		resolved.artifactId !== SHIPPING_CHAT_SHARES_ARTIFACT_ID &&
-		resolved.artifactId !== SHIPPING_CHAT_SHARED_ARTIFACT_ID
+		resolved.artifactId !== SHIPPING_CHAT_SHARED_ARTIFACT_ID &&
+		resolved.artifactId !== SHIPPING_CHAT_V7_ARTIFACT_ID
 	)
 		throw new TypeError("shipping Chat shares artifact differs");
-	// v5 holds state version 5; v6 holds state version 6 (the charges ride in the state).
-	const version: ShippingChatSharesStateVersion = resolved.artifactId === SHIPPING_CHAT_SHARED_ARTIFACT_ID ? 6 : 5;
+	// Every artifact signs its own state and capacity versions.
+	const version: ShippingChatSharesStateVersion =
+		resolved.artifactId === SHIPPING_CHAT_V7_ARTIFACT_ID
+			? 7
+			: resolved.artifactId === SHIPPING_CHAT_SHARED_ARTIFACT_ID
+				? 6
+				: 5;
 	const genesisBytes = createShippingChatSharesGenesisStateBytes({
 		exactCanonicalLatchedAclBytes: new Uint8Array(input.exactCanonicalGenesisLatchedAclBytes),
 		version,
 	});
 	const restoreWire = (bytes: Uint8Array): ShippingChatSharesV6Wire | ShippingChatSharesState =>
-		version === 6 ? restoreV6Wire(bytes) : restoreShippingChatSharesState(bytes, 5);
+		version !== 5 ? restoreV6Wire(bytes, version) : restoreShippingChatSharesState(bytes, 5);
 	const genesis = restoreWire(genesisBytes);
 	const projectionWireStates = new WeakMap<ShippingChatProjection, ShippingChatSharesV6Wire>();
 	const EMPTY_LIST: readonly never[] = Object.freeze([]);
@@ -2782,12 +2875,12 @@ export async function createShippingChatSharesApplication(
 			epoch,
 		});
 	const stateOf = (projection: ShippingChatProjection): ShippingChatSharesV6Wire | ShippingChatSharesState => {
-		if (version === 6) {
+		if (version !== 5) {
 			const known = projectionWireStates.get(projection);
 			if (known !== undefined) return known;
 			if (projection.lanes !== undefined && projection.seq !== undefined && projection.charges !== undefined) {
 				return {
-					version: 6,
+					version,
 					capacity: projection.capacity as ShippingChatShares,
 					charges: { total: projection.charges.total },
 					lanes: projection.lanes,
@@ -2811,16 +2904,8 @@ export async function createShippingChatSharesApplication(
 		expectedBlueprintDigest: blueprintDigest,
 		exactArtifactBytes: resolved.exactArtifactBytes,
 	});
-	// Ordinary resource bound: Track Q's rule and value (approved 2026-10-20), unchanged by v5 and v6.
-	// Every v5 and v6 state passes `captureShippingChatSharesState`, which encodes it under
-	// SHIPPING_CHAT_CAPACITY_STATE_LIMITS: the reducer keeps the window's message records within
-	// `windowBytes`, which is 32,768 bytes less the empty state with that many rows at their widest
-	// values (for v6 also the charges, each at most `windowBytes`, at their widest), and there are at
-	// most 16 rows; the projection and migration re-capture every state;
-	// and the admission policy captures the joined window of every reservation and every inherited
-	// state before admitting it. So that ceiling dominates every state, for any material; it reads
-	// no operation. Planning only: it grants no validity, admission, authority or credit, and the
-	// room re-checks every base under it.
+	// Admission, projection and migration all capture under the format's ceiling.
+	// Quote that same bound only for authenticated, canonical bases of this format.
 	const resourceCatalog: ResourceCatalog = Object.freeze({
 		blueprintDigest: resolved.blueprintDigest,
 		artifactId: resolved.artifactId,
@@ -2836,7 +2921,7 @@ export async function createShippingChatSharesApplication(
 		// Only authenticated states of this format: captured, canonical, within the ceiling.
 		for (const base of bases) restoreWire(base);
 		return true;
-	}, LIMITS);
+	}, limitsFor(version));
 	const readOrdinaryApplicationResourceBound = resourceBound.reader;
 	const projector = shippingChatProjector<ShippingChatProjection>({
 		blueprintDigest,
@@ -2844,17 +2929,18 @@ export async function createShippingChatSharesApplication(
 		genesis,
 		restore: restoreWire,
 		finish: (state, epoch) => {
-			if (version === 6) {
+			if (version !== 5) {
 				const wire = captureV6StateWire(state, state !== null && typeof state === "object" && Object.isFrozen(state));
-				const bytes = encodeCanonical(wire, LIMITS);
-				if (!canonicalValuesEqual(decodeCanonical(bytes, LIMITS), wire, LIMITS))
+				if (wire.version !== version) throw new TypeError("Chat shares version differs");
+				const bytes = encodeCanonical(wire, limitsFor(version));
+				if (!canonicalValuesEqual(decodeCanonical(bytes, limitsFor(version)), wire, limitsFor(version)))
 					throw new TypeError("Chat shares state is not canonical");
 				return projectionOfV6(wire, epoch);
 			}
 			return projectionOf(restoreShippingChatSharesState(shippingChatSharesStateBytes(state, 5), 5), epoch);
 		},
 		continueFinish: (prior, state, epoch) => {
-			if (version === 6) {
+			if (version !== 5) {
 				const priorWire = projectionWireStates.get(prior);
 				const wire =
 					priorWire !== undefined
@@ -2863,7 +2949,7 @@ export async function createShippingChatSharesApplication(
 								state,
 								state !== null && typeof state === "object" && Object.isFrozen(state)
 							)
-						: restoreV6Wire(shippingChatSharesStateBytes(state, 6));
+						: restoreV6Wire(shippingChatSharesStateBytes(state, version), version);
 				return projectionOfV6(wire, epoch);
 			}
 			return projectionOf(
@@ -2893,7 +2979,10 @@ export async function createShippingChatSharesApplication(
 		},
 		canonicalBlueprintPackageBytes: resolved.canonicalBlueprintPackageBytes,
 		snapshotReadPolicy: "authenticated-public" as const,
-		bootstrapOperation: Object.freeze({ action: "causalJoin", capacity: genesis.capacity }),
+		// V7 already authenticates capacity in genesis. Do not replicate the entire roster in every writer’s join.
+		bootstrapOperation: Object.freeze(
+			version === 7 ? { action: "causalJoin" } : { action: "causalJoin", capacity: genesis.capacity }
+		),
 		// Share updates are batchable so that they can carry a displacement policy (the room requires
 		// the policy keys to be exactly the batchable actions): one that misses its checkpoint
 		// expires, and the admin's page issues it again in the next checkpoint.
