@@ -27,6 +27,7 @@ import {
 import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
 
 import {
+	joinNativeReservedRead,
 	nativeReadonlyTransaction,
 	nativeReadReservationCheck,
 	nativeReadReservationTransaction,
@@ -1624,7 +1625,7 @@ export function createInternalSealVoteStore(
 					);
 				});
 			});
-			await (nativeReadReservationCheck(transaction) ?? transactionComplete(transaction));
+			await (joinNativeReservedRead(transaction) ?? transactionComplete(transaction));
 			if (state === undefined) {
 				return Object.freeze({
 					durableCommitQcCount: 0,

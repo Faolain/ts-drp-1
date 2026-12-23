@@ -83,8 +83,8 @@ import {
 	attachSharedRoomReadParticipant,
 	captureNativeReadReservationInput,
 	isNativeReadReservationTransaction,
+	joinNativeReservedRead,
 	nativeReadonlyTransaction,
-	nativeReadReservationCheck,
 	NativeReadReservationOwner,
 	type NativeReadReservationPort,
 	nativeReadReservationTransaction,
@@ -194,7 +194,7 @@ function requestResult<T>(request: IDBRequest<T>): Promise<T> {
 }
 
 function transactionComplete(transaction: IDBTransaction): Promise<void> {
-	const held = nativeReadReservationCheck(transaction);
+	const held = joinNativeReservedRead(transaction);
 	if (held !== undefined) return held;
 	return new Promise((resolve, reject) => {
 		transaction.addEventListener("complete", () => resolve(), { once: true });
@@ -1138,7 +1138,7 @@ function captureSignedRawScope(input: LiveJournalSignedAnchorReadInput, raw: unk
 }
 
 function signedTransactionTerminal(transaction: IDBTransaction): Promise<boolean> {
-	const held = nativeReadReservationCheck(transaction);
+	const held = joinNativeReservedRead(transaction);
 	if (held !== undefined)
 		return held.then(
 			() => true,
@@ -2378,7 +2378,7 @@ function createJournalStoreOver(
 				});
 			});
 			[result] = await Promise.all([observation, transactionComplete(transaction)]);
-			await nativeReadReservationCheck(transaction);
+			await joinNativeReservedRead(transaction);
 		} catch {
 			return failed("substrate-failure");
 		}
@@ -2415,7 +2415,7 @@ function createJournalStoreOver(
 				// A failed request must still join its admitted transaction terminal.
 			}
 			if (!(await terminal) || result === undefined) return failed("substrate-failure");
-			await nativeReadReservationCheck(transaction);
+			await joinNativeReservedRead(transaction);
 		} catch {
 			return failed("substrate-failure");
 		}
@@ -2484,7 +2484,7 @@ function createJournalStoreOver(
 				/* Join the admitted transaction even when its request fails. */
 			}
 			if (!(await terminal) || result === undefined) return failed("substrate-failure");
-			await nativeReadReservationCheck(transaction);
+			await joinNativeReservedRead(transaction);
 		} catch {
 			return failed("substrate-failure");
 		}
@@ -2690,9 +2690,9 @@ function createJournalStoreOver(
 				)
 					heldRetirementImage = undefined;
 				const basis = heldRetirementImage;
-				let captured: Pick<RetirementSnapshot, "control" | "image" | "frames">;
+				let captured: Pick<RetirementSnapshot, "control" | "image" | "frames"> | undefined;
 				if (transaction !== undefined && basis !== undefined) {
-					captured = {
+					const reused = {
 						control:
 							basis.controlBytes === undefined
 								? null
@@ -2703,9 +2703,10 @@ function createJournalStoreOver(
 					// Content is immutable under native exclusion, but currency is not
 					// cached: enter the original request turn and check this exact book.
 					await runNativeReservedRead(database, () => transactionComplete(transaction));
-					if (nativeReadReservationTransaction(database) !== transaction)
-						throw new Error("NATIVE_READ_RESERVATION_RELEASED");
-				} else captured = await readRetirementSnapshot(objectId, undefined, true);
+					// Released meanwhile: the reuse ends with the view, and the image is read afresh.
+					if (nativeReadReservationTransaction(database) === transaction) captured = reused;
+				}
+				captured ??= await readRetirementSnapshot(objectId, undefined, true);
 				const afterCapture = unavailable();
 				if (afterCapture !== undefined) return afterCapture;
 				if (captured.image.scopeCount === 0) return failed("not-installed");

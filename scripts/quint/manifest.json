@@ -6747,6 +6747,50 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/creator-sealed-successor-retry.qnt",
+			"modules": [
+				{
+					"main": "creatorSealedSuccessorRetry",
+					"step": "step",
+					"tests": [
+						"adoptFailsTest",
+						"forgetServeBrokenTest",
+						"recloseSealedBrokenTest",
+						"rollTest",
+						"serveFailsTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"neverResumed",
+								"neverFinished"
+							],
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initRecloseSealed",
+							"invariants": [
+								"neverRefused"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initForgetServe",
+							"invariants": [
+								"servedBeforeAdopted"
+							]
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/successor-serving-tail-hold.qnt",
 			"modules": [
 				{

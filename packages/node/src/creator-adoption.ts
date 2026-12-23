@@ -813,8 +813,9 @@ async function readCreatorSuccessorExportMaterial(
 				throw new CreatorSuccessorExportUnavailable(
 					"creator successor authenticated none export companions are unavailable"
 				);
-			if (!(await reader.checkCurrency()).ok)
-				throw new TypeError("creator successor bounded native export source changed");
+			const currency = await reader.checkCurrency();
+			if (!currency.ok)
+				throw new TypeError("creator successor bounded native export source changed", { cause: currency });
 			if (exportAccounting !== undefined) {
 				await checkExportFloor?.();
 				if (
