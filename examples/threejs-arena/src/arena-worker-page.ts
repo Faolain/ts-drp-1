@@ -6,6 +6,7 @@
 import { acquireBrowserIdentity } from "@ts-drp/example-browser-network";
 import {
 	forwardV3RoomWorkerObservation,
+	requestBrowserVoterPersistence,
 	V3_ROOM_WORKER_ERROR_CODECS,
 	v3RoomWorkerPeerCacheKeys,
 } from "@ts-drp/example-v3-room";
@@ -36,6 +37,8 @@ export async function mainWithRoomWorker(fallback: () => Promise<void>): Promise
 	});
 	const config = getArenaNetworkConfigFromEnv(env);
 	const init: ArenaWorkerInit = { seed: identity.seed };
+	// Workers can observe persistence but only the page can request it.
+	void requestBrowserVoterPersistence();
 	const onDiagnostic = forwardV3RoomWorkerObservation();
 
 	let handle: ReturnType<typeof openRoomWorker<ArenaWorkerCommands>>;

@@ -68,6 +68,7 @@ const config = defineConfig({
 				"packages/control-plane/src/creator-trust-checkpoint-advance.ts"
 			),
 			"@ts-drp/keychain/rotation": path.resolve(__dirname, "packages/keychain/src/rotation.ts"),
+			"@ts-drp/keychain/internal/browser-seal": path.resolve(__dirname, "packages/keychain/src/browser-seal-port.ts"),
 			"@ts-drp/keychain/finality": path.resolve(__dirname, "packages/keychain/src/finality.ts"),
 			"@ts-drp/keychain": path.resolve(__dirname, "packages/keychain/src/index.ts"),
 			"@ts-drp/network/seal": path.resolve(__dirname, "packages/network/src/seal.ts"),

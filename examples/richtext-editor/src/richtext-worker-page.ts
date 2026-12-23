@@ -4,6 +4,7 @@
 import { acquireBrowserIdentity } from "@ts-drp/example-browser-network";
 import {
 	forwardV3RoomWorkerObservation,
+	requestBrowserVoterPersistence,
 	V3_ROOM_WORKER_ERROR_CODECS,
 	v3RoomWorkerPeerCacheKeys,
 } from "@ts-drp/example-v3-room";
@@ -22,6 +23,10 @@ import {
 	type RichTextWorkerReady,
 } from "./richtext-worker-contract";
 
+/**
+ * @param fallback - Opens the editor on the main thread.
+ * @returns Completion of worker startup or fallback.
+ */
 export async function mainWithRoomWorker(fallback: () => Promise<void>): Promise<void> {
 	const identity = await acquireBrowserIdentity({
 		lockPrefix: "ts-drp:richtext-editor:v1:identity-slot",
@@ -29,6 +34,8 @@ export async function mainWithRoomWorker(fallback: () => Promise<void>): Promise
 	});
 	const config = getRichTextNetworkConfigFromEnv(env);
 	const init: RichTextWorkerInit = { seed: identity.seed };
+	// Workers can observe persistence but only the page can request it.
+	void requestBrowserVoterPersistence();
 	const onDiagnostic = forwardV3RoomWorkerObservation();
 
 	let handle: ReturnType<typeof openRoomWorker<RichTextWorkerCommands>>;

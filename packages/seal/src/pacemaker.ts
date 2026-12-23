@@ -274,6 +274,10 @@ export function createSealPacemaker(
 				}
 				const nextRound = before.enteredRound + 1;
 				const result = await voter.roundChange({ expectedRevision: before.revision, round: nextRound });
+				if (plainRecord(result) && result.ok === false && result.reason === "WITNESS_UNAVAILABLE") {
+					schedule();
+					return;
+				}
 				if (!plainRecord(result) || result.ok !== true) {
 					phase = "terminal";
 					return;

@@ -322,6 +322,12 @@ function emptyArchiveSnapshot(): RichTextArchiveSnapshot {
 	return Object.freeze({ archiveRootDigest: null, treeSize: 0, entries: Object.freeze([]) });
 }
 
+/**
+ * @param node - Authenticated editor node.
+ * @param onSnapshot - Receives updated room snapshots.
+ * @param roomHeadAuthorityForOpen - Factory for the room head authority.
+ * @returns The editor room controls.
+ */
 export function createRichTextRoom(
 	node: DRPNode,
 	onSnapshot: (snapshot: RichTextRoomSnapshot) => void,
@@ -740,6 +746,10 @@ export function createRichTextRoom(
 			});
 
 			hostMigration = openV3RoomHostMigration({
+				browserCustody: {
+					custodyMode: "fate-shared-webcrypto",
+					correlatedEvictionTrustLabel: "Browser quorum · simultaneous eviction may stall the room",
+				},
 				isCreator,
 				node,
 				objectId: selectedDocId,
@@ -1101,13 +1111,7 @@ export function createRichTextRoom(
 		async hostMigrationQuorum2of3(targetPeerIds?: readonly string[]): Promise<HostMigrationState> {
 			if (hostMigration === undefined || closeRequested) throw new TypeError("richtext room is not open");
 			const candidatePeers =
-				targetPeerIds !== undefined
-					? targetPeerIds
-					: hostMigration
-							.state()
-							.availablePeers.filter((peer) => peer.connected)
-							.slice(0, 2)
-							.map((peer) => peer.peerId);
+				targetPeerIds !== undefined ? targetPeerIds : hostMigration.state().quorumPeerIds.slice(0, 2);
 			await authorizeSignerHosts(candidatePeers);
 			const next = await hostMigration.upgradeToLobbyQuorum(targetPeerIds);
 			await authorizeSignerHosts(next.signerPeers);
@@ -1117,13 +1121,7 @@ export function createRichTextRoom(
 		async hostMigrationBft3of4(targetPeerIds?: readonly string[]): Promise<HostMigrationState> {
 			if (hostMigration === undefined || closeRequested) throw new TypeError("richtext room is not open");
 			const candidatePeers =
-				targetPeerIds !== undefined
-					? targetPeerIds
-					: hostMigration
-							.state()
-							.availablePeers.filter((peer) => peer.connected)
-							.slice(0, 3)
-							.map((peer) => peer.peerId);
+				targetPeerIds !== undefined ? targetPeerIds : hostMigration.state().quorumPeerIds.slice(0, 3);
 			await authorizeSignerHosts(candidatePeers);
 			const next = await hostMigration.upgradeToBft(targetPeerIds);
 			await authorizeSignerHosts(next.signerPeers);

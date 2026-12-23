@@ -95,6 +95,35 @@ export interface PacemakerKeychainModule {
 
 export interface PacemakerCandidateModules {
 	readonly browser: Readonly<{
+		openBrowserQuorumVoter(input: {
+			databaseName: string;
+			policy: Readonly<{
+				custodyMode: "external-witness";
+				signer: unknown;
+				signerPublicKey: Uint8Array;
+				witness: Readonly<{
+					epochBinding: "first-enrollment";
+					reserve(
+						slot: Readonly<{
+							objectId: string;
+							signerPeerId: string;
+							epoch: number;
+							round: number;
+							step: string;
+							targetDigest: string;
+						}>,
+						enrollmentId: string
+					): Promise<boolean | "STORAGE_LOSS">;
+				}>;
+			}>;
+		}): Promise<
+			Readonly<{
+				close(): Promise<void>;
+				expectedStorageIncarnation: string;
+				signer: unknown;
+				store: object;
+			}>
+		>;
 		openBrowserSealVoteStore(input: { databaseName: string }): Promise<
 			Readonly<{
 				close(): Promise<void>;

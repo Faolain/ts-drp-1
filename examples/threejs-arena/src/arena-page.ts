@@ -156,6 +156,7 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 	const ephAgeValue = requiredEl<HTMLSpanElement>("ephAgeValue");
 	const blocksCountValue = requiredEl<HTMLSpanElement>("blocksCountValue");
 	const lastIssueMsValue = requiredEl<HTMLSpanElement>("lastIssueMsValue");
+	const hmCustody = requiredEl<HTMLSpanElement>("hmCustody");
 	const hmTopologyPill = requiredEl<HTMLSpanElement>("hmTopologyPill");
 	const hmEpochValue = requiredEl<HTMLSpanElement>("hmEpochValue");
 	const hmRolePill = requiredEl<HTMLSpanElement>("hmRolePill");
@@ -305,6 +306,11 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 
 		// Update Host Migration / Quorum HUD
 		hmTopologyPill.textContent = hm.topologyLabel;
+		hmCustody.hidden = hm.quorum < 2;
+		const health = hm.custodyHealth;
+		hmCustody.textContent = health
+			? `${health.trustLabel} · ${health.storagePersisted ? "persistent" : "best effort"}${health.needsProactiveHandoff ? " · plan early handoff" : ""}`
+			: "Quorum custody unavailable";
 		hmEpochValue.textContent = `Ep ${hm.epoch} · ${hm.signerIds.length} signer${hm.signerIds.length === 1 ? "" : "s"} · q=${hm.quorum}`;
 		const roleLabels: Record<HostMigrationState["localRole"], string> = {
 			leader: "Leader",
@@ -347,8 +353,8 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 
 		const canManageHost = currentSnap.ready && hm.ready && hm.localRole === "leader" && hm.pendingAction === null;
 		hmBackupBtn.disabled = !(canManageHost && connectedPeers.length >= 1);
-		hmQuorum23Btn.disabled = !(canManageHost && connectedPeers.length >= 2);
-		hmBft34Btn.disabled = !(canManageHost && connectedPeers.length >= 3);
+		hmQuorum23Btn.disabled = !(canManageHost && hm.quorumPeerIds.length >= 2);
+		hmBft34Btn.disabled = !(canManageHost && hm.quorumPeerIds.length >= 3);
 		hmHandoffBtn.disabled = !(canManageHost && connectedPeers.length >= 1);
 
 		hmBackupBtn.title = hmBackupBtn.disabled
@@ -358,14 +364,17 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 			: "Promote target peer to 1-of-2 Backup Co-Host (auto-failover if Creator drops)";
 		hmQuorum23Btn.title = hmQuorum23Btn.disabled
 			? canManageHost
-				? `Requires 2 connected peers (have ${connectedPeers.length})`
+				? `Requires 2 custody-ready peers (have ${hm.quorumPeerIds.length})`
 				: "Active host/leader only"
 			: "Upgrade room to 2-of-3 delegated Lobby Quorum";
 		hmBft34Btn.title = hmBft34Btn.disabled
 			? canManageHost
-				? `Requires 3 connected peers (have ${connectedPeers.length})`
+				? `Requires 3 custody-ready peers (have ${hm.quorumPeerIds.length})`
 				: "Active host/leader only"
 			: "Upgrade room to 3-of-4 attested-bft-v1 BFT Quorum";
+		const warning = ". Correlated browser eviction can stall quorum.";
+		hmQuorum23Btn.title += warning;
+		hmBft34Btn.title += warning;
 		hmHandoffBtn.title = hmHandoffBtn.disabled
 			? canManageHost
 				? "Waiting for at least 1 connected peer"

@@ -119,7 +119,9 @@ export type SealObservationKind = "qc" | "proposal" | "round-change";
  * Captures bounded private observation bytes before asynchronous admission.
  * This is representation custody only: verification and durable currency checks
  * remain at their original transition owners. Certificate cardinality is the
- * genuine authority's quorum, not an invented smaller supported signer set.
+ * genuine authority's quorum.
+ * @param input - Authority, observation kind and candidate bytes.
+ * @returns Detached observation or a typed refusal.
  */
 export function captureSealObservationInput(
 	input: Readonly<{
@@ -424,12 +426,17 @@ export function openSealAuthority(
 				signerId,
 			})
 		);
-		registerSealAuthorityIdentity(authority, {
-			anchor: material.currentAnchorDigest,
-			epoch: material.currentEpoch,
-			objectId: material.objectId,
-			signerId,
-		});
+		registerSealAuthorityIdentity(
+			authority,
+			{
+				anchor: material.currentAnchorDigest,
+				epoch: material.currentEpoch,
+				objectId: material.objectId,
+				signerId,
+			},
+			material.quorum,
+			signerPublicKey
+		);
 		return Object.freeze({ authority, ok: true as const, signerId });
 	} catch {
 		return failure("malformed-input");
