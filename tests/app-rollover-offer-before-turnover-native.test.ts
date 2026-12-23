@@ -180,8 +180,11 @@ async function creatorRoom(marks: Mark[]) {
 			const value = Reflect.get(room, key) as unknown;
 			if (key === "sealEpoch" && typeof value === "function")
 				return () => {
-					marks.push({ kind: "seal", epoch: room.authority()?.epoch ?? 0 });
-					return (value as () => unknown).call(room);
+					const epoch = room.authority()?.epoch ?? 0;
+					const pending = (value as () => unknown).call(room);
+					return Promise.resolve(pending).finally(() => {
+						marks.push({ kind: "seal", epoch });
+					});
 				};
 			return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(room) : value;
 		},
