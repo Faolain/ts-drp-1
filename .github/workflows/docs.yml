@@ -2,6 +2,12 @@ name: Documentation
 on:
   push:
     branches: [main]
+  pull_request:
+    paths:
+      - ".github/workflows/docs.yml"
+      - "scripts/verify-pages-bundle.mjs"
+      - "site/**"
+      - "examples/**"
   workflow_dispatch:
 
 permissions:
@@ -10,14 +16,14 @@ permissions:
   id-token: write
 
 concurrency:
-  group: github-pages
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'pull_request' && format('pages-pr-{0}', github.event.pull_request.number) || 'github-pages' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
     name: Build documentation
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       PAGES_BASE_PATH: /${{ github.event.repository.name }}
     steps:
@@ -31,6 +37,7 @@ jobs:
           node-version: 22
           cache: "pnpm"
       - uses: actions/configure-pages@v5
+        if: github.event_name != 'pull_request'
 
       - run: pnpm install --frozen-lockfile
 
@@ -82,13 +89,20 @@ jobs:
             grep -q "${PAGES_BASE_PATH}/examples/${example}/assets/" "./pages/examples/${example}/index.html"
           done
 
+      - name: Smoke-test built Pages bundle in Chromium
+        run: |
+          pnpm exec playwright install --with-deps chromium
+          node scripts/verify-pages-bundle.mjs ./pages "${PAGES_BASE_PATH}"
+
       - name: Upload Pages artifact
+        if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v4
         with:
           path: ./pages
 
   deploy:
     name: Deploy documentation
+    if: github.event_name != 'pull_request'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
