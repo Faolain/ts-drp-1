@@ -22,6 +22,7 @@ const RETIREMENT_CONTROL_OWNER = path.join(PACKAGE_DIRECTORY, "src/internal/reti
 const SEAL_EVIDENCE_OWNER = path.join(PACKAGE_DIRECTORY, "src/internal/seal-evidence-store.ts");
 const SIGNING_BACKEND_OWNER = path.join(PACKAGE_DIRECTORY, "src/internal/signing-backend.ts");
 const SIGNING_RETIREMENT_OWNER = path.join(PACKAGE_DIRECTORY, "src/internal/signing-retirement.ts");
+const BROWSER_CUSTODY_OWNER = path.join(PACKAGE_DIRECTORY, "src/internal/browser-custody.ts");
 const ROOM_HEAD_OWNER = path.join(PACKAGE_DIRECTORY, "src/room-head.ts");
 const ARCHIVE_OWNER = path.join(PACKAGE_DIRECTORY, "src/archive.ts");
 const STRICT_MUTATION_OWNERS = new Set([
@@ -34,6 +35,7 @@ const STRICT_MUTATION_OWNERS = new Set([
 	SEAL_EVIDENCE_OWNER,
 	SIGNING_BACKEND_OWNER,
 	SIGNING_RETIREMENT_OWNER,
+	BROWSER_CUSTODY_OWNER,
 	ROOM_HEAD_OWNER,
 	ARCHIVE_OWNER,
 ]);
@@ -273,6 +275,7 @@ const DEFAULT_OWNER_METHODS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
 			"transaction",
 		]),
 	],
+	[BROWSER_CUSTODY_OWNER, new Set(["abort", "add", "count", "get", "getAll", "objectStore", "put", "transaction"])],
 	[
 		ROOM_HEAD_OWNER,
 		new Set([
@@ -449,7 +452,10 @@ export function auditIdbOwnership(options: IdbOwnershipAuditOptions = {}): reado
 	return Object.freeze(violations);
 }
 
-/** Runs the full TypeScript program off the Vitest worker's event loop. */
+/**
+ * Runs the full TypeScript program off the Vitest worker's event loop.
+ * @returns Closed violation descriptions.
+ */
 export async function auditPackageIdbOwnership(): Promise<readonly string[]> {
 	const { stdout } = await promisify(execFile)(
 		process.execPath,

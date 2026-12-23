@@ -380,9 +380,12 @@ export async function openBrowserQuorumVoter(input: {
 	policy: BrowserVoterPolicy;
 }): Promise<Readonly<BrowserVoterConfig & { store: SealStorePort; close(): Promise<void> }>> {
 	const { databaseName, policy } = input;
-	const backend = await openSigningBackend({ databaseName }).catch((cause: unknown) => {
+	let backend: Awaited<ReturnType<typeof openSigningBackend>>;
+	try {
+		backend = await openSigningBackend({ databaseName });
+	} catch (cause: unknown) {
 		throw new Error("STORAGE_LOSS", { cause });
-	});
+	}
 	try {
 		const { custody, ...config } = await enrollBrowserVoter(backend, policy);
 		const internal = createInternalSealVoteStore(backend, { databaseName, checkpoint: checkpointCustody });
