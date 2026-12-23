@@ -1,5 +1,8 @@
 import {
+	createRecordProducer,
 	type DrpCapability,
+	InMemorySequenceStore,
+	RecordAddressesUnavailableError,
 	type RecordSigner,
 	type SignedDrpRecordV1,
 	type UnsignedDrpRecordV1,
@@ -90,6 +93,29 @@ describe("Phase 4a live signed-record production", () => {
 			issuedAtMs: now,
 			peerId,
 		});
+	});
+
+	it("signs nothing and keeps its sequence while no address is available", async () => {
+		const { peerId, signer } = await fixtureSigner(206);
+		const sign = vi.spyOn(signer, "sign");
+		let addresses: string[] = [];
+		const producer = createRecordProducer({
+			addressSource: () => addresses,
+			capabilitySource: () => ["drp-gossipsub"],
+			clock: () => NOW,
+			namespace: NAMESPACE,
+			peerId,
+			sequenceStore: new InMemorySequenceStore(7),
+			signer,
+			ttlMs: 60_000,
+		});
+
+		await expect(producer.refresh()).rejects.toBeInstanceOf(RecordAddressesUnavailableError);
+		await expect(producer.retire()).rejects.toBeInstanceOf(RecordAddressesUnavailableError);
+		expect(sign).not.toHaveBeenCalled();
+
+		addresses = [address(peerId, 4206)];
+		expect(await producer.refresh()).toMatchObject({ addresses, sequence: 8 });
 	});
 
 	it("serializes concurrent refreshes so the in-memory store cannot sign duplicate sequences", async () => {

@@ -17,6 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/reserve-relay-ports
       - uses: pnpm/action-setup@v4
         with:
           version: 10.24.0
@@ -59,6 +60,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/reserve-relay-ports
       - uses: pnpm/action-setup@v4
         with:
           version: 10.24.0
@@ -80,6 +82,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/reserve-relay-ports
       - uses: pnpm/action-setup@v4
         with:
           version: 10.24.0
@@ -120,6 +123,7 @@ jobs:
             config: playwright.e5-02-zone-referee-outcome.config.ts
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/reserve-relay-ports
       - uses: pnpm/action-setup@v4
         with:
           version: 10.24.0

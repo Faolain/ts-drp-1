@@ -165,7 +165,11 @@ async function handleGridRegistry(request, response, url) {
 		if (
 			typeof record?.namespace !== "string" ||
 			typeof record?.peerId !== "string" ||
-			!Number.isSafeInteger(record?.expiresAtMs)
+			!Number.isSafeInteger(record?.expiresAtMs) ||
+			// The real registry never stores a record without addresses. Serving one makes every client
+			// distrust this whole endpoint.
+			!Array.isArray(record?.addresses) ||
+			record.addresses.length === 0
 		) {
 			writeJson(response, 400, { accepted: false, code: "record-rejected" });
 			return;

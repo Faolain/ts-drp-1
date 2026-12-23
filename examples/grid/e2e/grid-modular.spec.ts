@@ -138,5 +138,6 @@ async function readSnapshot(page: Page): Promise<ModularSnapshot> {
 }
 
 function registrationOutcome(snapshot: ModularSnapshot): string | undefined {
-	return snapshot.controlPlaneEvents.find((event) => event.kind === "rendezvous-registration")?.outcome;
+	// The first attempts can fail while the peer still has no relay address, so read the latest one.
+	return snapshot.controlPlaneEvents.filter((event) => event.kind === "rendezvous-registration").at(-1)?.outcome;
 }
