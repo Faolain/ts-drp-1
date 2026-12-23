@@ -1664,6 +1664,9 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 
 		this._pubsub.addEventListener("subscription-change", (event) => {
 			for (const subscription of event.detail.subscriptions) {
+				if (subscription.subscribe) {
+					this._topicWaitExhausted.delete(subscription.topic);
+				}
 				this.notifyGroupPeerChange({
 					peerId: event.detail.peerId.toString(),
 					subscribed: subscription.subscribe,
@@ -1673,6 +1676,7 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 		});
 		this._pubsub.addEventListener("gossipsub:graft", (event) => {
 			log.info("::start::gossipsub::graft", event.detail);
+			this._topicWaitExhausted.delete(event.detail.topic);
 			this.notifyGroupPeerChange({
 				peerId: event.detail.peerId,
 				subscribed: true,
@@ -3103,7 +3107,10 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 				}
 				await new Promise((resolve) => setTimeout(resolve, 25));
 			}
-			if ((this._pubsub?.getSubscribers(topic).length ?? 0) === 0) {
+			if (
+				(this._pubsub?.getSubscribers(topic).length ?? 0) === 0 &&
+				Math.max(this._lastPeerConnectAt, this._topicSubscribedAt.get(topic) ?? 0) === lastChange
+			) {
 				this._topicWaitExhausted.add(topic);
 			}
 			return;

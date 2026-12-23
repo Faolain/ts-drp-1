@@ -23854,10 +23854,12 @@ async function issueOneVertex(
 							? (reserveError as { retryClass?: unknown }).retryClass
 							: undefined;
 					if (
-						code === "ISSUANCE_RETRY_REQUIRED" ||
-						code === "ISSUANCE_EXHAUSTED" ||
-						retryClass === "resource-exhausted" ||
-						issuanceCapacityRefusalOf(reserveError) !== undefined
+						!registration.operationAdmissionHalted &&
+						!hasPendingWriteBehindWork(registration) &&
+						(code === "ISSUANCE_RETRY_REQUIRED" ||
+							code === "ISSUANCE_EXHAUSTED" ||
+							retryClass === "resource-exhausted" ||
+							issuanceCapacityRefusalOf(reserveError) !== undefined)
 					) {
 						fallbackToOrdinaryTransact = true;
 						throw reserveError;
@@ -24101,7 +24103,12 @@ async function issueOneVertex(
 					committedFailure
 				);
 			} catch (error) {
-				if (fallbackToOrdinaryTransact && !cryptoEntered) {
+				if (
+					fallbackToOrdinaryTransact &&
+					!cryptoEntered &&
+					!registration.operationAdmissionHalted &&
+					!hasPendingWriteBehindWork(registration)
+				) {
 					// Fall through cleanly to ordinary transactIssue below when sequence-block reservation
 					// exceeds remaining store capacity.
 					registration.writeBehindBlockCursor = undefined;
@@ -24359,7 +24366,12 @@ async function issueOneVertex(
 					committedFailure
 				);
 			} catch (error) {
-				if (fallbackToOrdinaryTransact && !cryptoEntered) {
+				if (
+					fallbackToOrdinaryTransact &&
+					!cryptoEntered &&
+					!registration.operationAdmissionHalted &&
+					!hasPendingWriteBehindWork(registration)
+				) {
 					// Fall through cleanly to ordinary transactIssue below (supports >4 KiB vertices and
 					// single-row fallback when a 4-row sequence block reservation exceeds remaining capacity).
 					registration.writeBehindBlockCursor = undefined;
