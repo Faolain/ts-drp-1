@@ -328,7 +328,12 @@ export class SqliteSigningRetirementOwner {
 		if (this.#closed) throw new Error("STORE_CLOSED");
 		return copied.objectId;
 	}
-	#track<T>(operation: Promise<T>): Promise<T> {
+	/**
+	 * Joins an admitted operation of this alias before its physical close.
+	 * @param operation - The admitted operation.
+	 * @returns The same operation.
+	 */
+	track<T>(operation: Promise<T>): Promise<T> {
 		this.#operations.add(operation);
 		void operation.then(
 			() => this.#operations.delete(operation),
@@ -559,7 +564,7 @@ export class SqliteSigningRetirementOwner {
 					return Promise.resolve({ ok: false, reason: "INVALID_RETIREMENT_FRONTIER" });
 			}
 			used = true;
-			return this.#track(
+			return this.track(
 				(async (): Promise<SigningRetirementResult> => {
 					await release();
 					// A slice boundary between the capture and the compare-and-write transaction (Track 50);
@@ -570,6 +575,12 @@ export class SqliteSigningRetirementOwner {
 					}
 					this.session?.assertCurrent();
 					if (this.#closed) return { ok: false as const, reason: "STORE_CLOSED" };
+					for (const wait of this.#database.writerWaits()) {
+						await wait;
+						// Closed first: this transition's rejection would also fail the close that joins it.
+						if (this.#closed) return { ok: false as const, reason: "STORE_CLOSED" };
+						this.session?.assertCurrent();
+					}
 					return this.#database.transact(true, () => {
 						const actual = readSqliteSigningImage(this.#database, objectId, allowAbsent),
 							old = actual.control;
@@ -616,7 +627,7 @@ export class SqliteSigningRetirementOwner {
 			)
 				return Promise.resolve({ ok: false, reason: "ILLEGAL_TRANSITION" });
 			used = true;
-			return this.#track(
+			return this.track(
 				(async (): Promise<SigningRetirementResult> => {
 					await release();
 					{
@@ -625,6 +636,11 @@ export class SqliteSigningRetirementOwner {
 					}
 					if (this.#closed) return { ok: false as const, reason: "STORE_CLOSED" };
 					this.session?.assertCurrent();
+					for (const wait of this.#database.writerWaits()) {
+						await wait;
+						if (this.#closed) return { ok: false as const, reason: "STORE_CLOSED" };
+						this.session?.assertCurrent();
+					}
 					return this.#database.transact(true, () => this.#drain(objectId, captured, kind, plan));
 				})()
 			);

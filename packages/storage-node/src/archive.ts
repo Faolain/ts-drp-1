@@ -20,6 +20,7 @@ import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { SqliteNativeReadReservationOwner } from "./internal/native-read-reservation.js";
+import { nativeWriterWaits } from "./internal/native-writer-gate.js";
 import { sqliteFilename } from "./internal/sqlite-filename.js";
 import { cachedStatement } from "./internal/sqlite-statement-cache.js";
 
@@ -198,6 +199,23 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 	const jobs = new Set<Promise<unknown>>(),
 		reads = new Set<ArchiveStorageRead>();
 	let tail: Promise<void> = Promise.resolve();
+	// A write waits in its turn for a read reservation (admitWrite). An open reader's operations then start at once,
+	// in their own order: it could never release behind that write, and nothing commits while it holds the file.
+	let endWriteWait: (() => void) | undefined;
+	let readerTail: Promise<void> = Promise.resolve();
+	const overtaking = new Set<() => void>();
+	const readerTurn = (): Promise<void> => {
+		const mayStart = new Promise<void>((resolve) => {
+			const start = (): void => {
+				overtaking.delete(start);
+				resolve();
+			};
+			overtaking.add(start);
+			if (endWriteWait !== undefined) start();
+			else void tail.then(start);
+		});
+		return Promise.all([mayStart, readerTail]).then(() => undefined);
+	};
 	const open = (): void => {
 		if (closed) throw failure("ARCHIVE_CLOSED");
 	};
@@ -420,11 +438,16 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 		throw cause;
 	}
 
-	const admit = <T>(operation: () => T | Promise<T>, capture?: () => void, delivery?: () => void): Promise<T> => {
+	const admit = <T>(
+		operation: () => T | Promise<T>,
+		capture?: () => void,
+		delivery?: () => void,
+		reader = false
+	): Promise<T> => {
 		if (closed) return Promise.reject(failure("ARCHIVE_CLOSED"));
 		if (jobs.size >= c.maxQueuedCalls) return Promise.reject(failure("ARCHIVE_CAPACITY"));
 		let captureFailure: unknown;
-		const task = tail
+		const task = (reader ? readerTurn() : Promise.all([tail, readerTail]))
 			.then(() => {
 				open();
 				if (captureFailure !== undefined) throw captureFailure;
@@ -438,10 +461,13 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 		jobs.add(task);
 		// One fresh FIFO turn includes asynchronous native acquisition and final delivery.
 		// Failure rejects this call only; the next admitted turn still runs.
-		tail = task.then(
+		const settled = task.then(
 			() => undefined,
 			() => undefined
 		);
+		// Two tails: a reader's operation that overtook a waiting write does not let later calls overtake it too.
+		if (reader) readerTail = settled;
+		else tail = settled;
 		try {
 			capture?.();
 		} catch (cause) {
@@ -453,6 +479,33 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 		);
 		return task;
 	};
+	/**
+	 * Admits one write transaction. A read reservation of this thread on the file would make BEGIN sleep the only
+	 * thread that can release it, so the write waits for it, in its own turn and directly before it begins. Only the
+	 * open reader's operations overtake it meanwhile; every other call keeps its place behind the write.
+	 * @param operation - The synchronous transaction.
+	 * @param capture - Captures the input at the call.
+	 * @param validate - Refuses the captured input in the write's turn, before any wait.
+	 * @returns The transaction's result.
+	 */
+	const admitWrite = <T>(operation: () => T, capture?: () => void, validate?: () => void): Promise<T> =>
+		admit(async () => {
+			validate?.();
+			try {
+				for (const wait of nativeWriterWaits(filename, 1000)) {
+					const ended = new Promise<void>((resolve) => {
+						endWriteWait = resolve; // by close, too
+						void wait.then(resolve);
+					});
+					for (const start of [...overtaking]) start();
+					await ended;
+					open();
+				}
+			} finally {
+				endWriteWait = undefined;
+			}
+			return operation();
+		}, capture);
 	const readArtifact = (reference: ArchiveArtifactRef): Uint8Array => {
 		const width = cachedStatement(
 			database,
@@ -743,7 +796,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 		inspect: () => admit(() => transact(false, () => status(load()))),
 		reserveCapacity: (declaration): Promise<ArchiveCapacityPromise> => {
 			let captured!: ArchiveCapacityDeclaration;
-			return admit(
+			return admitWrite(
 				() =>
 					transact(true, () => {
 						const control = load();
@@ -945,7 +998,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 			{ intentDigest: string; phase: "prepared" | "writing" } | { intentDigest: string; phase: "committed" }
 		> => {
 			let captured!: ArchiveAppendDeclaration;
-			return admit(
+			return admitWrite(
 				() => {
 					const id = intentId(captured);
 					return transact(true, () => {
@@ -1096,10 +1149,8 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 		},
 		writeArtifact: (input): Promise<void> => {
 			let capturedId!: string, reference!: ArchiveArtifactRef, exact!: Uint8Array;
-			return admit(
+			return admitWrite(
 				() => {
-					if (exact.byteLength !== reference.byteLength || artifactDigest(reference, exact) !== reference.digest)
-						throw failure("ARCHIVE_ARTIFACT_MISSING_OR_ALTERED");
 					transact(true, () => {
 						const control = load(),
 							pending = pendingFor(control, capturedId);
@@ -1135,11 +1186,15 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 					capturedId = digest(captured.intentDigest);
 					reference = ref(captured.ref, c);
 					exact = bytes(captured.bytes as Uint8Array, reference.byteLength);
+				},
+				() => {
+					if (exact.byteLength !== reference.byteLength || artifactDigest(reference, exact) !== reference.digest)
+						throw failure("ARCHIVE_ARTIFACT_MISSING_OR_ALTERED");
 				}
 			);
 		},
 		prepareAppend: (id) =>
-			admit(() =>
+			admitWrite(() =>
 				transact(true, () => {
 					const control = load(),
 						pending = pendingFor(control, id);
@@ -1254,7 +1309,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 			),
 		commitPreparedAppend: (input): Promise<ArchiveIndexPosition> => {
 			let id!: string, expected!: ArchiveIndexPosition;
-			return admit(
+			return admitWrite(
 				() =>
 					transact(true, () => {
 						const control = load();
@@ -1324,7 +1379,8 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 							capture,
 							() => {
 								if (closed || released) throw failure("ARCHIVE_READ_REVOKED");
-							}
+							},
+							true
 						);
 						if (jobs.has(job)) {
 							readJobs.add(job);
@@ -1433,6 +1489,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 		},
 		close: (): Promise<void> => {
 			closed = true;
+			endWriteWait?.();
 			reservations.revoke();
 			return (closing ??= (async (): Promise<void> => {
 				await Promise.allSettled([...jobs]);

@@ -37,6 +37,7 @@ import {
 } from "./internal/local-session-catalog.js";
 import type { LocalSessionLifetime } from "./internal/local-session-lifetime.js";
 import { SqliteNativeReadReservationOwner } from "./internal/native-read-reservation.js";
+import { nativeWriterBusyError, nativeWriterHeld, nativeWriterWaits } from "./internal/native-writer-gate.js";
 import { acquireSnapshotDependencyLock } from "./internal/snapshot-dependency-lock.js";
 import { connectionRevision, HeldRevision } from "./internal/sqlite-revision.js";
 import { cachedStatement } from "./internal/sqlite-statement-cache.js";
@@ -423,11 +424,23 @@ export function createNodeRoomHeadAuthority(
 			throw new Error("ROOM_HEAD_UNEXPECTED_ROWS");
 		}
 	};
+	// The waits an asynchronous caller makes directly before transact(true, ...), in the same synchronous frame, for a
+	// read reservation of this thread on the floor file. A closed or revoked authority is refused as that, not as busy.
+	function* writerWaits(): Generator<Promise<void>, void, undefined> {
+		ensureOpen();
+		for (const wait of nativeWriterWaits(filename, 1000)) {
+			yield wait;
+			ensureOpen();
+		}
+	}
+	// A write that meets such a holder is refused busy at once: SQLite would sleep the only thread that can release it.
+	// The disposable session account's synchronous writes have only this.
 	function transact<T>(write: boolean, action: () => T): T {
 		ensureOpen();
 		if (write) {
 			retirementMemo = undefined;
 			heldRevision.drop();
+			if (nativeWriterHeld(filename)) throw nativeWriterBusyError();
 		}
 		database.exec(write ? "BEGIN IMMEDIATE" : "BEGIN");
 		try {
@@ -455,7 +468,6 @@ export function createNodeRoomHeadAuthority(
 		return { r, scope: captureRoomHeadScope(r.scope) };
 	}
 	// SQLite commits synchronously; async delivery converts native failures to the port's Promise refusal.
-	// eslint-disable-next-line @typescript-eslint/require-await
 	async function apply(kind: "create" | "migrate" | "begin" | "commit", input: unknown): Promise<RoomHeadResult> {
 		const { r, scope } = inputScope(
 			input,
@@ -466,6 +478,7 @@ export function createNodeRoomHeadAuthority(
 				? captureRoomHead(r.stable, scope)
 				: captureRoomHeadState(r.expected, scope);
 		const next = kind === "begin" ? captureRoomHead(r.next, scope) : undefined;
+		for (const wait of writerWaits()) await wait;
 		return transact(true, () => {
 			const old = load(scope);
 			if (old !== null && !sameRoomHeadValue(old.scope, scope)) return conflict();
@@ -599,6 +612,7 @@ export function createNodeRoomHeadAuthority(
 				const commitment = captureRoomHeadFence(value);
 				consumed = true;
 				await release();
+				for (const wait of writerWaits()) await wait;
 				return transact(true, () => {
 					const now = load(scope);
 					if (now === null || !sameRoomHeadValue(now, original)) throw new Error("ROOM_HEAD_CONTROL_STALE");
@@ -1189,6 +1203,7 @@ export function createNodeRoomHeadAuthority(
 					throw new Error("ROOM_GENESIS_CREATION_CONFLICT");
 			};
 			try {
+				for (const wait of writerWaits()) await wait;
 				transact(true, () => {
 					const old = load(scope),
 						recorded = readBinding();

@@ -118,15 +118,18 @@ import {
 	nativeLocalSessionSchemaRows,
 } from "./internal/local-session-lifetime.js";
 import { linkHoldView, SqliteNativeReadReservationOwner } from "./internal/native-read-reservation.js";
+import { nativeWriterHeld, nativeWriterWaits } from "./internal/native-writer-gate.js";
 import {
-	acquireNodeRoomOwnerWriteLock,
+	acquireNodeRoomOwnerWriteLockSync,
 	isNodeRoomConnection,
 	type NodeRoomJournalCoordinatorParticipant,
 	NodeRoomOwnerReadReservation,
+	nodeRoomOwnerWriteFiles,
 	type NodeRoomRetirementSession,
 	type NodeRoomSingleCommitJournalInput,
 	openNodeRoomOwnerDatabase,
 	registerNodeRoomJournalParticipant,
+	releaseNodeRoomOwnerWriteLockAfterOutcome,
 	unregisterNodeRoomJournalParticipant,
 } from "./internal/room-database.js";
 import {
@@ -1478,6 +1481,9 @@ function existingProbe(row: StoredRow | undefined): Readonly<Record<string, unkn
 				};
 }
 
+/** How long a room write waits for in-process holders: the connection's busy_timeout. */
+const ROOM_WRITE_BUDGET_MS = 1000;
+
 function failed(kind: LiveJournalFailureKind): Readonly<{ readonly kind: LiveJournalFailureKind; readonly ok: false }> {
 	return Object.freeze({ kind, ok: false });
 }
@@ -1689,6 +1695,13 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 		if (poisoned) retirementCodec.clear();
 		return poisoned ? failed("store-poisoned") : closed ? failed("store-closed") : undefined;
 	};
+
+	// What a journal write takes in a room database: the journal owner's lock file, then the room file. It waits for
+	// both together, holding neither, and takes them in the frame that found them free (native-writer-gate.ts).
+	const roomWriteFiles = roomMode ? nodeRoomOwnerWriteFiles(filename, "journal") : [];
+	const [roomOwnerLock, roomFile] = roomWriteFiles;
+	const roomWaits = (files: readonly string[], boundMs = ROOM_WRITE_BUDGET_MS): Iterable<Promise<void>> =>
+		roomMode ? nativeWriterWaits(files, boundMs) : [];
 
 	const classify = (
 		actual: unknown,
@@ -3185,7 +3198,8 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 	});
 	Object.freeze(readRetirementImage);
 	const acquireRetirementControl = async (
-		input: Readonly<{ objectId: string }>
+		input: Readonly<{ objectId: string }>,
+		birthBudgetMs = ROOM_WRITE_BUDGET_MS
 	): Promise<LiveJournalRetirementResult<LiveJournalRetirementControlRead>> => {
 		{
 			const turn = backgroundSliceTurn();
@@ -3283,6 +3297,13 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 						return failed("outcome-unknown");
 					return readback;
 				};
+				// Only a birth writes: the acquisition took the owner's lock alone (it holds it here).
+				if (hooks?.birthGate === undefined)
+					for (const wait of roomWaits([roomFile], birthBudgetMs)) {
+						await wait;
+						const ended = unavailable();
+						if (ended !== undefined) return ended;
+					}
 				const outcome = hooks?.birthGate === undefined ? birth() : await hooks.birthGate(birth);
 				if ("ok" in outcome) return outcome;
 				current = outcome;
@@ -3304,17 +3325,25 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 			value: retirementCodec.createRead(
 				current,
 				image,
-				// eslint-disable-next-line @typescript-eslint/require-await -- Native CAS/readback synchronously joins before delivery.
+				// Native CAS/readback synchronously joins before delivery.
 				async (next, deletions, nextCarriers) => {
 					const blocked = unavailable();
 					if (blocked !== undefined) return blocked;
 					let active = false,
 						attempted = false;
+					let releaseOwner: (() => void) | undefined;
 					// The rows verified current at the transaction's last row read (see adoptCommittedImage).
 					let verified: Readonly<JournalImageEntry> | undefined,
 						opened: JournalImageCurrency | undefined,
 						proved: JournalImageCurrency | undefined;
 					try {
+						for (const wait of roomWaits(roomWriteFiles)) {
+							await wait;
+							const ended = unavailable();
+							if (ended !== undefined) return ended;
+						}
+						// The acquisition's lock was released with it: a read reservation may have come since.
+						if (roomMode) releaseOwner = acquireNodeRoomOwnerWriteLockSync(filename, "journal");
 						beginJournalTransaction(database, "BEGIN IMMEDIATE");
 						active = true;
 						opened = journalConnectionCurrency(database);
@@ -3402,6 +3431,8 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 								/* The native transaction may already be terminal; preserve primary/readback. */
 							}
 						if (!attempted) return failed("substrate-failure");
+					} finally {
+						releaseNodeRoomOwnerWriteLockAfterOutcome(releaseOwner);
 					}
 					// Delivery/COMMIT throws do not prove absence. Join a fresh whole native image.
 					try {
@@ -3473,12 +3504,24 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 	};
 
 	const wrapRoomWrite = <Args extends readonly unknown[], Result>(
-		fn: (...args: Args) => Promise<Result>
-	): ((...args: Args) => Promise<Result>) =>
+		fn: (...args: Args) => Promise<Result>,
+		files = roomWriteFiles
+	): ((...args: Args) => Promise<Result | ReturnType<typeof failed>>) =>
 		!roomMode
 			? fn
-			: async (...args: Args): Promise<Result> => {
-					const release = await acquireNodeRoomOwnerWriteLock(filename, "journal");
+			: async (...args: Args): Promise<Result | ReturnType<typeof failed>> => {
+					try {
+						for (const wait of roomWaits(files)) {
+							await wait;
+							const ended = unavailable();
+							if (ended !== undefined) return ended;
+						}
+					} catch (busy) {
+						// As the lock's acquisition, or the write's own BEGIN, would have been refused.
+						if (nativeWriterHeld(roomOwnerLock)) throw busy;
+						return failed("substrate-failure");
+					}
+					const release = acquireNodeRoomOwnerWriteLockSync(filename, "journal");
 					try {
 						return await fn(...args);
 					} finally {
@@ -3489,7 +3532,14 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 		readClosedMembership,
 		recordClosedMembership: wrapRoomWrite(recordClosedMembership),
 		readRetirementImage,
-		acquireRetirementControl: wrapRoomWrite(acquireRetirementControl),
+		acquireRetirementControl: (input: Readonly<{ objectId: string }>) => {
+			// What the wait for the owner's lock spends is gone from the budget of a birth's wait for the room file.
+			const started = performance.now();
+			return wrapRoomWrite(
+				() => acquireRetirementControl(input, ROOM_WRITE_BUDGET_MS - (performance.now() - started)),
+				[roomOwnerLock]
+			)();
+		},
 		acquireNativeReadReservation: async (input: Readonly<{ objectId: string }>) => {
 			{
 				const turn = backgroundSliceTurn();

@@ -10,7 +10,7 @@
 		"packages/storage-node/src/maintenance.ts": "d986835aee9bc908fe39e1b3842d306e8c903d1e0e3e4041137544801c37b80c",
 		"packages/storage-node/package.json": "afc0e8faa53e026005380dfdbcb2ea06caf61b6ed7cb52d506a742245af200a2",
 		"packages/storage-browser/src/internal/idb-adapter.ts": "6a91b3151e19b63912ded4ddf801a2daa3b768ee777c8f87ef5fd911ff123cf2",
-		"packages/storage-node/src/internal/create-scaffold.ts": "5dd6bb2ae72d17406a9f9bed75d06d09675298210606e969cb78e0b290d3de42",
+		"packages/storage-node/src/internal/create-scaffold.ts": "d0cc24e1f316245f28ac1be5502cf3140e391cf7dbe6797865c1ff9a6fd5f544",
 		"packages/issuance-store/src/maintenance.ts": "0ca9a13f9ffd569e12c970526e883c4e739129560f1ce9c4fbf032c2399d0448"
 	},
 	"spans": {
@@ -273,7 +273,7 @@
 			},
 			{
 				"name": "NodeAheReclamationMaintenance",
-				"sha256": "bd63cb1e3b975d9edc4d8249921be8dd76381bee84107ed2dc490b99254425e7"
+				"sha256": "e1b075458a508c41f491d65ba2ae9e2c27c1e32b298e799e3337f665a7295fc9"
 			},
 			{
 				"name": "nodeAheReclamationMaintenanceForStore",

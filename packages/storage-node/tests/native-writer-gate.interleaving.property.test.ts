@@ -1,11 +1,14 @@
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import type { DurableIssuanceStore, DurableIssueCommit, DurableIssueScope } from "@ts-drp/issuance-store";
+import { digestBlob, parseGenerationId, parseStorageObjectId } from "@ts-drp/storage";
 import fc from "fast-check";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
 
+import { anchorMaterial } from "../../../tests/fixtures/journal-anchor-read/material.js";
+import { d109cMust } from "../../../tests/fixtures/phase-6b/ahe-reclamation-contract.js";
 import {
 	asHostTask,
 	assertDistinctInterleavings,
@@ -14,6 +17,7 @@ import {
 	interleavingParameters,
 	type InterleavingScheduler,
 } from "../../test-utils/src/property-harness.js";
+import { createNodeRoomAheDurableStore } from "../src/internal/create-scaffold.js";
 import { holdNativeWriter, nativeWriterHeld, nativeWriterWaits } from "../src/internal/native-writer-gate.js";
 import { createNodeRoomDurableIssuanceStore } from "../src/internal/node-issuance-store.js";
 import {
@@ -21,9 +25,11 @@ import {
 	acquireNodeRoomOwnerWriteLock,
 	NODE_ROOM_LOCK_OWNERS,
 	NodeRoomOwnerReadReservation,
+	openNodeRoomRetirementSession,
 	prepareNodeRoomDatabase,
 } from "../src/internal/room-database.js";
 import { createNodeDurableIssuanceStore } from "../src/issuance.js";
+import { createNodeRoomLiveJournalStore } from "../src/live-journal.js";
 
 // The in-process writer gate (src/internal/native-writer-gate.ts) under interleavings of one room's writers on its
 // issuance file: an issue holds the file's writer reservation across its signing await, a read reservation holds it
@@ -33,7 +39,7 @@ import { createNodeDurableIssuanceStore } from "../src/issuance.js";
 // Contract (nativeWriterWaits): a writer that meets an in-process holder waits for it asynchronously, and no holder
 // can enter between its last look at the gate and its BEGIN IMMEDIATE. So while every holder releases well inside
 // the busy budget, no operation is ever refused busy. In a room database the holders hold the issuance owner's lock
-// file instead of the store's file, and the writers wait for both.
+// file, an issue the room file too, and the writers wait for both.
 
 const directories: string[] = [];
 afterAll(async () => {
@@ -44,9 +50,10 @@ const scope: DurableIssueScope = Object.freeze({ objectId: "writer-gate-room", a
 const OPERATIONS = ["issue", "reservation", "mark 0", "mark 1"] as const;
 type Operation = (typeof OPERATIONS)[number];
 
-function commitFor(sequence: number): DurableIssueCommit {
+function commitFor(sequence: number, author = scope.author): DurableIssueCommit {
+	const owner = { ...scope, author };
 	const canonicalPreimageBytes = encodeCanonical({
-		author: scope.author,
+		author,
 		authorSequence: sequence,
 		epoch: 0,
 		kind: "drp-vertex",
@@ -61,8 +68,8 @@ function commitFor(sequence: number): DurableIssueCommit {
 	return {
 		authorSequence: sequence,
 		envelope,
-		issuedRecord: { authorSequence: sequence, envelope, scope },
-		outboxEntry: { authorSequence: sequence, envelope, scope },
+		issuedRecord: { authorSequence: sequence, envelope, scope: owner },
+		outboxEntry: { authorSequence: sequence, envelope, scope: owner },
 	};
 }
 
@@ -269,3 +276,110 @@ describe("one room database's owner locks, in every order", () => {
 		assertDistinctInterleavings(orders, 30);
 	}, 30_000);
 });
+
+// Every owner of a room database writes the ONE room file, and an issue holds it across its signature.
+const ROOM_WRITERS = ["issue A", "issue B", "AHE", "journal", "journal reservation", "retirement"] as const;
+type RoomWriter = (typeof ROOM_WRITERS)[number];
+const journalAnchor = anchorMaterial(0);
+
+async function interleaveRoom(
+	scheduler: InterleavingScheduler,
+	selected: readonly RoomWriter[]
+): Promise<Readonly<{ outcomes: string[]; order: string }>> {
+	const directory = await mkdtemp(join(tmpdir(), "ts-drp-room-file-gate-"));
+	directories.push(directory);
+	const filename = join(directory, "room.sqlite");
+	prepareNodeRoomDatabase({ filename, initialization: "create" });
+	const issuance = createNodeRoomDurableIssuanceStore({ filename });
+	const ahe = createNodeRoomAheDurableStore({ filename });
+	const journal = createNodeRoomLiveJournalStore({ filename });
+	const boundary = (label: string): Promise<void> => scheduler.schedule(Promise.resolve(), label);
+	const settled = <Value>(result: Value): Value => {
+		if (Reflect.get(Object(result), "ok") === false) throw new Error(JSON.stringify(result));
+		return result;
+	};
+	const issue = async (author: string): Promise<void> => {
+		await issuance.transactIssue({ ...scope, author }, async (sequence, admit) => {
+			if (admit === undefined) throw new Error("native sign admission is unavailable");
+			const commit = commitFor(sequence, author);
+			await admit(commit.envelope.canonicalPreimageBytes, async () => {
+				await boundary(`issue ${author}: signed`);
+				return commit.envelope.signature;
+			});
+			return commit;
+		});
+	};
+	const operations: Readonly<Record<RoomWriter, () => Promise<unknown>>> = {
+		"issue A": () => issue("A"),
+		"issue B": () => issue("B"),
+		"AHE": async () => {
+			const objectId = d109cMust(parseStorageObjectId(`room:${"a".repeat(32)}`));
+			d109cMust(
+				await ahe.beginGeneration({
+					objectId,
+					generationId: d109cMust(parseGenerationId("1".repeat(64))),
+					baseExpectedHead: { kind: "none", objectId },
+					closure: [{ digest: d109cMust(digestBlob(new Uint8Array([1]))), byteLength: 1 }],
+				})
+			);
+		},
+		"journal": async () => {
+			settled(
+				await journal.appendAccepted({
+					scope: journalAnchor.scope,
+					sourceKind: "local-issued",
+					author: "A",
+					authorSequence: 0,
+					vertexDigest: "1".repeat(64),
+				})
+			);
+			// Its birth write begins an await and a read after it took the journal owner's lock.
+			const control = settled(await journal.acquireRetirementControl?.({ objectId: journalAnchor.scope.objectId }));
+			if (control?.ok) await control.value.release();
+		},
+		"journal reservation": async () => {
+			const held = await new NodeRoomOwnerReadReservation(filename, "journal").acquire();
+			await boundary("journal reservation: read");
+			await held.release();
+		},
+		"retirement": async () => {
+			const session = await openNodeRoomRetirementSession({ filename });
+			await session.runWrite(() => boundary("retirement: section"));
+			await session.commit();
+		},
+	};
+	try {
+		settled(await journal.installGenesis(journalAnchor.install));
+		const outcomes = await driveInterleaving(
+			scheduler,
+			Promise.all(
+				selected.map(async (name) => {
+					await boundary(`${name}: start`);
+					return operations[name]().then(
+						() => `${name}: ok`,
+						(error: unknown) => `${name}: ${(error as Error).message}`
+					);
+				})
+			)
+		);
+		expect(nativeWriterHeld(filename)).toBe(false);
+		return { outcomes, order: interleavingOrder(scheduler) };
+	} finally {
+		await Promise.all([issuance.close(), ahe.close(), journal.close()]);
+	}
+}
+
+test("every owner's writer of one room file gets its turn around the signatures, in every order", async () => {
+	const orders = new Set<string>();
+	const several = fc.shuffledSubarray([...ROOM_WRITERS], { minLength: 3 });
+	await fc.assert(
+		fc.asyncProperty(fc.scheduler({ act: asHostTask }), several, async (scheduler, selected) => {
+			const { outcomes, order } = await interleaveRoom(scheduler, selected);
+			orders.add(order);
+			expect(outcomes).toEqual(selected.map((name) => `${name}: ok`));
+		}),
+		// A refused writer sleeps this thread for the whole busy budget (1 s), so a failure is not shrunk.
+		{ ...interleavingParameters(0x5c4ed005, 60), endOnFailure: true }
+	);
+	assertDistinctInterleavings(orders, 40);
+}, 60_000);
