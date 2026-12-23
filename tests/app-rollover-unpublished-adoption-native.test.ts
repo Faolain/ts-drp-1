@@ -80,6 +80,7 @@ function required<Value>(value: Value | null | undefined): Value {
 }
 
 afterEach(async () => {
+	vi.unstubAllGlobals();
 	for (const close of closers) close();
 	closers.clear();
 	const joined = await Promise.allSettled([...rooms].map((room) => room.close()));
@@ -96,7 +97,8 @@ afterEach(async () => {
 	).toEqual([]);
 });
 
-async function canvasRoom() {
+// `memberPollMs`: the member's slow poll for the creator's latest offer (default: the shipped one).
+async function canvasRoom(memberPollMs?: number) {
 	const directory = mkdtempSync(join(tmpdir(), "unpublished-adoption-"));
 	directories.add(directory);
 	// A hang-up drops the current connection. Discovery or a member pull can
@@ -194,10 +196,13 @@ async function canvasRoom() {
 		heads.add(floor);
 		const events: V3RoomRolloverEvent[] = [];
 		const errors: unknown[] = [];
+		// Successor exports the policy asked its room for.
+		const exports = { count: 0 };
 		const delivery: V3RoomSuccessorDelivery = createV3RoomSuccessorDelivery({
 			role,
 			objectId,
 			channel: createV3RoomSuccessorChannel(node, objectId),
+			...(memberPollMs === undefined ? {} : { pollMs: memberPollMs }),
 			// As the pages wire it (examples/grid/src/v3-zone.ts): a member pulling from behind a successor
 			// the room adopted outside the policy has the policy publish it.
 			hooks: { onError: (error) => errors.push(error), onMemberBehind: () => void policy?.publishCurrent() },
@@ -239,9 +244,15 @@ async function canvasRoom() {
 		});
 		rooms.add(room);
 		await waitForV3RoomStartupForDiagnostics(room);
-		policy?.bind(room);
+		policy?.bind({
+			...room,
+			exportCreatorSuccessor: () => {
+				exports.count++;
+				return room.exportCreatorSuccessor();
+			},
+		});
 		delivery.bind(room);
-		return { room, policy, delivery, events, errors };
+		return { room, policy, delivery, events, errors, exports };
 	};
 	const creator = await open("creator", creatorNode, "creator");
 	const member = await open("member", memberNode, "member");
@@ -352,54 +363,84 @@ it("a member that reconnects to a creator whose room adopted outside its policy 
 	console.log(`UNPUBLISHED_ADOPTION own-retry-reconnect ${JSON.stringify({ installedAfterMs, ...state(fixture) })}`);
 }, 300_000);
 
-// Real-time bar: a member follows the room's own adoption about as fast as a policy rollover.
-const OWN_RETRY_FOLLOW_MS = Number(process.env.UNPUBLISHED_ADOPTION_OWN_RETRY_FOLLOW_MS ?? 2_000);
+// A member poll that never comes due in a test: only the creator's announcement can bring the member forward.
+const NO_MEMBER_POLL_MS = 3_600_000;
 
-it("the policy's seal fails, the room's own interrupted-close retry adopts the successor, and an idle member follows within 2 s", async () => {
-	const fixture = await canvasRoom();
+it("the policy's seal fails, the room's own interrupted-close retry adopts the successor, and an idle member follows from its announcement", async () => {
+	const fixture = await canvasRoom(NO_MEMBER_POLL_MS);
 	const next = await rollThroughPolicy(fixture, 2, 0);
-	const before = epochOf(fixture.creator.room);
-	const rolled = fixture.creator.events.length;
-	const policy = required(fixture.creator.policy);
-	// Stamp the moment each room reaches the next epoch, sampled from here on, so the bound is
-	// measured from the adoption itself even when it lands while the policy is still issuing.
-	const reached: { creator?: number; member?: number } = {};
-	const sampler = setInterval(() => {
-		const now = performance.now();
-		if (reached.creator === undefined && epochOf(fixture.creator.room) > before) reached.creator = now;
-		if (reached.member === undefined && epochOf(fixture.member.room) > before) reached.member = now;
-	}, 10);
-	// The next rollover's seal fails inside the close, after staging, as in the browser.
-	injection.armed = true;
-	let index = next;
-	while (injection.injected === 0 && index < next + 4 * CANVAS_ROLLOVER_BUDGET.movesPerAuthor) {
-		await policy.issue(paint(index++));
-		await policy.settled();
-	}
-	expect(injection.injected, "the policy's seal met the injected failure").toBe(1);
-	expect(fixture.creator.events.length, "the policy's rollover failed").toBe(rolled);
-	// The room's own retry seals and adopts; nothing moves on the creator from here on.
-	try {
-		await until(
-			() => reached.creator !== undefined,
-			30_000,
-			() => `the room's own retry adopts ${JSON.stringify(state(fixture))}`
-		);
-		await until(
-			() => reached.member !== undefined,
-			RECOVERY_MS,
-			() => `member follows the room's own retry ${JSON.stringify(state(fixture))}`
-		);
-	} finally {
-		clearInterval(sampler);
-	}
-	expect(epochOf(fixture.creator.room), "the room's own retry adopted exactly one successor").toBe(before + 1);
-	const followedAfterMs = Math.round(required(reached.member) - required(reached.creator));
-	console.log(`UNPUBLISHED_ADOPTION real-retry ${JSON.stringify({ followedAfterMs, ...state(fixture) })}`);
-	expect(fixture.creator.events.length, "the policy did not roll").toBe(rolled);
-	expect(followedAfterMs, "the member installed within the real-time bound of the room's adoption").toBeLessThanOrEqual(
-		OWN_RETRY_FOLLOW_MS
+	const { creator, member } = fixture;
+	const before = epochOf(creator.room);
+	const rolled = creator.events.length;
+	const policy = required(creator.policy);
+	const announced = creator.delivery.stats().announced;
+	// The member's room is at the new epoch before its install settles and is counted.
+	await member.delivery.idle();
+	const followed = member.delivery.stats();
+	const exported = creator.exports.count;
+	// The failed policy retries after its own 1 s backoff, and a rollover it starts while the room's retry is still
+	// closing joins that close and reports it as its own (as documented in rollover.ts). Which comes first depends
+	// on the host's speed, so the policy's retry gets no idle slot until the room's retry is done.
+	const heldRetries: (() => void)[] = [];
+	vi.stubGlobal("requestIdleCallback", (work: () => void) => {
+		if (injection.injected === 0) setTimeout(work, 0);
+		else heldRetries.push(work);
+	});
+	// Runs after the policy's own listener, in the same turn.
+	const adoptions: { epoch: number; source: string; exported: number }[] = [];
+	creator.room.onAdopted(({ epoch, source }) =>
+		adoptions.push({ epoch, source, exported: creator.exports.count - exported })
 	);
+	// The next rollover's seal fails inside the close, after staging, as in the browser. Nothing moves on the
+	// creator after this one budget of moves.
+	injection.armed = true;
+	const index = next + CANVAS_ROLLOVER_BUDGET.movesPerAuthor;
+	for (let move = next; move < index; move++) await policy.issue(paint(move));
+	await until(
+		() => injection.injected === 1,
+		30_000,
+		() => `the policy's seal meets the injected failure ${JSON.stringify(state(fixture))}`
+	);
+	// The room's own retry seals and adopts, and the member installs what it announced.
+	await until(
+		() => epochOf(creator.room) > before,
+		30_000,
+		() => `the room's own retry adopts ${JSON.stringify(state(fixture))}`
+	);
+	const followedAfterMs = await until(
+		() => epochOf(member.room) > before,
+		RECOVERY_MS,
+		() => `member follows the room's own retry ${JSON.stringify(state(fixture))}`
+	);
+	console.log(`UNPUBLISHED_ADOPTION real-retry ${JSON.stringify({ followedAfterMs, adoptions, ...state(fixture) })}`);
+	expect(creator.events.length, "the policy did not roll").toBe(rolled);
+	// The member follows as promptly as it follows a policy rollover, stated without a clock: the policy exports
+	// the successor in the turn the room reports it, announces it once, and the member installs it at the first
+	// attempt without having pulled for it.
+	expect(adoptions, "the room's own retry adopted one successor, exported at once").toEqual([
+		{ epoch: before + 1, source: "retry", exported: 1 },
+	]);
+	expect(creator.delivery.stats(), "announced once, no member pull needed").toMatchObject({
+		announced: announced + 1,
+		behind: 0,
+	});
+	await member.delivery.idle();
+	expect(member.delivery.stats(), "installed from the announcement at the first attempt").toMatchObject({
+		requested: followed.requested,
+		refused: followed.refused,
+		installed: followed.installed + 1,
+	});
+	// The policy's own retry, run now, finds its epoch already closed and rolls nothing.
+	await until(
+		() => heldRetries.length > 0,
+		30_000,
+		() => "the failed policy schedules its own retry"
+	);
+	vi.unstubAllGlobals();
+	for (const retry of heldRetries) retry();
+	await policy.settled();
+	expect(creator.events.length, "the policy's own retry did not roll").toBe(rolled);
+	expect(epochOf(creator.room), "the room's own retry adopted exactly one successor").toBe(before + 1);
 	await rollThroughPolicy(fixture, 1, index + 100);
-	expect(epochOf(fixture.member.room)).toBe(before + 2);
+	expect(epochOf(member.room)).toBe(before + 2);
 }, 300_000);

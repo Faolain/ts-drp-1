@@ -18,7 +18,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { fakeNetwork } from "./fixtures/phase-4b-v3/live-snapshot.js";
 import { NodeEphemeralAdapter } from "../packages/node/src/ephemeral.js";
@@ -709,6 +709,18 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 	}, 30_000);
 
 	it("Scenario 2: v4 ephemeral 128 Hz continuity under 80 ms RTT + 3% packet loss + reordering + duplication + live epoch rollover has 0 sequence regressions and 0 authority mismatches", async () => {
+		// Virtual time: the sends, the simulated WAN's delays and the channel's receive clock all run on one
+		// fake clock, so which frame overtakes which follows from the seed and the schedule alone. On the host's
+		// clock each frame's late timer reorders others, and the delivered counts below moved by several frames
+		// from run to run, across their floors. (Closers run last first: real timers return after every channel closed.)
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+		closers.push(() => void vi.useRealTimers());
+		const clock = (): number => globalThis.performance.now();
+		const drain = async (timeoutMs: number): Promise<void> => {
+			const drained = engine.drain(timeoutMs);
+			await vi.advanceTimersByTimeAsync(timeoutMs);
+			expect(await drained, "every in-flight frame was delivered").toBe(true);
+		};
 		const roomId = "room:w4-wan-ephemeral-v4";
 		const authFor = (epoch: number) => {
 			const h = (salt: number) => ((salt + epoch * 17) & 0xff).toString(16).padStart(2, "0").repeat(32);
@@ -845,7 +857,7 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 
 		// Stream 180 bidirectional frames at ~128 Hz (7.8 ms cadence) across live Epoch 0 -> Epoch 1 rollover!
 		const totalTicks = 180;
-		const t0 = performance.now();
+		const t0 = clock();
 		for (let tick = 0; tick < totalTicks; tick++) {
 			// At tick 55: Creator adopts Epoch 1 (revoking peer-revoked) while Writer is still on Epoch 0!
 			// Creator continues streaming at 128 Hz with compact v4 prevContextTag (105 B) while Writer is on Epoch 0.
@@ -880,11 +892,10 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			}
 			// Pace at ~128 Hz (~7.8 ms/tick)
 			const targetElapsed = ((tick + 1) * 1000) / 128;
-			const remaining = targetElapsed - (performance.now() - t0);
-			if (remaining > 1) await sleep(remaining);
+			await vi.advanceTimersByTimeAsync(targetElapsed - (clock() - t0));
 		}
-		await engine.drain(3_000);
-		const elapsedMs = performance.now() - t0;
+		const elapsedMs = clock() - t0;
+		await drain(3_000);
 
 		// Capture steady-stream stats before testing explicit cross-room contextTag mismatch rejection.
 		const cStats = chCreator.stats();
@@ -935,7 +946,7 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 		bus.send("peer-c", "peer-w", requireDefined(capturedOtherRoomFrame, "capturedOtherRoomFrame"), {
 			bypassLoss: true,
 		});
-		await engine.drain(2_000);
+		await drain(2_000);
 		// Cross-room frame with valid sender but wrong room contextTag must be rejected as authorityMismatch!
 		expect(chWriter.stats().authorityMismatch).toBeGreaterThanOrEqual(1);
 		expect(requireDelivered("peer-w").filter((f) => f.sender === "peer-c").length).toBe(wDelivered);
