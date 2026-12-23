@@ -4271,7 +4271,11 @@ const CREATOR_ISSUANCE_CAPACITY_REFUSAL = new RegExp(
 		"creator (issuance maintenance|next-epoch admission) proof reserve is exhausted|" +
 		// This epoch's maintenance carrier is wider than its bound, or the creator's per-epoch closed
 		// rollback proof budget is spent: both clear with a rollover (several hot Writers reach them).
-		"creator maintenance encoded width exceeds its bound|creator closed rollback refusal: proof-budget-exceeded"
+		"creator maintenance encoded width exceeds its bound|creator closed rollback refusal: proof-budget-exceeded|" +
+		// Reserved sequence-block capacity pre-charge or gap-recovery reservation exceeded remaining
+		// issuance store limits: a rollover prunes settled prefixes and reclaims capacity.
+		"sequence block capacity pre-charge exceeds issuance store limits|" +
+		"gap (?:recovery and |and next )sequence block reservation exceeds? issuance store limits"
 );
 /**
  * The one typed capacity reason for a local issue (creator or Writer) refused before signing because

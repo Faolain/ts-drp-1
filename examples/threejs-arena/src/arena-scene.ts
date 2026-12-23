@@ -508,6 +508,8 @@ export function createArenaScene(canvas: HTMLCanvasElement): ArenaSceneControlle
 		);
 	}
 	const blockEdgeMat = new THREE.LineBasicMaterial({ color: 0xe6f8ff, transparent: true, opacity: 0.45 });
+	const unitBoxGeo = new THREE.BoxGeometry(0.92, 1, 0.92);
+	const unitBoxEdgesGeo = new THREE.EdgesGeometry(unitBoxGeo);
 	const beaconCrystalGeo = new THREE.OctahedronGeometry(0.32, 0);
 	const beaconHaloGeo = new THREE.TorusGeometry(0.45, 0.04, 8, 20);
 
@@ -545,7 +547,12 @@ export function createArenaScene(canvas: HTMLCanvasElement): ArenaSceneControlle
 		blocksGroup.remove(visual.group);
 		visual.group.traverse((obj) => {
 			if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) {
-				if (obj.geometry !== beaconCrystalGeo && obj.geometry !== beaconHaloGeo) {
+				if (
+					obj.geometry !== unitBoxGeo &&
+					obj.geometry !== unitBoxEdgesGeo &&
+					obj.geometry !== beaconCrystalGeo &&
+					obj.geometry !== beaconHaloGeo
+				) {
 					obj.geometry.dispose();
 				}
 			}
@@ -559,14 +566,15 @@ export function createArenaScene(canvas: HTMLCanvasElement): ArenaSceneControlle
 		const fallbackMat = blockMaterials.get("cyan");
 		const mat = blockMaterials.get(block.style) ?? fallbackMat;
 		if (mat === undefined) throw new Error("missing arena block material");
-		const geo = new THREE.BoxGeometry(0.92, block.height, 0.92);
-		const mesh = new THREE.Mesh(geo, mat);
+		const mesh = new THREE.Mesh(unitBoxGeo, mat);
+		mesh.scale.y = block.height;
 		mesh.position.y = block.height / 2;
 		mesh.castShadow = true;
 		mesh.receiveShadow = true;
 		group.add(mesh);
 
-		const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo), blockEdgeMat);
+		const edges = new THREE.LineSegments(unitBoxEdgesGeo, blockEdgeMat);
+		edges.scale.y = block.height;
 		edges.position.y = block.height / 2;
 		group.add(edges);
 
@@ -837,6 +845,8 @@ export function createArenaScene(canvas: HTMLCanvasElement): ArenaSceneControlle
 			blockVisuals.clear();
 			for (const mat of blockMaterials.values()) mat.dispose();
 			blockEdgeMat.dispose();
+			unitBoxGeo.dispose();
+			unitBoxEdgesGeo.dispose();
 			beaconCrystalGeo.dispose();
 			beaconHaloGeo.dispose();
 			for (const mesh of [sphere, inner, outer]) {

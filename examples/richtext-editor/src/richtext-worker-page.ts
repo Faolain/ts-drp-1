@@ -87,6 +87,7 @@ export async function mainWithRoomWorker(fallback: () => Promise<void>): Promise
 			return latestSnap;
 		},
 		applyEdit: (edit) => handle.call("applyEdit", edit),
+		flush: () => handle.call("flush"),
 		triggerRollover: () => handle.call("triggerRollover"),
 		readArchivedEpoch: (epoch) => handle.call("readArchivedEpoch", epoch),
 		eraseArchivedEpoch: (epoch) => handle.call("eraseArchivedEpoch", epoch),
@@ -117,9 +118,19 @@ export async function mainWithRoomWorker(fallback: () => Promise<void>): Promise
 	};
 
 	const unmount = mountRichTextPage(bridge);
+	const flushBestEffort = (): void => {
+		void bridge.flush().catch(() => undefined);
+	};
+	const onVisibilityChange = (): void => {
+		if (document.visibilityState === "hidden") flushBestEffort();
+	};
+	document.addEventListener("visibilitychange", onVisibilityChange);
+	window.addEventListener("pagehide", flushBestEffort);
 	window.addEventListener(
 		"beforeunload",
 		() => {
+			document.removeEventListener("visibilitychange", onVisibilityChange);
+			window.removeEventListener("pagehide", flushBestEffort);
 			unmount();
 			void handle.close().catch(() => undefined);
 		},

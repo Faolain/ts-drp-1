@@ -5,6 +5,6 @@ import type { V3RoomRolloverBudget } from "@ts-drp/example-v3-room";
  * Ephemeral 3D poses & pulse tracers never consume durable epoch budget.
  */
 export const ARENA_ROLLOVER_BUDGET: V3RoomRolloverBudget = Object.freeze({
-	movesPerAuthor: 7,
+	movesPerAuthor: 20,
 	idleMs: 30_000,
 });

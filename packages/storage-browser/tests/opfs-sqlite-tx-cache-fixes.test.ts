@@ -1,5 +1,9 @@
 import { encodeCanonical } from "@ts-drp/canonical";
-import { durableIssuancePruningMaintenanceForStore } from "@ts-drp/issuance-store/maintenance";
+import type { DurableIssueCommit } from "@ts-drp/issuance-store";
+import {
+	durableIssuancePruningMaintenanceForStore,
+	durableIssuanceSequenceBlocksForStore,
+} from "@ts-drp/issuance-store/maintenance";
 import {
 	createRoomRetentionProofBook,
 	RoomRetentionRefusal,
@@ -410,6 +414,159 @@ describe("OPFS SQLite transaction cache bypass, external tx commit callbacks, an
 			expect(release).toHaveBeenCalledTimes(1);
 		} finally {
 			session.releaseRef();
+		}
+	});
+
+	it("inspectSequenceBlockState returns owedRange: null while active reservation is live in memory, and owedRange when reopened without active reservation", async () => {
+		const rootDir = mkdtempSync(join(tmpdir(), "opfs-sb-owed-"));
+		tempDirs.push(rootDir);
+		const testEngine = createTestOpfsSqliteEngine(rootDir);
+		setOpfsSqliteTestEngineForTests(testEngine.engine);
+
+		const dbName = "opfs-sb-owed-room";
+		const scope = Object.freeze({ objectId: "room:sb-owed", author: "author:sb-owed" });
+		await prepareOpfsBrowserRoomDatabase({ databaseName: dbName });
+		const store = await createOpfsBrowserRoomDurableIssuanceStore({ databaseName: dbName });
+		const sb = durableIssuanceSequenceBlocksForStore(store);
+		if (sb === undefined) throw new Error("expected OPFS sequence-block capability");
+
+		const makeCommit = (authorSequence: number): DurableIssueCommit => {
+			const envelope = {
+				canonicalPreimageBytes: encodeCanonical({
+					author: scope.author,
+					authorSequence,
+					epoch: 0,
+					kind: "drp-vertex",
+					objectId: scope.objectId,
+					protocolMajor: 3,
+				}),
+				digest: new Uint8Array(32).fill((authorSequence + 1) & 0xff),
+				signature: new Uint8Array(64).fill((authorSequence + 2) & 0xff),
+			};
+			return {
+				authorSequence,
+				envelope,
+				issuedRecord: { authorSequence, envelope, scope },
+				outboxEntry: { authorSequence, envelope, scope },
+			};
+		};
+
+		try {
+			const block = await sb.reserveBlock({ scope, blockSize: 16, maxRowBytes: 4_096 });
+			expect(block.from).toBe(0);
+			expect(block.to).toBe(16);
+
+			// Sign 2 rows in memory without flushing all 16 slots -> issuedThrough (0) < lineage.next (16),
+			// while mem !== undefined! inspectSequenceBlockState MUST report owedRange: null.
+			const c0 = await sb.signFromBlock({ scope, buildAndSign: (seq) => Promise.resolve(makeCommit(seq)) });
+			const c1 = await sb.signFromBlock({ scope, buildAndSign: (seq) => Promise.resolve(makeCommit(seq)) });
+			await sb.flushIssued({ scope, commits: [c0, c1], publishState: "published" });
+
+			const liveState = await sb.inspectSequenceBlockState(scope);
+			expect(liveState.activeReservation).not.toBeNull();
+			expect(liveState.issuedThrough).toBe(2);
+			expect(liveState.lineage.next).toBe(16);
+			expect(liveState.owedRange).toBeNull();
+		} finally {
+			await store.close();
+		}
+
+		// Reopen fresh instance (no in-memory activeReservation): NOW owedRange MUST be [2, 16)!
+		const reopened = await createOpfsBrowserRoomDurableIssuanceStore({ databaseName: dbName });
+		const reopenedSb = durableIssuanceSequenceBlocksForStore(reopened);
+		if (reopenedSb === undefined) throw new Error("expected reopened OPFS sequence-block capability");
+		try {
+			const reopenedState = await reopenedSb.inspectSequenceBlockState(scope);
+			expect(reopenedState.activeReservation).toBeNull();
+			expect(reopenedState.owedRange).toEqual({ from: 2, to: 16 });
+		} finally {
+			await reopened.close();
+		}
+	});
+
+	it("pruneAuthenticatedSettledPrefix deletes settled rows from issuance_sequence_block_gaps and reclaims pre-charge capacity", async () => {
+		const rootDir = mkdtempSync(join(tmpdir(), "opfs-sb-prune-gaps-"));
+		tempDirs.push(rootDir);
+		const testEngine = createTestOpfsSqliteEngine(rootDir);
+		setOpfsSqliteTestEngineForTests(testEngine.engine);
+
+		const dbName = "opfs-sb-prune-gaps-room";
+		const scope = Object.freeze({ objectId: "room:sb-prune-gaps", author: "author:sb-prune-gaps" });
+		await prepareOpfsBrowserRoomDatabase({ databaseName: dbName });
+
+		const makeCommit = (authorSequence: number): DurableIssueCommit => {
+			const envelope = {
+				canonicalPreimageBytes: encodeCanonical({
+					author: scope.author,
+					authorSequence,
+					epoch: 0,
+					kind: "drp-vertex",
+					objectId: scope.objectId,
+					protocolMajor: 3,
+				}),
+				digest: new Uint8Array(32).fill((authorSequence + 11) & 0xff),
+				signature: new Uint8Array(64).fill((authorSequence + 22) & 0xff),
+			};
+			return {
+				authorSequence,
+				envelope,
+				issuedRecord: { authorSequence, envelope, scope },
+				outboxEntry: { authorSequence, envelope, scope },
+			};
+		};
+
+		// 1. Reserve [0, 8), flush slot 0, then close to simulate a crash leaving owed [1, 8).
+		const store1 = await createOpfsBrowserRoomDurableIssuanceStore({ databaseName: dbName });
+		try {
+			const sb1 = durableIssuanceSequenceBlocksForStore(store1);
+			if (sb1 === undefined) throw new Error("expected sb1");
+			await sb1.reserveBlock({ scope, blockSize: 8, maxRowBytes: 4_096 });
+			const c0 = await sb1.signFromBlock({ scope, buildAndSign: (seq) => Promise.resolve(makeCommit(seq)) });
+			await sb1.flushIssued({ scope, commits: [c0], publishState: "published" });
+		} finally {
+			await store1.close();
+		}
+
+		// 2. Reopen, issue gap at slot 8 covering [1, 8) and reserve [9, 17).
+		const store2 = await createOpfsBrowserRoomDurableIssuanceStore({ databaseName: dbName });
+		try {
+			const sb2 = durableIssuanceSequenceBlocksForStore(store2);
+			const maintenance = durableIssuancePruningMaintenanceForStore(store2);
+			if (sb2 === undefined || maintenance === undefined) throw new Error("expected sb2 + maintenance");
+			const beforeGap = await sb2.inspectSequenceBlockState(scope);
+			expect(beforeGap.owedRange).toEqual({ from: 1, to: 8 });
+			const gapRes = await sb2.issueGapAndReserve({
+				scope,
+				nextBlockSize: 8,
+				maxRowBytes: 4_096,
+				buildAndSignGap: ({ authorSequence }) => Promise.resolve(makeCommit(authorSequence)),
+			});
+			expect(gapRes.gapCommit.authorSequence).toBe(8);
+			await store2.compareAndMarkOutboxPublished({
+				scope,
+				authorSequence: 8,
+				digest: gapRes.gapCommit.envelope.digest,
+			});
+
+			const afterGap = await sb2.inspectSequenceBlockState(scope);
+			expect(afterGap.abandonedRanges).toEqual([{ from: 1, to: 8, gapSequence: 8 }]);
+
+			// Prune through sequence 7 (gap_to = 8 <= 7 + 1 = 8) -> MUST delete the settled gap row!
+			const pruningState = await maintenance.inspectPruningState(scope);
+			await maintenance.pruneAuthenticatedSettledPrefix({
+				closedEpoch: 0,
+				commitQcRef: { byteLength: 64, digest: "c".repeat(64) },
+				expectedLineage: pruningState.lineage,
+				expectedPrunedThroughAuthorSequence: pruningState.prunedThroughAuthorSequence,
+				scope,
+				snapshotManifestDigest: "d".repeat(64),
+				throughAuthorSequence: 7,
+			});
+
+			const afterPrune = await sb2.inspectSequenceBlockState(scope);
+			expect(afterPrune.abandonedRanges).toEqual([]);
+		} finally {
+			await store2.close();
 		}
 	});
 });

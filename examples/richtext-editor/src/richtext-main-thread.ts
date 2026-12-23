@@ -61,6 +61,7 @@ export async function mainOnMainThread(): Promise<void> {
 			return latestSnap;
 		},
 		applyEdit: (edit) => editorRoom.applyEdit(edit),
+		flush: () => editorRoom.flush(),
 		triggerRollover: () => editorRoom.triggerRollover(),
 		readArchivedEpoch: (epoch) => editorRoom.readArchivedEpoch(epoch),
 		eraseArchivedEpoch: (epoch) => editorRoom.eraseArchivedEpoch(epoch),
@@ -113,9 +114,19 @@ export async function mainOnMainThread(): Promise<void> {
 	};
 
 	const unmount = mountRichTextPage(bridge);
+	const flushBestEffort = (): void => {
+		void bridge.flush().catch(() => undefined);
+	};
+	const onVisibilityChange = (): void => {
+		if (document.visibilityState === "hidden") flushBestEffort();
+	};
+	document.addEventListener("visibilitychange", onVisibilityChange);
+	window.addEventListener("pagehide", flushBestEffort);
 	window.addEventListener(
 		"beforeunload",
 		() => {
+			document.removeEventListener("visibilitychange", onVisibilityChange);
+			window.removeEventListener("pagehide", flushBestEffort);
 			unmount();
 			void bridge.close().catch(() => undefined);
 		},

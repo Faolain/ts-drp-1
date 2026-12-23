@@ -8164,11 +8164,15 @@ export function authorizeV3NewLocalOperation(
 			!currentRegistration(registration) ||
 			registration.receiveOnly ||
 			registration.mode === "snapshot-closed" ||
-			registration.blueprintClosing ||
-			registration.operationAdmissionHalted ||
 			registration.terminalState !== "active" ||
 			registration.retainedBootstrapHold
 		) {
+			return localIssueFailure("not-active", "v3 plane is not accepting new application operations");
+		}
+		if (registration.operationAdmissionHalted) {
+			return localIssueFailure("admission-rejected", "v3 operation admission is halted until recovery");
+		}
+		if (registration.blueprintClosing) {
 			return localIssueFailure("not-active", "v3 plane is not accepting new application operations");
 		}
 		const operation = detachedCanonicalOperation(captured?.operation);
@@ -18590,6 +18594,14 @@ async function runCreatorOrdinaryReadinessMaintenance(
 			deferred = true;
 			return;
 		}
+		if (typeof hasPendingWriteBehindWork === "function" && hasPendingWriteBehindWork(registration)) {
+			await flushWriteBehindPrefix(registration);
+			if (deferrable && !available()) {
+				finished = true;
+				deferred = true;
+				return;
+			}
+		}
 		const lifetimes: CreatorSnapshotRecoveryCloseLifetime[] = [];
 		const pending: Promise<unknown>[] = [];
 		const track = <T>(task: Promise<T>): Promise<T> => {
@@ -19034,6 +19046,7 @@ async function sealCreatorRecoveryDependencies(
 			registration.blueprintClosing ||
 			registration.blueprintFolded ||
 			registration.operationAdmissionHalted ||
+			(typeof hasPendingWriteBehindWork === "function" && hasPendingWriteBehindWork(registration)) ||
 			registration.terminalTransitionQueued ||
 			registration.terminalPublicationEntered ||
 			registration.terminalBarrier !== undefined ||
@@ -23320,7 +23333,7 @@ async function ensureActiveSequenceBlockCapacity(
 			registration.writeBehindBlockEnd = existingState.activeReservation.to;
 		} else {
 			let reserved: Awaited<ReturnType<typeof sequenceBlocks.reserveBlock>> | undefined;
-			const sizes = [SEQUENCE_BLOCK_DEFAULT_SIZE, 16, 4] as const;
+			const sizes = [SEQUENCE_BLOCK_DEFAULT_SIZE, 16, 4, 1] as const;
 			for (let index = 0; index < sizes.length; index += 1) {
 				const candidateSize = sizes[index];
 				if (candidateSize === undefined) continue;
@@ -23823,12 +23836,34 @@ async function issueOneVertex(
 				512 <=
 				WRITE_BEHIND_MAX_ROW_BYTES;
 		if (isWriteBehindNormal || isWriteBehindImportantInBlock) {
-			let finishing: ReturnType<typeof finishCommittedLocalVertex>;
+			let fallbackToOrdinaryTransact = false;
+			let finishing: ReturnType<typeof finishCommittedLocalVertex> | undefined;
 			try {
 				const maxUnsavedBeforeSign = isWriteBehindNormal
 					? SEQUENCE_BLOCK_MAX_UNSAVED_ROWS
 					: SEQUENCE_BLOCK_MAX_UNSAVED_ROWS - 1;
-				await ensureActiveSequenceBlockCapacity(registration, sequenceBlocks, scope, maxUnsavedBeforeSign);
+				try {
+					await ensureActiveSequenceBlockCapacity(registration, sequenceBlocks, scope, maxUnsavedBeforeSign);
+				} catch (reserveError) {
+					const code =
+						reserveError !== null && typeof reserveError === "object"
+							? (reserveError as { code?: unknown }).code
+							: undefined;
+					const retryClass =
+						reserveError !== null && typeof reserveError === "object"
+							? (reserveError as { retryClass?: unknown }).retryClass
+							: undefined;
+					if (
+						code === "ISSUANCE_RETRY_REQUIRED" ||
+						code === "ISSUANCE_EXHAUSTED" ||
+						retryClass === "resource-exhausted" ||
+						issuanceCapacityRefusalOf(reserveError) !== undefined
+					) {
+						fallbackToOrdinaryTransact = true;
+						throw reserveError;
+					}
+					throw reserveError;
+				}
 				const signViaBlock = async (
 					selectedScope: DurableIssueScope,
 					buildAndSign: DurableBuildAndSign
@@ -24066,30 +24101,41 @@ async function issueOneVertex(
 					committedFailure
 				);
 			} catch (error) {
-				if (capacityRejected || stateLimitRejected) {
-					releaseOperationReservation(reservation);
-				} else if (cryptoEntered) {
-					registration.operationAdmissionHalted = true;
+				if (fallbackToOrdinaryTransact && !cryptoEntered) {
+					// Fall through cleanly to ordinary transactIssue below when sequence-block reservation
+					// exceeds remaining store capacity.
+					registration.writeBehindBlockCursor = undefined;
+					registration.writeBehindBlockEnd = undefined;
 				} else {
-					releaseOperationReservation(reservation);
+					if (capacityRejected || stateLimitRejected) {
+						releaseOperationReservation(reservation);
+					} else if (cryptoEntered) {
+						registration.operationAdmissionHalted = true;
+					} else {
+						releaseOperationReservation(reservation);
+					}
+					return capacityRejected
+						? localIssueFailure("graph-rejected", "v3 local issue graph is at capacity")
+						: stateLimitRejected
+							? localIssueFailure(
+									"application-state-limit",
+									`v3 local operation would pass the room's application state limit (${registration.payload.parameters.maxApplicationStateBytes} bytes)`
+								)
+							: localIssueFailure(
+									"issuance-rejected",
+									`v3 local issue write-behind failed: ${
+										issuanceCapacityRefusalOf(error) ?? (error instanceof Error ? error.message : String(error))
+									}`
+								);
 				}
-				return capacityRejected
-					? localIssueFailure("graph-rejected", "v3 local issue graph is at capacity")
-					: stateLimitRejected
-						? localIssueFailure(
-								"application-state-limit",
-								`v3 local operation would pass the room's application state limit (${registration.payload.parameters.maxApplicationStateBytes} bytes)`
-							)
-						: localIssueFailure(
-								"issuance-rejected",
-								`v3 local issue write-behind failed: ${error instanceof Error ? error.message : String(error)}`
-							);
 			}
-			// The write-behind commit owns decoding only through the handoff.
-			const closeAtHandoff = closeDecodeScope;
-			closeDecodeScope = undefined;
-			closeAtHandoff?.();
-			return await finishing;
+			if (finishing !== undefined) {
+				// The write-behind commit owns decoding only through the handoff.
+				const closeAtHandoff = closeDecodeScope;
+				closeDecodeScope = undefined;
+				closeAtHandoff?.();
+				return await finishing;
+			}
 		}
 		if (isStrictSingleCommitInBlock) {
 			let fallbackToOrdinaryTransact = false;
@@ -35098,6 +35144,15 @@ async function runCreatorReceivedRecoveryMaintenance(
 			finished = true;
 			deferred = true;
 			return;
+		}
+		if (typeof hasPendingWriteBehindWork === "function" && hasPendingWriteBehindWork(registration)) {
+			await flushWriteBehindPrefix(registration);
+			if (deferrable && !available()) {
+				noteBoundaryDeferral();
+				finished = true;
+				deferred = true;
+				return;
+			}
 		}
 		const lifetimes: CreatorSnapshotRecoveryCloseLifetime[] = [];
 		const pending: Promise<unknown>[] = [];

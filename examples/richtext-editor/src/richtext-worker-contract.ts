@@ -14,6 +14,7 @@ export const RICHTEXT_WORKER_CONTRACT = defineRoomWorkerContract({
 		create: call(),
 		join: call(),
 		applyEdit: call(),
+		flush: call(),
 		triggerRollover: call(),
 		readArchivedEpoch: call(),
 		eraseArchivedEpoch: call(),
@@ -57,6 +58,7 @@ export interface RichTextWorkerCommands {
 	create(memberEnrollments: string | readonly string[]): Promise<RichTextRoomSnapshot>;
 	join(invite: string): Promise<RichTextRoomSnapshot>;
 	applyEdit(edit: RichTextLocalEditInput): Promise<Readonly<{ readonly issueMs: number; readonly opCount: number }>>;
+	flush(): Promise<void>;
 	triggerRollover(): Promise<
 		Readonly<{
 			readonly epoch: number;

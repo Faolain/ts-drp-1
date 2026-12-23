@@ -3499,6 +3499,11 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				input.scope.author,
 				input.throughAuthorSequence
 			);
+			db.prepare(`DELETE FROM ${t.sequenceBlockGaps} WHERE object_id=? AND author=? AND gap_to <= ?`).run(
+				input.scope.objectId,
+				input.scope.author,
+				input.throughAuthorSequence + 1
+			);
 			session.onWriteCommit(() => {
 				clearSessionIssuedRowCache(issuedRowCache);
 			});
@@ -3607,7 +3612,9 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				const mem = activeBlocks.get(key);
 				const issuedThrough = sb?.issuedThrough ?? lineage.next;
 				const owedRange =
-					issuedThrough < lineage.next ? Object.freeze({ from: issuedThrough, to: lineage.next }) : null;
+					mem === undefined && issuedThrough < lineage.next
+						? Object.freeze({ from: issuedThrough, to: lineage.next })
+						: null;
 				return Object.freeze({
 					scope,
 					lineage: Object.freeze({ next: lineage.next, exhausted: lineage.exhausted }),
