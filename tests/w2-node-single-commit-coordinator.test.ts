@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { anchorMaterial } from "./fixtures/journal-anchor-read/material.js";
 import { closeFixtures, directories, hex, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
+import { controlSaveTimer, eventually } from "./fixtures/track-x/save-timers.js";
 import { createNodeRoomDurableIssuanceStore } from "../packages/storage-node/src/internal/node-issuance-store.js";
 import {
 	acquireAllNodeRoomOwnerLocks,
@@ -79,6 +80,54 @@ function peerRoomSqlitePath(directory: string, peerIndex: number): string {
 	);
 }
 
+/**
+ * How many own rows a peer's database still records as not published (their marks are only in memory).
+ * @param directory - The room's database directory.
+ * @param peerIndex - The peer.
+ * @returns The count.
+ */
+function unpublishedOnDisk(directory: string, peerIndex: number): number {
+	const database = new DatabaseSync(peerRoomSqlitePath(directory, peerIndex), { readOnly: true });
+	try {
+		return (
+			database.prepare("SELECT COUNT(*) AS n FROM issuance_outbox WHERE publish_state <> 'published'").get() as {
+				n: number;
+			}
+		).n;
+	} finally {
+		database.close();
+	}
+}
+
+/**
+ * Counts every BEGIN IMMEDIATE of the process during a window, by the product code that opened it: a strict move's
+ * single commit, the idle flush of publication marks, the external room head, or anything else.
+ * @param run - The window.
+ * @returns The counts.
+ */
+async function writeTransactionsBySource(
+	run: (counts: Readonly<Record<"idleFlush" | "other" | "roomHead" | "strictMove", number>>) => Promise<void>
+) {
+	const counts = { idleFlush: 0, other: 0, roomHead: 0, strictMove: 0 };
+	const origExec = DatabaseSync.prototype.exec;
+	DatabaseSync.prototype.exec = function (sql: string): void {
+		if (/^\s*BEGIN\s+IMMEDIATE\b/iu.test(sql)) {
+			const stack = new Error().stack ?? "";
+			if (stack.includes("commitSingleAtomic")) counts.strictMove += 1;
+			else if (stack.includes("flushPendingPublishedMarks")) counts.idleFlush += 1;
+			else if (stack.includes("room-head.ts")) counts.roomHead += 1;
+			else counts.other += 1;
+		}
+		return origExec.call(this, sql);
+	};
+	try {
+		await run(counts);
+	} finally {
+		DatabaseSync.prototype.exec = origExec;
+	}
+	return counts;
+}
+
 function stripWriteBehind<T extends object>(zone: T): T {
 	const copy = { ...zone } as Record<string, unknown>;
 	delete copy.writeBehindOperationActions;
@@ -96,62 +145,56 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 			parameters: { authorSequenceBlocks: 1 } as never,
 			wrapApplication: stripWriteBehind,
 		});
+		const markTimer = controlSaveTimer("schedulePendingPublishedFlush");
 		const creator = await fixture.open(0);
 		const writer = await fixture.open(1);
 
 		// Warm up both peers (allocates sequence block + primes Creator incremental source).
 		for (let i = 0; i < 3; i += 1) await writer.room.issue(placeBlock("w-warm", i));
 		for (let i = 0; i < 3; i += 1) await creator.room.issue(placeBlock("c-warm", i));
-		// Let any idle timer settle before counting steady-state moves.
-		await new Promise((r) => setTimeout(r, 90));
+		// Save the warm-up marks, so that no peer has one left to flush.
+		markTimer.expire();
+		await eventually("the warm-up marks are saved", () => [0, 1].every((peer) => unpublishedOnDisk(dir, peer) === 0));
 
-		const origExec = DatabaseSync.prototype.exec;
-		let writerBeginImmediate = 0;
-		DatabaseSync.prototype.exec = function (sql: string): void {
-			if (/^\s*BEGIN\s+IMMEDIATE\b/iu.test(sql)) writerBeginImmediate += 1;
-			return origExec.call(this, sql);
-		};
-		try {
-			for (let i = 0; i < 10; i += 1) {
-				await writer.room.issue(placeBlock("w-steady", i));
+		// Exact 1 BEGIN IMMEDIATE ... COMMIT per steady Writer move (vs 5 at base 67fe09db5!). The idle timer does not
+		// expire, so nothing else of the process may begin one: each move also saves the mark of the move before it.
+		const steady = await writeTransactionsBySource(async () => {
+			for (let i = 0; i < 10; i += 1) await writer.room.issue(placeBlock("w-steady", i));
+		});
+		expect(steady).toEqual({ idleFlush: 0, other: 0, roomHead: 0, strictMove: 10 });
+
+		// The idle timer may also expire within the window. Its flush is a transaction of its own, for the one mark that
+		// was waiting, and the moves still make exactly one each.
+		const interleaved = await writeTransactionsBySource(async (counts) => {
+			for (let i = 0; i < 4; i += 1) {
+				await writer.room.issue(placeBlock("w-idle", i));
+				if (i !== 1) continue;
+				expect(unpublishedOnDisk(dir, 1)).toBe(1);
+				markTimer.expire();
+				await eventually("the idle flush begins", () => counts.idleFlush > 0);
+				await eventually("the idle flush is saved", () => unpublishedOnDisk(dir, 1) === 0);
 			}
-		} finally {
-			DatabaseSync.prototype.exec = origExec;
-		}
-		// Exact 1 BEGIN IMMEDIATE ... COMMIT per steady Writer move (vs 5 at base 67fe09db5!).
-		expect(writerBeginImmediate).toBe(10);
-		// Let Writer's trailing 50 ms idle timer flush cleanly before measuring Creator moves.
-		await new Promise((r) => setTimeout(r, 90));
+		});
+		expect(interleaved).toEqual({ idleFlush: 1, other: 0, roomHead: 0, strictMove: 4 });
 
-		let creatorSingleCommitCalls = 0;
-		let creatorOtherRoomDbBeginImmediate = 0;
 		let creatorIncrementalHits = 0;
 		(globalThis as Record<string, unknown>).__warmProofEvent = (e: unknown) => {
 			if (e !== null && typeof e === "object" && (e as { kind?: unknown }).kind === "ordinary-incremental-hit") {
 				creatorIncrementalHits += 1;
 			}
 		};
-		DatabaseSync.prototype.exec = function (sql: string): void {
-			if (/^\s*BEGIN\s+IMMEDIATE\b/iu.test(sql)) {
-				const stack = new Error().stack ?? "";
-				if (stack.includes("commitSingleAtomic")) creatorSingleCommitCalls += 1;
-				else if (!stack.includes("room-head.ts")) creatorOtherRoomDbBeginImmediate += 1;
-			}
-			return origExec.call(this, sql);
-		};
+		let creatorSteady: Awaited<ReturnType<typeof writeTransactionsBySource>>;
 		try {
-			for (let i = 0; i < 8; i += 1) {
-				await creator.room.issue(placeBlock("c-steady", i));
-			}
+			creatorSteady = await writeTransactionsBySource(async () => {
+				for (let i = 0; i < 8; i += 1) await creator.room.issue(placeBlock("c-steady", i));
+			});
 		} finally {
-			DatabaseSync.prototype.exec = origExec;
 			delete (globalThis as Record<string, unknown>).__warmProofEvent;
 		}
 		// Every Creator steady move uses 1 single atomic room.sqlite commit + stays on incremental proof!
-		expect(creatorSingleCommitCalls).toBe(8);
-		expect(creatorIncrementalHits).toBe(8);
 		// Zero extra room.sqlite BEGIN IMMEDIATE transactions outside commitSingleAtomic!
-		expect(creatorOtherRoomDbBeginImmediate).toBe(0);
+		expect(creatorSteady).toMatchObject({ idleFlush: 0, other: 0, strictMove: 8 });
+		expect(creatorIncrementalHits).toBe(8);
 
 		// Deliver all rows both ways and verify 100% state convergence.
 		const writerRows = await fixture.publishedAfter(1, null);
@@ -169,7 +212,7 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 				.blocks.map((b) => b.id)
 				.sort()
 		);
-		expect(creator.room.projection().blocks.length).toBe(24);
+		expect(creator.room.projection().blocks.length).toBe(28);
 
 		// Verify synchronous=FULL (2) and WAL mode on room.sqlite.
 		const roomDbPath = peerRoomSqlitePath(dir, 1);

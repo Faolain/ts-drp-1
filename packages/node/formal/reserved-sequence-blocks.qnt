@@ -80,6 +80,17 @@
 //   stepOldReaderFailsOpen     old reader ignores unknown room parameter and joins rule room (violates oldReaderFailsClosed).
 //   stepSwitchWithOldMember    room switches rule on at boundary with an old member present (violates oldReaderFailsClosed).
 //   stepSwitchBeforeBoundary   device writes behind on host epoch rule before installing epoch (violates behindOnlyWhenOn).
+//   stepGapTooEarly            gap record starts at the last saved row (violates gapCoversOnlyUnsaved).
+//   stepGapTooLate             gap record starts after the first unsaved number (violates nothingUnexplained).
+//
+// What a test may assume while the save timer runs (2026-12-22). The idle flush fires 10 ms after a normal move, so
+// on a loaded host it saves some moves before a crash, and it commits while a later move is being signed:
+//   gapExact - after a crash the gap record starts at the FIRST UNSAVED number, wherever that is in the block. It
+//     covers no saved row and leaves no number below the saved frontier unexplained. "The gap starts at the block
+//     base" (oldGapStartsAtBlockBase) is false: the clean step violates it.
+//   sendNeedsNoCommit (module reservedSequenceBlocksSend) - a normal move below the bound K waits for no commit
+//     before it is sent. "No commit happens during a move" (oldNoCommitDuringMove) is false: the clean step
+//     violates it.
 
 module reservedSequenceBlocks {
   pure val MAX_SEQ = 7
@@ -676,6 +687,22 @@ module reservedSequenceBlocks {
     closeEpoch, join,
   }
 
+  // Mutants 12 and 13: the gap record's lower end is off by one, in each direction.
+  action restartWithGapFrom(lo: int): bool = all {
+    not(up), dThru < dNext, 0 <= lo, lo < dNext,
+    up' = true, inc' = inc + 1, inM' = NOSEQ, mCount' = 0, age' = 0, minM' = MAX_SEQ + 1, maxM' = NONE,
+    mTip' = dTip, mNext' = dNext, mHi' = dNext, recovering' = true, recLo' = lo,
+    crashes' = crashes, keepDur, keepMeta, keepNet, keepHost, keepRoom, keepFlags, keepMon,
+  }
+  action stepGapTooEarly: bool = any {
+    reserve, signNormal, signNormalSaved, signImportant, flush, tick, crash, restartWithGapFrom(dThru - 1), signGap,
+    adopt, reoffer, install, deliver, relayCopy, relayDeliver, drop, closeEpoch, join,
+  }
+  action stepGapTooLate: bool = any {
+    reserve, signNormal, signNormalSaved, signImportant, flush, tick, crash, restartWithGapFrom(dThru + 1), signGap,
+    adopt, reoffer, install, deliver, relayCopy, relayDeliver, drop, closeEpoch, join,
+  }
+
   // ---- O(1) invariants (13 safety invariants) ------------------------------------------------------------------
   val noEquivocation: bool = not(equivocated)
   val noReuse: bool = not(reused)
@@ -702,6 +729,22 @@ module reservedSequenceBlocks {
   val reservationBoundQ: bool = dThru <= dNext and (up implies (mNext <= mHi and mHi <= dNext))
     and SEQS.forall(s => rKind.get(s) != K0 implies s < dNext)
 
+  // The gap record's exact extent (see the header). A covered number that holds a row got it back later, by
+  // adoption of the exact bytes: it was not saved when the gap was signed.
+  val gapCoversOnlyUnsaved: bool = SEQS.forall(s => dCov.get(s) implies (not(inD.get(s)) or dAdopted.get(s)))
+  val nothingUnexplained: bool = SEQS.forall(s => s < dThru implies (inD.get(s) or dCov.get(s)))
+  val gapStartsAtFirstUnsaved: bool = SEQS.forall(g => (inD.get(g) and rKind.get(g) == KG) implies
+    SEQS.forall(s => and {
+      (s < rLo.get(g)) implies (inD.get(s) or dCov.get(s)),
+      (rLo.get(g) <= s and s < g) implies (dCov.get(s) and (not(inD.get(s)) or dAdopted.get(s))),
+    }))
+  val gapExact: bool = gapCoversOnlyUnsaved and nothingUnexplained and gapStartsAtFirstUnsaved
+
+  // The assumption the SIGKILL recovery tests once made: nothing of the block was saved before the crash, so every
+  // gap record covers its whole block. False: the CLEAN step violates it.
+  val oldGapStartsAtBlockBase: bool = SEQS.forall(g => (inD.get(g) and rKind.get(g) == KG) implies
+    rLo.get(g) == g - BLOCK)
+
   val carriedExact: bool = and {
     mCount == SEQS.fold(0, (acc, s) => if (inM.get(s)) acc + 1 else acc),
     minM == (if (mCount == 0) MAX_SEQ + 1 else SEQS.fold(MAX_SEQ + 1, (acc, s) => if (inM.get(s) and s < acc) s else acc)),
@@ -718,7 +761,7 @@ module reservedSequenceBlocks {
     reservationBound == reservationBoundQ,
   }
 
-  // ---- witnesses (all 10 must be reached by the hold run) ------------------------------------------------------
+  // ---- witnesses (all 13 must be reached by the hold run) ------------------------------------------------------
   val gapAdmitted: bool = SEQS.exists(s => inA.get(s) and rKind.get(s) == KG)
   val adoptedAfterCrash: bool = SEQS.exists(s => dAdopted.get(s))
   val genuineRowInGap: bool = SEQS.exists(s => inA.get(s) and rKind.get(s) != KG and aCov.get(s))
@@ -730,8 +773,13 @@ module reservedSequenceBlocks {
     and SEQS.exists(s => inA.get(s) and rKind.get(s) == KN and rEp.get(s) == MAX_EP)
   val oldMemberKeptOff: bool = relayIn and not(relayNew) and epoch == MAX_EP
   val boundsReached: bool = mCount == K and age == T
+  // The gap record of a block with 0, 1 or 2 rows saved before the crash.
+  def gapAfterSaved(n: int): bool = SEQS.exists(g => inD.get(g) and rKind.get(g) == KG and rLo.get(g) == g - BLOCK + n)
+  val gapAfterNoneSaved: bool = gapAfterSaved(0)
+  val gapAfterOneSaved: bool = gapAfterSaved(1)
+  val gapAfterTwoSaved: bool = gapAfterSaved(2)
 
-  // ---- tests (all 27 deterministic runs) -----------------------------------------------------------------------
+  // ---- tests (all 32 deterministic runs) -----------------------------------------------------------------------
   run fixSkipsBlockTest = initOn.then(reserve).then(signNormal).then(crash).then(restart)
     .expect(mNext == BLOCK and recovering and recLo == 0)
     .then(signGap).expect(safety and carriedExact and dNext == 2 * BLOCK and mNext == BLOCK + 1)
@@ -763,6 +811,19 @@ module reservedSequenceBlocks {
   run fixOldReaderRefusedTest = initRoom(true, false).then(join).fail()
   run fixOldMemberKeepsOffTest = initRoom(false, false).then(join).then(closeEpochWith(true))
     .expect(safety and carriedExact and not(ruleAt.get(1)) and oldMemberKeptOff)
+  run fixGapAfterNoneSavedTest = initOn.then(reserve).then(signNormal).then(signNormal).then(crash).then(restart)
+    .then(signGap).expect(safety and gapExact and rLo.get(BLOCK) == 0 and oldGapStartsAtBlockBase)
+  run fixGapAfterOneSavedTest = initOn.then(reserve).then(signNormal).then(flush).then(signNormal).then(crash)
+    .then(restart).then(signGap).expect(safety and gapExact and rLo.get(BLOCK) == 1 and not(oldGapStartsAtBlockBase))
+  run fixGapAfterTwoSavedTest = initOn.then(reserve).then(signNormal).then(signNormal).then(flush).then(signNormal)
+    .then(crash).then(restart).then(signGap)
+    .expect(safety and gapExact and rLo.get(BLOCK) == 2 and not(oldGapStartsAtBlockBase))
+  run gapTooEarlyTest = initOn.then(reserve).then(signNormal).then(flush).then(signNormal).then(crash)
+    .then(restartWithGapFrom(dThru - 1)).then(signGap)
+    .expect(not(gapCoversOnlyUnsaved) and not(gapStartsAtFirstUnsaved) and nothingUnexplained)
+  run gapTooLateTest = initOn.then(reserve).then(signNormal).then(flush).then(signNormal).then(crash)
+    .then(restartWithGapFrom(dThru + 1)).then(signGap)
+    .expect(not(nothingUnexplained) and not(gapStartsAtFirstUnsaved) and gapCoversOnlyUnsaved)
   run reuseAfterCrashTest = initOn.then(reserve).then(signNormal).then(crash)
     .then(restartReuseAfterCrash).then(signNormal).expect(not(noReuse) and not(noEquivocation))
   run importantBeforeDurableTest = initOn.then(reserve).then(signImportantBeforeDurable)
@@ -787,6 +848,100 @@ module reservedSequenceBlocks {
     .expect(not(oldReaderFailsClosed))
   run switchBeforeBoundaryTest = initRoom(false, true).then(closeEpochWith(true)).then(reserveBeforeBoundary)
     .then(signNormalBeforeBoundary).expect(not(behindOnlyWhenOn))
+}
+
+// ==============================================================================================================
+// The send of a normal move, opened into its two halves (signed, then sent), next to the idle flush, which starts and
+// commits on its own timer. The unified module signs and sends in one step, so it cannot say what may happen between.
+// One block, no crash (the unified module covers crashes). Moves are numbered 0, 1, 2, ...: number mNext is the open
+// move, [0, dThru) are saved, [dThru, mNext) are sent and unsaved.
+// Covers: sendNeedsNoCommit (proved inductively). Mutant: stepSendAwaitsFlush.
+// ==============================================================================================================
+module reservedSequenceBlocksSend {
+  pure val BLOCK = 6
+  pure val K = 2
+  pure val NONE = -1
+
+  var dThru: int
+  var mNext: int
+  var signed: bool
+  // Upper end of the rows the running idle flush saves, or NONE while none runs.
+  var flushTo: int
+  // Commits that landed since the open (or last) move was signed, by who needed them.
+  var awaitedCommits: int
+  var idleCommits: int
+
+  action init: bool = all {
+    dThru' = 0, mNext' = 0, signed' = false, flushTo' = NONE, awaitedCommits' = 0, idleCommits' = 0,
+  }
+
+  // The bound K is the one place a normal move waits for a flush, and it waits before it is signed.
+  action sign: bool = all {
+    not(signed), mNext < BLOCK, mNext - dThru < K,
+    signed' = true, awaitedCommits' = 0, idleCommits' = 0,
+    dThru' = dThru, mNext' = mNext, flushTo' = flushTo,
+  }
+  // Sent whether or not a flush is running, and queued as unsaved only now.
+  action send: bool = all {
+    signed,
+    signed' = false, mNext' = mNext + 1,
+    dThru' = dThru, flushTo' = flushTo, awaitedCommits' = awaitedCommits, idleCommits' = idleCommits,
+  }
+  action flushStart: bool = all {
+    flushTo == NONE, dThru < mNext,
+    flushTo' = mNext,
+    dThru' = dThru, mNext' = mNext, signed' = signed, awaitedCommits' = awaitedCommits, idleCommits' = idleCommits,
+  }
+  action flushCommit: bool = all {
+    flushTo != NONE,
+    dThru' = flushTo, flushTo' = NONE,
+    idleCommits' = if (signed) idleCommits + 1 else idleCommits,
+    mNext' = mNext, signed' = signed, awaitedCommits' = awaitedCommits,
+  }
+  action step: bool = any { sign, send, flushStart, flushCommit }
+
+  // Mutant: a signed move waits for the running flush, and only then is it sent.
+  action awaitFlush: bool = all {
+    signed, flushTo != NONE,
+    dThru' = flushTo, flushTo' = NONE, awaitedCommits' = awaitedCommits + 1,
+    mNext' = mNext, signed' = signed, idleCommits' = idleCommits,
+  }
+  action sendAfterFlush: bool = all { flushTo == NONE, send }
+  action stepSendAwaitsFlush: bool = any { sign, sendAfterFlush, flushStart, awaitFlush }
+
+  // No normal move below the bound waits for a commit between its signature and its send ...
+  val sendNeedsNoCommit: bool = awaitedCommits == 0
+  // ... and the open move itself is not among the saved rows, or among those the running flush saves.
+  val openMoveUnsaved: bool = dThru <= mNext and flushTo <= mNext
+  val safetySend: bool = sendNeedsNoCommit and openMoveUnsaved and mNext - dThru <= K
+
+  // The assumption the 0-commit tests once made by counting every COMMIT in the process during a move. False: the
+  // CLEAN step violates it, by the idle flush of earlier moves.
+  val oldNoCommitDuringMove: bool = signed implies awaitedCommits + idleCommits == 0
+
+  val inductiveSend: bool = and {
+    dThru.in(0.to(BLOCK)), mNext.in(0.to(BLOCK)), signed.in(Bool), flushTo.in(NONE.to(BLOCK)),
+    awaitedCommits == 0, idleCommits.in(0.to(BLOCK)),
+    dThru <= mNext, mNext - dThru <= K,
+    flushTo != NONE implies (dThru < flushTo and flushTo <= mNext),
+    // A move is signed below the bound, and each flush that commits before its send saves at least one earlier row.
+    signed implies (mNext < BLOCK and mNext - dThru + idleCommits < K),
+  }
+
+  // Witness: a flush that ran while a move was signed committed before that move was sent.
+  val flushedDuringMove: bool = signed and idleCommits > 0
+  val sentWhileFlushRuns: bool = flushTo != NONE and mNext > flushTo
+
+  run fixSendDuringFlushTest = init.then(sign).then(send).then(flushStart).then(sign).then(send)
+    .expect(safetySend and sentWhileFlushRuns and dThru == 0)
+  run fixFlushDuringMoveTest = init.then(sign).then(send).then(sign).then(flushStart).then(flushCommit)
+    .expect(safetySend and flushedDuringMove and not(oldNoCommitDuringMove)).then(send).expect(safetySend and dThru == 1)
+  run fixBoundWaitsBeforeSigningTest = init.then(sign).then(send).then(sign).then(send).then(sign).fail()
+  run fixFlushOpensBoundTest = init.then(sign).then(send).then(sign).then(send).then(flushStart).then(flushCommit)
+    .then(sign).then(send).expect(safetySend and dThru == 2 and mNext == 3)
+  run sendAwaitsFlushTest = init.then(sign).then(send).then(flushStart).then(sign).then(awaitFlush)
+    .expect(not(sendNeedsNoCommit))
+  run sendBlockedByFlushTest = init.then(sign).then(send).then(flushStart).then(sign).then(sendAfterFlush).fail()
 }
 
 // ==============================================================================================================
