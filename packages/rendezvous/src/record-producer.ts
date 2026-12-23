@@ -6,6 +6,15 @@ export interface SequenceStore {
 	save(next: number): Promise<void>;
 }
 
+/** Raised instead of signing a record that no peer could dial and every validator rejects. */
+export class RecordAddressesUnavailableError extends Error {
+	/** Creates the fixed error for a producer whose address source is still empty. */
+	constructor() {
+		super("a rendezvous record requires at least one address");
+		this.name = "RecordAddressesUnavailableError";
+	}
+}
+
 /** Process-local monotonic sequence storage for runtimes without persistence. */
 export class InMemorySequenceStore implements SequenceStore {
 	#sequence: number;
@@ -81,6 +90,10 @@ export function createRecordProducer(options: RecordProducerOptions): RecordProd
 	};
 
 	const produce = async (retiring = false): Promise<SignedDrpRecordV1> => {
+		// Checked before a sequence is consumed. A registry client distrusts a whole endpoint that serves
+		// one invalid record, so an address-less record would hide every other peer in the namespace.
+		const addresses = options.addressSource();
+		if (addresses.length === 0) throw new RecordAddressesUnavailableError();
 		const prior = await loadSequence();
 		const next = prior + 1;
 		validateSequence(next);
@@ -99,7 +112,7 @@ export function createRecordProducer(options: RecordProducerOptions): RecordProd
 			throw new Error("record clock and expiry must be safe integers");
 		}
 		const record = await options.signer.sign({
-			addresses: options.addressSource(),
+			addresses,
 			capabilities: options.capabilitySource(),
 			expiresAtMs,
 			issuedAtMs,
