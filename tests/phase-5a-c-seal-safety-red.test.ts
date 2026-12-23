@@ -138,6 +138,7 @@ function createOracleStore(
 ): Readonly<{ port: SealStorePort; state(): ReturnType<typeof emptyOracleState> }> {
 	let state = initialState;
 	const port = mintSealStorePort({
+		browserCustody: "node",
 		acquireSigningAdmission,
 		commitVote(raw: unknown) {
 			if (raw === null || typeof raw !== "object" || Reflect.ownKeys(raw).length !== 0) {
@@ -658,6 +659,7 @@ describe.sequential("Phase 5a-c atomic seal safety RED", () => {
 
 			let ambiguousCalls = 0;
 			const ambiguousStore = mintSealStorePort({
+				browserCustody: "node",
 				acquireSigningAdmission,
 				commitVote() {
 					ambiguousCalls += 1;

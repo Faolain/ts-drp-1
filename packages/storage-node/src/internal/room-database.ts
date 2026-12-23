@@ -733,16 +733,26 @@ function acquireNativeOwnerLockSync(lockFile: string, roomFilename: string, nonB
 }
 
 /**
+ * The files one `owner` write takes, in the order it takes them: the owner's lock file, then the room file. A caller
+ * that takes both in one synchronous frame first waits until no in-process connection holds either
+ * (`nativeWriterWaits`). One that already holds the owner's lock waits for the room file alone, never for itself.
+ */
+export function nodeRoomOwnerWriteFiles(roomFilename: string, owner: NodeRoomLockOwner): readonly string[] {
+	return Object.freeze([ownerLockFilename(roomFilename, owner), resolve(roomFilename)]);
+}
+
+/**
  * Returns true if an in-process connection currently holds `owner`'s lock file or the room DB writer gate.
  * Used by synchronous fences to avoid self-deadlocking the single-threaded JS event loop.
  */
 export function isNodeRoomOwnerLockHeldInProcess(roomFilename: string, owner: NodeRoomLockOwner): boolean {
-	return nativeWriterHeld(ownerLockFilename(roomFilename, owner)) || nativeWriterHeld(resolve(roomFilename));
+	return nodeRoomOwnerWriteFiles(roomFilename, owner).some(nativeWriterHeld);
 }
 
 /**
- * Acquires the native SQLite `BEGIN EXCLUSIVE` lock on `<room>.<owner>.rsv.lock` synchronously
- * (for synchronous `transact()` callers such as `SqliteSigningDatabase`).
+ * Acquires the native SQLite `BEGIN EXCLUSIVE` lock on `<room>.<owner>.rsv.lock` synchronously. It sleeps the thread
+ * while another connection holds that lock, so a caller must first know that none in this process does
+ * (`nodeRoomOwnerWriteFiles`); a synchronous `transact()` (`SqliteSigningDatabase`) cannot wait for one.
  */
 export function acquireNodeRoomOwnerWriteLockSync(roomFilename: string, owner: NodeRoomLockOwner): () => void {
 	return acquireNativeOwnerLockSync(ownerLockFilename(roomFilename, owner), roomFilename);

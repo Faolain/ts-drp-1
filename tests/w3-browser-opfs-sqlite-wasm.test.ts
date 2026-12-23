@@ -1,5 +1,9 @@
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { durableIssuancePruningMaintenanceForStore } from "@ts-drp/issuance-store/maintenance";
+import { createRecoverableFinalitySigner } from "@ts-drp/keychain/finality";
+import { installCertifiedAnchorTrustRoot } from "@ts-drp/protocol-v3";
+import { openSealAuthority } from "@ts-drp/protocol-v3/seal";
+import { createSealVoter } from "@ts-drp/seal";
 import { type BlobDigest, digestBlob, type GenerationId, type StorageObjectId } from "@ts-drp/storage";
 import {
 	createOpfsBrowserRoomAheDurableStore,
@@ -28,6 +32,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createLiveJournalMaterial } from "./fixtures/phase-3a1b-p4/live-journal-contract.js";
+import { installInput, makeCertifiedGenesis } from "./fixtures/phase-3b-v3/certified-genesis-contract.js";
 import { createOpfsBrowserV3RoomDatabaseStorageHost, createV3RoomSession } from "../examples/v3-room/src/index.js";
 import { NodeRoomNetworkAdapter } from "../packages/node/src/room-network.js";
 import { acquireOpfsRoomSession } from "../packages/storage-browser/dist/src/opfs-sqlite/room-database.js";
@@ -430,6 +435,35 @@ describe("Track 13a Step 3: Browser OPFS + SQLite-WASM (opfs-sahpool) strict bac
 		await reopened.close();
 	});
 
+	it("rejects raw quorum signers on OPFS", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "opfs-quorum-"));
+		tempDirs.push(dir);
+		setOpfsSqliteTestEngineForTests(createMockOpfsSahpoolEngine(dir).engine);
+		const databaseName = "opfs-quorum";
+		await prepareOpfsBrowserRoomDatabase({ databaseName });
+		const signing = await openOpfsBrowserRoomSealSigningStore({ databaseName });
+		try {
+			const genesis = makeCertifiedGenesis();
+			const root = installCertifiedAnchorTrustRoot(installInput(genesis));
+			if (!root.ok) throw new Error(root.reason);
+			expect(root.trust.quorum).toBeGreaterThan(1);
+			const { signer, publicKey } = await createRecoverableFinalitySigner({
+				seed: requireDefined(genesis.signers[0]).privateKey,
+			});
+			const opened = openSealAuthority({ trust: root.trust, signerPublicKey: publicKey });
+			if (!opened.ok) throw new Error(opened.reason);
+			expect(
+				await createSealVoter({
+					authority: opened.authority,
+					signer,
+					store: signing.vote.store,
+					expectedStorageIncarnation: signing.vote.observation.incarnation,
+				})
+			).toEqual({ ok: false, reason: "BROWSER_CUSTODY_REQUIRED" });
+		} finally {
+			await signing.close();
+		}
+	});
 	it("registers single-commit coordinator & maintenance snapshot over unified OPFS SQLite session", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "opfs-sqlite-coord-"));
 		tempDirs.push(dir);

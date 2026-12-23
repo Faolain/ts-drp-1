@@ -152,6 +152,7 @@ export {
 	type V3RoomEphemeralRebindEvent,
 	type V3RoomEphemeralRoom,
 } from "./ephemeral.js";
+export { requestBrowserVoterPersistence } from "@ts-drp/storage-browser/seal-signing";
 export { forwardV3RoomWorkerObservation } from "./worker-observation.js";
 export {
 	createV3RoomHostMigrationChannel,
@@ -290,6 +291,8 @@ export type BrowserRoomStorageBackend = "auto" | "opfs-sqlite-strict" | "idb-str
  * Every room owner shares ONE 24-table SQLite database backed by OS-level exclusive
  * `FileSystemSyncAccessHandle` locks and `PRAGMA synchronous=FULL` (`SyncAccessHandle.flush()`).
  * The host floor (`--room-head`) stays on its separate authority per G6/G24.
+ * @param options - Room database configuration.
+ * @returns The shared SQLite room storage host.
  */
 export function createOpfsBrowserV3RoomDatabaseStorageHost(
 	options: Readonly<{ roomRetention?: true }> = {}
@@ -482,6 +485,8 @@ async function withRoomBackendSelectionLock<T>(databaseNames: readonly string[],
  *   reopened outside a DedicatedWorker rather than silently creating an empty IDB room).
  * - A new room uses `opfs-sqlite-strict` when explicitly requested or when `storageBackend` is
  *   `"auto"` and `detectOpfsSahpoolSupport()` holds; otherwise it uses `idb-strict`.
+ * @param input - Room session configuration.
+ * @returns The opened room session.
  */
 export async function createV3RoomSession<Projection extends V3RoomProjectionAuthority>(
 	input: CreateV3RoomSessionInput<Projection>

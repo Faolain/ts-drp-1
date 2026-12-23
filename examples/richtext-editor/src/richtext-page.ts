@@ -142,7 +142,13 @@ function varUintBytes(value: number): number {
 	return len;
 }
 
-/** Exact `@ts-drp/ephemeral` `wireVersion: 4` compact frame bytes for sequenced key `"c"`. */
+/**
+ * Exact `@ts-drp/ephemeral` `wireVersion: 4` compact frame bytes for sequenced key `"c"`.
+ * @param epoch - Room epoch.
+ * @param sequence - Cursor sequence number.
+ * @param payloadBytes - Encoded cursor payload size.
+ * @returns The complete frame size in bytes.
+ */
 function computeV4CursorWireBytes(epoch: number, sequence: number, payloadBytes: number): number {
 	return (
 		V4_FIXED_HEADER_BYTES +
@@ -183,6 +189,10 @@ function roleLabel(role: HostMigrationState["localRole"]): string {
 	return "Member";
 }
 
+/**
+ * @param bridge - Transport and room controls for the editor.
+ * @returns A function that unmounts the page.
+ */
 export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	const roleBadge = requiredEl<HTMLSpanElement>("roleBadge");
 	const storageBadge = requiredEl<HTMLSpanElement>("storageBadge");
@@ -575,8 +585,8 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 		const canMutate = currentSnap.ready && hm.ready && hm.localRole === "leader" && hm.pendingAction === null;
 		hmBackupBtn.disabled = !canMutate || connectedTargets.length < 1;
 		hmHandoffBtn.disabled = !canMutate || connectedTargets.length < 1;
-		hmQuorum23Btn.disabled = !canMutate || connectedTargets.length < 2;
-		hmBft34Btn.disabled = !canMutate || connectedTargets.length < 3;
+		hmQuorum23Btn.disabled = !canMutate || hm.quorumPeerIds.length < 2;
+		hmBft34Btn.disabled = !canMutate || hm.quorumPeerIds.length < 3;
 	};
 
 	const renderHud = (): void => {

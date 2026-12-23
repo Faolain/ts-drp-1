@@ -23,8 +23,9 @@ function gridElements(grid: HTMLDivElement): GridElements {
  * One UI owner: full projections render in order; only transient visual frames
  * may collapse to their latest positions. A full projection/reset cancels the
  * old pending frame, including close/reopen of the same room identifier.
- * @param requestFrame
- * @param cancelFrame
+ * @param requestFrame - Schedules a visual update.
+ * @param cancelFrame - Cancels a pending frame by handle.
+ * @returns Projection and transient rendering controls.
  */
 export function createZonePresentation(
 	requestFrame: (callback: FrameRequestCallback) => number = (callback) => requestAnimationFrame(callback),
@@ -185,7 +186,7 @@ export function renderZone(snapshot: ZoneSnapshot): void {
 /**
  * Update only the already-authorized visual overlay; no durable diagnostics,
  * block reconstruction, trade verification or protocol operation occurs here.
- * @param snapshot
+ * @param snapshot - Latest transient positions.
  */
 export function renderTransientZone(snapshot: ZoneTransientSnapshot): void {
 	const grid = document.getElementById("grid");
@@ -361,6 +362,7 @@ function renderHostMigration(snapshot: ZoneSnapshot): void {
 		failoverActive: hm.failoverActive,
 		failoverCount: hm.failoverCount,
 		pendingAction: hm.pendingAction,
+		quorumPeerIds: hm.quorumPeerIds,
 		peers: hm.availablePeers.filter((peer) => peer.connected).map((peer) => peer.peerId),
 	});
 	if (lastRenderedHostMigration.get(panel) === signature) return;
@@ -428,17 +430,17 @@ function renderHostMigration(snapshot: ZoneSnapshot): void {
 	);
 	setBtn(
 		"gridHmQuorum23Btn",
-		canManage && connectedPeers.length >= 2,
-		canManage && connectedPeers.length >= 2
+		canManage && hm.quorumPeerIds.length >= 2,
+		canManage && hm.quorumPeerIds.length >= 2
 			? "Upgrade room to 2-of-3 Lobby Quorum"
-			: `Leader + 2 connected peers required (have ${connectedPeers.length})`
+			: `Leader + 2 custody-ready peers required (have ${hm.quorumPeerIds.length})`
 	);
 	setBtn(
 		"gridHmBft34Btn",
-		canManage && connectedPeers.length >= 3,
-		canManage && connectedPeers.length >= 3
+		canManage && hm.quorumPeerIds.length >= 3,
+		canManage && hm.quorumPeerIds.length >= 3
 			? "Upgrade room to 3-of-4 BFT Quorum"
-			: `Leader + 3 connected peers required (have ${connectedPeers.length})`
+			: `Leader + 3 custody-ready peers required (have ${hm.quorumPeerIds.length})`
 	);
 	setBtn(
 		"gridHmHandoffBtn",

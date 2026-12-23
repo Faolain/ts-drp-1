@@ -33,6 +33,11 @@ import {
 
 export type MultiSignerProfileId = "attested-bft-v1" | "delegated-trusted-v1";
 
+/**
+ * Checks whether the coordinator supports a profile.
+ * @param profileId - Candidate profile.
+ * @returns Whether the profile supports certified multisigner close.
+ */
 export function isMultiSignerProfile(profileId: string): profileId is MultiSignerProfileId {
 	return profileId === "delegated-trusted-v1" || profileId === "attested-bft-v1";
 }
@@ -64,6 +69,8 @@ export interface CertifiedNextSignerEntry {
 }
 
 export interface MultiSignerLocalSignerConfig {
+	/** Optional separate key for certified thresholds above one. Null disables quorum signing. */
+	readonly quorumSigner?: MultiSignerLocalSignerConfig | null;
 	readonly expectedStorageIncarnation: string;
 	readonly signer: FinalitySigner;
 	readonly signerPublicKey: Uint8Array;
@@ -377,6 +384,8 @@ async function readDurableCarrierFromStore(
 /**
  * Coordinates live multi-signer / BFT epoch sealing (delegated-trusted-v1 and attested-bft-v1)
  * using the real @ts-drp/seal voter + pacemaker state machine and @ts-drp/protocol-v3 Ed25519 QC verification.
+ * @param input - Initial trust, storage, local capabilities and transport.
+ * @returns Coordinator for the certified room.
  */
 export function createMultiSignerCloseCoordinator(
 	input: CreateMultiSignerCloseCoordinatorInput
@@ -388,6 +397,12 @@ export function createMultiSignerCloseCoordinator(
 	}
 }
 
+/**
+ * Starts the coordinator with optional live room adoption hooks.
+ * @param input - Certified room configuration.
+ * @param live - Room operations synchronized with epoch changes.
+ * @returns Active close coordinator.
+ */
 export function openMultiSignerCloseCoordinator(
 	input: CreateMultiSignerCloseCoordinatorInput,
 	live?: Readonly<{
@@ -407,11 +422,16 @@ export function openMultiSignerCloseCoordinator(
 	let meta = initialMeta;
 	let signerRoster: readonly CertifiedSignerInfo[] = initialMeta.signers;
 	let signerIds: readonly string[] = Object.freeze(signerRoster.map((entry) => entry.signerId));
-	let localSignerConfig: MultiSignerLocalSignerConfig | undefined = input.localSigner;
+	let configuredSigner = input.localSigner;
+	let localSignerConfig: MultiSignerLocalSignerConfig | undefined;
 	let localSignerId: string | null = null;
 	let role: "observer" | "signer" | "writer" = input.localAuthor !== undefined ? "writer" : "observer";
 
 	const refreshActiveRosterAndRole = (): void => {
+		localSignerConfig =
+			trust.quorum > 1 && configuredSigner?.quorumSigner !== undefined
+				? (configuredSigner.quorumSigner ?? undefined)
+				: configuredSigner;
 		signerRoster = meta.signers;
 		signerIds = Object.freeze(signerRoster.map((entry) => entry.signerId));
 		if (localSignerConfig !== undefined) {
@@ -1522,7 +1542,7 @@ export function openMultiSignerCloseCoordinator(
 		attachLocalSigner(signer: MultiSignerLocalSignerConfig): Promise<void> {
 			return enqueue(() => {
 				if (closed) throw new Error("COORDINATOR_CLOSED");
-				localSignerConfig = signer;
+				configuredSigner = signer;
 				refreshActiveRosterAndRole();
 			});
 		},
@@ -1749,6 +1769,7 @@ export interface InMemoryMultiSignerMesh {
 /**
  * Deterministic in-memory multi-peer routed transport for testing live BFT sealing,
  * crash/partition failover, rejoin catch-up, and Byzantine message injection.
+ * @returns Controllable mesh for the test peers.
  */
 export function createInMemoryMultiSignerMesh(): InMemoryMultiSignerMesh {
 	const handlers = new Map<string, Set<(message: MultiSignerWireMessage, fromPeerId: string) => void>>();
@@ -1818,6 +1839,9 @@ export interface MultiSignerByteTopicPort {
 /**
  * Adapts any canonical-byte pubsub/topic port (such as a V3RoomTransport/libp2p room topic)
  * into a MultiSignerRoomTransport for live multi-signer / BFT close coordination.
+ * @param port - Underlying byte transport.
+ * @param topic - Room close topic.
+ * @returns Coordinator message transport.
  */
 export function createTopicMultiSignerTransportBridge(
 	port: MultiSignerByteTopicPort,

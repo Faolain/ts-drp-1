@@ -3,6 +3,7 @@ import {
 	mintCreatorCloseEvidenceStore,
 } from "@ts-drp/seal/internal/creator-close-intent";
 import {
+	type BrowserVoteCustody,
 	consumeSealDetailRetirementIntent,
 	consumeSealRoundChangeIntent,
 	consumeSealSoloBatchIntent,
@@ -12,6 +13,12 @@ import {
 	type SealStorePort,
 } from "@ts-drp/seal/internal/storage-port";
 
+import {
+	type BrowserVoterConfig,
+	type BrowserVoterPolicy,
+	checkpointCustody,
+	enrollBrowserVoter,
+} from "./internal/browser-custody.js";
 import { CURRENT_BROWSER_SCHEMA_VERSION } from "./internal/schema-idb.js";
 import {
 	createInternalSealEvidenceStore,
@@ -59,7 +66,8 @@ export async function openBrowserSealVoteStore(input: Readonly<{ databaseName: s
 
 async function buildBrowserSealVoteStore(
 	internal: InternalSealVoteStore,
-	pairedEvidenceStore?: unknown
+	pairedEvidenceStore?: unknown,
+	browserCustody: BrowserVoteCustody | null = null
 ): ReturnType<typeof openBrowserSealVoteStore> {
 	const pending = await internal.readPending();
 	const commitSoloSealBatch = internal.commitSoloSealBatch;
@@ -78,6 +86,7 @@ async function buildBrowserSealVoteStore(
 				}
 			: {};
 	const store = mintSealStorePort({
+		browserCustody,
 		acquireSigningDependencyObservation: (input) => internal.acquireSigningDependencyObservation(input),
 		acquireSigningAdmission: async (enrollment) => {
 			const scoped = resolveSealVoterEnrollment(enrollment);
@@ -233,8 +242,11 @@ type BrowserSealSigningStore = Readonly<{
 	close(): Promise<void>;
 }>;
 
-/** Opens both original signing facets over ONE native connection and lifetime.
- * Facets have no independent close; the returned root revokes and joins both. */
+/**
+ * Opens both signing facets on one native connection.
+ * @param input - Primary database identity.
+ * @returns Facets and the root that closes them together.
+ */
 export async function openBrowserSealSigningStore(
 	input: Readonly<{ databaseName: string }>
 ): Promise<BrowserSealSigningStore> {
@@ -346,4 +358,41 @@ function registerRoomSigningStores(databaseName: string, incarnation: string, st
 	return () => {
 		closed = true;
 	};
+}
+
+export {
+	browserVoterCustodyHealth,
+	requestBrowserVoterPersistence,
+	type BrowserVoterCustodyHealth,
+	type BrowserVoterPolicy,
+	type ExternalVoteWitness,
+} from "./internal/browser-custody.js";
+
+/**
+ * Opens a dedicated quorum database for both key custody and vote history.
+ * @param input - Database name and custody policy.
+ * @param input.databaseName - Dedicated voter database.
+ * @param input.policy - Key custody and persistence requirements.
+ * @returns Bound voter configuration and its shared lifetime.
+ */
+export async function openBrowserQuorumVoter(input: {
+	databaseName: string;
+	policy: BrowserVoterPolicy;
+}): Promise<Readonly<BrowserVoterConfig & { store: SealStorePort; close(): Promise<void> }>> {
+	const { databaseName, policy } = input;
+	let backend: Awaited<ReturnType<typeof openSigningBackend>>;
+	try {
+		backend = await openSigningBackend({ databaseName });
+	} catch (cause: unknown) {
+		throw new Error("STORAGE_LOSS", { cause });
+	}
+	try {
+		const { custody, ...config } = await enrollBrowserVoter(backend, policy);
+		const internal = createInternalSealVoteStore(backend, { databaseName, checkpoint: checkpointCustody });
+		const { store, close } = await buildBrowserSealVoteStore(internal, undefined, custody);
+		return Object.freeze({ ...config, store, close });
+	} catch (error) {
+		await backend.participant.close();
+		throw error;
+	}
 }

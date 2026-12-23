@@ -38,6 +38,8 @@ type SigningFrontierScope = Readonly<{ objectId: string; epoch: number; signerId
  * Native SQLite signing custody accepting only original protocol capabilities.
  * Structural carriers are not an alternative signature/authentication owner.
  * @param options - Explicit host filename and noncreating reopen policy.
+ * @param session - Shared database session.
+ * @param roomMode - Whether to open the shared room database.
  * @returns Opaque vote port, bounded observation and joined close.
  */
 export async function openNodeSealVoteStore(
@@ -830,6 +832,7 @@ export async function openNodeSealVoteStore(
 	try {
 		const pending = await readPending();
 		const store = mintSealStorePort({
+			browserCustody: "node",
 			acquireSigningDependencyObservation: (input) => retirement.acquireDependency(input),
 			acquireRetirementObservation: (input) => retirement.acquire(input),
 			acquireRecoveryRetirementObservation: (input) => retirement.acquireRecovery(input),
