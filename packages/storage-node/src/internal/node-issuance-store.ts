@@ -187,6 +187,7 @@ import {
 	type NodeRoomSingleCommitIssuanceInput,
 	openNodeRoomOwnerDatabase,
 	registerNodeRoomIssuanceParticipant,
+	releaseNodeRoomOwnerWriteLockAfterOutcome,
 	unregisterNodeRoomIssuanceParticipant,
 	verifyNodeRoomDatabaseCatalog,
 } from "./room-database.js";
@@ -2867,10 +2868,20 @@ class NodeIssuanceImplementation {
 		);
 	}
 
+	/**
+	 * Registers this store as a writer whose transaction spans awaits (a signature). A room database's other
+	 * owners write the same file, so the room file is registered as well as the issuance lock. Neither this
+	 * writer nor any wait inside its transaction looks at the gate again until the release.
+	 * @returns Idempotent release, room file first.
+	 */
 	#acquireWriterLock(): () => void {
-		return this.#roomMode
-			? acquireNodeRoomOwnerWriteLockSync(this.#filename, "issuance")
-			: holdNativeWriter(this.#filename);
+		if (!this.#roomMode) return holdNativeWriter(this.#filename);
+		const releaseOwner = acquireNodeRoomOwnerWriteLockSync(this.#filename, "issuance");
+		const releaseRoom = holdNativeWriter(this.#filename);
+		return (): void => {
+			releaseRoom();
+			releaseOwner();
+		};
 	}
 
 	/**
@@ -3593,10 +3604,13 @@ class NodeIssuanceImplementation {
 				if (turn !== undefined) await turn;
 			}
 			this.#assertAvailable();
-			for (const wait of this.#writerWaits("issuance retirement transition failed")) await wait;
+			// The acquisition's lock was released with it: a read reservation may have come since.
+			for (const wait of this.#ownerWriterWaits("issuance retirement transition failed")) await wait;
+			let releaseOwner: (() => void) | undefined;
 			let began = false;
 			let primary: unknown;
 			try {
+				if (this.#roomMode) releaseOwner = acquireNodeRoomOwnerWriteLockSync(this.#filename, "issuance");
 				beginWriteTransaction(this.#database);
 				began = true;
 				const currentRecord = readRetirementControlRecord(this.#database, objectId);
@@ -3680,6 +3694,8 @@ class NodeIssuanceImplementation {
 						/* Readback owns ambiguity. */
 					}
 				}
+			} finally {
+				releaseNodeRoomOwnerWriteLockAfterOutcome(releaseOwner);
 			}
 			let observed: RetirementSnapshot;
 			try {
@@ -7864,8 +7880,8 @@ class NodeIssuanceImplementation {
 	/**
 	 * #writerWaits for a write that takes the issuance lock itself, synchronously, in one frame with
 	 * its BEGIN (#acquireWriterLock): in a room database it waits for that lock's in-process holder too
-	 * (a read reservation, another issue or a sign admission holds it across awaits, and not the room
-	 * file). A caller that already holds the lock would wait for itself.
+	 * (a read reservation or a sign admission holds it across awaits, and not the room file; another
+	 * issue holds both). A caller that already holds the lock would wait for itself.
 	 * @param message - The write's substrate failure message.
 	 * @returns The waits.
 	 */
