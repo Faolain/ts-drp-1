@@ -4511,6 +4511,8 @@ interface RecoveryCloseHoldFacts {
 	readonly exactCanonicalCensusBytes: Uint8Array;
 	readonly pending: Set<Promise<unknown>>;
 	readonly retirementAllowed: boolean;
+	/** Whether the plane is still the registration and graph sealed; an unheld speculative hold only. */
+	speculativeSourceCurrent?(): boolean;
 	completeRetirement?(observation: object): Promise<void>;
 	enrollCurrentJournalObservation?(observation: LiveJournalRetirementImageObservation): void;
 	/** Cross-object native exclusions survive target writes until the parent joins. */
@@ -5025,6 +5027,9 @@ function resolveRecoveryCloseHold(
 		...(facts.replacementCustody === undefined && facts.releaseSourceDependencies === undefined
 			? { canDetachNativePreparation: true as const }
 			: {}),
+		...(facts.speculativeSourceCurrent === undefined
+			? {}
+			: { speculativeSourceCurrent: facts.speculativeSourceCurrent }),
 		enrollCurrentJournalObservation: function (
 			this: CreatorSnapshotRecoveryCloseLifetime,
 			observation: LiveJournalRetirementImageObservation
@@ -19293,6 +19298,16 @@ async function sealCreatorRecoveryDependencies(
 			exactCanonicalCensusBytes: sealed,
 			pending: new Set(),
 			retirementAllowed: !speculativePrepare && (received !== undefined || !activeObservation),
+			// Only what cannot revert: an arrival queued during the preparation may still be refused and change
+			// nothing the held commit compares, so the seal's whole predicate would discard good preparations.
+			...(speculativePrepare
+				? {
+						speculativeSourceCurrent: (): boolean =>
+							currentRegistration(registration) &&
+							registration.graphVersion === graphVersion &&
+							registration.index === index,
+					}
+				: {}),
 			...((ownedIssueCustody ?? registration.currentReplacementCustody) === undefined
 				? {}
 				: { replacementCustody: ownedIssueCustody ?? registration.currentReplacementCustody }),

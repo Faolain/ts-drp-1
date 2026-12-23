@@ -504,6 +504,10 @@ export type CreatorSnapshotRecoveryCloseLifetime = Readonly<{
 	/** Private owner geometry only: this lifetime retains no replacement or
 	 * displaced-source physical custody. It is not currency or authorization. */
 	canDetachNativePreparation?: true;
+	/** An unheld speculative hold only: whether the plane is still the registration and graph it sealed.
+	 * False is final: its preparation can no longer commit. True proves nothing, the held commit compares
+	 * every witness. It outlives the hold's release. */
+	speculativeSourceCurrent?(): boolean;
 	/** Same held, fully charged native observation only. Optional data/currency
 	 * enrollment never supplies authentication, another proof book or authority. */
 	enrollCurrentJournalObservation?(observation: LiveJournalRetirementImageObservation): void;

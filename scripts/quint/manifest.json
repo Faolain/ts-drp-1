@@ -4041,6 +4041,69 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/speculative-prepare-lane.qnt",
+			"modules": [
+				{
+					"main": "speculativePrepareLane",
+					"step": "step",
+					"tests": [
+						"testAmbientRunsToItsEnd",
+						"testMoveAfterLastBoundary",
+						"testMoveInWalkTask"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedCommit",
+								"reachedMoveAfterLastSlice",
+								"reachedMoveBetweenSlices"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initAmbient",
+							"invariants": [
+								"moveGetsThread"
+							],
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initNoRecheck",
+							"invariants": [
+								"noDoomedWork"
+							],
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initNoWitness",
+							"invariants": [
+								"noStaleCommit"
+							],
+							"samples": 20000,
+							"maxSteps": 30
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/host-foreground-priority.qnt",
 			"modules": [
 				{

@@ -3373,7 +3373,8 @@ type CreatorBoundedRecoveryMaintenancePasses = Readonly<{
 	): Promise<"complete" | "continue">;
 	/** Speculatively prepares the next pass outside any maintenance hold (zero writes, zero reservations). */
 	prepareSpeculative(
-		speculativeHold: CreatorSnapshotRecoveryCloseHold
+		speculativeHold: CreatorSnapshotRecoveryCloseHold,
+		laneCheckpoint: ReturnType<typeof createWorkCheckpoint>
 	): Promise<CreatorSpeculativeRecoveryPass | undefined>;
 	/** Exact-revision checks and commits a speculatively prepared pass inside the held maintenance boundary. */
 	commitSpeculative(
@@ -3470,10 +3471,11 @@ async function openCreatorBoundedRecoveryMaintenance(
 			return "continue";
 		},
 		prepareSpeculative: async (
-			speculativeHold: CreatorSnapshotRecoveryCloseHold
+			speculativeHold: CreatorSnapshotRecoveryCloseHold,
+			laneCheckpoint: ReturnType<typeof createWorkCheckpoint>
 		): Promise<CreatorSpeculativeRecoveryPass | undefined> => {
 			if (released !== undefined || pass >= maxMaintenancePasses || requireClosedWorkflowCompletion) return undefined;
-			return maintenance.prepareSpeculative(speculativeHold);
+			return maintenance.prepareSpeculative(speculativeHold, laneCheckpoint);
 		},
 		commitSpeculative: async (
 			prepared: CreatorSpeculativeRecoveryPass,
@@ -7566,9 +7568,11 @@ export async function bindCreatorLiveClose(
 									preparedPass = await runInBackgroundLane(
 										async (): Promise<CreatorSpeculativeRecoveryPass | undefined> => {
 											if (!available()) return undefined;
+											// Created before the first await, while this drain still holds the lane.
+											const laneCheckpoint = createWorkCheckpoint();
 											const speculativeHold = await registration.sealSpeculativeRecoveryDependencies?.();
 											if (speculativeHold === undefined || !available()) return undefined;
-											return openedPasses.prepareSpeculative(speculativeHold);
+											return openedPasses.prepareSpeculative(speculativeHold, laneCheckpoint);
 										}
 									);
 									// Yield one host turn so any local move or arrival triggered during preparation
