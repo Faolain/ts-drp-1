@@ -66,6 +66,7 @@ it.each([5, 6, 7] as const)("reports the first unshared writer and refuses their
 		shareHoldersCount: limit,
 		maxShareHolders: limit,
 		shareCapReached: true,
+		overflowWriters: [authors[limit]],
 		unsharedWriters: [authors[limit]],
 	});
 	const policy = createShippingChatSharesAdmissionPolicy({
@@ -92,7 +93,7 @@ it("fills a live v7 room past 16 and assigns a vacated share at the next checkpo
 	const next = decodeCanonical(acl(2, 65)) as { members: unknown[] };
 	next.members.splice(1, 1);
 	const replaced = shareShippingChatWindow({ capacity: full, exactCanonicalLatchedAclBytes: encodeCanonical(next) });
-	expect(replaced.allocations.at(-1)).toEqual([authors[64], 1963, 3]);
+	expect(replaced.allocations.at(-1)).toEqual([authors[64], 427, 3]);
 	expect(chatShareTelemetry(replaced, next).unsharedWriters).toEqual([]);
 });
 
@@ -107,18 +108,18 @@ it("admits 64 concurrent full allowances, evicts in the next epoch and recovers 
 		version: 7,
 		seq: Number.MAX_SAFE_INTEGER,
 		lanes: [],
-		charges: { total: 131072 },
+		charges: { total: 32768 },
 		capacity: {
 			...capacity,
-			allowanceBytes: 131072,
-			windowBytes: 131072,
-			allocations: capacity.allocations.map(([author]) => [author, 131072, Number.MAX_SAFE_INTEGER]),
+			allowanceBytes: 32768,
+			windowBytes: 32768,
+			allocations: capacity.allocations.map(([author]) => [author, 32768, Number.MAX_SAFE_INTEGER]),
 		},
 	}).length;
 	expect(widest).toBe(5419);
-	expect(capacity.windowBytes).toBe(131072 - widest - 2);
-	expect(capacity.allowanceBytes).toBe(1963);
-	expect(64 * capacity.allowanceBytes + widest).toBeLessThan(131072);
+	expect(capacity.windowBytes).toBe(32768 - widest - 2);
+	expect(capacity.allowanceBytes).toBe(427);
+	expect(64 * capacity.allowanceBytes + widest).toBeLessThan(32768);
 	let base = genesis;
 	for (const epoch of [0, 1]) {
 		const bytes = acl(epoch, 64);
@@ -159,12 +160,12 @@ it("admits 64 concurrent full allowances, evicts in the next epoch and recovers 
 			currentEpochOperations: operations,
 		});
 		base = migration.canonicalStateBytes(projection);
-		expect(base.length).toBeLessThan(131072);
+		expect(base.length).toBeLessThan(32768);
 		// Header and allocations occupy 4,900 bytes. Each singleton lane costs
-		// 1,950 bytes until seq 64, then 1,951 as the zigzag varint grows.
-		expect(base.length).toBe(4900 + (epoch === 0 ? 63 * 1950 + 1951 : 64 * 1951));
+		// 414 bytes until seq 64, then 415 as the zigzag varint grows.
+		expect(base.length).toBe(4900 + (epoch === 0 ? 63 * 414 + 415 : 64 * 415));
 		const restored = restoreShippingChatSharesState(base, 7);
-		expect(restored.charges?.total).toBe(64 * 1963);
+		expect(restored.charges?.total).toBe(64 * 427);
 		expect(restored.messages.map((row) => row.author)).toEqual(authors.slice(0, 64));
 		expect(restored.messages.every((row) => row.clientOperationId === "full-" + epoch)).toBe(true);
 		expect(hex(shippingChatSharesStateBytes(restored))).toBe(hex(base));
@@ -176,7 +177,7 @@ it("fits short messages across 64 holders and eight departed lanes within the it
 	const { capacity } = restoreShippingChatSharesState(
 		createShippingChatSharesGenesisStateBytes({ version: 7, exactCanonicalLatchedAclBytes: acl(0, 64) })
 	);
-	const messages = Array.from({ length: 1008 }, (_, i) => ({
+	const messages = Array.from({ length: Math.floor(capacity.windowBytes / 124) }, (_, i) => ({
 		author: (i % 72).toString(16).padStart(64, "0"),
 		clientOperationId: String.fromCharCode(65 + Math.floor(i / 72)),
 		text: "x",
@@ -186,7 +187,7 @@ it("fits short messages across 64 holders and eight departed lanes within the it
 	expect(restoreShippingChatSharesState(shippingChatSharesStateBytes(wire), 7).messages).toHaveLength(messages.length);
 });
 
-it("seals and reopens a native SQLite v7 room with 64 writer shares", async () => {
+it("seals and adopts four full 64-writer v7 epochs, then reopens SQLite and writes again", async () => {
 	try {
 		const fixture = await chatSharesRoomFixture({
 			format: "v7",
@@ -194,17 +195,46 @@ it("seals and reopens a native SQLite v7 room with 64 writer shares", async () =
 			genesisStateBytes: (input) => createShippingChatSharesGenesisStateBytes({ ...input, version: 7 }),
 		});
 		const creator = await fixture.open(0);
-		await creator.room.issue({ action: "message", clientOperationId: "persist", text: "checkpoint", displayTimeMs: 1 });
-		expect(await creator.room.sealEpoch()).toMatchObject({ ok: true, successorEpoch: 1 });
-		await creator.room.adoptCreatorSuccessor();
+		const peers = [creator];
+		const delivered = new Map<number, number>();
+		for (let i = 1; i < 64; i++) peers.push(await fixture.open(i));
+		const { allowanceBytes } = restoreShippingChatSharesState(fixture.genesis, 7).capacity;
+		expect(allowanceBytes).toBe(428);
+		for (const epoch of [0, 1, 2, 3]) {
+			for (const peer of peers) {
+				if (epoch > 0 && peer !== creator) await fixture.install(peer);
+				const { author } = required(fixture.identities[peer.index]);
+				const fields = { clientOperationId: "full-" + epoch, displayTimeMs: Number.MAX_SAFE_INTEGER };
+				const text = "x".repeat(allowanceBytes - encodeCanonical({ author, ...fields, text: "" }).length - 1);
+				await peer.room.issue({ action: "message", ...fields, text });
+				if (peer !== creator) {
+					const rows = await fixture.issuedAfter(peer.index, delivered.get(peer.index) ?? null);
+					expect(await creator.receive(rows, peer.index), String(peer.index)).toBe(true);
+					delivered.set(peer.index, required(rows.at(-1)).commit.authorSequence);
+				}
+			}
+			const bytes = creator.stateBytes();
+			expect(bytes.length).toBe(epoch === 0 ? 31416 : 31479);
+			expect(bytes.length).toBeLessThanOrEqual(32768);
+			const state = restoreShippingChatSharesState(bytes, 7);
+			process.stdout.write(
+				`v7 epoch ${epoch}: ${bytes.length} state bytes, ${state.charges?.total} charged, ${state.capacity.windowBytes} window\n`
+			);
+			expect(state.charges?.total).toBe(64 * allowanceBytes);
+			expect(new Set(state.messages.map((m) => m.author)).size).toBe(64);
+			expect(state.messages.every((m) => m.clientOperationId === "full-" + epoch)).toBe(true);
+			expect(await creator.room.sealEpoch()).toMatchObject({ ok: true, successorEpoch: epoch + 1 });
+			await creator.room.adoptCreatorSuccessor();
+			expect(hex(creator.stateBytes())).toBe(hex(bytes));
+		}
 		const bytes = creator.stateBytes();
 		await fixture.stop(creator);
 		const reopened = await fixture.open(0, { reopen: true });
-		expect(reopened.room.authority().epoch).toBe(1);
+		expect(reopened.room.authority().epoch).toBe(4);
 		expect(hex(reopened.stateBytes())).toBe(hex(bytes));
-		expect(reopened.room.projection().capacity.allocations).toHaveLength(64);
-		expect(reopened.room.projection().messages[0]?.text).toBe("checkpoint");
+		await reopened.room.issue({ action: "message", clientOperationId: "persist", text: "continued", displayTimeMs: 1 });
+		expect(reopened.room.projection().messages.some((m) => m.text === "continued")).toBe(true);
 	} finally {
 		expect(await closeChatSharesRooms()).toEqual([]);
 	}
-}, 120000);
+}, 3_600_000);

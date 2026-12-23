@@ -43,10 +43,14 @@ export const SHIPPING_CHAT_SHARED_ARTIFACT_ID = "v3-shipping-chat.v6" as const;
 export const SHIPPING_CHAT_SHARE_HOLDERS = 16;
 export const SHIPPING_CHAT_V7_ARTIFACT_ID = "v3-shipping-chat.v7" as const;
 export const SHIPPING_CHAT_SHARE_HOLDERS_V7 = 64;
-export const SHIPPING_CHAT_RETAINED_BYTES_V7 = 131_072;
-// Bound departed lanes too. At most floor(131072/124) = 1057 messages.
-// Adjacent chunks have at least nine rows together, so C <= 72 + 2*1057/9.
-// Items <= 64 header + 8*64 allocations + 26*72 lanes + 2*C + 12*1057 < 16384.
+// Four full 64-writer epochs must fit the native creator issuance proof.
+// At 128 KiB the second epoch required 1,346,333 of 1,310,720 bytes.
+// At 64 KiB the third epoch required 1,311,245 bytes before all writers had contributed.
+// At 40 KiB the fourth epoch exhausted the closed rollback proof.
+export const SHIPPING_CHAT_RETAINED_BYTES_V7 = 32_768;
+// Bound departed lanes too. At most floor(32768/124) = 264 messages.
+// Adjacent chunks have at least nine rows together, so C <= 72 + 2*264/9.
+// Items <= 64 header + 8*64 allocations + 26*72 lanes + 2*C + 12*264 < 16384.
 const MAX_LANES_V7 = 72;
 
 /** The shares state versions: 5 (flat), 6 and 7 (per-author chunked lanes). */
@@ -704,7 +708,12 @@ function sameBucket(raw: unknown, known: readonly number[]): boolean {
 	}
 	return true;
 }
-function captureLaneRow(raw: unknown, stateSeq: number, trustedFrozen = false): LaneRowProof {
+function captureLaneRow(
+	raw: unknown,
+	stateSeq: number,
+	version: ShippingChatSharesStateVersion,
+	trustedFrozen = false
+): LaneRowProof {
 	const fields = trustedFrozen && Array.isArray(raw) ? (raw as readonly unknown[]) : dense(raw);
 	if (
 		fields.length !== 4 ||
@@ -728,7 +737,7 @@ function captureLaneRow(raw: unknown, stateSeq: number, trustedFrozen = false): 
 	const textVarint = varintBytes(textBytes);
 	const charge = 119 + idVarint + idBytes + displayTimeVarint + textVarint + textBytes;
 	const rawBytes = 6 + idVarint + idBytes + displayTimeVarint + textVarint + textBytes + varintBytes(rowSeq * 2);
-	if (rawBytes > LIMITS.maxBytes) throw new TypeError("Chat shares row is not canonical");
+	if (rawBytes > limitsFor(version).maxBytes) throw new TypeError("Chat shares row is not canonical");
 	const reuseRaw = trustedFrozen && Object.isFrozen(raw) && !Object.is(fields[1], -0) && !Object.is(fields[3], -0);
 	const row: ShippingChatLaneRow = reuseRaw
 		? (raw as ShippingChatLaneRow)
@@ -821,7 +830,7 @@ function captureV6StateWire(value: unknown, trustedFrozen = false): ShippingChat
 			let chunkCharge = 0;
 			let chunkBytes = 1 + varintBytes(chunkEntries.length);
 			for (const rawRow of chunkEntries) {
-				const proof = captureLaneRow(rawRow, stateSeq, trustedFrozen);
+				const proof = captureLaneRow(rawRow, stateSeq, state.version, trustedFrozen);
 				const row = proof.row;
 				if (row !== rawRow) allRowsReused = false;
 				if (row[3] <= prevSeq) throw new TypeError("Chat shares lane sequence order is invalid");
@@ -1406,7 +1415,7 @@ function continueSharedCaptureWire(
 				}
 				if (rp === undefined) {
 					if (Array.isArray(rawRow) && (Object.is(rawRow[1], -0) || Object.is(rawRow[3], -0))) return full();
-					rp = captureLaneRow(rawRow, stateSeq, trustedFrozen);
+					rp = captureLaneRow(rawRow, stateSeq, prior.version, trustedFrozen);
 					isFresh = true;
 				}
 				const row = rp.row;
@@ -2033,10 +2042,25 @@ function readAcl(exactCanonicalLatchedAclBytes: Uint8Array): ChatAcl {
 	});
 }
 
+// Existing members retain custody even after losing Writer. Departures free slots
+// before the remaining writers are considered in canonical ACL order.
+function shareQueue(
+	capacity: ShippingChatShares,
+	members: ReadonlySet<string>,
+	writers: readonly string[]
+): { retained: readonly ShippingChatShareRow[]; next: readonly string[]; overflow: readonly string[] } {
+	const retained = capacity.allocations.filter(([author]) => members.has(author));
+	const held = new Set(retained.map(([author]) => author));
+	const waiting = writers.filter((author) => !held.has(author));
+	const slots = holderLimit(stateVersionOf(capacity.version)) - retained.length;
+	return { retained, next: waiting.slice(0, slots), overflow: waiting.slice(slots) };
+}
+
 export interface ChatShareTelemetry {
 	readonly shareHoldersCount: number;
 	readonly maxShareHolders: number;
 	readonly unsharedWriters: readonly string[];
+	readonly overflowWriters: readonly string[];
 	readonly shareCapReached: boolean;
 }
 
@@ -2050,12 +2074,14 @@ export function chatShareTelemetry(capacity: ShippingChatShares | undefined, acl
 	const held = new Set(capacity?.allocations.map(([author]) => author));
 	const maxShareHolders = capacity === undefined ? 0 : holderLimit(stateVersionOf(capacity.version));
 	const members: unknown = acl && typeof acl === "object" ? Reflect.get(acl, "members") : undefined;
+	const active = new Set<string>();
 	const writers: string[] = [];
 	if (capacity && acl && typeof acl === "object" && Array.isArray(members)) {
 		for (const member of members) {
 			if (!member || typeof member !== "object") continue;
 			const author: unknown = Reflect.get(member, "author"),
 				groups: unknown = Reflect.get(member, "groups");
+			if (typeof author === "string") active.add(author);
 			if (
 				typeof author === "string" &&
 				(Reflect.get(acl, "permissionless") === true || (Array.isArray(groups) && groups.includes("writer")))
@@ -2063,11 +2089,13 @@ export function chatShareTelemetry(capacity: ShippingChatShares | undefined, acl
 				writers.push(author);
 		}
 	}
+	const overflowWriters = Object.freeze(capacity ? shareQueue(capacity, active, writers.sort()).overflow : []);
 	return {
+		overflowWriters,
 		shareHoldersCount: held.size,
 		maxShareHolders,
 		unsharedWriters: Object.freeze(writers.filter((author) => !held.has(author))),
-		shareCapReached: maxShareHolders > 0 && (held.size === maxShareHolders || writers.length > maxShareHolders),
+		shareCapReached: maxShareHolders > 0 && (held.size === maxShareHolders || overflowWriters.length > 0),
 	};
 }
 
@@ -2109,14 +2137,9 @@ export function shareShippingChatWindow(
 	const current = captureShares(input.capacity);
 	const acl = readAcl(input.exactCanonicalLatchedAclBytes);
 	if (acl.objectId !== current.basisObjectId) throw new TypeError("Chat shares basis differs from the ACL");
-	const rows: (readonly [string, number])[] = current.allocations
-		.filter(([author]) => acl.members.has(author))
-		.map(([author, , since]) => [author, since] as const);
-	const held = new Set(rows.map(([author]) => author));
-	for (const writer of acl.writers) {
-		if (rows.length >= holderLimit(stateVersionOf(current.version))) break;
-		if (!held.has(writer)) rows.push([writer, acl.epoch + 1]);
-	}
+	const { retained, next } = shareQueue(current, acl.members, acl.writers);
+	const rows: (readonly [string, number])[] = retained.map(([author, , since]) => [author, since] as const);
+	for (const writer of next) rows.push([writer, acl.epoch + 1]);
 	rows.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
 	return split(current.basisObjectId, rows, stateVersionOf(current.version));
 }
@@ -2952,7 +2975,10 @@ export async function createShippingChatSharesApplication(
 		},
 		canonicalBlueprintPackageBytes: resolved.canonicalBlueprintPackageBytes,
 		snapshotReadPolicy: "authenticated-public" as const,
-		bootstrapOperation: Object.freeze({ action: "causalJoin", capacity: genesis.capacity }),
+		// V7 already authenticates capacity in genesis. Do not replicate the entire roster in every writer’s join.
+		bootstrapOperation: Object.freeze(
+			version === 7 ? { action: "causalJoin" } : { action: "causalJoin", capacity: genesis.capacity }
+		),
 		// Share updates are batchable so that they can carry a displacement policy (the room requires
 		// the policy keys to be exactly the batchable actions): one that misses its checkpoint
 		// expires, and the admin's page issues it again in the next checkpoint.

@@ -19,6 +19,7 @@ import {
 	openShippingChatLocalArchive,
 	type ShippingChatLocalArchive,
 } from "../../../examples/chat/src/v3-chat-archive.js";
+import { SHIPPING_CHAT_RETAINED_BYTES_V7 } from "../../../examples/chat/src/v3-chat-shares.js";
 import {
 	createBrowserV3RoomDatabaseStorageHost,
 	createV3RoomCreatorInviteMaterial,
@@ -250,7 +251,9 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 		exactCanonicalApplicationStateBytes: genesis,
 		exactCanonicalLatchedAclBytes,
 		exactCanonicalParametersCarrierBytes: encodeCanonical(
-			options.format === "v7" ? { ...PARAMETERS, maxApplicationStateBytes: 131_072 } : PARAMETERS
+			options.format === "v7"
+				? { ...PARAMETERS, maxApplicationStateBytes: SHIPPING_CHAT_RETAINED_BYTES_V7 }
+				: PARAMETERS
 		),
 		exactCanonicalProfileBytes: encodeCanonical({
 			cryptoSuiteId: "ed25519-sha256-v3",

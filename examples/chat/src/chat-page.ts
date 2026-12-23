@@ -24,6 +24,7 @@ import type {
 	ChatSuccessorPublisher,
 	ChatView,
 } from "./chat-room";
+import { renderShareHints } from "./chat-share-view";
 import { setupCopyButton } from "./util/clipboard";
 import { createPeerNameElement, formatPeerItem, shortenId, styleMessageElement } from "./util/peerIdentity";
 import { initializeToastContainer, showToast, ToastType } from "./util/toast";
@@ -265,14 +266,9 @@ export function createChatPage(): ChatPage {
 		const blocked = current === undefined ? "" : current.sendBlocked;
 		sendButton.disabled = closing || issueTask !== undefined || blocked !== undefined;
 		messageInput.disabled = closing || blocked !== undefined;
-		(document.getElementById("sendHint") as HTMLElement).textContent = blocked ?? "";
 		const admin = current?.admin === true;
 		membershipPanel.hidden = !admin;
-		const warning = document.getElementById("shareWarning") as HTMLElement;
-		warning.textContent =
-			admin && current?.shareCapReached && current.unsharedWriters.length > 0
-				? `Share limit reached (${current.shareHoldersCount}/${current.maxShareHolders} installed). Writers without a share cannot send. Waiting author IDs — ${current.unsharedWriters.join(", ")}`
-				: "";
+		renderShareHints(document, current);
 		grantButton.disabled = revokeButton.disabled = closing || memberTask !== undefined || !admin;
 		// A joiner's reopen as a Writer runs inside its Send, with no room open for a moment.
 		createButton.disabled =

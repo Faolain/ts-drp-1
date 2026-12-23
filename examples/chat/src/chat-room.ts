@@ -41,6 +41,7 @@ import {
 } from "./archive-history";
 import { openShippingChatCatalogs, type ShippingChatCatalog } from "./chat-catalogs";
 import { ChatKeys, type PrivacyAction } from "./chat-keys";
+import { unsharedWriterHint } from "./chat-share-view";
 import { CHAT_GENESIS_PROFILE } from "./profile";
 import { shippingChatRefusalClearedByRollover, shippingChatRolloverBudget } from "./rollover";
 import {
@@ -348,9 +349,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 		const row = (projection?.capacity as ShippingChatShares | undefined)?.allocations.find(
 			(value) => value[0] === author
 		);
-		if (row === undefined && shares.shareCapReached)
-			return `You are a Writer, but this room has reached its limit of ${shares.maxShareHolders} share holders. You can send when a share becomes available.`;
-		if (row === undefined) return "You are a Writer; waiting for the admin's page to give you a share of the window.";
+		if (row === undefined) return unsharedWriterHint(shares, author);
 		const epoch = projection?.epoch ?? 0;
 		if (row[2] > epoch) return `You are a Writer; you can send from checkpoint ${row[2]} (now ${epoch}).`;
 		return undefined;
