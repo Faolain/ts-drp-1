@@ -245,6 +245,126 @@ footer {
 	background: var(--signal);
 }
 
+.card-art--richtext {
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	gap: 16px;
+	padding: 36px 32px;
+}
+
+.card-art--richtext .rt-line {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	height: 14px;
+	background: rgba(241, 239, 228, 0.28);
+}
+
+.card-art--richtext .rt-line--title {
+	width: 62%;
+	height: 22px;
+	background: var(--paper);
+}
+
+.card-art--richtext .rt-line--mark {
+	width: 88%;
+	background: transparent;
+}
+
+.card-art--richtext .rt-line--mark em {
+	display: block;
+	width: 48%;
+	height: 100%;
+	background: var(--signal);
+	font-style: normal;
+}
+
+.card-art--richtext .rt-line--mark i {
+	position: relative;
+	display: block;
+	width: 34%;
+	height: 100%;
+	background: var(--orange);
+	font-style: normal;
+}
+
+.card-art--richtext .rt-line--mark i::after {
+	content: "";
+	position: absolute;
+	top: -7px;
+	right: -12px;
+	width: 3px;
+	height: 28px;
+	background: var(--blue);
+	box-shadow: 0 0 0 3px rgba(60, 99, 255, 0.28);
+}
+
+.card-art--richtext .rt-line--body {
+	width: 78%;
+}
+
+.card-art--richtext .rt-line--short {
+	width: 46%;
+}
+
+.card-art--arena {
+	background:
+		radial-gradient(circle at 72% 28%, rgba(60, 99, 255, 0.32), transparent 56%),
+		linear-gradient(180deg, #1b1f18 0%, var(--ink) 100%);
+}
+
+.card-art--arena .arena-grid {
+	position: absolute;
+	inset: 44% -24% -24%;
+	background:
+		linear-gradient(90deg, rgba(241, 239, 228, 0.22) 1px, transparent 1px) 0 0 / 32px 32px,
+		linear-gradient(rgba(241, 239, 228, 0.22) 1px, transparent 1px) 0 0 / 32px 32px;
+	transform: perspective(260px) rotateX(62deg);
+}
+
+.card-art--arena .arena-block {
+	position: absolute;
+	border: 2px solid var(--paper);
+}
+
+.card-art--arena .arena-block--a {
+	bottom: 24%;
+	left: 20%;
+	width: 42px;
+	height: 54px;
+	background: var(--signal);
+	box-shadow: 8px -8px 0 rgba(241, 239, 228, 0.22);
+}
+
+.card-art--arena .arena-block--b {
+	bottom: 30%;
+	left: 48%;
+	width: 48px;
+	height: 76px;
+	background: var(--blue);
+	box-shadow: 8px -8px 0 rgba(241, 239, 228, 0.22);
+}
+
+.card-art--arena .arena-block--c {
+	bottom: 22%;
+	right: 16%;
+	width: 36px;
+	height: 44px;
+	background: var(--orange);
+	box-shadow: 8px -8px 0 rgba(241, 239, 228, 0.22);
+}
+
+.card-art--arena .arena-beam {
+	position: absolute;
+	top: 32%;
+	left: 24%;
+	width: 54%;
+	height: 3px;
+	background: linear-gradient(90deg, var(--signal), #f1a9d3, transparent);
+	transform: rotate(-14deg);
+}
+
 .card-copy {
 	display: flex;
 	flex-direction: column;

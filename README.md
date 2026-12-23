@@ -7,6 +7,23 @@
 
 Unlike unsigned CRDT libraries, every DRP room binds edits, membership, and ephemeral presence to cryptographically signed epoch anchors and deterministic blueprints. Hard epoch compaction eliminates tombstones at every epoch boundary (`O(1)` live state regardless of room lifetime), while cold history moves to content-addressed, Merkle-verified archives.
 
+## Live Browser Demos & API Docs
+
+Try the hosted peer-to-peer demos directly in your browser on GitHub Pages — zero install, zero central application server, `crossOriginIsolated: false`:
+
+- **Live Demo Launcher:** [https://faolain.github.io/ts-drp-1/examples/](https://faolain.github.io/ts-drp-1/examples/)
+- **TypeDoc API Reference:** [https://faolain.github.io/ts-drp-1/](https://faolain.github.io/ts-drp-1/)
+
+| Live Demo                                                                        | Focus                                                                                                                                                | Source                                                 |
+| -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| [Rich-Text Editor](https://faolain.github.io/ts-drp-1/examples/richtext-editor/) | Collaborative rich text (`v3-richtext.v1`), 7 Peritext marks, `v4` cursors, `opfs-sqlite-strict`, zero-tombstone compaction, failover, 7a/7c erasure | [`examples/richtext-editor`](examples/richtext-editor) |
+| [Three.js 3D Arena](https://faolain.github.io/ts-drp-1/examples/threejs-arena/)  | 3D WebGL multiplayer arena, `60–128 Hz` ephemeral poses, 3D spatial AOI, Reserved Sequence Blocks, live host failover                                | [`examples/threejs-arena`](examples/threejs-arena)     |
+| [Grid](https://faolain.github.io/ts-drp-1/examples/grid/)                        | Shared 2D presence plane on modular WebRTC v3 rooms                                                                                                  | [`examples/grid`](examples/grid)                       |
+| [Canvas](https://faolain.github.io/ts-drp-1/examples/canvas/)                    | Collaborative pixel canvas with authenticated room invites                                                                                           | [`examples/canvas`](examples/canvas)                   |
+| [Chat](https://faolain.github.io/ts-drp-1/examples/chat/)                        | Encrypted peer-to-peer room chat with archival scrollback and key erasure                                                                            | [`examples/chat`](examples/chat)                       |
+
+> [!NOTE] > **Public-infrastructure cold discovery:** The hosted GitHub Pages demos set `VITE_BOOTSTRAP_PEERS=""` and rely on public Nostr relays (`wss://nos.lol`, `wss://relay.damus.io`) plus `delegated-ipfs.dev`, so initial cold discovery typically takes **10–30 s**. Self-hosters can configure `VITE_BOOTSTRAP_PEERS` with a dedicated libp2p relay (keeping public Nostr as fallback) to cut initial join time to **~1–2 s**. See [docs/DEPLOYING.md](docs/DEPLOYING.md#infra-independent-discovery-via-nostr) for deployment details.
+
 ## Key Capabilities (Wave 1–3)
 
 - **Zero-COOP/COEP Browser Durability (`opfs-sqlite-strict`):** DedicatedWorker SQLite-WASM (`opfs-sahpool`) backed by OS-level exclusive `FileSystemSyncAccessHandle` locks and `synchronous=FULL` durability — runs on ordinary static hosts with `crossOriginIsolated: false` and falls back to `idb-strict` outside workers.
@@ -49,13 +66,13 @@ Use Node 22.18+ on the Node 22 line. Run these commands from the repository root
 
 Package builds, watch scripts, prepack steps and declaration audits use native TypeScript 7.0.2 through `pnpm exec drp-tsc`. The root `pnpm typecheck` runs the same compiler across the workspace, including protocol-v3 and blueprints.
 
-| Command | Scope |
-| --- | --- |
-| `pnpm typecheck` | Check workspace projects and nested type audits. Pass `--jobs=2` to limit concurrency. `pnpm typecheck:fast` is an alias. |
-| `pnpm lint:fast` | Run Oxlint on tracked JS and TS sources. Use `pnpm lint:fast packages/node` to narrow the Git pathspec. Stage new files to include them. |
-| `pnpm typecheck:compare-emit` | Compare isolated compiler outputs for canonical, errors, types, utils and node. Fail on a build failure or a changed declaration entry point. Report other declaration and JS differences for review. |
-| `pnpm native-api:compare` | After building packages, compare TypeScript 6 with the 7.1 release candidate on syntax, semantic diagnostics, exports and transpilation. See the [pilot scope](scripts/native-api/ast.md). |
-| `pnpm --silent benchmark:toolchain --package protocol-v3 --suite compiler --runs 3` | Measure cold builds, unchanged rebuilds and typechecks on macOS or Linux. Use `--suite lint` to time both linters on the same package sources. |
+| Command                                                                             | Scope                                                                                                                                                                                                 |
+| ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm typecheck`                                                                    | Check workspace projects and nested type audits. Pass `--jobs=2` to limit concurrency. `pnpm typecheck:fast` is an alias.                                                                             |
+| `pnpm lint:fast`                                                                    | Run Oxlint on tracked JS and TS sources. Use `pnpm lint:fast packages/node` to narrow the Git pathspec. Stage new files to include them.                                                              |
+| `pnpm typecheck:compare-emit`                                                       | Compare isolated compiler outputs for canonical, errors, types, utils and node. Fail on a build failure or a changed declaration entry point. Report other declaration and JS differences for review. |
+| `pnpm native-api:compare`                                                           | After building packages, compare TypeScript 6 with the 7.1 release candidate on syntax, semantic diagnostics, exports and transpilation. See the [pilot scope](scripts/native-api/ast.md).            |
+| `pnpm --silent benchmark:toolchain --package protocol-v3 --suite compiler --runs 3` | Measure cold builds, unchanged rebuilds and typechecks on macOS or Linux. Use `--suite lint` to time both linters on the same package sources.                                                        |
 
 Keep running `pnpm lint` and `pnpm typecheck` before submitting. The Oxlint subset omits typed promise checks, formatting, documentation and full import resolution. It recognizes reducer names while ESLint verifies the actual manifest bindings. Lint timings therefore compare different levels of coverage.
 
