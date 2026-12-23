@@ -57,8 +57,21 @@ export function nativeReadReservationTransaction(database: IDBDatabase): IDBTran
 	return owners.get(database)?.view();
 }
 
+/** For a caller that needs the hold itself to stand: refused once the holder has released it. */
 export function nativeReadReservationCheck(transaction: IDBTransaction): Promise<void> | undefined {
 	return views.get(transaction)?.check();
+}
+
+/**
+ * For a read that ran on a held view: joins the read to its transaction, as an ordinary read joins its own.
+ * The holder may be anyone and may release the view while the read runs. That takes nothing from the read:
+ * the transaction still completes, still excludes every writer until then, and every request already
+ * answered saw one state. A view that failed or was aborted still fails the read.
+ * @param transaction - The transaction the read ran on.
+ * @returns The join, or undefined when the transaction is no held view (join it natively).
+ */
+export function joinNativeReservedRead(transaction: IDBTransaction): Promise<void> | undefined {
+	return views.get(transaction)?.join();
 }
 
 export function isNativeReadReservationTransaction(transaction: IDBTransaction): boolean {
@@ -388,6 +401,17 @@ class HeldReadView {
 			await pending;
 			this.assertOpen();
 		});
+	}
+
+	/** A read's own end: a current check while the view is held, the transaction's completion once released. */
+	async join(): Promise<void> {
+		try {
+			await this.check();
+		} catch (cause) {
+			if (!this.gone()) throw cause;
+			await this.#terminal;
+			if (this.#intentionalAbort) throw cause;
+		}
 	}
 
 	release(abort = false): Promise<void> {

@@ -147,8 +147,8 @@ import {
 	attachSharedRoomReadParticipant,
 	captureNativeReadReservationInput,
 	isNativeReadReservationTransaction,
+	joinNativeReservedRead,
 	nativeReadonlyTransaction,
-	nativeReadReservationCheck,
 	NativeReadReservationOwner,
 	type NativeReadReservationPort,
 	nativeReadReservationTransaction,
@@ -609,7 +609,7 @@ function requestResult<T>(request: IDBRequest<T>): Promise<T> {
 }
 
 function transactionResult(transaction: IDBTransaction): Promise<void> {
-	const held = nativeReadReservationCheck(transaction);
+	const held = joinNativeReservedRead(transaction);
 	if (held !== undefined) return held;
 	return new Promise((resolve, reject) => {
 		transaction.addEventListener("complete", () => resolve(), { once: true });
@@ -1278,7 +1278,7 @@ class BrowserIssuanceImplementation {
 					this.#assertAvailable();
 					if (
 						existing === undefined &&
-						isNativeReadReservationTransaction(transaction) &&
+						nativeReadReservationTransaction(this.#database) === transaction &&
 						this.#heldRecoveryImage === undefined &&
 						seed.keysMatch
 					)
@@ -1448,7 +1448,8 @@ class BrowserIssuanceImplementation {
 		}
 		await transactionResult(transaction);
 		this.#assertAvailable();
-		if (this.#heldRecoveryImage !== undefined) return;
+		if (this.#heldRecoveryImage !== undefined || nativeReadReservationTransaction(this.#database) !== transaction)
+			return;
 		this.#heldRecoveryImage = Object.freeze({
 			transaction,
 			objectId,

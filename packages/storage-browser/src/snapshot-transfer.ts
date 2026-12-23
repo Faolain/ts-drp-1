@@ -40,8 +40,8 @@ import {
 
 import {
 	isNativeReadReservationTransaction,
+	joinNativeReservedRead,
 	nativeReadonlyTransaction,
-	nativeReadReservationCheck,
 	NativeReadReservationOwner,
 	needsNativeReadReservationTurn,
 	type RoomRetirementSession,
@@ -477,7 +477,7 @@ async function transact<Result>(
 	if (isNativeReadReservationTransaction(transaction)) {
 		throwIfAborted(options.signal);
 		const result = await operation(transaction);
-		await nativeReadReservationCheck(transaction);
+		await joinNativeReservedRead(transaction);
 		throwIfAborted(options.signal);
 		return result;
 	}

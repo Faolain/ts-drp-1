@@ -62,8 +62,8 @@ import {
 	attachSharedRoomReadParticipant,
 	captureNativeReadReservationInput,
 	isNativeReadReservationTransaction,
+	joinNativeReservedRead,
 	nativeReadonlyTransaction,
-	nativeReadReservationCheck,
 	NativeReadReservationOwner,
 	type NativeReadReservationPort,
 	nativeReadReservationTransaction,
@@ -477,14 +477,12 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 			tx = nativeReadonlyTransaction(database, browserAheControlStores(database));
 			done = transactionOutcome(tx);
 			if (isNativeReadReservationTransaction(tx)) {
-				await nativeReadReservationCheck(tx);
 				const prior = this.#heldRetirementImage;
 				if (prior?.transaction === tx && prior.objectId === objectId) {
 					const joined = await joinTransactionOutcome(tx, done);
 					if (!joined.ok) return substrateFailure(joined.cause);
 					if (this.lifecycle.isClosed()) return { ok: false, reason: "STORE_CLOSED" };
 					if (this.lifecycle.isPoisoned()) return { ok: false, reason: "STORE_POISONED" };
-					if (nativeReadReservationTransaction(database) !== tx) throw new Error("NATIVE_READ_RESERVATION_LOST");
 					if (!allowAbsent && prior.controlBytes === null) return { ok: false, reason: "INVALID_ARGUMENT" };
 					return this.detachedHeldRetirementImage(prior);
 				}
@@ -510,7 +508,6 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 			if (isNativeReadReservationTransaction(tx)) {
 				if (this.lifecycle.isClosed()) return { ok: false, reason: "STORE_CLOSED" };
 				if (this.lifecycle.isPoisoned()) return { ok: false, reason: "STORE_POISONED" };
-				if (nativeReadReservationTransaction(database) !== tx) throw new Error("NATIVE_READ_RESERVATION_LOST");
 				const admitted = Object.freeze({
 					transaction: tx,
 					objectId,
@@ -519,7 +516,8 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 					imageDigest: image.value.imageDigest,
 					metadataBytes: bytes?.byteLength ?? 0,
 				});
-				this.#heldRetirementImage = admitted;
+				// Reused only while the view is held; the read itself already joined its transaction.
+				if (nativeReadReservationTransaction(database) === tx) this.#heldRetirementImage = admitted;
 				return this.detachedHeldRetirementImage(admitted);
 			}
 			return {
@@ -1026,7 +1024,7 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 			// The exact all-store RO still excludes every native writer. Its complete
 			// captured census/material therefore cannot change. Check the genuine
 			// native transaction freshly, rather than loading/hashing it all again.
-			const current = nativeReadReservationCheck(captured);
+			const current = joinNativeReservedRead(captured);
 			if (current === undefined) return await this.runBoundedSteps(steps, false, released, captureHeldTransaction);
 			await current;
 			if (this.lifecycle.isClosed()) return { ok: false, reason: "STORE_CLOSED" };
@@ -1109,10 +1107,12 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 				if (this.lifecycle.isClosed()) return { ok: false, reason: "STORE_CLOSED" };
 				if (this.lifecycle.isPoisoned()) return { ok: false, reason: "STORE_POISONED" };
 				if (released?.()) return { ok: false, reason: "READ_RELEASED" };
-				if (nativeReadReservationTransaction(database) !== transaction) throw new Error("NATIVE_READ_RESERVATION_LOST");
-				captureHeldTransaction?.(transaction);
-				if (factObjectId !== undefined && facts?.matches(this, transaction, factObjectId))
-					this.#heldBoundedReadFacts = facts;
+				// Reused only while the view is held; the read itself already joined its transaction.
+				if (nativeReadReservationTransaction(database) === transaction) {
+					captureHeldTransaction?.(transaction);
+					if (factObjectId !== undefined && facts?.matches(this, transaction, factObjectId))
+						this.#heldBoundedReadFacts = facts;
+				}
 			}
 			return step.value;
 		} catch (cause) {
@@ -2168,7 +2168,7 @@ async function joinTransactionOutcome(
 ): Promise<TransactionOutcome> {
 	if (transaction !== undefined && isNativeReadReservationTransaction(transaction)) {
 		try {
-			await nativeReadReservationCheck(transaction);
+			await joinNativeReservedRead(transaction);
 			return { ok: true };
 		} catch (cause) {
 			return { ok: false, cause };

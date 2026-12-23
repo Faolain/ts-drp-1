@@ -26,8 +26,8 @@ import {
 
 import {
 	isNativeReadReservationTransaction,
+	joinNativeReservedRead,
 	nativeReadonlyTransaction,
-	nativeReadReservationCheck,
 	NativeReadReservationOwner,
 	runNativeReservedRead,
 } from "./internal/native-read-reservation.js";
@@ -154,7 +154,7 @@ export async function createBrowserRoomHeadAuthority(
 			void done?.catch(() => undefined);
 			try {
 				const result = await action(tx.objectStore(STORE));
-				if (held) await nativeReadReservationCheck(tx);
+				if (held) await joinNativeReservedRead(tx);
 				else await done;
 				ensureOpen();
 				return result;

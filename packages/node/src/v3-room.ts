@@ -13350,6 +13350,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		}
 		return closing.finally(started);
 	};
+	// A close is final once it returns: its epoch cannot be closed again. What follows it (serving the
+	// successor here, the adoption after it) can still fail, and a retried seal then resumes from this
+	// result until that successor is adopted.
+	const sealedCloses = new WeakMap<
+		CreatorLiveCloseHandle,
+		{ readonly result: CreatorLiveCloseResult; served: boolean }
+	>();
 	const sealEpochInFifo = (started: () => void): Promise<CreatorLiveCloseResult> =>
 		afterCreatorRestoreDecision(() =>
 			enqueueLifetimeTransition(async () => {
@@ -13358,24 +13365,35 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				if (redirectedSession !== undefined) return redirectedSession.sealEpoch();
 				assertSessionOpen();
 				if (creatorCloseHandle === undefined) throw new TypeError("creator close authority is unavailable");
-				await rebasePromise;
-				await migrationCompletionBarrier;
-				await drainPendingIssues();
-				if (activeHandle !== undefined) await flushV3PlaneWriteBehind(activeHandle);
-				assertSessionOpen();
-				// Current bootstrap/publication debt must join while its original
-				// plane can still publish it. Historical replay is not an ACK.
-				await publishCurrentGenesisBootstrap();
-				assertSessionOpen();
-				// The close registers itself once it joins this creator's own maintenance.
-				const result = await creatorCloseHandle.close();
+				let sealed =
+					creatorCloseHandle.status().lifecycle === "successor-pending-adoption"
+						? sealedCloses.get(creatorCloseHandle)
+						: undefined;
+				if (sealed === undefined) {
+					await rebasePromise;
+					await migrationCompletionBarrier;
+					await drainPendingIssues();
+					if (activeHandle !== undefined) await flushV3PlaneWriteBehind(activeHandle);
+					assertSessionOpen();
+					// Current bootstrap/publication debt must join while its original
+					// plane can still publish it. Historical replay is not an ACK.
+					await publishCurrentGenesisBootstrap();
+					assertSessionOpen();
+					// The close registers itself once it joins this creator's own maintenance.
+					const handle = creatorCloseHandle;
+					sealed = { result: await handle.close(), served: false };
+					sealedCloses.set(handle, sealed);
+				}
+				const current = sealed;
 				// The successor and its adoption facts are installed. Serving reads its
 				// export afresh in a later host turn of this same lifetime transition.
-				await asHostForeground(async () => {
-					await yieldToHost();
-					await serveAvailableSuccessor();
-				});
-				return result;
+				if (!current.served)
+					await asHostForeground(async () => {
+						await yieldToHost();
+						await serveAvailableSuccessor();
+						current.served = true;
+					});
+				return current.result;
 			})
 		);
 	const session: V3RoomSession<Projection> = Object.freeze({
