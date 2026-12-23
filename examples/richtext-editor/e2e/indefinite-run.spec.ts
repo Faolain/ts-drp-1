@@ -1,0 +1,255 @@
+import { expect, type Page, test } from "@playwright/test";
+
+import type { RichTextDebugApi, RichTextPageTelemetry } from "../src/richtext-page";
+import type { RichTextRoomSnapshot } from "../src/richtext-room";
+
+async function openEditorPage(page: Page, errors: string[]): Promise<void> {
+	page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
+	page.on("console", (msg) => {
+		if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
+	});
+	await page.goto("/");
+	await page.waitForFunction(
+		() => Boolean((window as typeof window & { __richtextDebug?: RichTextDebugApi }).__richtextDebug),
+		undefined,
+		{ timeout: 90_000 }
+	);
+}
+
+async function readTelemetry(page: Page): Promise<RichTextPageTelemetry> {
+	return page.evaluate(() => {
+		const api = window.__richtextDebug;
+		if (api === undefined) throw new Error("__richtextDebug missing");
+		return api.telemetry();
+	});
+}
+
+async function readSnapshot(page: Page, refresh = false): Promise<RichTextRoomSnapshot> {
+	return page.evaluate((shouldRefresh) => {
+		const api = window.__richtextDebug;
+		if (api === undefined) throw new Error("__richtextDebug missing");
+		return shouldRefresh ? api.refresh() : Promise.resolve(api.snapshot());
+	}, refresh);
+}
+
+async function waitForPeerReady(page: Page): Promise<void> {
+	await expect.poll(async () => (await readTelemetry(page)).dialable, { timeout: 30_000 }).toBe(true);
+	await expect
+		.poll(async () => (await readTelemetry(page)).networkPeers.length, { timeout: 20_000 })
+		.toBeGreaterThanOrEqual(1);
+}
+
+test.beforeEach(async ({ request }) => {
+	await request.post("http://127.0.0.1:4175/grid-control/registry/reset");
+	await Promise.all([request.post("http://127.0.0.1:51000/start"), request.post("http://127.0.0.1:51002/start")]);
+});
+
+test.afterEach(async ({ request }) => {
+	await Promise.allSettled([
+		request.post("http://127.0.0.1:4175/grid-control/registry/reset"),
+		request.post("http://127.0.0.1:51000/start"),
+		request.post("http://127.0.0.1:51002/start"),
+	]);
+});
+
+test("Solo immediate reload preserves Bold mark durably in opfs-sqlite-strict", async ({ browser }) => {
+	test.setTimeout(120_000);
+	const errors: string[] = [];
+	const context = await browser.newContext();
+	try {
+		const page = await context.newPage();
+		await openEditorPage(page, errors);
+		await waitForPeerReady(page);
+
+		const created = await page.evaluate(() => window.__richtextDebug?.create(""));
+		if (created === undefined) throw new Error("expected created snapshot");
+		expect(created.ready).toBe(true);
+		expect(created.storageBackend).toBe("opfs-sqlite-strict");
+		const roomInvite = created.invite;
+
+		// Insert text, then immediately toggle Bold via applyEdit (which flushes mark toggles durably!)
+		await page.evaluate(async () => {
+			await window.__richtextDebug?.applyEdit({ kind: "insert", offset: 0, text: "Bold survives reload!" });
+			await window.__richtextDebug?.applyEdit({ kind: "addMark", start: 0, end: 4, markType: "bold" });
+		});
+
+		// Immediately reload with zero artificial sleep!
+		await page.reload();
+		await page.waitForFunction(
+			() => Boolean((window as typeof window & { __richtextDebug?: RichTextDebugApi }).__richtextDebug),
+			undefined,
+			{ timeout: 30_000 }
+		);
+		await waitForPeerReady(page);
+
+		// Reopen the exact same room from OPFS SQLite using its invite.
+		const reopened = await page.evaluate((inv) => window.__richtextDebug?.join(inv), roomInvite);
+		if (reopened === undefined) throw new Error("expected reopened snapshot");
+		expect(reopened.ready).toBe(true);
+		expect(reopened.storageBackend).toBe("opfs-sqlite-strict");
+		expect(reopened.visibleText).toBe("Bold survives reload!");
+		expect(reopened.marks.some((m) => m.markType === "bold" && m.start === 0 && m.end === 4)).toBe(true);
+		expect(errors).toEqual([]);
+	} finally {
+		await context.close().catch(() => undefined);
+	}
+});
+
+test("2-peer indefinite writing: >= 120 edits across >= 8 auto-rollovers on opfs-sqlite-strict with 0 errors and bounded state", async ({
+	browser,
+}) => {
+	test.setTimeout(240_000);
+	const creatorErrors: string[] = [];
+	const memberErrors: string[] = [];
+
+	const creatorContext = await browser.newContext();
+	const memberContext = await browser.newContext();
+
+	try {
+		const creatorPage = await creatorContext.newPage();
+		const memberPage = await memberContext.newPage();
+
+		await openEditorPage(creatorPage, creatorErrors);
+		await waitForPeerReady(creatorPage);
+		await openEditorPage(memberPage, memberErrors);
+		await waitForPeerReady(memberPage);
+
+		const memberInit = await readSnapshot(memberPage);
+		const created = await creatorPage.evaluate(
+			(enrollment) => window.__richtextDebug?.create(enrollment),
+			memberInit.enrollment
+		);
+		if (created === undefined) throw new Error("creator create failed");
+		expect(created.storageBackend).toBe("opfs-sqlite-strict");
+
+		const joined = await memberPage.evaluate((inv) => window.__richtextDebug?.join(inv), created.invite);
+		if (joined === undefined) throw new Error("member join failed");
+		expect(joined.storageBackend).toBe("opfs-sqlite-strict");
+
+		await expect
+			.poll(async () => (await readSnapshot(creatorPage, true)).connectedRoomPeers.length, { timeout: 30_000 })
+			.toBeGreaterThanOrEqual(1);
+		await expect
+			.poll(async () => (await readSnapshot(memberPage, true)).connectedRoomPeers.length, { timeout: 30_000 })
+			.toBeGreaterThanOrEqual(1);
+
+		// Drive 164 edits across both Creator (104) and Member (60):
+		// crosses Edit #33, crosses Epoch 4+ recovery-pool turnover on BOTH Creator and Member,
+		// crosses >64 sequence-block wrap, and drives >= 8 automatic rollovers (104 / 12 = 8+)!
+		const creatorIssueMs: number[] = [];
+		const memberIssueMs: number[] = [];
+		let maxCanonicalBytes = 0;
+
+		for (let round = 0; round < 52; round += 1) {
+			const c1 = await creatorPage.evaluate((r) => {
+				const api = window.__richtextDebug;
+				if (api === undefined) throw new Error("creator API missing");
+				const text = api.snapshot().visibleText;
+				return api.applyEdit({ kind: "insert", offset: text.length, text: `C${r} ` });
+			}, round);
+			creatorIssueMs.push(c1.issueMs);
+
+			// Delete a small prefix periodically so tombstones are created and compacted across epochs!
+			const c2 = await creatorPage.evaluate((r) => {
+				const api = window.__richtextDebug;
+				if (api === undefined) throw new Error("creator API missing");
+				const text = api.snapshot().visibleText;
+				if (text.length > 80) {
+					return api.applyEdit({ kind: "delete", start: 0, end: 3 });
+				}
+				return api.applyEdit({ kind: "insert", offset: text.length, text: `c${r}.` });
+			}, round);
+			creatorIssueMs.push(c2.issueMs);
+
+			if (round < 30) {
+				const m1 = await memberPage.evaluate((r) => {
+					const api = window.__richtextDebug;
+					if (api === undefined) throw new Error("member API missing");
+					const text = api.snapshot().visibleText;
+					return api.applyEdit({ kind: "insert", offset: text.length, text: `M${r} ` });
+				}, round);
+				memberIssueMs.push(m1.issueMs);
+
+				const m2 = await memberPage.evaluate((r) => {
+					const api = window.__richtextDebug;
+					if (api === undefined) throw new Error("member API missing");
+					const text = api.snapshot().visibleText;
+					if (r % 5 === 0 && text.length >= 6) {
+						return api.applyEdit({ kind: "addMark", start: 0, end: 4, markType: "bold" });
+					}
+					return api.applyEdit({ kind: "insert", offset: text.length, text: `m${r}.` });
+				}, round);
+				memberIssueMs.push(m2.issueMs);
+			}
+
+			if (round % 8 === 7) {
+				const snap = await readSnapshot(creatorPage, true);
+				if (snap.canonicalStateBytes > maxCanonicalBytes) maxCanonicalBytes = snap.canonicalStateBytes;
+			}
+		}
+
+		// Wait for full convergence and >= 8 auto-rollovers across both peers!
+		await expect
+			.poll(
+				async () => {
+					const [cSnap, mSnap] = await Promise.all([readSnapshot(creatorPage, true), readSnapshot(memberPage, true)]);
+					return {
+						creatorEpochAtLeast8: cSnap.epoch >= 8,
+						memberEpochAtLeast8: mSnap.epoch >= 8,
+						textNonEmpty: cSnap.visibleText.length > 0,
+						textMatch: cSnap.visibleText === mSnap.visibleText,
+						marksMatch: JSON.stringify(cSnap.marks) === JSON.stringify(mSnap.marks),
+					};
+				},
+				{ timeout: 60_000 }
+			)
+			.toEqual({
+				creatorEpochAtLeast8: true,
+				memberEpochAtLeast8: true,
+				textNonEmpty: true,
+				textMatch: true,
+				marksMatch: true,
+			});
+
+		// Final rollover to prove tombstones compact to 0 even at Epoch 8+!
+		const finalRoll = await creatorPage.evaluate(() => window.__richtextDebug?.triggerRollover());
+		expect(finalRoll?.tombstonesAfter).toBe(0);
+
+		const [finalCreator, finalMember] = await Promise.all([
+			readSnapshot(creatorPage, true),
+			readSnapshot(memberPage, true),
+		]);
+		expect(finalCreator.epoch).toBeGreaterThanOrEqual(8);
+		expect(finalCreator.tombstones).toBe(0);
+		expect(finalCreator.canonicalStateBytes).toBeLessThan(16_384);
+		expect(finalMember.visibleText).toBe(finalCreator.visibleText);
+		expect(finalMember.marks).toEqual(finalCreator.marks);
+
+		const median = (arr: readonly number[]): number => {
+			const sorted = [...arr].sort((a, b) => a - b);
+			return sorted[Math.floor(sorted.length / 2)] ?? 0;
+		};
+		console.log(
+			"[RICHTEXT-INDEFINITE-RUN-METRICS]",
+			JSON.stringify({
+				totalEdits: creatorIssueMs.length + memberIssueMs.length,
+				creatorEdits: creatorIssueMs.length,
+				memberEdits: memberIssueMs.length,
+				creatorEpoch: finalCreator.epoch,
+				memberEpoch: finalMember.epoch,
+				creatorMedianMs: median(creatorIssueMs),
+				memberMedianMs: median(memberIssueMs),
+				finalCanonicalStateBytes: finalCreator.canonicalStateBytes,
+				maxCanonicalBytes,
+				tombstonesAfter: finalCreator.tombstones,
+				creatorErrors: creatorErrors.length,
+				memberErrors: memberErrors.length,
+			})
+		);
+
+		expect(creatorErrors).toEqual([]);
+		expect(memberErrors).toEqual([]);
+	} finally {
+		await Promise.allSettled([creatorContext.close(), memberContext.close()]);
+	}
+});

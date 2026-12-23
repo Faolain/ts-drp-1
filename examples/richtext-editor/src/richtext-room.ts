@@ -209,6 +209,7 @@ export interface RichTextRoomApi {
 	create(memberEnrollments: string | readonly string[]): Promise<RichTextRoomSnapshot>;
 	join(invite: string): Promise<RichTextRoomSnapshot>;
 	applyEdit(edit: RichTextLocalEditInput): Promise<Readonly<{ readonly issueMs: number; readonly opCount: number }>>;
+	flush(): Promise<void>;
 	triggerRollover(): Promise<
 		Readonly<{
 			readonly epoch: number;
@@ -722,16 +723,26 @@ export function createRichTextRoom(
 										compacted.base.epoch === targetBaseEpoch
 											? compacted.base
 											: Object.freeze({ ...compacted.base, epoch: targetBaseEpoch });
-									await boundSession.issue(
-										Object.freeze({
-											action: "rtCompact",
-											epoch: targetBaseEpoch,
-											payload: Object.freeze({
-												base: compactedBase,
-												clearedIds: Object.freeze(clearedIds),
-											}),
-										})
-									);
+									try {
+										await boundSession.issue(
+											Object.freeze({
+												action: "rtCompact",
+												epoch: targetBaseEpoch,
+												payload: Object.freeze({
+													base: compactedBase,
+													clearedIds: Object.freeze(clearedIds),
+												}),
+											})
+										);
+									} catch (error) {
+										const detail = error instanceof Error ? error.message : String(error);
+										if (
+											!/ISSUANCE_CAPACITY_FORECAST_EXCEEDED|MAINTENANCE_[A-Z_]+|proof capacity refused/u.test(detail)
+										) {
+											throw error;
+										}
+										// Pre-seal compaction hit epoch capacity; proceed with sealEpoch so rollover clears it.
+									}
 								}
 							}
 							return boundSession.sealEpoch();
@@ -937,21 +948,31 @@ export function createRichTextRoom(
 			}
 
 			const start = performance.now();
+			let hasMarkToggle = false;
 			for (const op of ops) {
+				if (op.action === "addMark" || op.action === "removeMark") hasMarkToggle = true;
 				localEditCounter += 1;
 				const id = `${localAuthor.slice(0, 12)}:e${currentEpoch}:${sessionNonce}:${localEditCounter}`;
 				await (rollover ?? selected).issue(Object.freeze({ action: "rtEdit", id, op }));
 				void hostMigration?.recordOperation({
-					key: `rt:${id}`,
+					key: `rt:head:${localAuthor.slice(0, 12)}`,
 					type: "set",
-					value: { action: op.action, epoch: currentEpoch },
+					value: { action: op.action, epoch: currentEpoch, seq: localEditCounter },
 				});
+			}
+			if (hasMarkToggle) {
+				await selected.flushWriteBehind?.();
 			}
 			const issueMs = Math.round((performance.now() - start) * 100) / 100;
 			lastIssueMs = issueMs;
 			issueCount += ops.length;
 			emit();
 			return Object.freeze({ issueMs, opCount: ops.length });
+		},
+		async flush(): Promise<void> {
+			const selected = room;
+			if (selected === undefined || closeRequested) return;
+			await selected.flushWriteBehind?.();
 		},
 		async triggerRollover(): Promise<
 			Readonly<{

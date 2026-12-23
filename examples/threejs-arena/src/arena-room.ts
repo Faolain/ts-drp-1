@@ -578,7 +578,6 @@ export function createArenaRoom(
 				type: input.height <= 0 ? "delete" : "set",
 				value: { style: input.style, height: input.height },
 			});
-			emit();
 			return Object.freeze({ issueMs });
 		},
 		async triggerRollover(): Promise<Readonly<{ readonly epoch: number; readonly rolloverMs: number }>> {

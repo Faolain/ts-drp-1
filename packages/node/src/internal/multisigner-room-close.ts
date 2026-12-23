@@ -472,6 +472,14 @@ export function openMultiSignerCloseCoordinator(
 		string,
 		Readonly<{ envelope: MultiSignerVertexEnvelope; operation: Readonly<Record<string, unknown>> }>
 	>();
+	const latestAuthorSequences = new Map<string, number>();
+	const syncLatestAuthorSequencesFromBase = (): void => {
+		latestAuthorSequences.clear();
+		for (const [authorId, seq] of Object.entries(baseSnapshot.authorSequences)) {
+			latestAuthorSequences.set(authorId, seq);
+		}
+	};
+	syncLatestAuthorSequencesFromBase();
 	const certifiedTransitions: CertifiedEpochTransition[] = [];
 	const equivocationLog: MultiSignerEquivocationEvidence[] = [];
 	const rejectionLog: MultiSignerRejectionRecord[] = [];
@@ -1216,6 +1224,7 @@ export function openMultiSignerCloseCoordinator(
 		refreshActiveRosterAndRole();
 		baseSnapshot = decodedSnapshot;
 		epochVertices = new Map();
+		syncLatestAuthorSequencesFromBase();
 		await clearEpochConsensusState();
 
 		const result: MultiSignerSealResult = Object.freeze({
@@ -1315,6 +1324,10 @@ export function openMultiSignerCloseCoordinator(
 					operation: structuredClone(decoded.operation),
 				})
 			);
+			const prevSeq = latestAuthorSequences.get(envelope.author) ?? -1;
+			if (envelope.authorSequence > prevSeq) {
+				latestAuthorSequences.set(envelope.author, envelope.authorSequence);
+			}
 		}
 		return true;
 	};
@@ -1576,8 +1589,7 @@ export function openMultiSignerCloseCoordinator(
 			return enqueue(async () => {
 				if (closed) throw new Error("COORDINATOR_CLOSED");
 				if (input.localAuthor === undefined) throw new Error("LOCAL_AUTHOR_REQUIRED");
-				const snapshot = computeFoldedSnapshot();
-				const authorSequence = (snapshot.authorSequences[input.localAuthor.authorId] ?? -1) + 1;
+				const authorSequence = (latestAuthorSequences.get(input.localAuthor.authorId) ?? -1) + 1;
 				localNextLogicalTime = Math.max(localNextLogicalTime + 1, authorSequence + 1);
 				const preimageBytes = encodeCanonical({
 					anchor: trust.currentAnchorDigest,

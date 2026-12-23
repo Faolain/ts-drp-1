@@ -1846,6 +1846,12 @@ export function createV3RoomHostMigrationController(
 
 		async recordOperation(operation: Readonly<Record<string, unknown>>): Promise<void> {
 			if (closed || coordinator === null) return;
+			const status = coordinator.status();
+			if (status.quorum === 1 && status.signerIds.length === 1 && coordinator.transitions().length === 0) {
+				// Un-migrated solo 1-of-1 room: the v3 room session already owns durable state;
+				// skip redundant per-op certified-sidecar signing/memory growth.
+				return;
+			}
 			try {
 				await coordinator.issueOperation(operation);
 			} catch {

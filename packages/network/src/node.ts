@@ -750,6 +750,9 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 	private _groupPeerChangeHandlers = new Set<GroupPeerChangeHandler>();
 	private _peerConnectionHandlers = new Set<PeerConnectionHandler>();
 	private _peerDisconnectHandlers = new Set<PeerDisconnectHandler>();
+	private readonly _topicSubscribedAt = new Map<string, number>();
+	private readonly _topicWaitExhausted = new Set<string>();
+	private _lastPeerConnectAt = 0;
 	/** Protocols each connected peer advertised in its last identify on the live connection; cleared on disconnect. */
 	private readonly _identifiedProtocols = new Map<string, ReadonlySet<string>>();
 	private readonly _hostFactory: DRPNetworkHostFactory;
@@ -1630,10 +1633,14 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 		this._node.addEventListener("connection:open", (event: CustomEvent<Connection>) => {
 			if (streamDiagnosticsEnabled) instrumentConnection(this.peerId, event.detail);
 			const peerId = event.detail.remotePeer.toString();
+			this._lastPeerConnectAt = Date.now();
+			this._topicWaitExhausted.clear();
 			log.info("::start::connection::open", peerId);
 			this.notifyPeerConnection(peerId);
 		});
 		this._node.addEventListener("peer:connect", (event: CustomEvent<PeerId>) => {
+			this._lastPeerConnectAt = Date.now();
+			this._topicWaitExhausted.clear();
 			log.info("::start::peer::connect", event.detail.toString());
 		});
 		this._node.addEventListener("peer:disconnect", (event: CustomEvent<PeerId>) => {
@@ -1657,6 +1664,9 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 
 		this._pubsub.addEventListener("subscription-change", (event) => {
 			for (const subscription of event.detail.subscriptions) {
+				if (subscription.subscribe) {
+					this._topicWaitExhausted.delete(subscription.topic);
+				}
 				this.notifyGroupPeerChange({
 					peerId: event.detail.peerId.toString(),
 					subscribed: subscription.subscribe,
@@ -1666,6 +1676,7 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 		});
 		this._pubsub.addEventListener("gossipsub:graft", (event) => {
 			log.info("::start::gossipsub::graft", event.detail);
+			this._topicWaitExhausted.delete(event.detail.topic);
 			this.notifyGroupPeerChange({
 				peerId: event.detail.peerId,
 				subscribed: true,
@@ -2355,6 +2366,9 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 		this._snapshotIncoming.clear();
 		this._sealEvidenceIncoming = undefined;
 		this._identifiedProtocols.clear();
+		this._topicSubscribedAt.clear();
+		this._topicWaitExhausted.clear();
+		this._lastPeerConnectAt = 0;
 		this._peerSelector?.stop();
 		this._peerSelector = undefined;
 		this._connectionAdmission?.stop();
@@ -2580,6 +2594,8 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 
 		try {
 			this._pubsub?.subscribe(topic);
+			this._topicSubscribedAt.set(topic, Date.now());
+			this._topicWaitExhausted.delete(topic);
 			log.info("::subscribe: Successfuly subscribed the topic", topic);
 		} catch (e) {
 			log.error("::subscribe:", e);
@@ -2598,6 +2614,8 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 
 		try {
 			this._pubsub?.unsubscribe(topic);
+			this._topicSubscribedAt.delete(topic);
+			this._topicWaitExhausted.delete(topic);
 			log.info("::unsubscribe: Successfuly unsubscribed the topic", topic);
 		} catch (e) {
 			log.error("::unsubscribe:", e);
@@ -3065,6 +3083,38 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 	}
 
 	private async waitForSubscriber(topic: string, timeout = 1000): Promise<void> {
+		const subscribersNow = this._pubsub?.getSubscribers(topic);
+		if (subscribersNow?.some((peerId) => this._pubsub?.streamsOutbound.has(peerId.toString())) === true) {
+			this._topicWaitExhausted.delete(topic);
+			return;
+		}
+		if (subscribersNow === undefined || subscribersNow.length === 0) {
+			if (this._topicWaitExhausted.has(topic)) return;
+			const lastChange = Math.max(this._lastPeerConnectAt, this._topicSubscribedAt.get(topic) ?? 0);
+			const remaining = lastChange === 0 ? 0 : lastChange + timeout - Date.now();
+			if (remaining <= 0) {
+				this._topicWaitExhausted.add(topic);
+				return;
+			}
+			const deadline = Date.now() + Math.min(timeout, remaining);
+			while (Date.now() < deadline) {
+				const isReady = this._pubsub
+					?.getSubscribers(topic)
+					.some((peerId) => this._pubsub?.streamsOutbound.has(peerId.toString()));
+				if (isReady) {
+					this._topicWaitExhausted.delete(topic);
+					return;
+				}
+				await new Promise((resolve) => setTimeout(resolve, 25));
+			}
+			if (
+				(this._pubsub?.getSubscribers(topic).length ?? 0) === 0 &&
+				Math.max(this._lastPeerConnectAt, this._topicSubscribedAt.get(topic) ?? 0) === lastChange
+			) {
+				this._topicWaitExhausted.add(topic);
+			}
+			return;
+		}
 		const deadline = Date.now() + timeout;
 		while (Date.now() < deadline) {
 			const isReady = this._pubsub

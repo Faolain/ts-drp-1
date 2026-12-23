@@ -1206,6 +1206,8 @@ export interface V3RoomSession<Projection extends V3RoomProjectionAuthority = V3
 	promoteCreatorCheckpoint(input: Readonly<{ closedEpoch: number }>): Promise<void>;
 	authority(): V3RoomSuccessorAuthority | null;
 	close(): Promise<void>;
+	/** Flushes any unsaved local write-behind rows to durable storage before returning. */
+	flushWriteBehind?(): Promise<void>;
 	/** Physical peers on this live room topic; routing presence is not protocol authority. */
 	connectedPeers(): readonly string[];
 	/**
@@ -11442,6 +11444,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		try {
 			await drainPendingIssues();
 			if (closed || activeHandle !== plane) throw new TypeError("v3 room ordinary readiness owner changed");
+			if (typeof flushV3PlaneWriteBehind === "function") await flushV3PlaneWriteBehind(plane);
+			if (closed || activeHandle !== plane) throw new TypeError("v3 room ordinary readiness owner changed");
 			await prepareCreatorOrdinaryReadiness(plane);
 		} finally {
 			if (poolMaintenanceBarrier === barrier) poolMaintenanceBarrier = undefined;
@@ -12723,6 +12727,19 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			recipientLullResult = Object.freeze({ kind: "not-needed" });
 			return "done";
 		}
+		if (typeof flushV3PlaneWriteBehind === "function") {
+			await flushV3PlaneWriteBehind(plane);
+		}
+		if (
+			closed ||
+			activeHandle !== plane ||
+			terminalFailure !== undefined ||
+			creatorRecipientRecoveryRequired ||
+			creatorSuccessorAdoptionTask !== undefined
+		) {
+			recipientLullResult = busy;
+			return "deferred";
+		}
 		let stepped: Awaited<ReturnType<typeof stepCreatorRecipientRecoveryPool>>;
 		try {
 			stepped = await stepCreatorRecipientRecoveryPool({
@@ -12807,6 +12824,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		await migrationCompletionBarrier;
 		await refreshRoomHeadState();
 		await drainPendingIssues();
+		if (activeHandle !== undefined && typeof flushV3PlaneWriteBehind === "function") {
+			await flushV3PlaneWriteBehind(activeHandle);
+		}
 		assertSessionOpen();
 		const plane = activeHandle,
 			roomTransport = transport,
@@ -13740,6 +13760,14 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				}
 			}, true);
 		},
+		async flushWriteBehind(): Promise<void> {
+			if (redirectedSession?.flushWriteBehind !== undefined) return redirectedSession.flushWriteBehind();
+			if (closed) return;
+			await drainPendingIssues();
+			if (!closed && activeHandle !== undefined) {
+				await flushV3PlaneWriteBehind(activeHandle);
+			}
+		},
 		async creatorCurrencyEvidence(): Promise<V3RoomCreatorCurrencyEvidence> {
 			if (redirectedSession?.creatorCurrencyEvidence !== undefined) return redirectedSession.creatorCurrencyEvidence();
 			assertSessionOpen();
@@ -14510,6 +14538,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 								poolMaintenanceBarrier = barrier;
 							}
 							await drainPendingIssues();
+							if (activeHandle !== undefined && typeof flushV3PlaneWriteBehind === "function") {
+								await flushV3PlaneWriteBehind(activeHandle);
+							}
 						};
 						try {
 							assertSessionOpen();

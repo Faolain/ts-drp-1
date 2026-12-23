@@ -40,6 +40,7 @@ export interface RichTextTransportBridge {
 	create(memberEnrollments: string | readonly string[]): Promise<RichTextRoomSnapshot>;
 	join(invite: string): Promise<RichTextRoomSnapshot>;
 	applyEdit(edit: RichTextLocalEditInput): Promise<Readonly<{ readonly issueMs: number; readonly opCount: number }>>;
+	flush(): Promise<void>;
 	triggerRollover(): Promise<
 		Readonly<{
 			readonly epoch: number;
@@ -103,6 +104,7 @@ export interface RichTextDebugApi {
 	create(memberEnrollments?: string | readonly string[]): Promise<RichTextRoomSnapshot>;
 	join(invite: string): Promise<RichTextRoomSnapshot>;
 	applyEdit(edit: RichTextLocalEditInput): Promise<Readonly<{ readonly issueMs: number; readonly opCount: number }>>;
+	flush(): Promise<void>;
 	setCursor(anchor: number, head?: number): Promise<void>;
 	triggerRollover(): Promise<
 		Readonly<{
@@ -860,6 +862,10 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 			return snap;
 		},
 		applyEdit: (edit: RichTextLocalEditInput) => enqueueEdit(edit),
+		flush: async () => {
+			await editQueue.catch(() => undefined);
+			await bridge.flush();
+		},
 		setCursor: async (anchor: number, head = anchor) => {
 			surface.setSelection(anchor, head);
 			if (currentSnap.ready) {

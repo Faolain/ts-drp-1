@@ -76,6 +76,7 @@ export default defineRoomWorkerApp<RichTextWorkerInit>({
 			create: (enrollments) => editorRoom.create(enrollments),
 			join: (invite) => editorRoom.join(invite),
 			applyEdit: (edit) => editorRoom.applyEdit(edit),
+			flush: () => editorRoom.flush(),
 			triggerRollover: () => editorRoom.triggerRollover(),
 			readArchivedEpoch: (epoch) => editorRoom.readArchivedEpoch(epoch),
 			eraseArchivedEpoch: (epoch) => editorRoom.eraseArchivedEpoch(epoch),
