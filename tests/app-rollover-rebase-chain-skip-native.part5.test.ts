@@ -58,11 +58,15 @@ it("a skip install resolving retained rows pays the native settlement turn once 
 		large.work.fullIssuanceReads - small.work.fullIssuanceReads,
 		"full issuance reads per further row"
 	).toBeLessThanOrEqual((32 - 8) * 16);
-	// Wall clock, generous: per-row time does not grow with the number of rows, and 32 rows resolve
-	// well inside the quiet-host time they took before (15.7-17.8 s; 1.1 s after the fix under host
-	// load ~30).
-	expect(large.perRowMs, "per-row time, 32 rows vs 8").toBeLessThanOrEqual(small.perRowMs * 1.5);
-	expect(large.installMs, "32-row skip install").toBeLessThanOrEqual(8_000);
+	// The whole 32-row install's work is bounded, whatever each further row adds: the reads above are
+	// counted, so the ceilings hold at any host speed (63 full census reads and 1,110 full issuance reads
+	// when written).
+	expect(large.work.fullCensusReads, "full census reads, 32-row skip install").toBeLessThanOrEqual(75);
+	expect(large.work.fullIssuanceReads, "full issuance reads, 32-row skip install").toBeLessThanOrEqual(1_300);
+	// Work no counter sees: the install's fixed work dominates, so four times the rows cost at most twice as
+	// much (about the same when written). In process CPU, which waiting for a busy host does not add to: the
+	// wall clock here passed its limit on a loaded runner with every count unchanged.
+	expect(large.cpuMs, "install CPU ms, 32 rows vs 8").toBeLessThanOrEqual(small.cpuMs * 2);
 }, 1_500_000);
 
 it(
