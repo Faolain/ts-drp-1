@@ -158,8 +158,11 @@ export interface RoomOptions {
 	 * host for every peer in this process. Reopen is not supported with it.
 	 */
 	readonly separateStorage?: boolean;
-	/** Measurement seam: called for every author-key vertex signature a peer makes. */
-	onSign?(index: number): void;
+	/**
+	 * Measurement seam: called for every author-key vertex signature a peer makes. A returned promise holds
+	 * that signature (and the peer's local issue with it) until it settles.
+	 */
+	onSign?(index: number): void | Promise<void>;
 	/**
 	 * The creator's observation-only received-move capacity refusal (the session's
 	 * onIngressCapacityRefusal), as the pages wire it to their rollover policy.
@@ -286,8 +289,9 @@ export async function creatorDeliveryRoom(options: RoomOptions = {}) {
 			publicKeyBytes: ed25519.getPublicKey(identity.seed),
 			roomHeadAuthority: floor,
 			signRegisteredVertexDigest: (digest) => {
-				options.onSign?.(index);
-				return Promise.resolve(ed25519.sign(digest, identity.seed));
+				const held = options.onSign?.(index);
+				const sign = () => ed25519.sign(digest, identity.seed);
+				return held === undefined ? Promise.resolve(sign()) : held.then(sign);
 			},
 			onProjection: () => undefined,
 			onAcceptedVertex: async (vertex) => {

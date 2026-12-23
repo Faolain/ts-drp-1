@@ -245,6 +245,11 @@ describe("track 51 (f) sender: a retained answer re-offers only what the request
 	);
 });
 
+// The journal lengths a cost is compared at.
+const SHORT_JOURNAL = 6;
+const LONG_JOURNAL = 36;
+const FURTHER_ROWS = LONG_JOURNAL - SHORT_JOURNAL;
+
 /** The retained answer's own statements (the sender's replay read path), by call site. */
 const ANSWER_SITE =
 	/republishRetained|readRetainedReplayMessage|prepareRetainedReplay|readRetainedUncoveredRows|readRetainedNativeSource|authenticateRetainedJournalRow/u;
@@ -330,16 +335,17 @@ async function answerStatements(history: number) {
 
 describe("track 51 (g) sender: an answer reads only the rows the requester lacks", () => {
 	it("the statements an answer costs for one missed row do not grow with the journal", async () => {
-		const small = await answerStatements(6);
-		const large = await answerStatements(36);
+		const small = await answerStatements(SHORT_JOURNAL);
+		const large = await answerStatements(LONG_JOURNAL);
 		console.info(`TRACK_51G_ANSWER_STATEMENTS ${JSON.stringify({ small, large })}`);
 		expect(small.answers).toBeGreaterThan(0);
 		expect(large.answers).toBeGreaterThan(0);
 		const perAnswer = ({ statements, answers }: { statements: number; answers: number }) => statements / answers;
-		// 30 more journal rows: a prefix walk reads each of them again in every answer (about eight statements a
-		// row). How many answers fall in the window varies with timing; what one answer costs must not grow.
-		expect(perAnswer(large), `per answer for a 6-row journal: ${perAnswer(small)}`).toBeLessThanOrEqual(
-			perAnswer(small) + 5
+		// A prefix walk reads each further journal row again in every answer (about eight statements a row). How
+		// many answers fall in the window, and how much each has left to read, vary with timing: the average moved
+		// between 11 and 31 at either length. So the bound is a quarter of the walk's growth, not that spread.
+		expect(perAnswer(large), `per answer for a short journal: ${perAnswer(small)}`).toBeLessThanOrEqual(
+			perAnswer(small) + 2 * FURTHER_ROWS
 		);
 	}, 300_000);
 });
@@ -423,16 +429,86 @@ async function secondAnswerLookups(history: number) {
 }
 
 describe("track 51 (i) sender: a later answer checks only what changed since the last one", () => {
+	it(
+		"a row the creator admits while an answer waits for its read turn is still owed to the requester",
+		async () => {
+			// The creator's next signature waits here, inside its plane's FIFO, once `hold` is set.
+			let hold: { readonly released: Promise<void>; entered(): void } | undefined;
+			const fixture = await creatorDeliveryRoom({
+				profile: "settlement",
+				onSign: (index) => {
+					if (index !== 0 || hold === undefined) return;
+					hold.entered();
+					return hold.released;
+				},
+			});
+			const [creator, writer] = (await openAll(fixture)).map(required);
+			const writerIds = await place(required(writer), "journal", 2);
+			const creatorIds = await place(required(creator), "creator", 2, 2);
+			await fixture.network.idle();
+			for (const [from, to, ids] of [
+				[required(writer), required(creator), writerIds],
+				[required(creator), required(writer), creatorIds],
+			] as const) {
+				const digests = placedRows(fixture, from, ids).map(({ digest }) => digest);
+				expect(await admitted(to, digests), "baseline rows admitted").toMatchObject({ complete: true });
+			}
+			// The next request goes out at once, not as the trailing one of an earlier request.
+			await sleep(1_200);
+			await fixture.network.idle();
+			let lose = true;
+			fixture.network.lose(
+				({ from, to, message }) =>
+					lose &&
+					from === required(creator).peerId &&
+					to === required(writer).peerId &&
+					operationId(message) === "raced-0"
+			);
+			let release!: () => void;
+			let entered!: () => void;
+			const signing = new Promise<void>((resolve) => (entered = resolve));
+			hold = { released: new Promise<void>((resolve) => (release = resolve)), entered };
+			let answers = 0;
+			observeV3RetainedCoverLookups(() => {
+				answers++;
+			});
+			const placing = place(required(creator), "raced", 1, 4);
+			await signing;
+			// An answer already under way (a periodic repair's) finished before this signature's turn: count from here.
+			answers = 0;
+			// The Writer holds every row the creator admitted so far, and says so. The creator reads that summary
+			// now; its answer reads the journal only after the move in front of it.
+			required(fixture.ports.get(1)).requestMissingRetainedHistory();
+			await sleep(100);
+			await fixture.network.idle();
+			expect(answers, "the answer waits behind the creator's own move").toBe(0);
+			hold = undefined;
+			release();
+			await placing;
+			expect(await eventually(() => answers > 0, 20_000), "the answer that waited").toBe(true);
+			await fixture.network.idle();
+			const raced = required(
+				fixture.sentBy(required(creator).peerId).find(({ message }) => operationId(message) === "raced-0")
+			).digest;
+			expect(required(writer).accepted.has(raced), "the Writer missed the raced row").toBe(false);
+			lose = false;
+			required(fixture.ports.get(1)).requestMissingRetainedHistory();
+			expect(await eventually(() => required(writer).accepted.has(raced), 20_000), "the raced row").toBe(true);
+		},
+		TEST_TIMEOUT
+	);
+
 	it("the cover lookups of a second answer to a requester do not grow with the journal", async () => {
-		const small = await secondAnswerLookups(6);
-		const large = await secondAnswerLookups(36);
+		const small = await secondAnswerLookups(SHORT_JOURNAL);
+		const large = await secondAnswerLookups(LONG_JOURNAL);
 		console.info(`TRACK_51I_SECOND_ANSWER_LOOKUPS ${JSON.stringify({ small, large })}`);
 		expect(small.length).toBeGreaterThan(0);
 		expect(large.length).toBeGreaterThan(0);
-		// 30 more journal rows: a full scan looks each of them up again in every answer. How many answers fall
-		// in the exchange varies with timing; what one answer costs must not grow.
-		expect(Math.max(...large), `per answer for a 6-row journal: ${small.join(", ")}`).toBeLessThanOrEqual(
-			Math.max(...small) + 4
+		// A full scan looks each further journal row up again in every answer. A boundary answer checks the rows
+		// journaled since the answer before it: 2 to 8 lookups at either length, by whether a periodic repair
+		// answered between the exchanges. So the bound is half the scan's growth, not that spread.
+		expect(Math.max(...large), `per answer for a short journal: ${small.join(", ")}`).toBeLessThanOrEqual(
+			Math.max(...small) + FURTHER_ROWS / 2
 		);
 	}, 300_000);
 });
