@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 
 import { installGridRoomHeadAuthority } from "./fixtures/phase-3a1b/grid-room-head-authority";
 import { importWorkspacePackageExportFile } from "./fixtures/shared/workspace-package-export-file.mjs";
+import { shippingChatSharesAllowanceBytes } from "../examples/chat/src/v3-chat-shares.js";
 
 // Track W2: the shipped Chat page (examples/chat) in Chromium with real browser networking (two
 // relays, libp2p gossip and direct streams), on the pattern of
@@ -51,7 +52,7 @@ interface Row {
 	readonly text: string;
 }
 interface Shares {
-	readonly allowanceBytes: number;
+	readonly basisObjectId: string;
 	readonly windowBytes: number;
 	readonly allocations: readonly (readonly [string, number, number])[];
 }
@@ -290,7 +291,8 @@ test("the shipped chat page: a late joiner made Writer mid-room sends; a revoked
 		await expect(joiner.locator("#membershipPanel")).toBeHidden();
 		const genesis = await seen(creator);
 		expect(genesis.capacity.allocations.map((row) => row[0])).toEqual([creatorAuthor]);
-		const allowance = genesis.capacity.allowanceBytes;
+		// This test has at most five active holders, each with the full v6-sized allowance.
+		const allowance = shippingChatSharesAllowanceBytes(genesis.capacity.basisObjectId, 6);
 		process.stdout.write(
 			`TRACK_W2_OPENED ${JSON.stringify({ ms: Date.now() - started, allowance, budget: genesis.capacity.windowBytes })}\n`
 		);
@@ -404,7 +406,7 @@ test("the shipped chat page: a late joiner made Writer mid-room sends; a revoked
 		// Stay below the automatic half-allowance rollover for every sender.
 		// Reserve space for the page's UUID, timestamp and canonical record header.
 		const { capacity } = await seen(creator);
-		const payload = Math.floor(capacity.allowanceBytes / 2) - 180;
+		const payload = Math.floor(allowance / 2) - 180;
 		expect(payload).toBeGreaterThan(0);
 		const minimumCharge = size({
 			author: creatorAuthor,
@@ -438,7 +440,7 @@ test("the shipped chat page: a late joiner made Writer mid-room sends; a revoked
 			const after = await seen(creator);
 			const added = after.messages.filter((row) => texts.includes(row.text));
 			expect(added.map((row) => row.author).sort()).toEqual([...fillAuthors].sort());
-			for (const row of added) expect(size(row)).toBeLessThan(Math.floor(capacity.allowanceBytes / 2));
+			for (const row of added) expect(size(row)).toBeLessThan(Math.floor(allowance / 2));
 			const departedAfter = after.messages.filter((row) => row.author === joinerAuthor);
 			const excess = windowTotal(before) + added.reduce((sum, row) => sum + size(row), 0) - before.capacity.windowBytes;
 			const needed = excess > 0;

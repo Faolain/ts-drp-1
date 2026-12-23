@@ -13,6 +13,7 @@ import {
 	createShippingChatSharesGenesisStateBytes,
 	restoreShippingChatSharesState,
 	shareShippingChatWindow,
+	shippingChatSharesAllowanceBytes,
 	shippingChatSharesStateBytes,
 	shippingChatV6LanesState,
 } from "../examples/chat/src/v3-chat-shares.js";
@@ -36,7 +37,7 @@ const acl = (epoch: number, count: number): Uint8Array =>
 	});
 
 it("rebuilds the signed v7 package, reducer and no-ambient evidence byte for byte", async () => {
-	const digest = "a92842766f1688fc4edfdf3290a1be590577f1678035ca9c24bdcb218d20ae86";
+	const digest = "2b9de73520eb9954f66c22e976ee4e3433257d57d63c9c5c866e2d2ce92229a6";
 	expect(v7.blueprintDigest).toBe(digest);
 	expect(v7.catalog.resolve(digest)).toMatchObject({
 		artifactId: "v3-shipping-chat.v7",
@@ -81,6 +82,43 @@ it.each([5, 6, 7] as const)("reports the first unshared writer and refuses their
 			{ author: required(authors[limit]) }
 		)
 	).toMatchObject({ kind: "rejected", reason: "capacity" });
+});
+
+it.each([
+	[1, 0],
+	[17, 0],
+	[64, 0],
+	[64, 63],
+] as const)("scales v7 checkpoint admission with %i holders for row %i", (count, index) => {
+	const bytes = acl(0, count);
+	const genesis = createShippingChatSharesGenesisStateBytes({ version: 7, exactCanonicalLatchedAclBytes: bytes });
+	const { capacity } = restoreShippingChatSharesState(genesis, 7);
+	const [author, guarantee] = required(capacity.allocations[index]);
+	const ceiling = shippingChatSharesAllowanceBytes(capacity.basisObjectId, 6);
+	const limit = Math.min(guarantee, ceiling);
+	if (count === 1) expect(limit).toBe(ceiling);
+	// The split distributes remainder bytes to the first rows.
+	if (count === 64) expect(limit).toBe(index === 0 ? 428 : 427);
+	const policy = createShippingChatSharesAdmissionPolicy({
+		epoch: 0,
+		aclDigest: hex(hashDomain("ts-drp/latched-acl/v3", bytes)),
+		exactCanonicalLatchedAclBytes: bytes,
+		exactCanonicalGenesisStateBytes: genesis,
+	});
+	const reserve = (clientOperationId: string, size: number): ReturnType<typeof policy.reserve> => {
+		const fields = { author, clientOperationId, displayTimeMs: 1 };
+		const text = "x".repeat(size - encodeCanonical({ ...fields, text: "" }).length - 1);
+		expect(encodeCanonical({ ...fields, text }).length).toBe(size);
+		return policy.reserve({ action: "message", clientOperationId, displayTimeMs: 1, text }, { author });
+	};
+	expect(reserve("oversized", limit + 1)).toMatchObject({ kind: "rejected", reason: "capacity" });
+	const first = reserve("first", count === 1 ? 1500 : limit);
+	if (first.kind !== "fresh") throw new Error("in-share message refused");
+	expect(first.commit()).toBe("committed");
+	if (count === 1) {
+		expect(reserve("second", limit - 1500 + 1)).toMatchObject({ kind: "rejected", reason: "capacity" });
+		expect(reserve("second", limit - 1500).kind).toBe("fresh");
+	}
 });
 
 it("fills a live v7 room past 16 and assigns a vacated share at the next checkpoint", () => {

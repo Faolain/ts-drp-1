@@ -15,8 +15,8 @@ import type { ShippingChatResourceBoundBases } from "./v3-chat-window.js";
 // Track W2: the shipped Chat's membership-aware format (state version 5, artifact
 // `v3-shipping-chat.v5`, examples/chat/shares-blueprint), the owner's "guarantee and borrow"
 // rule. The replicated state is a rolling window within one budget (`windowBytes`):
-// - allowance: every share holder may add `allowanceBytes` per checkpoint, fixed for the room
-//   from the format’s holder limit, so a displaced holder's rebase always re-fits;
+// - allowance: v5/v6 use the fixed room allowance. In v7 it is a floor, and holders may
+//   add up to their checkpoint-base guarantee capped at the v6 allowance;
 // - guarantee: an equal split of the budget among current holders (never below the allowance);
 // - borrowing: the window keeps any messages up to the budget; when one does not fit, departed
 //   members' messages leave first, oldest first, then the oldest message of an author above
@@ -73,7 +73,7 @@ export interface ShippingChatShares {
 	/** 2 in a version-5 state, 3 in v6, 4 in v7. */
 	readonly version: 2 | 3 | 4;
 	readonly basisObjectId: string;
-	/** What each holder may add per checkpoint, and the largest message; fixed for the room. */
+	/** Fixed per-checkpoint allowance in v5/v6, minimum holder allowance in v7. */
 	readonly allowanceBytes: number;
 	/** The window budget for this many rows: canonical message records never exceed it. */
 	readonly windowBytes: number;
@@ -242,7 +242,7 @@ export function shippingChatSharesWindowBytes(
  * guarantee (at most that many holders) is at least the allowance.
  * @param basisObjectId - The room's object id.
  * @param version - The state version (5 unless given).
- * @returns What each holder may add per checkpoint, and the largest message record.
+ * @returns The fixed allowance for v5/v6, or the minimum holder allowance for v7.
  */
 export function shippingChatSharesAllowanceBytes(
 	basisObjectId: string,
@@ -2282,6 +2282,10 @@ function applyV6Step(state: ShippingChatSharesV6Wire, step: Step): ShippingChatS
 		}
 	}
 	const bytes = flatRecordBytes(message.clientOperationId, message.displayTimeMs, message.text);
+	if (state.version === 7) {
+		const share = state.capacity.allocations.find(([author]) => author === message.author);
+		if (share === undefined || bytes > share[1]) throw new TypeError("Chat message exceeds the current share");
+	}
 	const row: ShippingChatLaneRow = Object.freeze([
 		message.clientOperationId,
 		message.displayTimeMs,
@@ -2457,8 +2461,7 @@ type Step =
  * One exact native reservation owner per checkpoint. Writer identity, signatures and causal order
  * stay native. A holder whose row is in the checkpoint's base (from an earlier checkpoint) may add
  * at most the allowance in canonical message bytes within the checkpoint (distinct identities,
- * exact retries of window messages included). The allowance is at most every guarantee, so the
- * reclaim rule never removes a message admitted in the same checkpoint. A share update is
+ * exact retries of window messages included). Each allowance fits its holder's base guarantee. A share update is
  * admitted from an admin, for this checkpoint's epoch and ACL, with exactly the formula's rows;
  * the formula reads no messages and is idempotent, so the result never depends on order, and
  * journal replay and the creator's closed-postimage transcript check accept what was admitted.
@@ -2494,8 +2497,9 @@ export function createShippingChatSharesAdmissionPolicy(
 	const base = baseV6Wire !== undefined ? wrapV6State(baseV6Wire) : restoreShippingChatSharesState(baseBytes, version);
 	// Who may add work in this checkpoint: rows of its base from an earlier checkpoint. (In the
 	// creator's check over the closed postimage, rows added in this checkpoint carry the next one.)
-	const holders = new Map(base.capacity.allocations.map(([author, , since]) => [author, since]));
-	const allowance = base.capacity.allowanceBytes;
+	const holders = new Map(base.capacity.allocations.map((row) => [row[0], row]));
+	const ceiling =
+		version === 7 ? shippingChatSharesAllowanceBytes(base.capacity.basisObjectId, 6) : base.capacity.allowanceBytes;
 	// The only share update this checkpoint admits.
 	let updateRows: ShippingChatShares | undefined;
 	let updateBytes: Uint8Array | undefined;
@@ -2650,15 +2654,15 @@ export function createShippingChatSharesAdmissionPolicy(
 				}
 				if (planned.size > 0) {
 					// Only a holder whose row is in this checkpoint's base adds messages.
-					const since = holders.get(author);
-					if (since === undefined || since > input.epoch) return rejected("capacity");
+					const holder = holders.get(author);
+					if (holder === undefined || holder[2] > input.epoch) return rejected("capacity");
 					// This checkpoint's charge: every distinct identity of this author reserved in the
 					// checkpoint (pending or committed), exact retries of window messages included. The
 					// carried charge holds the entries' part; the reservation adds its identities new to it.
 					checkCharges();
 					let used = checkpointCharges.get(author) ?? 0;
 					for (const [key, value] of planned) if (!entries.has(key)) used += value.bytes.byteLength;
-					if (used > allowance) return rejected("capacity");
+					if (used > Math.min(holder[1], ceiling)) return rejected("capacity");
 				}
 				// The joined window (committed work plus this reservation) passes the state check under LIMITS before
 				// anything is admitted. For version 6, persistent chunked lanes keep reserve and commit O(1) in the

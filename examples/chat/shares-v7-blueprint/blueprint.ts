@@ -554,9 +554,10 @@ function messageReducer(input): ChatResult<Message> {
 			}
 		}
 	}
-	if (rowOf(state.capacity, message.author) < 0) throw "shipping chat author has no share";
+	const shareIndex = rowOf(state.capacity, message.author);
+	if (shareIndex < 0) throw "shipping chat author has no share";
 	const bytes = flatRecordBytes(message.clientOperationId, message.displayTimeMs, message.text);
-	if (bytes > state.capacity.allowanceBytes) throw "shipping chat message exceeds the allowance";
+	if (bytes > state.capacity.allocations[shareIndex][1]) throw "shipping chat message exceeds the allowance";
 	const row = [message.clientOperationId, message.displayTimeMs, message.text, state.seq];
 	const nextLanes = state.lanes.slice();
 	if (lanePos >= 0) {
