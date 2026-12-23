@@ -28911,7 +28911,7 @@ export function observeV3RetainedCoverLookups(observer: RetainedCoverLookupObser
  */
 function retainedOwedSequences(
 	registration: V3PlaneRegistration,
-	cover: Readonly<{ covered(digest: string): boolean; known: readonly string[]; same: boolean }>,
+	cover: Readonly<{ covered(digest: string): boolean; known: readonly string[]; same(): boolean }>,
 	targetPeerId: string,
 	digests: readonly string[],
 	unindexed: Set<number>,
@@ -28928,15 +28928,16 @@ function retainedOwedSequences(
 	// A head the new summary still lists is covered by it (it is one of its heads): only the heads it dropped
 	// (its frontier moved past them, or a checkpoint rotated out) need an ancestry lookup.
 	const listed = new IntrinsicSet<string>(cover.known);
+	const same = cover.same();
 	const reuse =
-		!cover.same &&
+		!same &&
 		previous !== undefined &&
 		previous.index === index &&
 		previous.digests === digests &&
 		previous.upTo <= digests.length &&
 		previous.known.every((head) => listed.has(head) || covered(head));
 	const sequences: number[] = [];
-	if (cover.same) {
+	if (same) {
 		// The requester holds every frontier row here, so every row admitted here: it is owed exactly the
 		// journal rows the index does not hold (kept per plane, not per requester).
 		for (const sequence of unindexed) {
@@ -28961,7 +28962,7 @@ function retainedOwedSequences(
 		targetPeerId,
 		ObjectFreeze({ index, digests, upTo: digests.length, owed: ObjectFreeze(sequences.slice()), known: cover.known })
 	);
-	retainedCoverLookupObserver?.(lookups, { reads: readLookups, full: !cover.same && !reuse });
+	retainedCoverLookupObserver?.(lookups, { reads: readLookups, full: !same && !reuse });
 	return sequences;
 }
 
@@ -28980,7 +28981,7 @@ function retainedOwedSequences(
  */
 async function readRetainedUncoveredRows(
 	registration: V3PlaneRegistration,
-	cover: Readonly<{ covered(digest: string): boolean; known: readonly string[]; same: boolean }>,
+	cover: Readonly<{ covered(digest: string): boolean; known: readonly string[]; same(): boolean }>,
 	targetPeerId: string
 ): Promise<Readonly<{ cursor: RetainedReplayCursor; sequences: readonly number[] }> | undefined> {
 	if (!currentRegistration(registration)) return undefined;
@@ -37872,17 +37873,28 @@ export async function diffV3AuthorSequenceVector(
 function retainedSummaryCover(
 	registration: V3PlaneRegistration,
 	summary: V3RetainedSummary
-): Readonly<{ wholeJournal: boolean; covered(digest: string): boolean; known: readonly string[]; same: boolean }> {
+): Readonly<{ wholeJournal: boolean; covered(digest: string): boolean; known: readonly string[]; same(): boolean }> {
 	// wholeJournal: every journal row is skipped (the journal is not read at all). The retained sources
 	// (a bounded set of this author's unpublished original pairs, issued under earlier anchors) are
 	// still offered as before.
 	if (summary.anchor !== registration.payload.provenance.anchorDigest)
-		return ObjectFreeze({ wholeJournal: true, covered: () => false, known: ObjectFreeze([]), same: false });
+		return ObjectFreeze({ wholeJournal: true, covered: () => false, known: ObjectFreeze([]), same: () => false });
 	const index = registration.index;
 	const known = ObjectFreeze(summary.heads.filter((head) => index.has(head)));
-	const tips = index.tips();
-	// Every frontier row of this plane is one the requester holds: it holds every row admitted here.
-	const same = tips.every((tip) => known.includes(tip));
+	// Every frontier row of this plane is one the requester holds: it holds every row admitted here. Judged at
+	// each use, once per index size: the answer waits for its read turn, and a row admitted here meanwhile (this
+	// peer's own move, or one it just received) is not one the requester's summary holds. Judged only when the
+	// request arrived, such a row was skipped as held, and the requester's boundary then hid it from every later
+	// answer (delivery-reoffer.qnt, sameAtArrival).
+	let judgedSize = -1;
+	let judgedSame = false;
+	const same = (): boolean => {
+		if (judgedSize !== index.size) {
+			judgedSame = index.tips().every((tip) => known.includes(tip));
+			judgedSize = index.size;
+		}
+		return judgedSame;
+	};
 	return ObjectFreeze({
 		wholeJournal: false,
 		known,
@@ -37890,7 +37902,7 @@ function retainedSummaryCover(
 		// Only a row admitted here can be one the requester admitted (a retained source not yet in this
 		// plane's index is always re-offered).
 		covered: (digest: string): boolean =>
-			index.has(digest) && (same || known.some((head) => head === digest || index.isAncestor(digest, head))),
+			index.has(digest) && (same() || known.some((head) => head === digest || index.isAncestor(digest, head))),
 	});
 }
 

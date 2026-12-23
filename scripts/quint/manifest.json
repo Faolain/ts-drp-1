@@ -12137,6 +12137,24 @@
 						},
 						{
 							"kind": "violate",
+							"init": "initSameAtArrival",
+							"invariants": [
+								"deltaEqualsScan"
+							],
+							"samples": 2000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "initSameAtArrival",
+							"invariants": [
+								"noLostRow"
+							],
+							"samples": 2000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
 							"init": "initCompactShift",
 							"invariants": [
 								"noLostRow"

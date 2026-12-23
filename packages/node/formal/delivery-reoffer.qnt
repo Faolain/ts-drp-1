@@ -31,7 +31,9 @@
 // owed rows' range read starts one sequence late); staleBoundary (an answer reuses its boundary for a requester
 // without checking that the requester's summary still covers what it covered); frozenBoundary (the boundary is
 // not extended by the rows journaled since it was kept); sameIgnoresTips (an answer treats the requester as holding
-// every row here when its heads are known here, instead of when it holds every frontier row here); today (full answer, blind push, signature check first); finalOnAnyDrop (a
+// every row here when its heads are known here, instead of when it holds every frontier row here); sameAtArrival (that
+// is decided when the request arrives, and used by the answer after rows were admitted here in between);
+// today (full answer, blind push, signature check first); finalOnAnyDrop (a
 // transient drop recorded in the memo); contentMsgId (the network drops a re-send as a duplicate of an earlier
 // copy by content id); anchorIgnored (the answer ignores the summary's epoch); noAskBack (no blind push and no
 // ask-back); noCheckpoints (the summary is the current frontier only); verifyFirst (sender fixed, receiver
@@ -79,6 +81,10 @@ module deliveryReoffer {
 	pure def resolved(heads: Set[int], journal: Set[int]): Set[int] =
 		journal.filter(r => heads.exists(h => journal.contains(h) and (h == r or ancestors(h).contains(r))))
 
+	// Whether a requester that admitted `seen` holds every frontier row of a plane that admitted `journal`.
+	pure def holdsFrontier(seen: Set[int], journal: Set[int]): bool =
+		headsOf(journal).forall(h => headsOf(seen).contains(h))
+
 	// The rows of `log`'s longest prefix held in `journal`: what an earlier frontier of the requester resolves to.
 	pure def heldPrefix(log: List[int], journal: Set[int]): Set[int] =
 		log.indices().filter(j => log.indices().forall(k => k > j or journal.contains(log[k]))).map(j => log[j])
@@ -91,7 +97,11 @@ module deliveryReoffer {
 	pure def rangeRows(log: List[int], owedIdx: Set[int], shift: int): Set[int] =
 		owedIdx.filter(i => i + shift < log.length()).map(i => log[i + shift])
 
-	type Request = { to: int, from: int, epoch: int, seen: Set[int], log: List[int], kind: str, summarized: bool }
+	// arrivedSame: whether the requester held every frontier row of the answering plane when the request arrived.
+	// The answer waits for its read turn, and rows can be admitted there before it: only sameAtArrival uses this.
+	type Request = {
+		to: int, from: int, epoch: int, seen: Set[int], log: List[int], kind: str, summarized: bool, arrivedSame: bool
+	}
 
 	// Track 51 (i): an answering plane's boundary for one requester (two peers: one per answering peer). `upTo`:
 	// the journal length at its last summarized answer to it; `owed`: the sequences below `upTo` that answer left
@@ -172,6 +182,7 @@ module deliveryReoffer {
 	action initStaleBoundary = initMode("staleBoundary")
 	action initFrozenBoundary = initMode("frozenBoundary")
 	action initSameIgnoresTips = initMode("sameIgnoresTips")
+	action initSameAtArrival = initMode("sameAtArrival")
 	// compactShift: a retirement compacts the journal (later rows move to lower sequences) while the plane keeps
 	// its boundaries: the boundary's positions then name other rows.
 	action initCompactShift = initMode("compactShift")
@@ -326,9 +337,9 @@ module deliveryReoffer {
 		val askBack = summarized and version.get(q) == "new" and lacks and mode != "noAskBack"
 		all {
 			queue' = queue.union(Set({ to: q, from: p, epoch: epoch.get(p), seen: has.get(p), log: decoded(log.get(p)), kind: "ask",
-				summarized: summarized })).union(
+				summarized: summarized, arrivedSame: holdsFrontier(has.get(p), has.get(q)) })).union(
 				if (askBack) Set({ to: p, from: q, epoch: epoch.get(q), seen: has.get(q), log: decoded(log.get(q)), kind: "reply",
-					summarized: true })
+					summarized: true, arrivedSame: holdsFrontier(has.get(q), has.get(p)) })
 				else Set()),
 			unpushed' = if (summarized and lacks and mode == "noAskBack") unpushed + 1 else unpushed,
 		},
@@ -388,10 +399,12 @@ module deliveryReoffer {
 		val candidates = if (reuse) b.owed.union(since) else responderLog.indices()
 		// A requester whose frontier holds every frontier row of this plane holds every row it admitted: the
 		// owed sequences are the journal rows not admitted here (none in this model), whatever its boundary.
+		// Judged now, not when the request arrived (sameAtArrival): a row admitted here since is owed.
 		// sameIgnoresTips: decided from the requester's heads being known here instead.
 		val sameFrontier =
 			if (mode == "sameIgnoresTips") headsOf(q.seen).forall(h => journal.contains(h))
-			else headsOf(journal).forall(h => headsOf(q.seen).contains(h))
+			else if (mode == "sameAtArrival") q.arrivedSame
+			else holdsFrontier(q.seen, journal)
 		val deltaIdx =
 			if (sameFrontier) responderLog.indices().filter(i => not(journal.contains(rowAt(responderLog[i]))))
 			else candidates.filter(i => not(covered.contains(rowAt(responderLog[i]))))
