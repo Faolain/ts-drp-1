@@ -9,6 +9,7 @@ import {
 } from "@ts-drp/issuance-store/maintenance";
 import { encodeJournalRetirementControl } from "@ts-drp/live-journal";
 import { backgroundCheckpoint, runInBackgroundLane } from "@ts-drp/node/cooperative-work";
+import { resolveCreatorCloseEvidenceStore } from "@ts-drp/seal/internal/creator-close-intent";
 import {
 	aheRetirementGenerationIdentity,
 	decodeGenerationRecordV1,
@@ -45,6 +46,7 @@ import {
 } from "../src/internal/room-database.js";
 import { createNodeRoomLiveJournalStore } from "../src/live-journal.js";
 import { resolveNodeAheReclamationMaintenance } from "../src/maintenance.js";
+import { openNodeSealEvidenceStore } from "../src/seal-evidence.js";
 import { createNodeRoomSnapshotQuarantineStore } from "../src/snapshot-transfer.js";
 
 // Every owner of a room database writes the ONE room file. An issue holds that file's writer reservation across its
@@ -280,6 +282,30 @@ async function retain({ snapshots }: Room, name: string, selected = fixture(name
 // Every other writer of the room file, at each of its BEGIN IMMEDIATEs. Each is prepared first; the write is what
 // meets the holder.
 const WRITERS: Readonly<Record<string, (room: Room) => Promise<Write>>> = {
+	"signing evidence": async ({ filename }) => {
+		const evidence = await openNodeSealEvidenceStore({ filename, initialization: "reopen" }, undefined, true);
+		cleanups.push(() => evidence.close());
+		const port = must(resolveCreatorCloseEvidenceStore(evidence.store), "evidence store");
+		return () =>
+			port.put(
+				{
+					anchor: "a".repeat(64),
+					epoch: 0,
+					objectId,
+					signerId: "creator",
+					phase: "prepared",
+					revision: 0,
+					storageIncarnation: evidence.observation.incarnation,
+					valueDigest: "b".repeat(64),
+					signerPublicKey: new Uint8Array(32),
+					exactCanonicalCutValueBytes: new Uint8Array([1, 2]),
+					exactCanonicalPrepareQcBytes: null,
+					exactCanonicalCommitQcBytes: null,
+					exactCanonicalTrustStateRecordBytes: null,
+				},
+				null
+			);
+	},
 	"AHE beginGeneration": (room) => Promise.resolve(() => beginGeneration(room)),
 	"AHE recoverActiveGeneration": ({ ahe }) => Promise.resolve(() => ahe.recoverActiveGeneration(aheObject)),
 	"AHE retirement control": async ({ ahe }) => {
