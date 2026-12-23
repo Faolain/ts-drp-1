@@ -384,8 +384,8 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 		rolloverBtn.disabled = !(currentSnap.ready && (currentSnap.role === "creator" || hm.localRole === "leader"));
 		myEnrollmentOutput.value = currentSnap.enrollment;
 		copyEnrollmentBtn.disabled = currentSnap.enrollment.length === 0;
-		createArenaBtn.disabled = !dialable || currentSnap.ready;
-		joinArenaBtn.disabled = !dialable || currentSnap.ready;
+		createArenaBtn.disabled = currentSnap.ready;
+		joinArenaBtn.disabled = currentSnap.ready;
 
 		if (currentSnap.invite.length > 0) {
 			inviteShareRow.hidden = false;

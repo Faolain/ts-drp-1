@@ -17,7 +17,7 @@ jobs:
   build:
     name: Build documentation
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     env:
       PAGES_BASE_PATH: /${{ github.event.repository.name }}
     steps:
@@ -55,19 +55,29 @@ jobs:
             VITE_MEMBERSHIP_INVITE=ts-drp-pages-chat-public-demo-v1 \
             VITE_RENDEZVOUS_NAMESPACE=drp-network:v1:dHMtZHJwLXBhZ2VzLWNoYXQtdjE \
             pnpm --filter ts-drp-example-chat build
+          VITE_BASE_PATH="${PAGES_BASE_PATH}/examples/richtext-editor/" \
+            VITE_MEMBERSHIP_INVITE=ts-drp-pages-richtext-editor-public-demo-v1 \
+            VITE_RENDEZVOUS_NAMESPACE=drp-network:v1:dHMtZHJwLXBhZ2VzLXJpY2h0ZXh0LWVkaXRvci12MQ \
+            pnpm --filter ts-drp-example-richtext-editor build
+          VITE_BASE_PATH="${PAGES_BASE_PATH}/examples/threejs-arena/" \
+            VITE_MEMBERSHIP_INVITE=ts-drp-pages-threejs-arena-public-demo-v1 \
+            VITE_RENDEZVOUS_NAMESPACE=drp-network:v1:dHMtZHJwLXBhZ2VzLXRocmVlanMtYXJlbmEtdjE \
+            pnpm --filter ts-drp-example-threejs-arena build
           mkdir -p ./pages/examples
           cp ./site/examples/index.html ./pages/examples/index.html
           cp ./site/examples/styles.css ./pages/examples/styles.css
           cp -r ./examples/grid/dist ./pages/examples/grid
           cp -r ./examples/canvas/dist ./pages/examples/canvas
           cp -r ./examples/chat/dist ./pages/examples/chat
+          cp -r ./examples/richtext-editor/dist ./pages/examples/richtext-editor
+          cp -r ./examples/threejs-arena/dist ./pages/examples/threejs-arena
 
       - name: Verify Pages artifact
         run: |
           test -f ./pages/index.html
           test -f ./pages/examples/index.html
           test -f ./pages/examples/styles.css
-          for example in grid canvas chat; do
+          for example in grid canvas chat richtext-editor threejs-arena; do
             test -f "./pages/examples/${example}/index.html"
             grep -q "${PAGES_BASE_PATH}/examples/${example}/assets/" "./pages/examples/${example}/index.html"
           done
