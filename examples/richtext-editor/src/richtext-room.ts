@@ -39,6 +39,7 @@ import type { DRPNode } from "@ts-drp/node";
 import { detectOpfsSahpoolSupport } from "@ts-drp/storage-browser/maintenance";
 import { type BrowserRoomHeadAuthority, createBrowserRoomHeadAuthority } from "@ts-drp/storage-browser/room-head";
 
+import { newAuthorSeqFloor } from "./author-seq";
 import { RICHTEXT_GENESIS_PROFILE } from "./profile";
 import { type ArchivedEpochReadResult, RichTextArchiveManager, type RichTextArchiveSnapshot } from "./richtext-archive";
 import catalogMaterial from "./richtext-catalog-material.json" with { type: "json" };
@@ -370,6 +371,8 @@ export function createRichTextRoom(
 	let issueCount = 0;
 	let localEditCounter = 0;
 	let sessionNonce = randomHex(8);
+	/** The next number for this author's own characters: it never goes back while the document is open. */
+	let nextAuthorSeq = newAuthorSeqFloor();
 	let lastTombstonesBeforeCompaction: number | null = null;
 	const pendingArchives = new Map<number, RichTextBaseSnapshot>();
 	const committedArchiveEpochs = new Set<number>();
@@ -557,6 +560,7 @@ export function createRichTextRoom(
 		issueCount = 0;
 		localEditCounter = 0;
 		sessionNonce = randomHex(8);
+		nextAuthorSeq = newAuthorSeqFloor();
 		lastTombstonesBeforeCompaction = null;
 	};
 
@@ -881,7 +885,7 @@ export function createRichTextRoom(
 			const selected = room;
 			if (selected === undefined || closeRequested) throw new TypeError("richtext room is not open");
 			let workingState = projection.richTextState;
-			const seq = deriveNextAuthorSeq(workingState, localAuthor);
+			const seq = Math.max(nextAuthorSeq, deriveNextAuthorSeq(workingState, localAuthor));
 			const ops: RichTextEditOperation[] = [];
 
 			if (edit.kind === "precomputedOps") {
@@ -894,6 +898,7 @@ export function createRichTextRoom(
 				}
 			} else if (edit.kind === "proseMirrorSteps") {
 				const converted = prosemirrorStepsToRichTextOps(workingState, localAuthor, seq, edit.steps);
+				workingState = converted.nextState;
 				ops.push(...converted.ops);
 			} else if (edit.kind === "insert") {
 				if (edit.text.length > 0) {
@@ -947,6 +952,9 @@ export function createRichTextRoom(
 			if (ops.length === 0) {
 				return Object.freeze({ issueMs: 0, opCount: 0 });
 			}
+			// An epoch change takes the numbers out of the document again, while an edit made just before it can still
+			// be on its way into the new epoch: one with the same numbers would make it vanish.
+			nextAuthorSeq = Math.max(seq, deriveNextAuthorSeq(workingState, localAuthor));
 
 			const start = performance.now();
 			let hasMarkToggle = false;
