@@ -3089,14 +3089,11 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 			return;
 		}
 		if (subscribersNow === undefined || subscribersNow.length === 0) {
+			// One publication waits the whole bound, however long ago the last connection or subscription was: a
+			// peer may be joining right now. Once it waited in vain, later ones do not wait until something changes.
 			if (this._topicWaitExhausted.has(topic)) return;
 			const lastChange = Math.max(this._lastPeerConnectAt, this._topicSubscribedAt.get(topic) ?? 0);
-			const remaining = lastChange === 0 ? 0 : lastChange + timeout - Date.now();
-			if (remaining <= 0) {
-				this._topicWaitExhausted.add(topic);
-				return;
-			}
-			const deadline = Date.now() + Math.min(timeout, remaining);
+			const deadline = Date.now() + timeout;
 			while (Date.now() < deadline) {
 				const isReady = this._pubsub
 					?.getSubscribers(topic)
