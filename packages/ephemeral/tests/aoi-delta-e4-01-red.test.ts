@@ -87,11 +87,13 @@ function importedNames(file: ts.SourceFile, moduleName: string): readonly string
 }
 
 function sourceFunction(file: ts.SourceFile, name: string): string {
-	let match: ts.FunctionDeclaration | ts.MethodDeclaration | undefined;
+	let match: ts.FunctionDeclaration | ts.MethodDeclaration | ts.VariableDeclaration | undefined;
 	const visit = (node: ts.Node): void => {
 		if (
 			match === undefined &&
-			(ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) &&
+			(ts.isFunctionDeclaration(node) ||
+				ts.isMethodDeclaration(node) ||
+				(ts.isVariableDeclaration(node) && node.initializer !== undefined && ts.isArrowFunction(node.initializer))) &&
 			node.name?.getText(file) === name
 		) {
 			match = node;
@@ -124,7 +126,9 @@ describe.skipIf(!ownerExists)("E4-01 bounded AOI selection and entity delta batc
 	it("routes grid movement through the public batch owner without a durable fallback", () => {
 		const source = readFileSync(ZONE_PATH, "utf8");
 		const file = parseZone(source);
+		// A move and its later repeats share one publisher.
 		const move = sourceFunction(file, "move");
+		const publish = sourceFunction(file, "publishLocalPosition");
 		const decodePosition = sourceFunction(file, "decodePosition");
 
 		expect(importedNames(file, "@ts-drp/ephemeral")).toEqual([
@@ -132,10 +136,13 @@ describe.skipIf(!ownerExists)("E4-01 bounded AOI selection and entity delta batc
 			"decodeEntityDeltaBatch",
 			"encodeEntityDeltaBatch",
 		]);
-		expect(move).toContain('class: "unreliable-sequenced"');
-		expect(move).toContain("payload: encodeEntityDeltaBatch(");
-		expect(move).not.toContain("JSON.stringify");
-		expect(move).not.toContain(".issue(");
+		expect(move).toContain("publishLocalPosition()");
+		expect(publish).toContain('class: "unreliable-sequenced"');
+		expect(publish).toContain("payload: encodeEntityDeltaBatch(");
+		for (const body of [move, publish, sourceFunction(file, "repeatLocalPosition")]) {
+			expect(body).not.toContain("JSON.stringify");
+			expect(body).not.toContain(".issue(");
+		}
 		expect(decodePosition).toContain("decodeEntityDeltaBatch(payload)");
 		expect(decodePosition).not.toContain("JSON.parse");
 	});

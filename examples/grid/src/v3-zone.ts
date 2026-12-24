@@ -129,6 +129,13 @@ export const ZONE_EPHEMERAL_OPTIONS = Object.freeze({
 	maxSequencedKeys: 9,
 	maxSequencedSenders: 2,
 });
+/**
+ * A position is one unacknowledged packet, and it has no recipient until the room's roster has arrived.
+ * So the player's current position is sent again: soon after a move, then more rarely, down to a steady
+ * rate that shows a still player to anyone who joins later.
+ */
+const POSITION_REPEAT_FIRST_MS = 250;
+const POSITION_REPEAT_STEADY_MS = 2_000;
 const ZONE_INVITE_KEYS = ["kind", "roomInvite", "version", "zoneId"] as const;
 
 export interface ZoneBlock {
@@ -543,6 +550,7 @@ export function createV3ZoneApi(
 	let localX = 0;
 	let localY = 0;
 	let localMovementSequence = 0;
+	let positionRepeatTimer: ReturnType<typeof setTimeout> | undefined;
 	let tradeIntent: TradeIntentView | undefined;
 	let recoveredTradeIntent = false;
 	let closeRequested = false;
@@ -555,7 +563,22 @@ export function createV3ZoneApi(
 		aoiReceivers.clear();
 		aoiSenders.clear();
 	};
+	const publishLocalPosition = (): void => {
+		void ephemeral?.publish({
+			class: "unreliable-sequenced",
+			key: localPeerId,
+			payload: encodeEntityDeltaBatch([{ entityId: 0, sequence: localMovementSequence, x: localX, y: localY }]),
+		});
+	};
+	const repeatLocalPosition = (delayMs = POSITION_REPEAT_FIRST_MS): void => {
+		clearTimeout(positionRepeatTimer);
+		positionRepeatTimer = setTimeout(() => {
+			publishLocalPosition();
+			repeatLocalPosition(Math.min(delayMs * 2, POSITION_REPEAT_STEADY_MS));
+		}, delayMs);
+	};
 	const resetZoneState = (): void => {
+		clearTimeout(positionRepeatTimer);
 		installProjection(emptyProjection(localAuthor, localPeerId));
 		migrationCreatorAuthor = "";
 		migrationMembers = Object.freeze([]);
@@ -875,7 +898,12 @@ export function createV3ZoneApi(
 			}
 			const position = decodePosition(payload);
 			if (position === undefined) return;
+			const before = transientPositions.get(sender);
+			// A repeat of a position already shown needs no repaint.
+			if (before?.x === position.x && before.y === position.y) return;
 			transientPositions.set(sender, position);
+			// A player seen for the first time has probably not seen this one yet either.
+			if (before === undefined && localMovementSequence > 0) repeatLocalPosition();
 			emitPositions();
 		});
 	};
@@ -1118,6 +1146,8 @@ export function createV3ZoneApi(
 			validateFabricTrialId(trialId);
 			if (activeFabricTrial === trialId) throw new TypeError("fabric trial is active");
 			if (room === undefined || ephemeral === undefined) throw new TypeError("fabric trial is not ready");
+			// A trial counts every packet, and sends on the key positions use; the next move resumes them.
+			clearTimeout(positionRepeatTimer);
 			await Promise.all([ephemeral.resetReliable(), ephemeral.restartUnreliable()]);
 			fabricTrials.set(trialId, {
 				attemptedRaw: 0,
@@ -1556,11 +1586,8 @@ export function createV3ZoneApi(
 			localY = nextY;
 			localMovementSequence = (localMovementSequence + 1) >>> 0;
 			transientPositions.set(localPeerId, Object.freeze({ x: localX, y: localY }));
-			void ephemeral.publish({
-				class: "unreliable-sequenced",
-				key: localPeerId,
-				payload: encodeEntityDeltaBatch([{ entityId: 0, sequence: localMovementSequence, x: localX, y: localY }]),
-			});
+			publishLocalPosition();
+			repeatLocalPosition();
 			emitPositions();
 		},
 		async placeBlock(input: ZoneBlock): Promise<void> {
