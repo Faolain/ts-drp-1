@@ -17,7 +17,7 @@ import { createV3RoomEphemeralManager } from "@ts-drp/example-v3-room";
 import type { DRPNode } from "@ts-drp/node";
 import { describe, expect, it } from "vitest";
 
-import { ZONE_EPHEMERAL_OPTIONS } from "../examples/grid/src/v3-zone.js";
+import { ZONE_EPHEMERAL_OPTIONS, ZONE_INVITED_MEMBER_LIMIT } from "../examples/grid/src/v3-zone.js";
 import {
 	ARENA_POSE_FRAME_BYTES,
 	ARENA_PULSE_FRAME_BYTES,
@@ -379,6 +379,40 @@ describe("Compact ephemeral wireVersion: 4 in examples/grid and examples/threejs
 			creatorMgr.close();
 			memberMgr.close();
 			legacyMgr.close();
+		}
+	});
+
+	it("delivers every Grid player's moves to every other in a full zone, before and after an epoch change", async () => {
+		const objectId = "full-grid-zone";
+		const peerIds = Array.from({ length: ZONE_INVITED_MEMBER_LIMIT + 1 }, (_, index) => `player-${String(index)}`);
+		const mesh = createAuthorityMesh(objectId, peerIds);
+		const seen = new Map(peerIds.map((peerId) => [peerId, new Map<string, number>()]));
+		const channels = peerIds.map((peerId) => {
+			const channel = mesh.openChannel(peerId, ZONE_EPHEMERAL_OPTIONS);
+			channel.subscribe(({ payload, sender }) => {
+				seen.get(peerId)?.set(sender, required(decodeEntityDeltaBatch(payload)[0], "position").x);
+			});
+			return channel;
+		});
+		try {
+			for (const epoch of [0, 1, 2]) {
+				// Players install the next epoch one after another, and all move after each installation.
+				for (const [installed, installing] of peerIds.entries()) {
+					mesh.authorities.set(installing, makeAuthority(objectId, epoch));
+					const x = epoch * peerIds.length + installed;
+					for (const [index, channel] of channels.entries()) {
+						const payload = encodeEntityDeltaBatch([{ entityId: 0, sequence: x + 1, x, y: 0 }]);
+						expect(await channel.publish({ class: "unreliable-sequenced", key: peerIds[index], payload })).toBe(true);
+					}
+					for (const peerId of peerIds) {
+						const others = peerIds.filter((other) => other !== peerId);
+						expect(seen.get(peerId)).toEqual(new Map(others.map((other) => [other, x])));
+					}
+				}
+			}
+			for (const channel of channels) expect(channel.stats()).toMatchObject({ overLimit: 0, rateLimited: 0 });
+		} finally {
+			for (const channel of channels) channel.close();
 		}
 	});
 
