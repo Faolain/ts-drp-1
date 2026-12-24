@@ -112,6 +112,24 @@ it("[RED] a member at the creator's epoch receives the creator's currency statem
 	expect(rooms.member.localIssueCurrency()).toBe("current");
 });
 
+it("a member confirms the statement of an epoch in which up to 1,024 authors wrote", async () => {
+	for (const authors of [7, 1_024]) {
+		const { member, rooms } = pair(3, 3);
+		const busy = Object.freeze({
+			...statement(3),
+			frontiers: Object.freeze(
+				Array.from({ length: authors }, (_, index) =>
+					Object.freeze([index.toString(16).padStart(64, "0"), Number.MAX_SAFE_INTEGER] as const)
+				)
+			),
+		});
+		rooms.creator.currencyStatement = () => busy;
+		member.bind(rooms.member);
+		await until(() => rooms.member.confirmed.length > 0, `member confirmed ${authors} authors`);
+		expect(rooms.member.confirmed).toEqual([busy]);
+	}
+});
+
 it("[control] a member behind the creator's epoch does not confirm a statement for another epoch", async () => {
 	const { member, rooms } = pair(3, 1);
 	member.bind(rooms.member);
