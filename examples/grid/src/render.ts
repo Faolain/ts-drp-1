@@ -239,9 +239,11 @@ function renderTradeIntent(snapshot: ZoneSnapshot): void {
 	status.textContent =
 		intent.status === "absent"
 			? "No trade intent prepared."
-			: isRefereeDecision
-				? `${intent.status}: referee signed decision (${String(intent.approvalCount)} / 1) for ${intent.clientOperationId}`
-				: `${intent.status}: ${String(intent.approvalCount)} / 2 approvals for ${intent.clientOperationId}`;
+			: intent.status === "expired"
+				? `expired: ${intent.clientOperationId} did not reach the host before the zone moved on, so it was not made. Prepare it again.`
+				: isRefereeDecision
+					? `${intent.status}: referee signed decision (${String(intent.approvalCount)} / 1) for ${intent.clientOperationId}`
+					: `${intent.status}: ${String(intent.approvalCount)} / 2 approvals for ${intent.clientOperationId}`;
 	const context = document.createElement("p");
 	context.textContent =
 		intent.status === "absent"
