@@ -8,12 +8,21 @@ import {
 	type ArchiveCapacityDeclaration,
 	type ArchiveCapacityPromise,
 	type ArchiveIndexPosition,
+	type ArchiveKeptRange,
 	type ArchivePreparedAppend,
 	type ArchiveStorage,
 	type ArchiveStorageCapacity,
 	type ArchiveStorageRead,
 	type ArchiveStorageStatus,
+	type ArchiveTrimResult,
+	type ArchiveWhenFull,
+	COMPLETE_ARCHIVE,
+	deletedArchiveIndexNodes,
 	digestBlob,
+	freeArchiveCapacity,
+	isStorageFullError,
+	minimumRollingArchiveBytes,
+	rollingArchiveHeadroom,
 } from "@ts-drp/storage";
 import { snapshotQuarantineContract } from "@ts-drp/storage/snapshot-transfer";
 import { resolve } from "node:path";
@@ -24,14 +33,31 @@ import { nativeWriterWaits } from "./internal/native-writer-gate.js";
 import { sqliteFilename } from "./internal/sqlite-filename.js";
 import { cachedStatement } from "./internal/sqlite-statement-cache.js";
 
+/** How much an archive keeps, and what it does when that is reached: the policies a host picks from. */
+export {
+	type ArchiveOperationLimits,
+	type ArchiveRetentionPolicy,
+	keepEverythingArchivePolicy,
+	rollingArchivePolicy,
+} from "@ts-drp/storage";
+
 export interface NodeArchiveStorageOptions {
 	readonly filename: string;
 	readonly initialization: "create" | "reopen";
 	readonly objectId: string;
 	readonly pinnedGenesisAnchorDigest: string;
+	/** Everything but the budget (`maxTotalEncodedBytes`, `maxArtifacts`) is fixed when the store is created. */
 	readonly capacity: ArchiveStorageCapacity;
+	/** What a full archive does: refuse (the default), or delete its oldest segments. May change at a reopen. */
+	readonly whenFull?: ArchiveWhenFull;
 }
 
+/** One background deletion's size: small enough that a message queued behind it does not notice. */
+const TRIM_SEGMENTS = 16;
+/** Segments deleted per transaction while a reopen shrinks the archive to a smaller budget. */
+const SHRINK_SEGMENTS = 256;
+/** While the disk stays full, at most this share of the kept segments is given up for one more try. */
+const DISK_FULL_SHARE = 8;
 const DIGEST = /^[0-9a-f]{64}$/u;
 const SCHEMA = [
 	"CREATE TABLE archive_control (id INTEGER PRIMARY KEY CHECK(id=1), bytes BLOB NOT NULL) STRICT",
@@ -39,6 +65,11 @@ const SCHEMA = [
 	"CREATE TABLE archive_leaves (leaf_index INTEGER PRIMARY KEY, digest TEXT NOT NULL, start_ordinal INTEGER NOT NULL, end_ordinal INTEGER NOT NULL, charge INTEGER NOT NULL) STRICT",
 	"CREATE TABLE archive_nodes (start INTEGER NOT NULL, size INTEGER NOT NULL, hash BLOB NOT NULL CHECK(length(hash)=32), charge INTEGER NOT NULL, PRIMARY KEY(start,size)) STRICT",
 ];
+/** A width only: a control record must still fit once its oldest kept segment has moved on. */
+const WIDEST_KEPT: ArchiveKeptRange = Object.freeze({
+	firstLeafIndex: Number.MAX_SAFE_INTEGER,
+	firstOrdinal: Number.MAX_SAFE_INTEGER,
+});
 type CompactIndex = { size: number; peaks: Array<Uint8Array | null> };
 interface Pending {
 	declaration: ArchiveAppendDeclaration;
@@ -63,6 +94,7 @@ interface Control {
 	capacity: ArchiveStorageCapacity;
 	position: ArchiveIndexPosition;
 	frontier: CompactIndex;
+	kept: ArchiveKeptRange;
 	storedArtifactBytes: number;
 	storedArtifacts: number;
 	storedArtifactMetadataBytes: number;
@@ -173,7 +205,8 @@ function decode(value: Uint8Array, limit: number): unknown {
 
 /** Direct native object-scoped storage; local mechanical completion never authorizes a Cut. */
 export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): ArchiveStorage {
-	const o = fields(options, ["filename", "initialization", "objectId", "pinnedGenesisAnchorDigest", "capacity"]);
+	const { whenFull = "refuse", ...required } = options;
+	const o = fields(required, ["filename", "initialization", "objectId", "pinnedGenesisAnchorDigest", "capacity"]);
 	if (
 		typeof o.filename !== "string" ||
 		o.filename.length === 0 ||
@@ -181,7 +214,8 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 		typeof o.objectId !== "string" ||
 		o.objectId.length === 0 ||
 		o.objectId.length > 1024 ||
-		(o.initialization !== "create" && o.initialization !== "reopen")
+		(o.initialization !== "create" && o.initialization !== "reopen") ||
+		(whenFull !== "refuse" && whenFull !== "delete-oldest")
 	)
 		throw failure("ARCHIVE_INVALID_ARGUMENT");
 	const filename = resolve(o.filename),
@@ -189,6 +223,12 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 		genesis = digest(o.pinnedGenesisAnchorDigest),
 		c = capacity(o.capacity);
 	if (c.maxControlBytes > c.maxTotalEncodedBytes) throw failure("ARCHIVE_CAPACITY");
+	// Below this an archive that may never delete its newest append could still have to refuse.
+	if (
+		whenFull === "delete-oldest" &&
+		(c.maxTotalEncodedBytes < minimumRollingArchiveBytes(c) || c.maxArtifacts < 3 * c.maxAppendArtifacts)
+	)
+		throw failure("ARCHIVE_CAPACITY");
 	const database = new DatabaseSync(sqliteFilename(filename, o.initialization), {
 		allowExtension: false,
 		enableDoubleQuotedStringLiterals: false,
@@ -237,29 +277,24 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 	};
 	const encodeControl = (control: Control): Uint8Array =>
 		encodeCanonical(control, { maxBytes: c.maxControlBytes, maxDepth: 16, maxItems: 1_000_000 });
+	const fits = (control: Control, limits: ArchiveStorageCapacity): boolean => {
+		const free = freeArchiveCapacity(control, limits);
+		return free.bytes >= 0 && free.artifacts >= 0;
+	};
 	const save = (control: Control): void => {
 		const encoded = encodeControl(control);
-		if (
-			sum(
-				sum(sum(control.storedArtifactBytes, control.storedArtifactMetadataBytes), control.storedIndexMetadataBytes),
-				sum(c.maxControlBytes, control.pending?.reservedBytes ?? 0) +
-					(control.capacityPromise?.reservedEncodedBytes ?? 0)
-			) > c.maxTotalEncodedBytes
-		)
-			throw failure("ARCHIVE_CAPACITY");
-		if (
-			sum(
-				control.storedArtifacts,
-				sum(control.pending?.reservedArtifacts ?? 0, control.capacityPromise?.reservedArtifacts ?? 0)
-			) > c.maxArtifacts
-		)
-			throw failure("ARCHIVE_CAPACITY");
+		if (!fits(control, control.capacity)) throw failure("ARCHIVE_CAPACITY");
 		cachedStatement(
 			database,
 			"INSERT INTO archive_control(id,bytes) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET bytes=excluded.bytes"
 		).run(encoded);
 	};
-	const load = (): Control => {
+	/**
+	 * Reads and checks the control record.
+	 * @param reopening - Accepts a budget other than this handle's, which the reopen then moves to.
+	 * @returns The record.
+	 */
+	const load = (reopening = false): Control => {
 		const width = cachedStatement(database, "SELECT length(bytes) AS width FROM archive_control WHERE id=1").get()
 			?.width;
 		if (typeof width !== "number" || width < 1 || width > c.maxControlBytes) throw failure("ARCHIVE_CORRUPT");
@@ -271,6 +306,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 			"capacity",
 			"position",
 			"frontier",
+			"kept",
 			"storedArtifactBytes",
 			"storedArtifacts",
 			"storedArtifactMetadataBytes",
@@ -279,10 +315,14 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 			"pending",
 			"capacityPromise",
 		]);
+		const limits = capacity(value.capacity),
+			budget = reopening
+				? { maxTotalEncodedBytes: limits.maxTotalEncodedBytes, maxArtifacts: limits.maxArtifacts }
+				: undefined;
 		if (
 			value.objectId !== objectId ||
 			value.pinnedGenesisAnchorDigest !== genesis ||
-			!same(capacity(value.capacity), c)
+			!same(limits, { ...c, ...budget })
 		)
 			throw failure("ARCHIVE_SCOPE_OR_POLICY_MISMATCH");
 		const p = position(value.position),
@@ -293,14 +333,6 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 		integer(value.storedArtifacts);
 		integer(value.storedArtifactMetadataBytes);
 		integer(value.storedIndexMetadataBytes);
-		if (
-			integer(value.storedArtifacts) > c.maxArtifacts ||
-			sum(
-				sum(integer(value.storedArtifactBytes), integer(value.storedArtifactMetadataBytes)),
-				integer(value.storedIndexMetadataBytes)
-			) > c.maxTotalEncodedBytes
-		)
-			throw failure("ARCHIVE_CORRUPT");
 		if (value.lastCompleted !== null) {
 			const last = fields(value.lastCompleted, ["intentDigest", "declaration", "expected", "target"]);
 			digest(last.intentDigest);
@@ -372,22 +404,16 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 			)
 				throw failure("ARCHIVE_CORRUPT");
 		}
-		const captured = value as unknown as Control;
+		const kept = fields(value.kept, ["firstLeafIndex", "firstOrdinal"]);
 		if (
-			sum(
-				captured.storedArtifacts,
-				sum(captured.pending?.reservedArtifacts ?? 0, captured.capacityPromise?.reservedArtifacts ?? 0)
-			) > c.maxArtifacts ||
-			sum(
-				sum(sum(captured.storedArtifactBytes, captured.storedArtifactMetadataBytes), captured.storedIndexMetadataBytes),
-				sum(
-					c.maxControlBytes,
-					sum(captured.pending?.reservedBytes ?? 0, captured.capacityPromise?.reservedEncodedBytes ?? 0)
-				)
-			) > c.maxTotalEncodedBytes
+			integer(kept.firstOrdinal) < integer(kept.firstLeafIndex) ||
+			(kept.firstLeafIndex === 0) !== (kept.firstOrdinal === 0) ||
+			(kept.firstLeafIndex as number) > ((value.lastCompleted as Control["lastCompleted"])?.expected.size ?? 0)
 		)
 			throw failure("ARCHIVE_CORRUPT");
-		return { ...value, position: p, frontier } as unknown as Control;
+		const control = { ...value, position: p, frontier, kept: Object.freeze(kept) } as unknown as Control;
+		if (!fits(control, limits)) throw failure("ARCHIVE_CORRUPT");
+		return control;
 	};
 	try {
 		database.exec("PRAGMA busy_timeout=1000");
@@ -413,6 +439,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 					capacity: c,
 					position: { revision: 0, root: hex(accumulator.root()), size: 0, lastOrdinal: -1 },
 					frontier: accumulator.snapshot(),
+					kept: COMPLETE_ARCHIVE,
 					storedArtifactBytes: 0,
 					storedArtifacts: 0,
 					storedArtifactMetadataBytes: 0,
@@ -432,7 +459,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 		if (cachedStatement(database, "PRAGMA journal_mode").get()?.journal_mode !== "wal")
 			throw failure("ARCHIVE_UNSUPPORTED_DURABILITY");
 		database.exec("PRAGMA synchronous=FULL");
-		load();
+		load(true);
 	} catch (cause) {
 		database.close();
 		throw cause;
@@ -504,7 +531,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 			} finally {
 				endWriteWait = undefined;
 			}
-			return operation();
+			return whileDiskFull(operation);
 		}, capture);
 	const readArtifact = (reference: ArchiveArtifactRef): Uint8Array => {
 		const width = cachedStatement(
@@ -777,9 +804,128 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 			reservedArtifacts: promise.reservedArtifacts,
 			maxControlByteLength: c.maxControlBytes,
 		});
+	/**
+	 * Deletes the oldest segments, in the caller's transaction, until it has enough or reaches the last completed
+	 * append: a close that is being recovered reads that one again.
+	 * @param control - The control record; its totals and `kept` follow each deletion.
+	 * @param segments - The most to delete.
+	 * @param enough - Whether to stop.
+	 * @returns How many segments were deleted.
+	 */
+	const deleteOldest = (control: Control, segments: number, enough: () => boolean): number => {
+		const newest = control.lastCompleted?.expected.size ?? 0;
+		const drop = (id: string): void => {
+			const reference = lookupArtifact(id);
+			cachedStatement(database, "DELETE FROM archive_artifacts WHERE digest=?").run(id);
+			control.storedArtifacts--;
+			control.storedArtifactBytes -= reference.byteLength;
+			control.storedArtifactMetadataBytes -= metadataCharge(reference);
+		};
+		let deleted = 0;
+		for (; deleted < segments && control.kept.firstLeafIndex < newest && !enough(); deleted++) {
+			const index = control.kept.firstLeafIndex,
+				leaf = cachedStatement(
+					database,
+					"SELECT digest,start_ordinal,end_ordinal,charge FROM archive_leaves WHERE leaf_index=?"
+				).get(index);
+			if (typeof leaf?.digest !== "string" || leaf.start_ordinal !== control.kept.firstOrdinal)
+				throw failure("ARCHIVE_CORRUPT");
+			const segment = digest(entryFields(readArtifact(lookupArtifact(leaf.digest))).segmentDigest),
+				chunks = (decode(readArtifact(lookupArtifact(segment)), c.maxArtifactBytes) as { chunks?: unknown }).chunks;
+			if (!Array.isArray(chunks)) throw failure("ARCHIVE_CORRUPT");
+			for (const chunk of chunks) drop(digest((chunk as { digest?: unknown }).digest));
+			drop(segment);
+			drop(leaf.digest);
+			cachedStatement(database, "DELETE FROM archive_leaves WHERE leaf_index=?").run(index);
+			control.storedIndexMetadataBytes -= integer(leaf.charge);
+			for (const { start, size } of deletedArchiveIndexNodes(index + 1)) {
+				const charge = cachedStatement(database, "SELECT charge FROM archive_nodes WHERE start=? AND size=?").get(
+					start,
+					size
+				)?.charge;
+				cachedStatement(database, "DELETE FROM archive_nodes WHERE start=? AND size=?").run(start, size);
+				control.storedIndexMetadataBytes -= integer(charge);
+			}
+			control.kept = Object.freeze({ firstLeafIndex: index + 1, firstOrdinal: sum(integer(leaf.end_ordinal), 1) });
+		}
+		return deleted;
+	};
+	const wantsTrim = (control: Control): boolean =>
+		whenFull === "delete-oldest" &&
+		freeArchiveCapacity(control, c).bytes < rollingArchiveHeadroom(c) &&
+		control.kept.firstLeafIndex < (control.lastCompleted?.expected.size ?? 0);
+	/** A small share of a small archive, so that a tight budget still keeps as much as it can. */
+	const trimBatch = (control: Control): number =>
+		Math.min(TRIM_SEGMENTS, Math.ceil((control.position.size - control.kept.firstLeafIndex) / 64));
+	/** A reservation or an append that the background deletion did not make room for makes it itself. */
+	const makeRoom = (control: Control): void => {
+		if (whenFull === "delete-oldest")
+			deleteOldest(control, Number.MAX_SAFE_INTEGER, () => fits(control, control.capacity));
+	};
+	// What may still be given up for a full disk before it is reported: one share of the kept segments, and a new
+	// one only once another epoch was archived. A disk that others filled must not cost the whole history.
+	let diskFull: { archived: number; share: number } | undefined;
+	/** Runs one write; while the disk is full, deletes some of the oldest segments and runs it again. */
+	function whileDiskFull<T>(operation: () => T): T {
+		for (let segments = TRIM_SEGMENTS; ; segments *= 2) {
+			try {
+				return operation();
+			} catch (cause) {
+				if (!isStorageFullError(cause)) throw cause;
+				const refusal = Object.assign(failure("ARCHIVE_DISK_FULL"), { cause });
+				if (whenFull !== "delete-oldest") throw refusal;
+				try {
+					// The pages this frees stay in the file, for the archive's next writes; the deletion itself needs log
+					// space, which the finished log gives back.
+					database.exec("PRAGMA wal_checkpoint(RESTART)");
+					const deleted = transact(true, () => {
+						const control = load();
+						const { size } = control.position;
+						if (diskFull?.archived !== size)
+							diskFull = {
+								archived: size,
+								share: Math.ceil((size - control.kept.firstLeafIndex) / DISK_FULL_SHARE),
+							};
+						const count = deleteOldest(control, Math.min(segments, diskFull.share), () => false);
+						if (count > 0) save(control);
+						return count;
+					});
+					if (deleted === 0) throw refusal;
+					if (diskFull !== undefined) diskFull.share -= deleted;
+				} catch (error) {
+					if (error !== refusal && !isStorageFullError(error)) throw error;
+					throw refusal;
+				}
+			}
+		}
+	}
+	/** Moves a reopened archive to this handle's budget. A crash in between leaves a valid archive of the old one. */
+	const adoptBudget = (): void => {
+		if (same(transact(false, () => load(true)).capacity, c)) return;
+		while (
+			!transact(true, () => {
+				const control = load(true);
+				const deleted =
+					whenFull === "delete-oldest" ? deleteOldest(control, SHRINK_SEGMENTS, () => fits(control, c)) : 0;
+				const done = fits(control, c);
+				if (!done && deleted === 0)
+					throw Object.assign(failure("ARCHIVE_CAPACITY"), { capacityKind: "reopened-below-stored-size" });
+				if (done) control.capacity = c;
+				save(control);
+				return done;
+			})
+		);
+	};
+	try {
+		adoptBudget();
+	} catch (cause) {
+		database.close();
+		throw cause;
+	}
 	const status = (control: Control): ArchiveStorageStatus => ({
 		maxControlByteLength: c.maxControlBytes,
 		position: control.position,
+		kept: control.kept,
 		storedArtifactBytes: control.storedArtifactBytes,
 		storedArtifacts: control.storedArtifacts,
 		storedArtifactMetadataBytes: control.storedArtifactMetadataBytes,
@@ -930,12 +1076,13 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 								),
 							},
 						});
-						encodeControl({ ...control, pending: sizePending(currentDeclaration, currentTarget, currentBytes) });
+						const widest = { ...control, kept: WIDEST_KEPT };
+						encodeControl({ ...widest, pending: sizePending(currentDeclaration, currentTarget, currentBytes) });
 						if (captured.continuation.artifactCount !== 0) {
 							const continuation = sizeDeclaration(captured.continuation, currentTarget, sum(captured.sourceEpoch, 1));
 							const target = sizeTarget(currentTarget, captured.continuation);
 							encodeControl({
-								...control,
+								...widest,
 								position: currentTarget,
 								lastCompleted: {
 									intentDigest: "0".repeat(64),
@@ -946,6 +1093,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 								pending: sizePending(continuation, target, continuationBytes),
 							});
 						}
+						makeRoom(control);
 						save(control);
 						return publicPromise(control.capacityPromise);
 					}),
@@ -1036,7 +1184,6 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 								readArtifact(artifact);
 							}
 						}
-						if (sum(control.storedArtifacts, newArtifacts) > c.maxArtifacts) throw failure("ARCHIVE_CAPACITY");
 						// Reserve complete canonical leaf/node widths at maximum actual target positions.
 						// Node count is exact from binary carry, not a room-age-dependent whole-store scan.
 						let size = control.position.size;
@@ -1109,6 +1256,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 						};
 						encodeControl({
 							...control,
+							kept: WIDEST_KEPT,
 							storedArtifactBytes: Number.MAX_SAFE_INTEGER,
 							storedArtifactMetadataBytes: Number.MAX_SAFE_INTEGER,
 							storedArtifacts: Number.MAX_SAFE_INTEGER,
@@ -1129,6 +1277,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 						});
 						encodeControl({
 							...control,
+							kept: WIDEST_KEPT,
 							storedArtifactBytes: Number.MAX_SAFE_INTEGER,
 							storedArtifactMetadataBytes: Number.MAX_SAFE_INTEGER,
 							storedArtifacts: Number.MAX_SAFE_INTEGER,
@@ -1138,6 +1287,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 							pending: null,
 							lastCompleted: { intentDigest: id, declaration: captured, expected: control.position, target },
 						});
+						makeRoom(control);
 						save(control);
 						return { intentDigest: id, phase: "writing" as const };
 					});
@@ -1358,6 +1508,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 				async () => {
 					if (reads.size >= c.maxReadHandles) throw failure("ARCHIVE_CAPACITY");
 					const held = await reservations.acquire();
+					let kept = COMPLETE_ARCHIVE;
 					let released = false,
 						releaseTask: Promise<void> | undefined;
 					const readJobs = new Set<Promise<unknown>>();
@@ -1365,7 +1516,9 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 						if (closed || released) throw failure("ARCHIVE_READ_REVOKED");
 						await held.check();
 						if (closed || released) throw failure("ARCHIVE_READ_REVOKED");
-						if (!same(load().position, captured)) throw failure("ARCHIVE_STALE_POSITION");
+						const control = load();
+						if (!same(control.position, captured)) throw failure("ARCHIVE_STALE_POSITION");
+						kept = control.kept;
 					};
 					const read = <T>(operation: () => T, capture?: () => void): Promise<T> => {
 						if (released || closed) return Promise.reject(failure("ARCHIVE_READ_REVOKED"));
@@ -1393,6 +1546,9 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 					};
 					const handle: ArchiveStorageRead = {
 						position: captured,
+						get kept() {
+							return kept;
+						},
 						readIndexFrontier: () =>
 							read(() => {
 								const frontier = load().frontier;
@@ -1487,6 +1643,17 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 				}
 			);
 		},
+		trim: (): Promise<ArchiveTrimResult> =>
+			admitWrite(() => {
+				const before = transact(false, () => load());
+				if (!wantsTrim(before)) return Object.freeze({ deletedSegments: 0, kept: before.kept, more: false });
+				return transact(true, () => {
+					const control = load(),
+						deletedSegments = deleteOldest(control, trimBatch(control), () => false);
+					save(control);
+					return Object.freeze({ deletedSegments, kept: control.kept, more: wantsTrim(control) });
+				});
+			}),
 		close: (): Promise<void> => {
 			closed = true;
 			endWriteWait?.();

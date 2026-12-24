@@ -536,7 +536,7 @@ describe("Phase 7a.1 Browser IndexedDB ArchiveStorage", () => {
 		await expect(openBrowserArchive(dbName, "create")).rejects.toThrow(/EMPTY_STORE|CREATE/);
 		await expect(openBrowserArchive(dbName, "reopen", CAPACITY, "creator:foreign")).rejects.toThrow(/MISMATCH/);
 		await expect(
-			openBrowserArchive(dbName, "reopen", { ...CAPACITY, maxTotalEncodedBytes: CAPACITY.maxTotalEncodedBytes + 1 })
+			openBrowserArchive(dbName, "reopen", { ...CAPACITY, maxReadHandles: CAPACITY.maxReadHandles + 1 })
 		).rejects.toThrow(/MISMATCH/);
 
 		// Tamper with a stored artifact's bytes directly in IndexedDB -> read & next append fail closed

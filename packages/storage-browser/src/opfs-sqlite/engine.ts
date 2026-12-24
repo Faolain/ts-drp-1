@@ -245,6 +245,35 @@ interface WasmSqlite3Api {
 }
 
 let sqlite3Promise: Promise<WasmSqlite3Api> | undefined;
+/**
+ * The last write each room database's files were refused for want of quota. SQLite itself only answers "disk I/O
+ * error"; its file layer tells the reason to the configured error log alone, with the VFS name in front.
+ */
+const quotaRefusals = new Map<string, Error>();
+function noteFileError(label: unknown, error: unknown): void {
+	if (typeof label !== "string" || !(error instanceof Error || error instanceof DOMException)) return;
+	// A short write, which the file layer reports this way, means the same.
+	if (error.name === "QuotaExceededError" || error.message.includes("Unknown write() failure"))
+		quotaRefusals.set(label.replace(/:$/u, ""), error);
+}
+/**
+ * Runs one database call; a failure for want of quota says so.
+ * @param vfsName - The database's file layer.
+ * @param call - The call.
+ * @returns Its result.
+ */
+function sayingWhenFull<Result>(vfsName: string, call: () => Result): Result {
+	quotaRefusals.delete(vfsName);
+	try {
+		return call();
+	} catch (error) {
+		const refusal = quotaRefusals.get(vfsName);
+		if (refusal === undefined) throw error;
+		throw new OpfsSqliteError("OPFS_STORAGE_FULL", "the browser has no storage left for this site", {
+			cause: new DOMException(refusal.message, "QuotaExceededError"),
+		});
+	}
+}
 const workerPoolCache = new Map<string, WasmSAHPoolUtil>();
 
 async function loadSqlite3Wasm(): Promise<WasmSqlite3Api> {
@@ -257,6 +286,12 @@ async function loadSqlite3Wasm(): Promise<WasmSqlite3Api> {
 		if (typeof init !== "function") {
 			throw new OpfsSqliteError("OPFS_SQLITE_INIT_FAILED", "@sqlite.org/sqlite-wasm default export unavailable");
 		}
+		Reflect.set(globalThis, "sqlite3ApiConfig", {
+			error: (...details: unknown[]): void => {
+				noteFileError(details[0], details[1]);
+				console.error(...details);
+			},
+		});
 		return init({
 			print: () => undefined,
 			printErr: () => undefined,
@@ -298,7 +333,7 @@ function normalizeRow(raw: Record<string, unknown>): SqlRow {
 	return out;
 }
 
-function wrapWasmStatement(db: WasmDatabase, stmt: WasmPreparedStatement): SqliteSyncStatement {
+function wrapWasmStatement(db: WasmDatabase, stmt: WasmPreparedStatement, vfsName: string): SqliteSyncStatement {
 	let finalized = false;
 	const bindAll = (params: readonly SqlParamValue[]): void => {
 		if (finalized) throw new OpfsSqliteError("STATEMENT_FINALIZED", "SQLite statement already finalized");
@@ -331,12 +366,14 @@ function wrapWasmStatement(db: WasmDatabase, stmt: WasmPreparedStatement): Sqlit
 		},
 		run(...params: readonly SqlParamValue[]): Readonly<{ changes: number }> {
 			bindAll(params);
-			try {
-				stmt.step();
-				return Object.freeze({ changes: db.changes() });
-			} finally {
-				stmt.reset(true);
-			}
+			return sayingWhenFull(vfsName, () => {
+				try {
+					stmt.step();
+					return Object.freeze({ changes: db.changes() });
+				} finally {
+					stmt.reset(true);
+				}
+			});
 		},
 		*iterate(...params: readonly SqlParamValue[]): IterableIterator<SqlRow> {
 			bindAll(params);
@@ -492,13 +529,13 @@ export async function openOpfsSqliteDatabase(databaseName: string): Promise<Sqli
 			},
 			exec(sql: string): void {
 				assertOpen();
-				db.exec(sql);
+				sayingWhenFull(vfsName, () => db.exec(sql));
 			},
 			prepare(sql: string): SqliteSyncStatement {
 				assertOpen();
 				let cached = statements.get(sql);
 				if (cached === undefined) {
-					cached = wrapWasmStatement(db, db.prepare(sql));
+					cached = wrapWasmStatement(db, db.prepare(sql), vfsName);
 					statements.set(sql, cached);
 				}
 				return cached;

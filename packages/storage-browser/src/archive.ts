@@ -9,12 +9,21 @@ import {
 	type ArchiveCapacityPromise,
 	type ArchiveIndexPageEntry,
 	type ArchiveIndexPosition,
+	type ArchiveKeptRange,
 	type ArchivePreparedAppend,
 	type ArchiveStorage,
 	type ArchiveStorageCapacity,
 	type ArchiveStorageRead,
 	type ArchiveStorageStatus,
+	type ArchiveTrimResult,
+	type ArchiveWhenFull,
+	COMPLETE_ARCHIVE,
+	deletedArchiveIndexNodes,
 	digestBlob,
+	freeArchiveCapacity,
+	isStorageFullError,
+	minimumRollingArchiveBytes,
+	rollingArchiveHeadroom,
 } from "@ts-drp/storage";
 import { snapshotQuarantineContract } from "@ts-drp/storage/snapshot-transfer";
 
@@ -26,15 +35,32 @@ import {
 	runNativeReservedRead,
 } from "./internal/native-read-reservation.js";
 
+/** How much an archive keeps, and what it does when that is reached: the policies a host picks from. */
+export {
+	type ArchiveOperationLimits,
+	type ArchiveRetentionPolicy,
+	keepEverythingArchivePolicy,
+	rollingArchivePolicy,
+} from "@ts-drp/storage";
+
 /** Dedicated isolated IndexedDB archive tier options. Mechanical custody only, never portable authority. */
 export interface BrowserArchiveStorageOptions {
 	readonly databaseName: string;
 	readonly initialization: "create" | "reopen";
 	readonly objectId: string;
 	readonly pinnedGenesisAnchorDigest: string;
+	/** Everything but the budget (`maxTotalEncodedBytes`, `maxArtifacts`) is fixed when the store is created. */
 	readonly capacity: ArchiveStorageCapacity;
+	/** What a full archive does: refuse (the default), or delete its oldest segments. May change at a reopen. */
+	readonly whenFull?: ArchiveWhenFull;
 }
 
+/** One background deletion's size: small enough that a message queued behind it does not notice. */
+const TRIM_SEGMENTS = 16;
+/** Segments deleted per transaction while a reopen shrinks the archive to a smaller budget. */
+const SHRINK_SEGMENTS = 256;
+/** While the disk stays full, at most this share of the kept segments is given up for one more try. */
+const DISK_FULL_SHARE = 8;
 const ARCHIVE_DB_VERSION = 1;
 const STORE_CONTROL = "archive_control";
 const STORE_ARTIFACTS = "archive_artifacts";
@@ -44,6 +70,11 @@ const ALL_STORES = [STORE_CONTROL, STORE_ARTIFACTS, STORE_LEAVES, STORE_NODES] a
 const CONTROL_KEY = 1;
 const DIGEST = /^[0-9a-f]{64}$/u;
 
+/** A width only: a control record must still fit once its oldest kept segment has moved on. */
+const WIDEST_KEPT: ArchiveKeptRange = Object.freeze({
+	firstLeafIndex: Number.MAX_SAFE_INTEGER,
+	firstOrdinal: Number.MAX_SAFE_INTEGER,
+});
 type CompactIndex = { size: number; peaks: Array<Uint8Array | null> };
 interface Pending {
 	declaration: ArchiveAppendDeclaration;
@@ -68,6 +99,7 @@ interface Control {
 	capacity: ArchiveStorageCapacity;
 	position: ArchiveIndexPosition;
 	frontier: CompactIndex;
+	kept: ArchiveKeptRange;
 	storedArtifactBytes: number;
 	storedArtifacts: number;
 	storedArtifactMetadataBytes: number;
@@ -241,7 +273,8 @@ function exactKeyPath(actual: string | string[] | null, expected: string | reado
  * @returns Initialized `ArchiveStorage` handle backed by strict-durability IndexedDB.
  */
 export async function createBrowserArchiveStorage(options: BrowserArchiveStorageOptions): Promise<ArchiveStorage> {
-	const o = fields(options, ["databaseName", "initialization", "objectId", "pinnedGenesisAnchorDigest", "capacity"]);
+	const { whenFull = "refuse", ...required } = options;
+	const o = fields(required, ["databaseName", "initialization", "objectId", "pinnedGenesisAnchorDigest", "capacity"]);
 	if (
 		typeof o.databaseName !== "string" ||
 		o.databaseName.length === 0 ||
@@ -250,7 +283,8 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 		typeof o.objectId !== "string" ||
 		o.objectId.length === 0 ||
 		o.objectId.length > 1024 ||
-		(o.initialization !== "create" && o.initialization !== "reopen")
+		(o.initialization !== "create" && o.initialization !== "reopen") ||
+		(whenFull !== "refuse" && whenFull !== "delete-oldest")
 	) {
 		throw failure("ARCHIVE_INVALID_ARGUMENT");
 	}
@@ -260,6 +294,13 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 	const genesis = digest(o.pinnedGenesisAnchorDigest);
 	const c = capacity(o.capacity);
 	if (c.maxControlBytes > c.maxTotalEncodedBytes) throw failure("ARCHIVE_CAPACITY");
+	// Below this an archive that may never delete its newest append could still have to refuse.
+	if (
+		whenFull === "delete-oldest" &&
+		(c.maxTotalEncodedBytes < minimumRollingArchiveBytes(c) || c.maxArtifacts < 3 * c.maxAppendArtifacts)
+	) {
+		throw failure("ARCHIVE_CAPACITY");
+	}
 
 	let createdDuringUpgrade = false;
 	const openRequest = indexedDB.open(databaseName, ARCHIVE_DB_VERSION);
@@ -327,6 +368,10 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 	}
 	await idbTerminal(schemaCheckTx);
 
+	// What may still be given up for a full disk before it is reported: one share of the kept segments, and a new
+	// one only once another epoch was archived. A disk that others filled must not cost the whole history, and
+	// Chromium counts small deleted records until it compacts its files, so deleting may not help at once.
+	let diskFull: { archived: number; share: number } | undefined;
 	const reservations = new NativeReadReservationOwner(database);
 	let closed = false;
 	let closing: Promise<void> | undefined;
@@ -355,7 +400,7 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 		void closeDatabase().catch(() => undefined);
 	});
 
-	const transact = async <T>(write: boolean, operation: (tx: IDBTransaction) => Promise<T>): Promise<T> => {
+	const transactOnce = async <T>(write: boolean, operation: (tx: IDBTransaction) => Promise<T>): Promise<T> => {
 		open();
 		if (write) {
 			if (reads.size > 0) throw failure("ARCHIVE_BUSY");
@@ -380,8 +425,12 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 				} catch {
 					/* already settled */
 				}
-				await done.catch(() => undefined);
-				throw cause;
+				// The operation may have seen only that its transaction ended; the transaction knows why.
+				const ended = await done.then(
+					() => undefined,
+					(reason: unknown) => reason
+				);
+				throw isStorageFullError(ended) ? ended : cause;
 			}
 		}
 		return runNativeReservedRead(database, async () => {
@@ -406,6 +455,24 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 				throw cause;
 			}
 		});
+	};
+
+	/** Runs one transaction; while the disk is full, a write deletes some of the oldest segments and runs again. */
+	const transact = async <T>(write: boolean, operation: (tx: IDBTransaction) => Promise<T>): Promise<T> => {
+		for (let segments = TRIM_SEGMENTS; ; segments *= 2) {
+			try {
+				return await transactOnce(write, operation);
+			} catch (cause) {
+				if (!write || !isStorageFullError(cause)) throw cause;
+				const refusal = Object.assign(failure("ARCHIVE_DISK_FULL"), { cause });
+				if (whenFull !== "delete-oldest" || !(await giveUpOldest(segments).catch(() => false))) throw refusal;
+			}
+		}
+	};
+
+	const fits = (control: Control, limits: ArchiveStorageCapacity): boolean => {
+		const free = freeArchiveCapacity(control, limits);
+		return free.bytes >= 0 && free.artifacts >= 0;
 	};
 
 	const encodeControl = (control: Control): Uint8Array =>
@@ -580,27 +647,17 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 
 	const save = async (tx: IDBTransaction, control: Control): Promise<void> => {
 		const encoded = encodeControl(control);
-		if (
-			sum(
-				sum(sum(control.storedArtifactBytes, control.storedArtifactMetadataBytes), control.storedIndexMetadataBytes),
-				sum(c.maxControlBytes, control.pending?.reservedBytes ?? 0) +
-					(control.capacityPromise?.reservedEncodedBytes ?? 0)
-			) > c.maxTotalEncodedBytes
-		) {
-			throw failure("ARCHIVE_CAPACITY");
-		}
-		if (
-			sum(
-				control.storedArtifacts,
-				sum(control.pending?.reservedArtifacts ?? 0, control.capacityPromise?.reservedArtifacts ?? 0)
-			) > c.maxArtifacts
-		) {
-			throw failure("ARCHIVE_CAPACITY");
-		}
+		if (!fits(control, control.capacity)) throw failure("ARCHIVE_CAPACITY");
 		await idbRequest(tx.objectStore(STORE_CONTROL).put(encoded, CONTROL_KEY));
 	};
 
-	const load = async (tx: IDBTransaction): Promise<Control> => {
+	/**
+	 * Reads and checks the control record.
+	 * @param tx - The transaction.
+	 * @param reopening - Accepts a budget other than this handle's, which the reopen then moves to.
+	 * @returns The record.
+	 */
+	const load = async (tx: IDBTransaction, reopening = false): Promise<Control> => {
 		const raw = await idbRequest(tx.objectStore(STORE_CONTROL).get(CONTROL_KEY));
 		if (!(raw instanceof Uint8Array) || raw.byteLength < 1 || raw.byteLength > c.maxControlBytes) {
 			throw failure("ARCHIVE_CORRUPT");
@@ -612,6 +669,7 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 			"capacity",
 			"position",
 			"frontier",
+			"kept",
 			"storedArtifactBytes",
 			"storedArtifacts",
 			"storedArtifactMetadataBytes",
@@ -620,10 +678,14 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 			"pending",
 			"capacityPromise",
 		]);
+		const limits = capacity(value.capacity);
+		const budget = reopening
+			? { maxTotalEncodedBytes: limits.maxTotalEncodedBytes, maxArtifacts: limits.maxArtifacts }
+			: undefined;
 		if (
 			value.objectId !== objectId ||
 			value.pinnedGenesisAnchorDigest !== genesis ||
-			!same(capacity(value.capacity), c)
+			!same(limits, { ...c, ...budget })
 		) {
 			throw failure("ARCHIVE_SCOPE_OR_POLICY_MISMATCH");
 		}
@@ -636,15 +698,6 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 		integer(value.storedArtifacts);
 		integer(value.storedArtifactMetadataBytes);
 		integer(value.storedIndexMetadataBytes);
-		if (
-			integer(value.storedArtifacts) > c.maxArtifacts ||
-			sum(
-				sum(integer(value.storedArtifactBytes), integer(value.storedArtifactMetadataBytes)),
-				integer(value.storedIndexMetadataBytes)
-			) > c.maxTotalEncodedBytes
-		) {
-			throw failure("ARCHIVE_CORRUPT");
-		}
 		if (value.lastCompleted !== null) {
 			const last = fields(value.lastCompleted, ["intentDigest", "declaration", "expected", "target"]);
 			digest(last.intentDigest);
@@ -720,23 +773,17 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 				throw failure("ARCHIVE_CORRUPT");
 			}
 		}
-		const captured = value as unknown as Control;
+		const kept = fields(value.kept, ["firstLeafIndex", "firstOrdinal"]);
 		if (
-			sum(
-				captured.storedArtifacts,
-				sum(captured.pending?.reservedArtifacts ?? 0, captured.capacityPromise?.reservedArtifacts ?? 0)
-			) > c.maxArtifacts ||
-			sum(
-				sum(sum(captured.storedArtifactBytes, captured.storedArtifactMetadataBytes), captured.storedIndexMetadataBytes),
-				sum(
-					c.maxControlBytes,
-					sum(captured.pending?.reservedBytes ?? 0, captured.capacityPromise?.reservedEncodedBytes ?? 0)
-				)
-			) > c.maxTotalEncodedBytes
+			integer(kept.firstOrdinal) < integer(kept.firstLeafIndex) ||
+			(kept.firstLeafIndex === 0) !== (kept.firstOrdinal === 0) ||
+			(kept.firstLeafIndex as number) > ((value.lastCompleted as Control["lastCompleted"])?.expected.size ?? 0)
 		) {
 			throw failure("ARCHIVE_CORRUPT");
 		}
-		return { ...value, position: p, frontier } as unknown as Control;
+		const control = { ...value, position: p, frontier, kept: Object.freeze(kept) } as unknown as Control;
+		if (!fits(control, limits)) throw failure("ARCHIVE_CORRUPT");
+		return control;
 	};
 
 	// Initialize or validate durable control state before returning the handle.
@@ -752,6 +799,7 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 					capacity: c,
 					position: { revision: 0, root: hex(accumulator.root()), size: 0, lastOrdinal: -1 },
 					frontier: accumulator.snapshot(),
+					kept: COMPLETE_ARCHIVE,
 					storedArtifactBytes: 0,
 					storedArtifacts: 0,
 					storedArtifactMetadataBytes: 0,
@@ -762,7 +810,7 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 				});
 			});
 		}
-		await transact(false, (tx) => load(tx));
+		await transact(false, (tx) => load(tx, true));
 	} catch (cause) {
 		await closeDatabase().catch(() => undefined);
 		throw cause;
@@ -947,9 +995,120 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 			maxControlByteLength: c.maxControlBytes,
 		});
 
+	/**
+	 * Deletes the oldest segments, in the caller's transaction, until it has enough or reaches the last completed
+	 * append: a close that is being recovered reads that one again.
+	 * @param tx - The write transaction.
+	 * @param control - The control record; its totals and `kept` follow each deletion.
+	 * @param segments - The most to delete.
+	 * @param enough - Whether to stop.
+	 * @returns How many segments were deleted.
+	 */
+	async function deleteOldest(
+		tx: IDBTransaction,
+		control: Control,
+		segments: number,
+		enough: () => boolean
+	): Promise<number> {
+		const newest = control.lastCompleted?.expected.size ?? 0;
+		const artifacts = tx.objectStore(STORE_ARTIFACTS);
+		const leaves = tx.objectStore(STORE_LEAVES);
+		const nodes = tx.objectStore(STORE_NODES);
+		const drop = async (id: string): Promise<void> => {
+			const reference = await lookupArtifact(tx, id);
+			await idbRequest(artifacts.delete(id));
+			control.storedArtifacts--;
+			control.storedArtifactBytes -= reference.byteLength;
+			control.storedArtifactMetadataBytes -= metadataCharge(reference);
+		};
+		let deleted = 0;
+		for (; deleted < segments && control.kept.firstLeafIndex < newest && !enough(); deleted++) {
+			const index = control.kept.firstLeafIndex;
+			const leaf = (await idbRequest(leaves.get(index))) as Partial<LeafRow> | undefined;
+			if (typeof leaf?.digest !== "string" || leaf.startOrdinal !== control.kept.firstOrdinal) {
+				throw failure("ARCHIVE_CORRUPT");
+			}
+			const entry = entryFields(await readArtifact(tx, await lookupArtifact(tx, leaf.digest)));
+			const segment = digest(entry.segmentDigest);
+			const descriptor = decode(await readArtifact(tx, await lookupArtifact(tx, segment)), c.maxArtifactBytes);
+			const chunks = (descriptor as { chunks?: unknown }).chunks;
+			if (!Array.isArray(chunks)) throw failure("ARCHIVE_CORRUPT");
+			for (const chunk of chunks) await drop(digest((chunk as { digest?: unknown }).digest));
+			await drop(segment);
+			await drop(leaf.digest);
+			await idbRequest(leaves.delete(index));
+			control.storedIndexMetadataBytes -= integer(leaf.charge);
+			for (const { start, size } of deletedArchiveIndexNodes(index + 1)) {
+				const row = (await idbRequest(nodes.get([start, size]))) as Partial<NodeRow> | undefined;
+				await idbRequest(nodes.delete([start, size]));
+				control.storedIndexMetadataBytes -= integer(row?.charge);
+			}
+			control.kept = Object.freeze({ firstLeafIndex: index + 1, firstOrdinal: sum(integer(leaf.endOrdinal), 1) });
+		}
+		return deleted;
+	}
+
+	const wantsTrim = (control: Control): boolean =>
+		whenFull === "delete-oldest" &&
+		freeArchiveCapacity(control, c).bytes < rollingArchiveHeadroom(c) &&
+		control.kept.firstLeafIndex < (control.lastCompleted?.expected.size ?? 0);
+
+	/** A small share of a small archive, so that a tight budget still keeps as much as it can. */
+	const trimBatch = (control: Control): number =>
+		Math.min(TRIM_SEGMENTS, Math.ceil((control.position.size - control.kept.firstLeafIndex) / 64));
+	/** A reservation or an append that the background deletion did not make room for makes it itself. */
+	const makeRoom = async (tx: IDBTransaction, control: Control): Promise<void> => {
+		if (whenFull === "delete-oldest") {
+			await deleteOldest(tx, control, Number.MAX_SAFE_INTEGER, () => fits(control, control.capacity));
+		}
+	};
+
+	/**
+	 * Gives up some of the oldest segments for a full disk, within the share allowed for it.
+	 * @param segments - The most to delete now.
+	 * @returns Whether any was deleted.
+	 */
+	async function giveUpOldest(segments: number): Promise<boolean> {
+		const deleted = await transactOnce(true, async (tx) => {
+			const control = await load(tx);
+			const { size } = control.position;
+			if (diskFull?.archived !== size) {
+				diskFull = { archived: size, share: Math.ceil((size - control.kept.firstLeafIndex) / DISK_FULL_SHARE) };
+			}
+			const count = await deleteOldest(tx, control, Math.min(segments, diskFull.share), () => false);
+			if (count > 0) await save(tx, control);
+			return count;
+		});
+		if (diskFull !== undefined) diskFull.share -= deleted;
+		return deleted > 0;
+	}
+
+	// Moves a reopened archive to this handle's budget. A crash in between leaves a valid archive of the old one.
+	try {
+		let done = same((await transact(false, (tx) => load(tx, true))).capacity, c);
+		while (!done) {
+			done = await transact(true, async (tx) => {
+				const control = await load(tx, true);
+				const deleted =
+					whenFull === "delete-oldest" ? await deleteOldest(tx, control, SHRINK_SEGMENTS, () => fits(control, c)) : 0;
+				const fitting = fits(control, c);
+				if (!fitting && deleted === 0) {
+					throw Object.assign(failure("ARCHIVE_CAPACITY"), { capacityKind: "reopened-below-stored-size" });
+				}
+				if (fitting) control.capacity = c;
+				await save(tx, control);
+				return fitting;
+			});
+		}
+	} catch (cause) {
+		await closeDatabase().catch(() => undefined);
+		throw cause;
+	}
+
 	const status = (control: Control): ArchiveStorageStatus => ({
 		maxControlByteLength: c.maxControlBytes,
 		position: control.position,
+		kept: control.kept,
 		storedArtifactBytes: control.storedArtifactBytes,
 		storedArtifacts: control.storedArtifacts,
 		storedArtifactMetadataBytes: control.storedArtifactMetadataBytes,
@@ -1097,12 +1256,13 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 								),
 							},
 						});
-						encodeControl({ ...control, pending: sizePending(currentDeclaration, currentTarget, currentBytes) });
+						const widest = { ...control, kept: WIDEST_KEPT };
+						encodeControl({ ...widest, pending: sizePending(currentDeclaration, currentTarget, currentBytes) });
 						if (captured.continuation.artifactCount !== 0) {
 							const continuation = sizeDeclaration(captured.continuation, currentTarget, sum(captured.sourceEpoch, 1));
 							const target = sizeTarget(currentTarget, captured.continuation);
 							encodeControl({
-								...control,
+								...widest,
 								position: currentTarget,
 								lastCompleted: {
 									intentDigest: "0".repeat(64),
@@ -1113,6 +1273,7 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 								pending: sizePending(continuation, target, continuationBytes),
 							});
 						}
+						await makeRoom(tx, control);
 						await save(tx, control);
 						return publicPromise(control.capacityPromise);
 					}),
@@ -1215,7 +1376,6 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 								await readArtifact(tx, artifact);
 							}
 						}
-						if (sum(control.storedArtifacts, newArtifacts) > c.maxArtifacts) throw failure("ARCHIVE_CAPACITY");
 						let size = control.position.size;
 						for (const artifact of captured.indexEntries) {
 							reserve = sum(
@@ -1286,6 +1446,7 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 						};
 						encodeControl({
 							...control,
+							kept: WIDEST_KEPT,
 							storedArtifactBytes: Number.MAX_SAFE_INTEGER,
 							storedArtifactMetadataBytes: Number.MAX_SAFE_INTEGER,
 							storedArtifacts: Number.MAX_SAFE_INTEGER,
@@ -1306,6 +1467,7 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 						});
 						encodeControl({
 							...control,
+							kept: WIDEST_KEPT,
 							storedArtifactBytes: Number.MAX_SAFE_INTEGER,
 							storedArtifactMetadataBytes: Number.MAX_SAFE_INTEGER,
 							storedArtifacts: Number.MAX_SAFE_INTEGER,
@@ -1315,6 +1477,7 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 							pending: null,
 							lastCompleted: { intentDigest: id, declaration: captured, expected: control.position, target },
 						});
+						await makeRoom(tx, control);
 						await save(tx, control);
 						return { intentDigest: id, phase: "writing" as const };
 					});
@@ -1549,6 +1712,7 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 				async () => {
 					if (reads.size >= c.maxReadHandles) throw failure("ARCHIVE_CAPACITY");
 					const held = await reservations.acquire({ objectId });
+					let kept = COMPLETE_ARCHIVE;
 					let released = false;
 					let releaseTask: Promise<void> | undefined;
 					const readJobs = new Set<Promise<unknown>>();
@@ -1558,6 +1722,7 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 						if (closed || released) throw failure("ARCHIVE_READ_REVOKED");
 						const loaded = await transact(false, (tx) => load(tx));
 						if (!same(loaded.position, captured)) throw failure("ARCHIVE_STALE_POSITION");
+						kept = loaded.kept;
 					};
 					const read = <T>(operation: (tx: IDBTransaction) => Promise<T>, capture?: () => void): Promise<T> => {
 						if (released || closed) return Promise.reject(failure("ARCHIVE_READ_REVOKED"));
@@ -1584,6 +1749,9 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 					};
 					const handle: ArchiveStorageRead = {
 						position: captured,
+						get kept() {
+							return kept;
+						},
 						readIndexFrontier: () =>
 							read(async (tx) => {
 								const frontier = (await load(tx)).frontier;
@@ -1680,6 +1848,18 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 				}
 			);
 		},
+
+		trim: (): Promise<ArchiveTrimResult> =>
+			admit(async () => {
+				const before = await transact(false, (tx) => load(tx));
+				if (!wantsTrim(before)) return Object.freeze({ deletedSegments: 0, kept: before.kept, more: false });
+				return transact(true, async (tx) => {
+					const control = await load(tx);
+					const deletedSegments = await deleteOldest(tx, control, trimBatch(control), () => false);
+					await save(tx, control);
+					return Object.freeze({ deletedSegments, kept: control.kept, more: wantsTrim(control) });
+				});
+			}),
 
 		close: closeDatabase,
 	};

@@ -766,9 +766,7 @@ test("native archive reopen never recreates lost storage and rejects foreign sco
 			capacity,
 		})
 	).toThrow(/MISMATCH/);
-	expect(() => open(file, "reopen", { ...capacity, maxTotalEncodedBytes: capacity.maxTotalEncodedBytes + 1 })).toThrow(
-		/MISMATCH/
-	);
+	expect(() => open(file, "reopen", { ...capacity, maxReadHandles: capacity.maxReadHandles + 1 })).toThrow(/MISMATCH/);
 	expect(controlBytes(file)).toEqual(before);
 	expect((await open(file, "reopen").inspect()).position.size).toBe(0);
 });
