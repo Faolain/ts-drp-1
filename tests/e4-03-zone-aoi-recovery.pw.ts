@@ -112,16 +112,16 @@ async function emulateLoss(session: CDPSession, packetLoss: number): Promise<rea
 }
 
 function decodeProjectionPacket(bytes: Uint8Array): ProjectionPacket | undefined {
-	if (bytes.byteLength < 25 || bytes[0] !== 1 || (bytes[1] !== 1 && bytes[1] !== 2)) return undefined;
+	if (bytes.byteLength < 33 || bytes[0] !== 1 || (bytes[1] !== 1 && bytes[1] !== 2)) return undefined;
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	const recordCount = view.getUint8(24);
 	const chunkIndex = view.getUint8(22);
 	const chunkCount = view.getUint8(23);
-	if (bytes.byteLength !== 25 + recordCount * 17 || chunkCount < 1 || chunkCount > 32 || chunkIndex >= chunkCount) {
+	if (bytes.byteLength !== 33 + recordCount * 17 || chunkCount < 1 || chunkCount > 32 || chunkIndex >= chunkCount) {
 		return undefined;
 	}
 	for (let index = 0; index < recordCount; index += 1) {
-		const offset = 25 + index * 17;
+		const offset = 33 + index * 17;
 		const operation = view.getUint8(offset);
 		if (operation !== 1 && operation !== 2) return undefined;
 		if (operation === 2 && (view.getInt32(offset + 9, false) !== 0 || view.getInt32(offset + 13, false) !== 0)) {
@@ -143,7 +143,7 @@ function decodeProjectionPacket(bytes: Uint8Array): ProjectionPacket | undefined
 function projectionPacketFromCarrier(carrier: readonly number[]): ProjectionPacket | undefined {
 	const bytes = Uint8Array.from(carrier);
 	const matches: ProjectionPacket[] = [];
-	for (let offset = 0; offset <= bytes.byteLength - 25; offset += 1) {
+	for (let offset = 0; offset <= bytes.byteLength - 33; offset += 1) {
 		const decoded = decodeProjectionPacket(bytes.subarray(offset));
 		if (decoded !== undefined) matches.push(decoded);
 	}

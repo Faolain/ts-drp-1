@@ -25,7 +25,9 @@ interface DeliveredFrame extends PublishInput {
 	readonly sequence: number;
 }
 
-type DecodedFrame = Omit<DeliveredFrame, "sender">;
+interface DecodedFrame extends Omit<DeliveredFrame, "sender"> {
+	readonly start: number;
+}
 
 interface EphemeralStats {
 	readonly delivered: number;
@@ -214,6 +216,7 @@ describe("Track E1 post-closure correction", () => {
 					key,
 					payload: bytes(`${sender}:${key}`),
 					sequence,
+					start: 1,
 				})
 			);
 		};
@@ -259,6 +262,7 @@ describe("Track E1 post-closure correction", () => {
 				key: "remote",
 				payload: bytes("remote-before-close"),
 				sequence: 1,
+				start: 1,
 			})
 		);
 		expect(bob.stats()).toMatchObject({
@@ -538,6 +542,7 @@ describe.skipIf(!channelAvailable)("Track E1 shared ephemeral channel", () => {
 				key: "primary",
 				payload: bytes("alice-primary-10"),
 				sequence: 10,
+				start: 1,
 			})
 		);
 		bus.inject(
@@ -548,6 +553,7 @@ describe.skipIf(!channelAvailable)("Track E1 shared ephemeral channel", () => {
 				key: "secondary",
 				payload: bytes("alice-secondary-1"),
 				sequence: 1,
+				start: 1,
 			})
 		);
 
@@ -572,19 +578,12 @@ describe.skipIf(!channelAvailable)("Track E1 shared ephemeral channel", () => {
 		bus.authorize("bob", "alice");
 		const delivered: DeliveredFrame[] = [];
 		let replayedDuringCallback = false;
-		bob.subscribe((frame) => {
+		bob.subscribe(() => {
 			if (!replayedDuringCallback) {
 				replayedDuringCallback = true;
-				bus.inject(
-					"bob",
-					"alice",
-					module.encodeEphemeralFrame({
-						class: frame.class,
-						key: frame.key,
-						payload: frame.payload,
-						sequence: frame.sequence,
-					})
-				);
+				const received = bus.sent().at(-1)?.bytes;
+				if (received === undefined) throw new Error("missing controlled frame");
+				bus.inject("bob", "alice", received);
 			}
 		});
 		bob.subscribe((frame) => delivered.push(frame));
@@ -685,6 +684,7 @@ describe.skipIf(!channelAvailable)("Track E1 shared ephemeral channel", () => {
 				key: "avatar",
 				payload: new Uint8Array(256),
 				sequence: 1,
+				start: 1,
 			})
 		);
 
@@ -814,6 +814,7 @@ describe.skipIf(!channelAvailable)("Track E1 shared ephemeral channel", () => {
 			key: "avatar",
 			payload: bytes("frame"),
 			sequence: 7,
+			start: 1,
 		});
 		const decoded = module.decodeEphemeralFrame(encoded);
 		expect(decoded).toMatchObject({
@@ -828,6 +829,7 @@ describe.skipIf(!channelAvailable)("Track E1 shared ephemeral channel", () => {
 				key: null,
 				payload: bytes("frame"),
 				sequence: 0,
+				start: 0,
 			})
 		).toThrow();
 		expect(() =>
@@ -836,6 +838,7 @@ describe.skipIf(!channelAvailable)("Track E1 shared ephemeral channel", () => {
 				key: null,
 				payload: bytes("frame"),
 				sequence: 0,
+				start: 0,
 				unexpected: true,
 			} as DecodedFrame)
 		).toThrow();
@@ -845,6 +848,7 @@ describe.skipIf(!channelAvailable)("Track E1 shared ephemeral channel", () => {
 				key: "extra",
 				payload: bytes("frame"),
 				sequence: 0,
+				start: 0,
 			})
 		).toThrow();
 		expect(() =>
@@ -853,6 +857,7 @@ describe.skipIf(!channelAvailable)("Track E1 shared ephemeral channel", () => {
 				key: null,
 				payload: bytes("frame"),
 				sequence: 1,
+				start: 1,
 			})
 		).toThrow();
 		expect(() =>
@@ -861,6 +866,7 @@ describe.skipIf(!channelAvailable)("Track E1 shared ephemeral channel", () => {
 				key: "avatar",
 				payload: bytes("frame"),
 				sequence: Number.MAX_SAFE_INTEGER + 1,
+				start: 1,
 			})
 		).toThrow();
 		expect(() => module.decodeEphemeralFrame(encoded.subarray(0, encoded.length - 1))).toThrow();

@@ -56,7 +56,7 @@ it("uses exact distances at heap replacement and validates entries even after th
 });
 
 it("interleaves leaves and upserts by ID across chunks and keeps the original keyframe as the base", () => {
-	const sender = createAoiProjectionSender({ generation: 1, maxPayloadBytes: 25 + 2 * 17 });
+	const sender = createAoiProjectionSender({ generation: 1, maxPayloadBytes: 33 + 2 * 17 });
 	const item = (entityId: number, sequence = 1): EntityDelta => ({ entityId, sequence, x: entityId, y: -entityId });
 	const entities = [item(9), item(3), item(7), item(1), item(5)];
 	sender.encode({ sequence: 0, entities });
@@ -64,7 +64,7 @@ it("interleaves leaves and upserts by ID across chunks and keeps the original ke
 	const records = changes.flatMap((bytes) => {
 		const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 		return Array.from({ length: view.getUint8(24) }, (_, i) => {
-			const p = 25 + i * 17;
+			const p = 33 + i * 17;
 			return [
 				view.getUint8(p),
 				view.getUint32(p + 1),
@@ -86,7 +86,7 @@ it("interleaves leaves and upserts by ID across chunks and keeps the original ke
 	]);
 	const same = sender.encode({ sequence: 2, entities });
 	expect(same).toHaveLength(1);
-	expect(same[0]?.byteLength).toBe(25);
+	expect(same[0]?.byteLength).toBe(33);
 	const sparse = [item(1), item(2)];
 	sparse.length = 3;
 	expect(() => sender.encode({ sequence: 3, entities: sparse })).toThrow(TypeError);
@@ -158,10 +158,10 @@ it("rejects sparse arrays with holes at start, middle, or end on createAoiProjec
 
 	// Reject on initial keyframe batch AND after an established keyframe (delta merge path).
 	for (const sparse of [startHole, middleHole, endHole, allHoles]) {
-		const freshSender = createAoiProjectionSender({ generation: 1, maxPayloadBytes: 25 + 4 * 17 });
+		const freshSender = createAoiProjectionSender({ generation: 1, maxPayloadBytes: 33 + 4 * 17 });
 		expect(() => freshSender.encode({ sequence: 0, entities: sparse })).toThrow(TypeError);
 
-		const deltaSender = createAoiProjectionSender({ generation: 1, maxPayloadBytes: 25 + 4 * 17 });
+		const deltaSender = createAoiProjectionSender({ generation: 1, maxPayloadBytes: 33 + 4 * 17 });
 		expect(deltaSender.encode({ sequence: 0, entities: [item(1), item(3)] })).toHaveLength(1);
 		expect(() => deltaSender.encode({ sequence: 1, entities: sparse })).toThrow(TypeError);
 		// Rejected call MUST NOT advance sender sequence or corrupt subsequent valid deltas.

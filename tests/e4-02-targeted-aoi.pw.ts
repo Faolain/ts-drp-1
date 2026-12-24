@@ -10,7 +10,7 @@ const ZONE_SOURCE = readFileSync("examples/grid/src/v3-zone.ts", "utf8");
 const ROUTE_HEADER_BYTES = 33;
 // Compact v4 ephemeral frame header: 1 B version (4) + 1 B flags/class + 32 B contextTag + 1 B epoch varint (saves 54 B vs v3).
 const COMPACT_EPHEMERAL_HEADER_BYTES = 35;
-const PROJECTION_HEADER_BYTES = 25;
+const PROJECTION_HEADER_BYTES = 33;
 const PROJECTION_RECORD_BYTES = 17;
 const MAX_ENTITY_COUNT = 32;
 
@@ -55,7 +55,9 @@ interface ZoneSnapshot {
 		readonly routedBytesSent: number;
 	}>;
 	readonly ready: boolean;
+	readonly transientPositions: Readonly<Record<string, Readonly<{ readonly x: number; readonly y: number }>>>;
 	readonly zoneId: string;
+	readonly transportPeerAuthors: readonly { readonly peerId: string }[];
 }
 
 interface ZoneApi {
@@ -283,5 +285,73 @@ test("one real observer receives 32 targeted entities below the routed downstrea
 		}
 	} finally {
 		await Promise.all([creatorContext.close(), observerContext.close(), excludedContext.close()]);
+	}
+});
+
+test("a player who moved, reloaded the page and rejoined is seen on the first key press", async ({ browser }) => {
+	test.setTimeout(120_000);
+	const creatorContext = await browser.newContext();
+	const memberContext = await browser.newContext();
+	await Promise.all([
+		installGridRoomHeadAuthority([creatorContext]),
+		installGridRoomHeadAuthority([memberContext], undefined, "create-then-reopen"),
+	]);
+	// Grid sends each move once, and only to players on the zone's list, which can arrive after the link.
+	const linked = async (page: Page, peerId: string): Promise<void> => {
+		await expect
+			.poll(
+				async () => {
+					const { rawTransport, transportPeerAuthors } = await zone(page);
+					return (
+						rawTransport.links.some((link) => link.peerId === peerId) &&
+						transportPeerAuthors.some((entry) => entry.peerId === peerId)
+					);
+				},
+				{ timeout: 30_000 }
+			)
+			.toBe(true);
+	};
+	const join = async (page: Page, invite: string): Promise<void> => {
+		await page.evaluate(async (value) => {
+			const api = window.__TS_DRP_V3_ZONE__;
+			if (api === undefined) throw new Error("E402_ZONE_API_ABSENT");
+			await api.join(value);
+		}, invite);
+	};
+	try {
+		const creator = await creatorContext.newPage();
+		await openGrid(creator);
+		await waitForPeerReady(creator);
+		const member = await memberContext.newPage();
+		await openGrid(member);
+		await waitForPeerReady(member);
+		const creatorPeerId = (await zone(creator)).localPeerId;
+		const { enrollment, localPeerId: memberPeerId } = await zone(member);
+		const seen = async (): Promise<unknown> => (await zone(creator)).transientPositions[memberPeerId];
+		await creator.evaluate(async (value) => {
+			const api = window.__TS_DRP_V3_ZONE__;
+			if (api === undefined) throw new Error("E402_ZONE_API_ABSENT");
+			await api.create([value]);
+		}, enrollment);
+		const { invite } = await zone(creator);
+		await join(member, invite);
+		await linked(member, creatorPeerId);
+		await linked(creator, memberPeerId);
+		for (let x = 1; x <= 10; x += 1) {
+			await member.keyboard.press("d");
+			await expect.poll(seen).toEqual({ x, y: 0 });
+		}
+
+		// The creator keeps its page, and with it what it remembers of the member's ten moves.
+		await openGrid(member);
+		await waitForPeerReady(member);
+		expect((await zone(member)).localPeerId).toBe(memberPeerId);
+		await join(member, invite);
+		await linked(member, creatorPeerId);
+		await linked(creator, memberPeerId);
+		await member.keyboard.press("w");
+		await expect.poll(seen).toEqual({ x: 0, y: 1 });
+	} finally {
+		await Promise.all([creatorContext.close(), memberContext.close()]);
 	}
 });

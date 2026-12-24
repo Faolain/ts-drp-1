@@ -807,8 +807,8 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 					send: (input: { bytes: Uint8Array; recipients: "all" | readonly string[] }) => {
 						expect(input.bytes[0]).toBe(EPHEMERAL_COMPACT_WIRE_VERSION);
 						expect(inspectEphemeralDeliveryClass(input.bytes)).toBe("unreliable-sequenced");
-						if (input.bytes.byteLength === 73) steadyV4Bytes = 73;
-						if (input.bytes.byteLength === 105) rolloverV4Bytes = 105;
+						if (input.bytes.byteLength === 80) steadyV4Bytes = 80;
+						if (input.bytes.byteLength === 112) rolloverV4Bytes = 112;
 						const cur = requireAuthority(peerId);
 						const targets =
 							input.recipients === "all"
@@ -860,7 +860,7 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 		const t0 = clock();
 		for (let tick = 0; tick < totalTicks; tick++) {
 			// At tick 55: Creator adopts Epoch 1 (revoking peer-revoked) while Writer is still on Epoch 0!
-			// Creator continues streaming at 128 Hz with compact v4 prevContextTag (105 B) while Writer is on Epoch 0.
+			// Creator continues streaming at 128 Hz with compact v4 prevContextTag (112 B) while Writer is on Epoch 0.
 			if (tick === 55) {
 				authorities.set("peer-c", authFor(1));
 			}
@@ -950,8 +950,8 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 		// Cross-room frame with valid sender but wrong room contextTag must be rejected as authorityMismatch!
 		expect(chWriter.stats().authorityMismatch).toBeGreaterThanOrEqual(1);
 		expect(requireDelivered("peer-w").filter((f) => f.sender === "peer-c").length).toBe(wDelivered);
-		expect(steadyV4Bytes).toBe(73);
-		expect(rolloverV4Bytes).toBe(105);
+		expect(steadyV4Bytes).toBe(80);
+		expect(rolloverV4Bytes).toBe(112);
 		expect(wan.droppedLoss).toBeGreaterThan(0);
 		expect(wan.reordered).toBeGreaterThan(0);
 		expect(wan.duplicated).toBeGreaterThan(0);

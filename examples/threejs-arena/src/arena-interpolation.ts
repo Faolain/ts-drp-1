@@ -80,14 +80,13 @@ export function createRemoteAvatarTrack(
 
 /**
  * Ingests a newer 3D pose sample into an existing remote avatar track.
- * Rejects stale/older sequence numbers (defensive double check beyond `@ts-drp/ephemeral`).
+ * `@ts-drp/ephemeral` already refuses poses that are older than the last one. `pose.seq` can't tell:
+ * a player who reloads the page counts from 1 again.
  * @param track - Mutable remote avatar state.
  * @param pose - Validated incoming pose frame.
  * @param nowMs - Current wall clock milliseconds.
- * @returns True if the sample updated the target state.
  */
-export function applyRemoteAvatarPose(track: InterpolatedAvatarState, pose: ArenaPosePayload, nowMs: number): boolean {
-	if (pose.seq <= track.lastSeq && pose.seq > 0) return false;
+export function applyRemoteAvatarPose(track: InterpolatedAvatarState, pose: ArenaPosePayload, nowMs: number): void {
 	const dx = pose.x - track.x;
 	const dy = pose.y - track.y;
 	const dz = pose.z - track.z;
@@ -114,7 +113,6 @@ export function applyRemoteAvatarPose(track: InterpolatedAvatarState, pose: Aren
 	track.lastReceivedAtMs = nowMs;
 	track.lastAgeMs = Math.max(0, Math.min(5_000, nowMs - pose.sentAtMs));
 	track.framesReceived += 1;
-	return true;
 }
 
 /**

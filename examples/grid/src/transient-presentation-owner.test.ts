@@ -186,6 +186,7 @@ async function fixture(transient = true): Promise<{
 				class: "unreliable-sequenced",
 				key: "recipient",
 				sequence,
+				start: 1,
 				payload: payload ?? encodeEntityDeltaBatch([{ entityId: 0, sequence, x, y: 2 }]),
 			}),
 		});
