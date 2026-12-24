@@ -57,6 +57,7 @@ interface ZoneSnapshot {
 	readonly ready: boolean;
 	readonly transientPositions: Readonly<Record<string, Readonly<{ readonly x: number; readonly y: number }>>>;
 	readonly zoneId: string;
+	readonly transportPeerAuthors: readonly { readonly peerId: string }[];
 }
 
 interface ZoneApi {
@@ -295,10 +296,20 @@ test("a player who moved, reloaded the page and rejoined is seen on the first ke
 		installGridRoomHeadAuthority([creatorContext]),
 		installGridRoomHeadAuthority([memberContext], undefined, "create-then-reopen"),
 	]);
+	// Grid sends each move once, and only to players on the zone's list, which can arrive after the link.
 	const linked = async (page: Page, peerId: string): Promise<void> => {
 		await expect
-			.poll(async () => (await zone(page)).rawTransport.links.map((link) => link.peerId), { timeout: 30_000 })
-			.toContain(peerId);
+			.poll(
+				async () => {
+					const { rawTransport, transportPeerAuthors } = await zone(page);
+					return (
+						rawTransport.links.some((link) => link.peerId === peerId) &&
+						transportPeerAuthors.some((entry) => entry.peerId === peerId)
+					);
+				},
+				{ timeout: 30_000 }
+			)
+			.toBe(true);
 	};
 	const join = async (page: Page, invite: string): Promise<void> => {
 		await page.evaluate(async (value) => {
