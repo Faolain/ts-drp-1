@@ -243,6 +243,7 @@ import {
 	type ArchiveSegmentFetchResult,
 	type ArchiveSegmentTransport,
 	type ArchiveSegmentWireHandler,
+	combineMissingSegment,
 	type CompositeArchiveSegmentTransport,
 	type CompositeArchiveTransportTelemetry,
 	createArchiveStorageSegmentProvider,
@@ -265,6 +266,11 @@ import type {
 import type { CertifiedV3RoomSession, CreateCertifiedV3RoomSessionInput } from "./internal/certified-live.js";
 import { beginForegroundWork, createWorkCheckpoint, yieldToHost } from "./internal/cooperative-work.js";
 import { permitsStagedCreatorCheckpointFloorAdvance } from "./internal/creator-adoption-intent.js";
+import {
+	type CreatorArchiveKeeper,
+	keepCreatorArchive,
+	type V3RoomHistoryStorageStatus,
+} from "./internal/creator-archive-keeper.js";
 import { CREATOR_BOOTSTRAP_LIMITS } from "./internal/creator-capacity.js";
 import {
 	createCreatorClosedRollbackProofAccounting,
@@ -1309,6 +1315,17 @@ export interface V3RoomSession<Projection extends V3RoomProjectionAuthority = V3
 	 * @returns Unsubscribe.
 	 */
 	onAdopted?(listener: (adoption: V3RoomCreatorAdoption) => void): () => void;
+	/**
+	 * Creator: whether the room's history can still be saved. While it cannot, the room accepts no message, from
+	 * anyone, and closes no epoch; nothing is lost, and it continues by itself once there is room again (received
+	 * moves it had to refuse are kept, within its input bounds, and admitted then).
+	 */
+	historyStorage?(): V3RoomHistoryStorageStatus;
+	/**
+	 * Every change of `historyStorage()`. A listener's throw is contained.
+	 * @returns Unsubscribe.
+	 */
+	onHistoryStorage?(listener: (status: V3RoomHistoryStorageStatus) => void): () => void;
 	/**
 	 * Sync before sending: "current" once this session may sign new moves. A writer that reopened
 	 * its own lineage from storage is "not-yet-current" until it installs a creator successor in this
@@ -5089,6 +5106,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	if (releaseOwnedRoomHeadAuthority !== undefined) creatorCloseStoreClosers.push(releaseOwnedRoomHeadAuthority);
 	if (browserWriterLock !== undefined) creatorCloseStoreClosers.push(() => browserWriterLock.release());
 	let creatorArchiveTask: Promise<NonNullable<BindCreatorLiveCloseInput["archive"]>> | undefined;
+	let creatorArchiveKeeper: CreatorArchiveKeeper | undefined;
 	let localArchiveProvider: ArchiveSegmentTransport | undefined;
 	const genesisArchiveRootDigest = ((): string => {
 		try {
@@ -5120,10 +5138,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				exactRecord(opened, ["store", "limits"]) ?? exactRecord(opened, ["store", "limits", "schemaVersion"]);
 			if (record === undefined || record.store === null || typeof record.store !== "object")
 				throw new TypeError("v3 creator archive custody is unavailable");
-			const store = record.store as NonNullable<BindCreatorLiveCloseInput["archive"]>["store"];
-			const close = store.close;
-			if (typeof close !== "function") throw new TypeError("v3 creator archive cannot join close");
-			creatorCloseStoreClosers.push(() => Reflect.apply(close, store, []));
+			const archive = record.store as NonNullable<BindCreatorLiveCloseInput["archive"]>["store"];
+			if (typeof archive.close !== "function") throw new TypeError("v3 creator archive cannot join close");
+			// Every use of the archive by this room passes through its keeper.
+			const keeper = keepCreatorArchive(archive);
+			const store = keeper.store;
+			creatorCloseStoreClosers.push(() => store.close());
+			creatorArchiveKeeper = keeper;
 			const rawSchemaVersion = record.schemaVersion;
 			if (rawSchemaVersion !== undefined && rawSchemaVersion !== 1 && rawSchemaVersion !== 2) {
 				throw new TypeError("v3 creator archive schemaVersion is invalid");
@@ -13364,6 +13385,16 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			}
 		};
 	}
+	// A step of a close that failed for want of storage in any of the room's stores is the keeper's to report.
+	const watchStorage = <Result>(step: Promise<Result>, completes = false): Promise<Result> => {
+		step.then(
+			() => {
+				if (completes) creatorArchiveKeeper?.closeSucceeded();
+			},
+			(error: unknown) => creatorArchiveKeeper?.closeFailed(error)
+		);
+		return step;
+	};
 	// One creator close of the current epoch, in the lifetime FIFO. A creator restore currency check
 	// decides first (sealing signs with the finality key); a refused creator never seals. From its
 	// request until its transition starts it is counted in `sealsWaiting`, so a creator lull ahead of
@@ -13383,7 +13414,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			started();
 			throw error;
 		}
-		return closing.finally(started);
+		return watchStorage(closing.finally(started));
 	};
 	// A close is final once it returns: its epoch cannot be closed again. What follows it (serving the
 	// successor here, the adoption after it) can still fail, and a retried seal then resumes from this
@@ -13472,7 +13503,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				joinedRetryAdoption = undefined;
 				return joined;
 			}
-			return adoptCreatorSuccessor(options);
+			return watchStorage(adoptCreatorSuccessor(options), true);
 		},
 		installCreatorSuccessor,
 		exportCreatorSuccessor: () =>
@@ -13481,7 +13512,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				assertSessionOpen();
 				// A migrated source seals and adopts on its target, so the successor it serves is the target's.
 				if (redirectedSession !== undefined) return redirectedSession.exportCreatorSuccessor();
-				return asHostForeground(serveSuccessor);
+				return watchStorage(asHostForeground(serveSuccessor));
 			}, true),
 		authority(): V3RoomSuccessorAuthority | null {
 			return redirectedSession?.authority() ?? successorProjectionAuthority;
@@ -14000,7 +14031,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 										reason: "leaf beyond certified archiveIndexSize",
 									});
 								}
-								let lastReason = "no connected peer served the requested archive segment";
+								const missing: Exclude<ArchiveSegmentFetchResult, { status: "ok" }>[] = [];
 								for (const peerId of resolveCandidatePeers()) {
 									const result = await transport.requestArchiveSegment(
 										peerId,
@@ -14016,9 +14047,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 										req.signal === undefined ? {} : { signal: req.signal }
 									);
 									if (result.status === "ok") return result;
-									if (result.reason !== undefined) lastReason = result.reason;
+									missing.push(result);
 								}
-								return Object.freeze({ status: "unavailable" as const, reason: lastReason });
+								return combineMissingSegment(missing, "no connected peer served the requested archive segment");
 							},
 						})
 					: undefined;
@@ -14053,13 +14084,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 							reason: "leaf beyond certified archiveIndexSize",
 						});
 					}
-					let lastReason = "no archive source configured";
+					const missing: Exclude<ArchiveSegmentFetchResult, { status: "ok" }>[] = [];
 					for (const source of sources) {
 						const result = await source.getSegment(req);
 						if (result.status === "ok") return result;
-						if (result.reason !== undefined) lastReason = result.reason;
+						missing.push(result);
 					}
-					return Object.freeze({ status: "unavailable" as const, reason: lastReason });
+					return combineMissingSegment(missing, "no archive source configured");
 				},
 			});
 		},
@@ -14331,6 +14362,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 								: "refused";
 						presentationHook((overlay) => overlay.settleLocal(id, Object.freeze({ ok: false, reason, error })));
 					}
+					creatorArchiveKeeper?.messageFailed(error);
 					throw error;
 				}
 			} finally {
@@ -14635,6 +14667,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				adoptionListeners.delete(listener);
 			};
 		},
+		historyStorage: (): V3RoomHistoryStorageStatus =>
+			redirectedSession?.historyStorage?.() ?? creatorArchiveKeeper?.status() ?? Object.freeze({ state: "ready" }),
+		onHistoryStorage: (listener: (status: V3RoomHistoryStorageStatus) => void): (() => void) =>
+			creatorArchiveKeeper?.subscribe(listener) ?? ((): void => undefined),
 		sealEpoch(): Promise<CreatorLiveCloseResult> {
 			if (input.receiveOnly) return Promise.reject(new TypeError("v3 room is receive-only"));
 			// The session's own retry of an interrupted close is in flight: this is
@@ -14780,6 +14816,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		creatorCloseHandle.interruptedClosePending?.() !== true
 	)
 		scheduleHeldLull();
+	creatorArchiveKeeper?.subscribe((status) => {
+		if (status.state === "ready" && !closed) creatorCloseHandle?.resumeHeldWork?.();
+	});
+	// A room whose archive was already full when the last session ended makes room before its first message.
+	creatorArchiveKeeper?.trimSoon();
 	if (input.receiveOnly !== true && input.creatorFinalitySigner !== undefined) {
 		interruptedCloseRetry = startInterruptedCloseRetry({
 			pending: () =>
@@ -14793,7 +14834,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				// incarnation), unless it already sealed; then adopt its successor.
 				const sealed =
 					creatorCloseHandle?.status().lifecycle === "successor-pending-adoption" ? undefined : sealEpochNow();
-				const adopted = (sealed ?? Promise.resolve()).then(() => adoptCreatorSuccessor());
+				const adopted = (sealed ?? Promise.resolve()).then(() => watchStorage(adoptCreatorSuccessor(), true));
 				const join = sealed === undefined ? undefined : Object.freeze({ sealed, adopted });
 				interruptedCloseRetryJoin = join;
 				try {
@@ -15194,6 +15235,11 @@ function compareText(left: string, right: string): number {
 	return left < right ? -1 : left > right ? 1 : 0;
 }
 
+export {
+	storageFullReason,
+	type V3RoomHistoryStorageStatus,
+	type V3RoomStorageFullReason,
+} from "./internal/creator-archive-keeper.js";
 export {
 	applyArchiveOverlayMutation,
 	archiveManifestToColdJoinPin,

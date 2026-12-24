@@ -942,9 +942,11 @@ describe("Wave 2 Step B: Cross-Boundary Live Wirings", () => {
 						lastOrdinal: records.length - 1,
 						revision: 1,
 					},
+					kept: { firstLeafIndex: 0, firstOrdinal: 0 },
 				}),
 			acquireRead: () =>
 				Promise.resolve({
+					kept: { firstLeafIndex: 0, firstOrdinal: 0 },
 					readIndexPage: () =>
 						Promise.resolve([
 							{

@@ -188,7 +188,9 @@ export interface UntrustedArchivePageResponse {
 export type UntrustedArchivePageFetchResult =
 	| Readonly<{ status: "ok"; page: UntrustedArchivePageResponse; transferredBytes: number }>
 	| Readonly<{ status: "unavailable"; reason?: string | undefined }>
-	| Readonly<{ status: "uncommitted"; reason?: string | undefined }>;
+	| Readonly<{ status: "uncommitted"; reason?: string | undefined }>
+	/** The source deleted this old segment on purpose. Its own claim: another source may still have it. */
+	| Readonly<{ status: "no-longer-kept"; reason?: string | undefined }>;
 
 export type ArchivePageReadMode = "full" | "content-only";
 
@@ -241,7 +243,12 @@ export interface VerifiedArchiveContentPage {
 	readonly transferredBytes: number;
 }
 
-export type VerifiedArchivePageErrorCode = "CERTIFIED_UNAVAILABLE" | "ARCHIVE_UNCOMMITTED" | "ARCHIVE_PROOF_INVALID";
+export type VerifiedArchivePageErrorCode =
+	| "CERTIFIED_UNAVAILABLE"
+	/** Certified, and deleted on purpose by every source that answered for it: it does not come back. */
+	| "ARCHIVE_NO_LONGER_KEPT"
+	| "ARCHIVE_UNCOMMITTED"
+	| "ARCHIVE_PROOF_INVALID";
 
 export type VerifiedArchivePageResult =
 	| Readonly<{ ok: true; page: VerifiedArchivePage }>
@@ -301,11 +308,11 @@ export async function fetchVerifiedArchivePage(
 		});
 	}
 
-	if (fetched.status === "unavailable") {
+	if (fetched.status === "unavailable" || fetched.status === "no-longer-kept") {
 		return Object.freeze({
 			ok: false,
-			code: "CERTIFIED_UNAVAILABLE",
-			detail: fetched.reason ?? `certified leaf ${input.leafIndex} is unavailable`,
+			code: fetched.status === "unavailable" ? "CERTIFIED_UNAVAILABLE" : "ARCHIVE_NO_LONGER_KEPT",
+			detail: fetched.reason ?? `certified leaf ${input.leafIndex} is ${fetched.status}`,
 		});
 	}
 	// A certified leaf (< pin.archiveIndexSize) must NEVER be downgraded to uncommitted or forged empty!
@@ -448,11 +455,11 @@ export async function fetchVerifiedArchiveContentPage(
 		});
 	}
 
-	if (fetched.status === "unavailable") {
+	if (fetched.status === "unavailable" || fetched.status === "no-longer-kept") {
 		return Object.freeze({
 			ok: false,
-			code: "CERTIFIED_UNAVAILABLE",
-			detail: fetched.reason ?? `certified leaf ${input.leafIndex} is unavailable`,
+			code: fetched.status === "unavailable" ? "CERTIFIED_UNAVAILABLE" : "ARCHIVE_NO_LONGER_KEPT",
+			detail: fetched.reason ?? `certified leaf ${input.leafIndex} is ${fetched.status}`,
 		});
 	}
 	if (fetched.status === "uncommitted") {

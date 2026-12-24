@@ -41,6 +41,8 @@ export interface ArchiveManifest {
 	readonly archiveIndexSize: number;
 	readonly lastArchivedOrdinal: number;
 	readonly revision: number;
+	/** The oldest leaf this source still keeps, when it deleted older ones on purpose; absent when it kept all. */
+	readonly firstKeptLeafIndex?: number;
 }
 
 /** Content-addressed, root-pinned segment fetch request for one Merkle index leaf. */
@@ -67,7 +69,9 @@ export type ArchiveSegmentFetchResult =
 			transferredBytes: number;
 	  }>
 	| Readonly<{ status: "unavailable"; reason?: string | undefined }>
-	| Readonly<{ status: "uncommitted"; reason?: string | undefined }>;
+	| Readonly<{ status: "uncommitted"; reason?: string | undefined }>
+	/** This source deleted the segment on purpose; another may still have it. */
+	| Readonly<{ status: "no-longer-kept"; reason?: string | undefined }>;
 
 /** Transport-neutral manifest and segment fetcher implemented by peers, mirrors, and local archive stores. */
 export interface ArchiveSegmentTransport {
@@ -186,6 +190,15 @@ function validateManifest(value: unknown): ArchiveManifest | null {
 		return null;
 	}
 	if ((value.archiveIndexSize === 0) !== (value.lastArchivedOrdinal === -1)) return null;
+	const { firstKeptLeafIndex } = value;
+	if (
+		firstKeptLeafIndex !== undefined &&
+		(!isNonNegativeSafeInt(firstKeptLeafIndex) ||
+			firstKeptLeafIndex < 1 ||
+			firstKeptLeafIndex >= value.archiveIndexSize)
+	) {
+		return null;
+	}
 	return Object.freeze({
 		objectId: value.objectId,
 		epoch: value.epoch,
@@ -193,7 +206,25 @@ function validateManifest(value: unknown): ArchiveManifest | null {
 		archiveIndexSize: value.archiveIndexSize,
 		lastArchivedOrdinal: value.lastArchivedOrdinal,
 		revision: value.revision,
+		...(firstKeptLeafIndex === undefined ? {} : { firstKeptLeafIndex }),
 	});
+}
+
+/**
+ * The one answer of several sources that all lack a segment: "no longer kept" once any of them says so, since a
+ * segment deleted on purpose does not come back there, and the last reason otherwise.
+ * @param answers - Each source's refusal, in order.
+ * @param fallback - The reason when no source gave one.
+ * @returns The combined refusal.
+ */
+export function combineMissingSegment(
+	answers: readonly Exclude<ArchiveSegmentFetchResult, { status: "ok" }>[],
+	fallback: string
+): ArchiveSegmentFetchResult {
+	const dropped = answers.find((answer) => answer.status === "no-longer-kept");
+	if (dropped !== undefined) return dropped;
+	const reason = answers.reduce<string | undefined>((last, answer) => answer.reason ?? last, undefined);
+	return Object.freeze({ status: "unavailable" as const, reason: reason ?? fallback });
 }
 
 function concatPrefix(prefix: Uint8Array, body: Uint8Array): Uint8Array {
@@ -376,7 +407,7 @@ export function decodeArchiveWireResponse(body: Uint8Array): ArchiveWireResponse
 			});
 		}
 		if (decoded.kind !== "segment") return null;
-		if (decoded.status === "unavailable" || decoded.status === "uncommitted") {
+		if (decoded.status === "unavailable" || decoded.status === "uncommitted" || decoded.status === "no-longer-kept") {
 			const reason = typeof decoded.reason === "string" ? decoded.reason : undefined;
 			return Object.freeze({
 				kind: "segment" as const,
@@ -490,6 +521,12 @@ export function createArchiveStorageSegmentProvider(
 		}
 		const reader = await options.store.acquireRead(status.position);
 		try {
+			if (request.leafIndex < reader.kept.firstLeafIndex) {
+				return Object.freeze({
+					status: "no-longer-kept",
+					reason: `leaf ${request.leafIndex} was deleted; the archive keeps ${reader.kept.firstLeafIndex} and later`,
+				});
+			}
 			const page = await reader.readIndexPage({
 				afterLeafIndex: request.leafIndex === 0 ? null : request.leafIndex - 1,
 				limit: 1,
@@ -578,6 +615,7 @@ export function createArchiveStorageSegmentProvider(
 					archiveIndexSize: status.position.size,
 					lastArchivedOrdinal: status.position.lastOrdinal,
 					revision: status.position.revision,
+					...(status.kept.firstLeafIndex === 0 ? {} : { firstKeptLeafIndex: status.kept.firstLeafIndex }),
 				});
 			} catch {
 				return null;
@@ -634,9 +672,9 @@ export function createVerifiedArchivePageSource(transport: ArchiveSegmentTranspo
 					...(response.reason === undefined ? {} : { reason: response.reason }),
 				});
 			}
-			if (response.status === "uncommitted") {
+			if (response.status !== "ok") {
 				return Object.freeze({
-					status: "uncommitted" as const,
+					status: response.status,
 					...(response.reason === undefined ? {} : { reason: response.reason }),
 				});
 			}
@@ -857,7 +895,8 @@ export function createCompositeArchiveSegmentTransport(
 					reason: `leaf ${request.leafIndex} is beyond certified archiveIndexSize ${request.archiveIndexSize}`,
 				});
 			}
-			let lastReason = "no archive source returned a verified segment";
+			const missing: Exclude<ArchiveSegmentFetchResult, { status: "ok" }>[] = [];
+			const unavailable = (reason: string): void => void missing.push({ status: "unavailable", reason });
 			for (let index = 0; index < sources.length; index++) {
 				const source = sources[index];
 				if (source === undefined) continue;
@@ -866,23 +905,23 @@ export function createCompositeArchiveSegmentTransport(
 				try {
 					candidate = await source.getSegment(request);
 				} catch (cause) {
-					lastReason = cause instanceof Error ? cause.message : "archive source failed";
+					unavailable(cause instanceof Error ? cause.message : "archive source failed");
 					continue;
 				}
 				if (candidate.status !== "ok") {
-					lastReason = candidate.reason ?? `archive source returned ${candidate.status}`;
+					missing.push(candidate);
 					continue;
 				}
 				if (verifyBeforeAccept && !verifyCandidateSegment(request, candidate, options.limits)) {
 					rejectedTamperedSources++;
-					lastReason = "archive source served tampered segment or invalid Merkle proof";
+					unavailable("archive source served tampered segment or invalid Merkle proof");
 					continue;
 				}
 				verifiedSegments++;
 				transferredBytes += candidate.transferredBytes;
 				return candidate;
 			}
-			return Object.freeze({ status: "unavailable" as const, reason: lastReason });
+			return combineMissingSegment(missing, "no archive source returned a verified segment");
 		},
 
 		telemetry(): CompositeArchiveTransportTelemetry {
