@@ -778,6 +778,30 @@ function archiveCapacityPromiseCovers(promise: ArchiveCapacityPromise, needed: A
 	);
 }
 
+/**
+ * Whether the creator archive durably holds every epoch this anchor closed, with no append under way.
+ * The anchor certifies the archive root its own transition committed, and an archive only grows, so an
+ * archive at exactly that position holds a copy of everything retirement may select: closed epochs only.
+ * A pending append, or a position behind or ahead of the anchor, belongs to an unfinished close.
+ * @param exactCanonicalAnchorPreimageBytes - The current epoch's authenticated anchor.
+ * @param status - The archive's own status, read now.
+ * @returns Whether retirement may run; never retirement authority by itself.
+ */
+function creatorArchiveCoversClosedHistory(
+	exactCanonicalAnchorPreimageBytes: Uint8Array,
+	status: ArchiveStorageStatus
+): boolean {
+	const anchor = decodeCanonical(exactCanonicalAnchorPreimageBytes);
+	return (
+		plainRecord(anchor) &&
+		typeof anchor.archiveIndexRoot === "string" &&
+		typeof anchor.historySize === "number" &&
+		status.pending === null &&
+		status.position.root === anchor.archiveIndexRoot &&
+		status.position.lastOrdinal === anchor.historySize - 1
+	);
+}
+
 const ARCHIVE_V2_SPLIT_DESCRIPTOR_ALLOWANCE_BYTES = 96;
 
 function resolveLiveArchiveSchemaVersion(
@@ -6885,7 +6909,12 @@ export async function bindCreatorLiveClose(
 								// readiness must not acquire new native prerequisites or effects.
 								if (
 									input.promotionContext !== undefined &&
-									input.archive === undefined &&
+									// An archive has no ordinary source to prepare, but a reopen may still owe it
+									// recovery: after a clean-up turned the pool over at this epoch the reopened owner
+									// is halted, and only this boundary lifts that. The debt finishes a retirement of
+									// epochs the archive already held (a close commits its append before it publishes
+									// the head), so an append under way for the current epoch does not bear on it.
+									(input.archive === undefined || registration.needsOrdinaryReadinessRecovery()) &&
 									input.readOrdinaryApplicationResourceBound !== undefined
 								) {
 									// Unfinished recovery (e.g. a durable reopen after an early pool
@@ -7041,7 +7070,6 @@ export async function bindCreatorLiveClose(
 						const busy = Object.freeze({ kind: "deferred" as const, reason: "busy" as const });
 						if (
 							input.promotionContext === undefined ||
-							input.archive !== undefined ||
 							input.readOrdinaryApplicationResourceBound === undefined ||
 							registration.currentTrust.currentEpoch < 3
 						)
@@ -7099,6 +7127,31 @@ export async function bindCreatorLiveClose(
 							}
 						}
 						if (!pressure && !resumeOwed) return Object.freeze({ kind: "not-needed" });
+						// A creator archive must already hold everything the lull may retire. Read before any
+						// admission, where a refusal costs nothing: an archive that is behind, or that cannot
+						// answer, keeps every source row, and the close (which owns archive recovery) goes first.
+						const archiveCovers = async (): Promise<boolean> => {
+							if (input.archive === undefined) return true;
+							let covered = false;
+							try {
+								covered = creatorArchiveCoversClosedHistory(
+									registration.exactCanonicalAnchorPreimageBytes,
+									await input.archive.store.inspect()
+								);
+							} catch {
+								/* An archive that cannot answer proves nothing: retain. */
+							}
+							if (!covered)
+								try {
+									const observer = Reflect.get(globalThis, "__warmProofEvent");
+									if (typeof observer === "function")
+										observer({ kind: "recovery-pool-lull-archive-behind", epoch: currentEpoch });
+								} catch {
+									/* Observation cannot alter maintenance. */
+								}
+							return covered;
+						};
+						if (!(await archiveCovers())) return busy;
 						// Point reads of exactly the close's own triggers (the capacity page, the scope
 						// pool and the resume rule, with the early-turnover token this lull would hand
 						// it): a close admitted now would turn nothing over. Never authority.
@@ -7271,6 +7324,17 @@ export async function bindCreatorLiveClose(
 								requireClosedWorkflowCompletion: boolean
 							): Promise<"complete" | "continue"> =>
 								runStepLane(async (): Promise<"complete" | "continue"> => {
+									if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
+									// Each step reads the archive again rather than trusting the previous step's answer.
+									// Inside the boundary a failure would halt admission, so an archive that no longer
+									// answers stops the lull here with the rest owed. A resume run is one boundary that
+									// may not stop part way; the read before its admission stands for it (only this
+									// room's close moves the archive, and it waits for this job).
+									if (!resumeOwed && !(await archiveCovers())) {
+										interrupted = true;
+										preempted = true;
+										return "complete";
+									}
 									if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
 									// A step may run passes: the hint captured after the previous step is
 									// dropped before any of them, as at the lull's start (decision row 122).

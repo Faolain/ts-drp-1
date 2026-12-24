@@ -75,6 +75,8 @@ export interface RoleEnvironment {
 	subscribe?(listener: (event: Readonly<Record<string, unknown>>) => void): () => void;
 	/** Recipient: carries one material request to the creator's `dispatch`. */
 	relay?(request: string): Promise<string[]>;
+	/** Creator: the live archive the shipped Chat page opens; omitted, the room keeps none. */
+	openCreatorArchive?: Parameters<typeof createV3RoomSession>[0]["openCreatorArchive"];
 	/**
 	 * `false` opens the session without its scheduled lull (the driver calls every lull itself);
 	 * omitted, the session takes the SDK default (on, since the owner's decision of 2026-11-22).
@@ -425,7 +427,10 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 		author: identity.author,
 		...(receiveOnly ? { receiveOnly: true as const } : {}),
 		...(index === 0
-			? { creatorFinalitySigner: (await createRecoverableFinalitySigner({ seed: creator.seed })).signer }
+			? {
+					creatorFinalitySigner: (await createRecoverableFinalitySigner({ seed: creator.seed })).signer,
+					...(env.openCreatorArchive === undefined ? {} : { openCreatorArchive: env.openCreatorArchive }),
+				}
 			: {}),
 		...(selected.admission === undefined ? {} : { createOperationAdmissionPolicy: selected.admission }),
 		creatorInvite: invite,
