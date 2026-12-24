@@ -896,7 +896,8 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 				(async (): Promise<boolean> => {
 					const selected = room;
 					if (selected === undefined || closing || !isAdmin()) return false;
-					await selected.issue({ action: "acl", kind, group: "writer", target });
+					// Through the policy, as a message is: a change asked while a checkpoint closes waits for the next.
+					await (rollovers.get(selected) ?? selected).issue({ action: "acl", kind, group: "writer", target });
 					return true;
 				})()
 			),

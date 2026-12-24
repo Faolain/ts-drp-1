@@ -20634,7 +20634,6 @@ function authenticatedCoveredHistoricalOutboxRow(
 ): AuthenticatedRecoveryVertex | undefined {
 	try {
 		if (
-			(coverage !== "closed" && row.authorSequence === 0) ||
 			historicalIssuance === undefined ||
 			V3_VERTEX_DOMAIN !== vertexRegistry.domain ||
 			typeof V3_VERTEX_SUITE_ID !== "string"
@@ -20666,6 +20665,9 @@ function authenticatedCoveredHistoricalOutboxRow(
 			!isDigestHex(anchor) ||
 			!NumberIsSafeInteger(epoch) ||
 			(epoch as number) < 0 ||
+			// The genesis bootstrap (sequence 0 at epoch 0) is the pinned owner's. An author made a Writer
+			// after genesis has none: its sequence 0 is its first move, covered like any other.
+			(coverage !== "closed" && row.authorSequence === 0 && epoch === 0) ||
 			(coverage === "member-frontier"
 				? epoch > identity.closedEpoch || (epoch === identity.closedEpoch && anchor !== identity.closedAnchorDigest)
 				: coverage === "historical"
@@ -20694,7 +20696,6 @@ function authenticatedCoveredHistoricalOutboxRow(
 		});
 		if (
 			!extracted.ok ||
-			(coverage !== "closed" && extracted.vertex.authorSequence === 0) ||
 			extracted.vertex.anchor !== anchor ||
 			extracted.vertex.epoch !== epoch ||
 			extracted.vertex.objectId !== issuanceScope.objectId ||
@@ -27789,8 +27790,11 @@ async function readRebaseOutbox(
 					if (
 						// Source genesis remains fully authenticated/charged by the held
 						// source census and archive. Rollover changes its classification,
-						// not its bootstrap owner or publication debt.
-						(crossSource !== undefined && classified.row.authorSequence === 0) ||
+						// not its bootstrap owner or publication debt. Only a genesis author has one, at
+						// epoch 0: the sequence 0 of an author made a Writer later is its first move.
+						(crossSource !== undefined &&
+							classified.row.authorSequence === 0 &&
+							classified.authenticated.admitted.epoch === 0) ||
 						(!historical && classified.authenticated.digest === registration.displacedSource?.activationVertexDigest)
 					) {
 						continue;

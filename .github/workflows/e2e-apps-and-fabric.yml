@@ -55,7 +55,7 @@ jobs:
         run: pnpm e2e-test:track-s
 
   threejs-arena-aoi:
-    name: E2E Three.js Arena 3D AOI
+    name: E2E Three.js Arena 3D AOI & Indefinite Run
     timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
@@ -74,7 +74,14 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm exec playwright install --with-deps chromium
       - shell: bash
-        run: pnpm --filter ts-drp-example-threejs-arena exec playwright test e2e/aoi-3d.spec.ts --fail-on-flaky-tests
+        run: pnpm --filter ts-drp-example-threejs-arena exec playwright test e2e/aoi-3d.spec.ts e2e/indefinite-run-3d.spec.ts --fail-on-flaky-tests
+      - name: Upload Playwright trace artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: threejs-arena-test-results
+          path: examples/threejs-arena/test-results
+          if-no-files-found: ignore
 
   richtext-editor:
     name: E2E Rich-Text Editor (Chromium)
