@@ -68,6 +68,73 @@ function randInt(rng: () => number, maxExclusive: number): number {
 	return Math.floor(rng() * maxExclusive);
 }
 
+const COST_GROWTH_FACTOR = 16;
+/** Between linear (about 1) and quadratic (about `COST_GROWTH_FACTOR`), with a factor of 4 to spare on each side. */
+const MAX_COST_GROWTH = 4;
+
+/**
+ * How much dearer one unit of work gets when the input grows `COST_GROWTH_FACTOR` times: about 1 when `run` is linear
+ * (or n log n), about `COST_GROWTH_FACTOR` when it is quadratic. Both sides do the same number of units back to back,
+ * so a slow or busy machine, or coverage instrumentation, slows both alike; an absolute time limit fails there.
+ * Each side keeps its fastest round, because a pause (GC, preemption) can only add time. `prepare` returns a maker of
+ * fresh inputs, one per run: the product caches indexes per state, and building them must count too.
+ */
+function perUnitCostGrowth<T>(
+	largeSize: number,
+	prepare: (size: number) => () => T,
+	run: (input: T) => unknown
+): number {
+	const small = prepare(largeSize / COST_GROWTH_FACTOR);
+	const large = prepare(largeSize);
+	const timed = (inputs: readonly T[]): number => {
+		const start = performance.now();
+		for (const input of inputs) run(input);
+		return performance.now() - start;
+	};
+	let smallMs = Infinity;
+	let largeMs = Infinity;
+	// At least 5 rounds, and more while they are cheap: a pause outweighs a run of 1 ms, so it takes many to miss them
+	// all. A quadratic run can take 20 s; one round then shows it.
+	const start = performance.now();
+	const elapsed = (): number => performance.now() - start;
+	for (let round = 0; elapsed() < (round < 5 ? 5_000 : 300); round += 1) {
+		smallMs = Math.min(smallMs, timed(Array.from({ length: COST_GROWTH_FACTOR }, small)));
+		largeMs = Math.min(largeMs, timed([large()]));
+	}
+	return largeMs / smallMs;
+}
+
+/** For inputs that are quick to build. */
+function rebuilt<T>(build: (size: number) => T): (size: number) => () => T {
+	return (size) => () => build(size);
+}
+
+/** For states that are slow to build: each input is a copy, which the product has no cached index for. */
+function copiesOf(build: (size: number) => RichTextState): (size: number) => () => RichTextState {
+	return (size) => {
+		const state = build(size);
+		return () => Object.freeze({ ...state });
+	};
+}
+
+/** `count` live single-character runs whose authors alternate, so no two of them can merge. */
+function alternatingRuns(count: number, authors: readonly [string, string], text: string): RichTextState["runs"] {
+	const runs: RichTextState["runs"][number][] = [];
+	for (let i = 0; i < count; i += 1) {
+		runs.push(
+			Object.freeze({
+				id: Object.freeze([authors[i % 2 === 0 ? 0 : 1], Math.floor(i / 2)] as const),
+				len: 1,
+				text,
+				originLeft: runs[i - 1]?.id ?? null,
+				originRight: null,
+				deleted: false,
+			})
+		);
+	}
+	return Object.freeze(runs);
+}
+
 interface CausalOpNode {
 	readonly id: number;
 	readonly deps: readonly number[];
@@ -696,6 +763,102 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		expect(markP50).toBeLessThan(100);
 	});
 
+	it("costs of mark resolution, bulk and rebased deletes, and concurrent inserts do not grow quadratically", () => {
+		const authorA = "a".repeat(64);
+
+		// 16 (Pass-2 P2): O(M log M) sweep-line handles 2,000 overlapping marks with exact precedence and no quadratic cost!
+		const overlappingMarks = (count: number): RichTextState => {
+			let state = createRichTextState("x".repeat(count * 2));
+			for (let m = 0; m < count; m += 1) {
+				state = applyRichTextOperation(state, buildAddMarkOp(state, authorA, m, m, m + Math.floor(count / 2), "bold"));
+			}
+			return state;
+		};
+		expect(resolveRichTextMarks(overlappingMarks(2_000))).toEqual([{ start: 0, end: 2_999, markType: "bold" }]);
+		expect(perUnitCostGrowth(2_000, copiesOf(overlappingMarks), resolveRichTextMarks)).toBeLessThan(MAX_COST_GROWTH);
+
+		// 45 (Pass-8 P2): 4,000 nested conditional link removals resolve in O(M log M) (no quadratic rescan).
+		const nestedRemovals = (count: number): RichTextState => {
+			let state = createRichTextState("a".repeat(4_096));
+			state = applyRichTextOperation(state, buildAddMarkOp(state, authorA, 0, 0, 4_096, "link", { href: "a" }));
+			for (let k = 1; k <= count; k += 1) {
+				state = applyRichTextOperation(
+					state,
+					buildRemoveMarkOp(state, authorA, k, k - 1, 4_096, "link", { href: "b" })
+				);
+			}
+			return state;
+		};
+		expect(resolveRichTextMarks(nestedRemovals(4_000))).toEqual([
+			{ start: 0, end: 4_096, markType: "link", attrs: { href: "a" } },
+		]);
+		expect(perUnitCostGrowth(4_000, copiesOf(nestedRemovals), resolveRichTextMarks)).toBeLessThan(MAX_COST_GROWTH);
+
+		// 53 (Pass-10 P2): Bulk O(R + T log T) range deletion of 20,000 alternating single-char runs has no quadratic scan!
+		const fragmented = (count: number): RichTextState =>
+			Object.freeze({
+				...createRichTextState(""),
+				runs: alternatingRuns(count, ["a", "b"], "x"),
+				maxLamport: count,
+			});
+		const applyDelete = ([state, op]: readonly [RichTextState, RichTextEditOperation]): RichTextState =>
+			applyRichTextOperation(state, op);
+		const bulkDelete = (count: number): readonly [RichTextState, RichTextEditOperation] => {
+			const state = fragmented(count);
+			return [state, buildDeleteOp(state, "c", 0, 0, count)];
+		};
+		const bulkAfter = applyDelete(bulkDelete(20_000));
+		expect(getRichTextVisibleLength(bulkAfter)).toBe(0);
+		expect(getRichTextTombstoneCount(bulkAfter)).toBe(20_000);
+		expect(perUnitCostGrowth(20_000, rebuilt(bulkDelete), applyDelete)).toBeLessThan(MAX_COST_GROWTH);
+
+		// 63 (Pass-14 P1): Rebased deletion of 20,000 fragmented active runs after epoch compaction is O(T log S), with no quadratic scan!
+		const displacedDelete = (count: number): readonly [RichTextState, RichTextEditOperation] => {
+			const [state, op] = bulkDelete(count);
+			return [compactRichTextEpoch(state), op];
+		};
+		expect(getRichTextVisibleLength(applyDelete(displacedDelete(20_000)))).toBe(0);
+		expect(perUnitCostGrowth(20_000, rebuilt(displacedDelete), applyDelete)).toBeLessThan(MAX_COST_GROWTH);
+
+		// 68 (Pass-15 P2): O(log K) `hasLiveActiveTarget` handles 20,000 rebased fragmented active runs with no quadratic scan!
+		const rebasedDelete = (count: number): readonly [RichTextState, RichTextEditOperation] => [
+			Object.freeze({
+				version: 1 as const,
+				epoch: 1,
+				base: Object.freeze({ epoch: 1, text: "", marks: Object.freeze([]) }),
+				runs: alternatingRuns(count, ["a\u001fe0", "b\u001fe0"], "x"),
+				markOps: Object.freeze([]),
+				maxLamport: count,
+			}),
+			{
+				action: "delete",
+				opId: Object.freeze([count + 1, "c", 0] as const),
+				targets: Object.freeze(
+					Array.from({ length: count }, (_, i) =>
+						Object.freeze([i % 2 === 0 ? "a" : "b", Math.floor(i / 2), 1] as const)
+					)
+				),
+				sourceEpoch: 0,
+				fallbackStart: 0,
+				fallbackEnd: count,
+			},
+		];
+		expect(getRichTextVisibleLength(applyDelete(rebasedDelete(20_000)))).toBe(0);
+		expect(perUnitCostGrowth(20_000, rebuilt(rebasedDelete), applyDelete)).toBeLessThan(MAX_COST_GROWTH);
+
+		// 89 (Pass-23 P2): Concurrent insertion scanning 40,000 alternating-author runs uses an O(R log R) origin index (no quadratic scan)!
+		const scanState = (count: number): RichTextState =>
+			Object.freeze({
+				...createRichTextState(""),
+				runs: alternatingRuns(count, ["a", "b"], "a"),
+				maxLamport: count,
+			});
+		const scanOp = buildInsertOp(createRichTextState(""), "z", 0, 0, "X");
+		const applyScan = (state: RichTextState): RichTextState => applyRichTextOperation(state, scanOp);
+		expect(getRichTextVisibleText(applyScan(scanState(40_000))).endsWith("X")).toBe(true);
+		expect(perUnitCostGrowth(40_000, rebuilt(scanState), applyScan)).toBeLessThan(MAX_COST_GROWTH);
+	}, 30_000);
+
 	it("regression suite for Codex Pass-1 P1/P2 findings (coalesce delete, canonical run partitioning, surrogate rebase, native PM steps/slices/mark mapping, CM6 disjoint selection, explicit mark expand, replaceRange cap, compactEpoch boundary)", () => {
 		const desc = createV3RichTextDescriptor();
 		const authorA = "a".repeat(64);
@@ -864,18 +1027,6 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 
 		// 15 (Pass-2 P2): Embedded U+FEFF is rejected at admission so splitting/deleting can never expose a leading BOM.
 		expect(() => buildInsertOp(desc.initialState, authorA, 0, 0, "a\uFEFFb")).toThrow(TypeError);
-
-		// 16 (Pass-2 P2): O(M log M) sweep-line handles 2,000 overlapping marks in milliseconds with exact precedence!
-		let heavyMarks = createRichTextState("x".repeat(4000));
-		for (let m = 0; m < 2000; m += 1) {
-			const op = buildAddMarkOp(heavyMarks, authorA, m, m, m + 1000, "bold");
-			heavyMarks = applyRichTextOperation(heavyMarks, op);
-		}
-		const tSweep0 = performance.now();
-		const resolvedHeavy = resolveRichTextMarks(heavyMarks);
-		const sweepMs = performance.now() - tSweep0;
-		expect(resolvedHeavy).toEqual([{ start: 0, end: 2999, markType: "bold" }]);
-		expect(sweepMs).toBeLessThan(100);
 
 		// 17 (Pass-3 P1): Mark attribute byte budget enforced so disjoint CJK links can never exceed snapshot limits.
 		let attrDoc = createRichTextState("x".repeat(200));
@@ -1371,24 +1522,6 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		expect(resolveRichTextMarks(intBoolBefore)).toEqual([{ start: 0, end: 3, markType: "bold" }]);
 		expect(resolveRichTextMarks(intBoolAfter)).toEqual(resolveRichTextMarks(intBoolBefore));
 
-		// 45 (Pass-8 P2): 4,000 nested conditional link removals resolve in O(M log M) (< 150 ms, no quadratic rescan).
-		let nestedCond = createRichTextState("a".repeat(4_096));
-		nestedCond = applyRichTextOperation(
-			nestedCond,
-			buildAddMarkOp(nestedCond, authorA, 0, 0, 4_096, "link", { href: "a" })
-		);
-		for (let k = 1; k <= 4_000; k += 1) {
-			nestedCond = applyRichTextOperation(
-				nestedCond,
-				buildRemoveMarkOp(nestedCond, authorA, k, k - 1, 4_096, "link", { href: "b" })
-			);
-		}
-		const condStart = performance.now();
-		const condResolved = resolveRichTextMarks(nestedCond);
-		const condElapsedMs = performance.now() - condStart;
-		expect(condResolved).toEqual([{ start: 0, end: 4_096, markType: "link", attrs: { href: "a" } }]);
-		expect(condElapsedMs).toBeLessThan(150);
-
 		// 46 (Pass-9 P1): Mixed base+active delete targets across compaction (`aXbc` -> offline delete `aX` -> `bc`, `Xabc` -> delete `Xa` -> `bc`, deleted-before-compact `aXb` -> `c`)!
 		const mix2E0 = createRichTextState("abc");
 		const mix2WithX = applyRichTextOperation(mix2E0, buildInsertOp(mix2E0, authorA, 0, 1, "X"));
@@ -1544,30 +1677,6 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		expect(getRichTextVisibleText(colOrd1)).toBe(getRichTextVisibleText(colOrd2));
 		expect(getRichTextVisibleLength(colOrd1)).toBe(3);
 		expect(() => buildInsertOp(colE0, "a".repeat(97), 0, 0, "x")).toThrow(TypeError);
-
-		// 53 (Pass-10 P2): Bulk O(R + T log T) range deletion of 20,000 alternating single-char runs completes in < 200 ms (no quadratic scan)!
-		let bulkFragState = createRichTextState("");
-		const bulkFragRuns = [];
-		for (let i = 0; i < 20_000; i += 1) {
-			bulkFragRuns.push(
-				Object.freeze({
-					id: Object.freeze([i % 2 === 0 ? "a" : "b", Math.floor(i / 2)] as const),
-					len: 1,
-					text: "x",
-					originLeft: i === 0 ? null : requireDefined(bulkFragRuns[i - 1], "bulkFragRuns[i - 1]").id,
-					originRight: null,
-					deleted: false,
-				})
-			);
-		}
-		bulkFragState = Object.freeze({ ...bulkFragState, runs: Object.freeze(bulkFragRuns), maxLamport: 20_000 });
-		const bulkDelOp = buildDeleteOp(bulkFragState, "c", 0, 0, 20_000);
-		const bulkStart = performance.now();
-		const bulkAfter = applyRichTextOperation(bulkFragState, bulkDelOp);
-		const bulkMs = performance.now() - bulkStart;
-		expect(getRichTextVisibleLength(bulkAfter)).toBe(0);
-		expect(getRichTextTombstoneCount(bulkAfter)).toBe(20_000);
-		expect(bulkMs).toBeLessThan(200);
 
 		// 54 (Pass-11 P1): Out-of-sequence document-order `prevBaseRemap` spans (`ab` then prepend `z` -> `zab`, offline insert `X` between `a` and `b` -> `zaXb`)!
 		let oosDoc = createRichTextState("");
@@ -1732,30 +1841,6 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 			expect(stripOrder(resolveRichTextMarks(aft))).toEqual(stripOrder(resolveRichTextMarks(bef)));
 		}
 
-		// 63 (Pass-14 P1): Rebased deletion of 20,000 fragmented active runs after epoch compaction finishes in < 200 ms (O(T log S), no quadratic scan)!
-		let dispFrag = createRichTextState("");
-		const dispRuns = [];
-		for (let i = 0; i < 20_000; i += 1) {
-			dispRuns.push(
-				Object.freeze({
-					id: Object.freeze([i % 2 === 0 ? "a" : "b", Math.floor(i / 2)] as const),
-					len: 1,
-					text: "x",
-					originLeft: i === 0 ? null : requireDefined(dispRuns[i - 1], "dispRuns[i - 1]").id,
-					originRight: null,
-					deleted: false,
-				})
-			);
-		}
-		dispFrag = Object.freeze({ ...dispFrag, runs: Object.freeze(dispRuns), maxLamport: 20_000 });
-		const dispDelOp = buildDeleteOp(dispFrag, "c", 0, 0, 20_000);
-		const dispComp = compactRichTextEpoch(dispFrag);
-		const dispStart = performance.now();
-		const dispAfter = applyRichTextOperation(dispComp, dispDelOp);
-		const dispMs = performance.now() - dispStart;
-		expect(getRichTextVisibleLength(dispAfter)).toBe(0);
-		expect(dispMs).toBeLessThan(200);
-
 		// 64 (Pass-14 P1): Both exported blueprints and batchReducer reserve `compactEpoch` strictly for authenticated epoch cuts!
 		expect("compactEpoch" in richTextBlueprint.reducers).toBe(false);
 		expect("compactEpoch" in richTextSyncBlueprint.reducers).toBe(false);
@@ -1842,46 +1927,6 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		}
 		const bmFinalComp = desc.compactEpoch(bmBudget);
 		expect(desc.restoreState(desc.canonicalStateBytes(bmFinalComp))).toEqual(bmFinalComp);
-
-		// 68 (Pass-15 P2): O(log K) `hasLiveActiveTarget` handles 20,000 rebased fragmented active runs in < 200 ms!
-		let rebFrag = createRichTextState("");
-		const rebRuns = [];
-		for (let i = 0; i < 20_000; i += 1) {
-			rebRuns.push(
-				Object.freeze({
-					id: Object.freeze([i % 2 === 0 ? "a\u001fe0" : "b\u001fe0", Math.floor(i / 2)] as const),
-					len: 1,
-					text: "x",
-					originLeft: i === 0 ? null : requireDefined(rebRuns[i - 1], "rebRuns[i - 1]").id,
-					originRight: null,
-					deleted: false,
-				})
-			);
-		}
-		rebFrag = Object.freeze({
-			version: 1 as const,
-			epoch: 1,
-			base: Object.freeze({ epoch: 1, text: "", marks: Object.freeze([]) }),
-			runs: Object.freeze(rebRuns),
-			markOps: Object.freeze([]),
-			maxLamport: 20_000,
-		});
-		const rebDelTargets = [];
-		for (let i = 0; i < 20_000; i += 1) {
-			rebDelTargets.push(Object.freeze([i % 2 === 0 ? "a" : "b", Math.floor(i / 2), 1] as const));
-		}
-		const rebStart = performance.now();
-		const rebAfter = applyRichTextOperation(rebFrag, {
-			action: "delete",
-			opId: Object.freeze([20_001, "c", 0] as const),
-			targets: Object.freeze(rebDelTargets),
-			sourceEpoch: 0,
-			fallbackStart: 0,
-			fallbackEnd: 20_000,
-		});
-		const rebMs = performance.now() - rebStart;
-		expect(getRichTextVisibleLength(rebAfter)).toBe(0);
-		expect(rebMs).toBeLessThan(200);
 
 		// 69 (Pass-16 P1): Missing insertion origin rebases strictly from immutable base (independent of concurrent epoch-1 inserts `Z` -> 100% convergence in both delivery orders)!
 		const commE0 = createRichTextState("ab");
@@ -2107,29 +2152,6 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		const replMkSteps = richTextDeltaToProseMirrorSteps(replMk0, replMk1);
 		expect(replMkSteps).toContainEqual({ stepType: "replace", from: 1, to: 2, text: "X", unmarked: true });
 		expect(replMkSteps).toContainEqual({ stepType: "removeMark", from: 1, to: 2, mark: { type: "bold" } });
-
-		// 89 (Pass-23 P2): Concurrent insertion scanning 40,000 alternating-author runs finishes in < 200 ms via O(R log R) origin index (vs 2.2 s quadratic)!
-		let scanState = createRichTextState("");
-		const scanRuns = [];
-		for (let i = 0; i < 40_000; i += 1) {
-			scanRuns.push(
-				Object.freeze({
-					id: Object.freeze([i % 2 === 0 ? "a" : "b", Math.floor(i / 2)] as const),
-					len: 1,
-					text: "a",
-					originLeft: i === 0 ? null : requireDefined(scanRuns[i - 1], "scanRuns[i - 1]").id,
-					originRight: null,
-					deleted: false,
-				})
-			);
-		}
-		scanState = Object.freeze({ ...scanState, runs: Object.freeze(scanRuns), maxLamport: 40_000 });
-		const scanOp = buildInsertOp(createRichTextState(""), "z", 0, 0, "X");
-		const scanStart = performance.now();
-		const scanAfter = applyRichTextOperation(scanState, scanOp);
-		const scanMs = performance.now() - scanStart;
-		expect(getRichTextVisibleText(scanAfter).endsWith("X")).toBe(true);
-		expect(scanMs).toBeLessThan(200);
 
 		// 90 (Pass-24 P1): Offline link on `ab` in `abc` shrinks inward to ONLY `a` (never formats inserted `X` after deleted `b` in `aXc`)!
 		const sufMkE0 = createRichTextState("abc");
