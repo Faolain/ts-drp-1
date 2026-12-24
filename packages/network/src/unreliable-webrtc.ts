@@ -1962,6 +1962,10 @@ export function createDRPUnreliableWebRtcOwner(input: UnreliableOwnerOptions): D
 
 /**
  * Extract bounded, address-free RTC evidence for diagnostics and browser acceptance.
+ *
+ * Several candidate pairs can be nominated and succeeded at once, and each browser picks its own sending
+ * pair, so one connection may send on one pair and receive on another. The path is read from the pair the
+ * browser says it selected; the byte counts cover every pair of that same kind (relayed or not).
  * @param pc Exact peer connection whose statistics are sampled.
  * @returns Sanitized selected-pair and data-channel evidence.
  */
@@ -1973,27 +1977,35 @@ export async function extractSanitizedRtcEvidence(pc: RTCPeerConnection): Promis
 	readonly selectedPairId: string;
 }> {
 	const stats = await pc.getStats();
-	const pair = [...stats.values()].find(
-		(value) =>
-			value.type === "candidate-pair" &&
-			((value as RTCIceCandidatePairStats).nominated === true ||
-				(value as RTCIceCandidatePairStats).state === "succeeded")
-	) as (RTCIceCandidatePairStats & { localCandidateId?: string; remoteCandidateId?: string }) | undefined;
+	const values = [...stats.values()] as (RTCStats & Record<string, unknown>)[];
+	const selectedId = values.find(
+		({ selectedCandidatePairId, type }) => type === "transport" && selectedCandidatePairId
+	)?.selectedCandidatePairId;
+	const pairs = values.filter(({ type }) => type === "candidate-pair") as unknown as (RTCIceCandidatePairStats & {
+		readonly selected?: boolean;
+	})[];
+	// Firefox reports `selected` on the pair instead of naming it on the transport.
+	const pair =
+		pairs.find(({ id }) => id === selectedId) ??
+		pairs.find(({ selected }) => selected === true) ??
+		pairs.find(({ nominated, state }) => nominated === true || state === "succeeded");
 	if (pair === undefined) throw new Error("selected RTC candidate pair missing");
-	const candidateTypes = [pair.localCandidateId, pair.remoteCandidateId].map((id) => {
-		if (id === undefined) throw new Error("selected RTC pair omitted a candidate ID");
-		const type = stats.get(id)?.candidateType;
+	const typesOf = ({ localCandidateId, remoteCandidateId }: RTCIceCandidatePairStats): readonly unknown[] =>
+		[localCandidateId, remoteCandidateId].map((id) => stats.get(id)?.candidateType);
+	const candidateTypes = typesOf(pair).map((type) => {
 		if (type !== "host" && type !== "prflx" && type !== "relay" && type !== "srflx") {
 			throw new Error(`selected RTC pair reported unsupported candidate type ${String(type)}`);
 		}
 		return type;
 	});
+	const relayed = candidateTypes.includes("relay");
+	const carrying = pairs.filter((candidate) => typesOf(candidate).includes("relay") === relayed);
 	const dataChannelOpen = [...stats.values()].some(
 		(value) => value.type === "data-channel" && (value as { state?: string }).state === "open"
 	);
 	return Object.freeze({
-		bytesReceived: pair.bytesReceived ?? 0,
-		bytesSent: pair.bytesSent ?? 0,
+		bytesReceived: carrying.reduce((total, { bytesReceived }) => total + (bytesReceived ?? 0), 0),
+		bytesSent: carrying.reduce((total, { bytesSent }) => total + (bytesSent ?? 0), 0),
 		candidateTypes,
 		dataChannelOpen: dataChannelOpen || pc.sctp?.transport.state === "connected",
 		selectedPairId: pair.id,

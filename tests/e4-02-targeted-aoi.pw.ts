@@ -288,6 +288,43 @@ test("one real observer receives 32 targeted entities below the routed downstrea
 	}
 });
 
+test("four players who all move see each other", async ({ browser }) => {
+	const contexts = await Promise.all(Array.from({ length: 4 }, () => browser.newContext()));
+	try {
+		await Promise.all(
+			contexts.map((context, index) =>
+				installGridRoomHeadAuthority([context], undefined, index === 0 ? undefined : "create-then-reopen")
+			)
+		);
+		const pages: Page[] = [];
+		for (const context of contexts) {
+			const page = await context.newPage();
+			await openGrid(page);
+			await waitForPeerReady(page);
+			pages.push(page);
+		}
+		const [creator, ...members] = pages;
+		const peerIds = await Promise.all(pages.map(async (page) => (await zone(page)).localPeerId));
+		const enrollments = await Promise.all(members.map(async (page) => (await zone(page)).enrollment));
+		await creator.evaluate((invited) => window.__TS_DRP_V3_ZONE__?.create(invited), enrollments);
+		const { invite } = await zone(creator);
+		for (const [index, member] of members.entries()) {
+			await member.evaluate((value) => window.__TS_DRP_V3_ZONE__?.join(value), invite);
+			await expect.poll(async () => (await zone(creator)).durableVertexCount).toBe(index + 2);
+		}
+		// Each player takes a different number of steps, so no position can stand in for another.
+		for (const [index, page] of pages.entries()) {
+			for (let step = 0; step <= index; step += 1) await page.keyboard.press("d");
+		}
+		const positions = Object.fromEntries(peerIds.map((peerId, index) => [peerId, { x: index + 1, y: 0 }]));
+		await expect
+			.poll(() => Promise.all(pages.map(async (page) => (await zone(page)).transientPositions)))
+			.toEqual(pages.map(() => positions));
+	} finally {
+		await Promise.all(contexts.map((context) => context.close()));
+	}
+});
+
 test("a player who moved, reloaded the page and rejoined is seen on the first key press", async ({ browser }) => {
 	test.setTimeout(120_000);
 	const creatorContext = await browser.newContext();

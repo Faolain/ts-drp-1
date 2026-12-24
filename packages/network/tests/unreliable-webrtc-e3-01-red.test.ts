@@ -1480,6 +1480,67 @@ describe.skipIf(!ownerExists)("E3-01 authenticated unreliable WebRTC", () => {
 		expect(ownerSource).not.toMatch(/discovery|peerSelector|priorityAdmission|relayPolicy/u);
 	});
 
+	describe("RTC evidence with several succeeded candidate pairs", () => {
+		const pair = (id: string, sent: number, received: number, extra: Record<string, unknown> = {}): object => ({
+			bytesReceived: received,
+			bytesSent: sent,
+			id,
+			localCandidateId: `${id}-local`,
+			nominated: true,
+			remoteCandidateId: `${id}-remote`,
+			state: "succeeded",
+			type: "candidate-pair",
+			...extra,
+		});
+		const evidence = async (
+			entries: readonly object[],
+			types: Readonly<Record<string, string>> = {}
+		): Promise<SanitizedRtcEvidence> => {
+			const stats = new Map<string, object>();
+			for (const entry of entries as readonly { id: string; type: string }[]) {
+				stats.set(entry.id, entry);
+				if (entry.type !== "candidate-pair") continue;
+				for (const end of ["local", "remote"]) {
+					const id = `${entry.id}-${end}`;
+					stats.set(id, { candidateType: types[entry.id] ?? "host", id, type: `${end}-candidate` });
+				}
+			}
+			const pc = {
+				getStats: (): Promise<unknown> => Promise.resolve(stats),
+				sctp: { transport: { state: "connected" } },
+			};
+			return (await loadOwnerModule()).extractSanitizedRtcEvidence(pc as unknown as RTCPeerConnection);
+		};
+		const transport = (selectedCandidatePairId: string): object => ({
+			id: "transport",
+			selectedCandidatePairId,
+			type: "transport",
+		});
+
+		it("reads the pair the browser selected, not the first one that succeeded", async () => {
+			const entries = [pair("idle", 7, 8), pair("live", 20, 50), transport("live")];
+			expect(await evidence(entries, { idle: "srflx" })).toMatchObject({
+				candidateTypes: ["host", "host"],
+				selectedPairId: "live",
+			});
+			expect((await evidence([pair("idle", 7, 8), pair("live", 20, 50, { selected: true })])).selectedPairId).toBe(
+				"live"
+			);
+		});
+
+		it("counts traffic that is sent on one pair and received on another", async () => {
+			expect(await evidence([pair("out", 20, 0), pair("in", 9, 60), transport("out")])).toMatchObject({
+				bytesReceived: 60,
+				bytesSent: 29,
+			});
+		});
+
+		it("never counts relayed bytes as direct ones", async () => {
+			const entries = [pair("relayed", 1_000, 1_000), pair("direct", 20, 50), transport("direct")];
+			expect(await evidence(entries, { relayed: "relay" })).toMatchObject({ bytesReceived: 50, bytesSent: 20 });
+		});
+	});
+
 	it("uses the lower authenticated peer, exact raw channel, ICE, route header, and detached ingress", async () => {
 		const module = await loadOwnerModule();
 		const bus = new FakeSignalingBus();
