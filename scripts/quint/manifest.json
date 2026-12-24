@@ -698,6 +698,66 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/author-sequence-zero.qnt",
+			"modules": [
+				{
+					"main": "authorSequenceZero",
+					"step": "step",
+					"tests": [
+						"coverSkipsZeroWedgesTest",
+						"firstMoveMissesCutTest",
+						"firstMoveThenRemovedTest",
+						"scanSkipsZeroWedgesTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initScanSkipsZero",
+							"invariants": [
+								"noLostMove"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "initScanSkipsZero",
+							"invariants": [
+								"followsRoom"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "initCoverSkipsZero",
+							"invariants": [
+								"followsRoom"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "initScanSkipsNone",
+							"invariants": [
+								"bootstrapOnce"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/background-host-turn-unclamped.qnt",
 			"modules": [
 				{
