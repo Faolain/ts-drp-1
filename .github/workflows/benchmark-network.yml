@@ -49,6 +49,9 @@ jobs:
           tool: benchmarkjs
           output-file-path: node-throughput.txt
           external-data-json-path: ./cache/node-throughput/benchmark-data.json
+          # schedule and workflow_dispatch payloads carry no commit, so the action reads it from the API.
+          github-token: ${{ github.token }}
+          ref: ${{ github.sha }}
           save-data-file: ${{ github.ref == 'refs/heads/main' }}
           alert-threshold: "150%"
           fail-on-alert: false
