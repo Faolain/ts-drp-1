@@ -443,6 +443,14 @@ const MAX_OFFERS = 6;
  */
 const TRANSIENT_RETRY_MS = 50;
 const TRANSIENT_RETRY_MAX_MS = 1_000;
+/**
+ * An access change (the room's own "acl" operation) is never kept: it waits like any move, but once it
+ * is refused it is over. Kept, it could land after a later opposite change: a grant reported as failed,
+ * then a revoke that is admitted, then the old grant, and the member could write again.
+ * @param operation - The operation asked for.
+ * @returns Whether a refusal of it is final.
+ */
+const isAccessChange = (operation: Readonly<Record<string, unknown>>): boolean => operation.action === "acl";
 const MEMBER_EPOCH_POLL_MS = 250;
 /**
  * A move refused while the epoch closes is offered again when the room reaches a later epoch or
@@ -1275,6 +1283,7 @@ export function createV3RoomRolloverPolicy(
 		if (!handBackOf.has(operation) && !requestOrder.has(operation)) requestOrder.set(operation, ++requests);
 		if (readOnly()) {
 			// The creator is unreachable: a move issued now could only wait out the settlement window.
+			if (isAccessChange(operation)) throw new TypeError("the room's creator is unreachable; the change was not made");
 			keep(operation, currentEpoch());
 			throw new V3RoomReadOnly(operation, currentEpoch());
 		}
@@ -1328,6 +1337,7 @@ export function createV3RoomRolloverPolicy(
 				) {
 					// Refused before acceptance: the member's moves are not reaching the host. Keep the move.
 					backlogFullEpoch = attempted;
+					if (isAccessChange(operation)) throw error;
 					keep(operation, attempted);
 					throw new V3RoomNotReachingHost(operation, attempted, { cause: error });
 				}
@@ -1337,6 +1347,7 @@ export function createV3RoomRolloverPolicy(
 				) {
 					// Refused before acceptance: this epoch's author fence is awaited. Keep it for a later epoch.
 					awaitingFenceEpoch = attempted;
+					if (isAccessChange(operation)) throw error;
 					keep(operation, attempted);
 					throw new V3RoomAwaitingFence(operation, attempted, { cause: error });
 				}
@@ -1376,6 +1387,7 @@ export function createV3RoomRolloverPolicy(
 					busySince ??= performance.now();
 					const waited = performance.now() - busySince;
 					if (waited >= closingLimitMs) {
+						if (isAccessChange(operation)) throw error;
 						keep(operation, attempted - 1);
 						throw new V3RoomBusy(operation, attempted, waited, { cause: error });
 					}
@@ -1410,6 +1422,7 @@ export function createV3RoomRolloverPolicy(
 							successorWaits--;
 						}
 						if (currentEpoch() <= attempted) {
+							if (isAccessChange(operation)) throw error;
 							keep(operation, attempted);
 							throw new V3RoomSuccessorUnavailable(operation, attempted, performance.now() - started, {
 								cause: error,
