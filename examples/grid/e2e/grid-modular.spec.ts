@@ -37,15 +37,15 @@ test.beforeEach(async ({ request }, testInfo) => {
 	// Clear any records left by a prior run (browser projects share these fixtures) so a joiner never
 	// discovers a previous run's stale, higher-sequence creator record. reset also marks both registries up.
 	await request.post("http://127.0.0.1:4175/grid-control/registry/reset");
-	await Promise.all([request.post("http://127.0.0.1:51000/start"), request.post("http://127.0.0.1:51002/start")]);
+	await Promise.all([request.post("http://127.0.0.1:26000/start"), request.post("http://127.0.0.1:26002/start")]);
 });
 
 test.afterEach(async ({ request }, testInfo) => {
 	if (testInfo.config.metadata.gridNetworkMode !== "modular") return;
 	await Promise.allSettled([
 		request.post("http://127.0.0.1:4175/grid-control/registry/reset"),
-		request.post("http://127.0.0.1:51000/start"),
-		request.post("http://127.0.0.1:51002/start"),
+		request.post("http://127.0.0.1:26000/start"),
+		request.post("http://127.0.0.1:26002/start"),
 	]);
 });
 
@@ -89,7 +89,7 @@ test("cold-starts, authenticates, and replaces a failed relay without fixed boot
 
 		const selected = joinerColdStart.relayReservations[0];
 		if (selected === undefined) throw new Error("joiner did not retain a relay reservation");
-		const selectedControlPort = selected.peerId === PRIMARY_RELAY_ID ? 51000 : 51002;
+		const selectedControlPort = selected.peerId === PRIMARY_RELAY_ID ? 26000 : 26002;
 		expect([PRIMARY_RELAY_ID, REPLACEMENT_RELAY_ID]).toContain(selected.peerId);
 		await request.post(`http://127.0.0.1:${selectedControlPort}/stop`);
 		await expect

@@ -1,7 +1,7 @@
 {
 	"network_config": {
 		"bootstrap_peers": [],
-		"listen_addresses": ["/ip4/127.0.0.1/tcp/50010/ws"],
+		"listen_addresses": ["/ip4/127.0.0.1/tcp/25010/ws"],
 		"control_plane": {
 			"address_policy": {
 				"allowInsecureWebSocket": true,

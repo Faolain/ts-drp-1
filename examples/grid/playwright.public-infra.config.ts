@@ -60,17 +60,17 @@ export default defineConfig({
 		},
 		...localNostrFixture,
 		{
-			command: "pnpm --filter @ts-drp/network-spike grid:relay ../../configs/network-spike-relay.json 51000",
+			command: "pnpm --filter @ts-drp/network-spike grid:relay ../../configs/network-spike-relay.json 26000",
 			reuseExistingServer: !process.env.CI,
 			timeout: 120_000,
-			url: "http://127.0.0.1:51000/health",
+			url: "http://127.0.0.1:26000/health",
 		},
 		{
 			command:
-				"pnpm --filter @ts-drp/network-spike grid:relay ../../configs/network-spike-relay-replacement.json 51002",
+				"pnpm --filter @ts-drp/network-spike grid:relay ../../configs/network-spike-relay-replacement.json 26002",
 			reuseExistingServer: !process.env.CI,
 			timeout: 120_000,
-			url: "http://127.0.0.1:51002/health",
+			url: "http://127.0.0.1:26002/health",
 		},
 		{
 			command: "pnpm --filter ts-drp-example-grid dev --host 127.0.0.1 --port 4174",

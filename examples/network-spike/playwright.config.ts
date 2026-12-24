@@ -39,29 +39,29 @@ export default defineConfig({
 			url: "http://127.0.0.1:4177/health",
 		},
 		{
-			command: "pnpm --filter @ts-drp/network-spike grid:relay ../../configs/network-spike-relay.json 51000",
+			command: "pnpm --filter @ts-drp/network-spike grid:relay ../../configs/network-spike-relay.json 26000",
 			reuseExistingServer: true,
 			timeout: 120_000,
-			url: "http://127.0.0.1:51000/health",
+			url: "http://127.0.0.1:26000/health",
 		},
 		{
 			command:
-				"pnpm --filter @ts-drp/network-spike grid:relay ../../configs/network-spike-relay-replacement.json 51002",
+				"pnpm --filter @ts-drp/network-spike grid:relay ../../configs/network-spike-relay-replacement.json 26002",
 			reuseExistingServer: true,
 			timeout: 120_000,
-			url: "http://127.0.0.1:51002/health",
+			url: "http://127.0.0.1:26002/health",
 		},
 		{
-			command: "pnpm --filter @ts-drp/network-spike grid:relay ../../configs/network-spike-relay-refusal-a.json 51004",
+			command: "pnpm --filter @ts-drp/network-spike grid:relay ../../configs/network-spike-relay-refusal-a.json 26004",
 			reuseExistingServer: true,
 			timeout: 120_000,
-			url: "http://127.0.0.1:51004/health",
+			url: "http://127.0.0.1:26004/health",
 		},
 		{
-			command: "pnpm --filter @ts-drp/network-spike grid:relay ../../configs/network-spike-relay-refusal-b.json 51006",
+			command: "pnpm --filter @ts-drp/network-spike grid:relay ../../configs/network-spike-relay-refusal-b.json 26006",
 			reuseExistingServer: true,
 			timeout: 120_000,
-			url: "http://127.0.0.1:51006/health",
+			url: "http://127.0.0.1:26006/health",
 		},
 	],
 });

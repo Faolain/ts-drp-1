@@ -89,7 +89,7 @@ test.describe("public-only browser bootstrap", () => {
 		expect(delegatedPaths.some((path) => path.includes("/routing/v1/providers/"))).toBe(true);
 		expect(delegatedPaths.some((path) => path.includes("/routing/v1/dht/closest/peers/"))).toBe(true);
 		expect([...requests, ...webSockets].some((value) => /grid-registry|dnsaddr|:5100[0246]/u.test(value))).toBe(false);
-		expect(webSockets.some((value) => new URL(value).port === "50000")).toBe(true);
-		expect(webSockets.every((value) => ["4174", "50000", "50002"].includes(new URL(value).port))).toBe(true);
+		expect(webSockets.some((value) => new URL(value).port === "25000")).toBe(true);
+		expect(webSockets.every((value) => ["4174", "25000", "25002"].includes(new URL(value).port))).toBe(true);
 	});
 });

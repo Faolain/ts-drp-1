@@ -15,7 +15,7 @@ const PUBLIC_ONLY_PROVIDER_ID = "16Uiu2HAmGQfUVeXqZJvyELMmJyLLBaPCUYbrz3LCkYZcwK
 const GRID_INVITE_TOKEN = "grid-local-fixture-invite-0123456789";
 const PUBLIC_ONLY_PROVIDER = {
 	Addrs: [
-		`/ip4/127.0.0.1/tcp/50000/ws/p2p/16Uiu2HAmTY71bbCHtmYD3nvVKUGbk7NWqLBbPFNng4jhaXJHi3W5/p2p-circuit/p2p/${PUBLIC_ONLY_PROVIDER_ID}`,
+		`/ip4/127.0.0.1/tcp/25000/ws/p2p/16Uiu2HAmTY71bbCHtmYD3nvVKUGbk7NWqLBbPFNng4jhaXJHi3W5/p2p-circuit/p2p/${PUBLIC_ONLY_PROVIDER_ID}`,
 	],
 	ID: PUBLIC_ONLY_PROVIDER_ID,
 	Protocols: ["/meshsub/1.1.0"],
@@ -23,12 +23,12 @@ const PUBLIC_ONLY_PROVIDER = {
 };
 const GRID_RELAYS = {
 	exhaustion: [
-		gridRelay("16Uiu2HAm4WvcWKEkvP1pX5tqyQogncus5EwZHrxvShSGm2EywxS8", 50004),
-		gridRelay("16Uiu2HAmRgxW71ra5FBwuKQXxm5XdidPXdopkPf5boqjgTdfoioN", 50006),
+		gridRelay("16Uiu2HAm4WvcWKEkvP1pX5tqyQogncus5EwZHrxvShSGm2EywxS8", 25004),
+		gridRelay("16Uiu2HAmRgxW71ra5FBwuKQXxm5XdidPXdopkPf5boqjgTdfoioN", 25006),
 	],
 	success: [
-		gridRelay("16Uiu2HAmTY71bbCHtmYD3nvVKUGbk7NWqLBbPFNng4jhaXJHi3W5", 50000),
-		gridRelay("16Uiu2HAmT72TapomemeWskZbmzd4hZcakAzYnTwLtbdsvdaSUvXU", 50002),
+		gridRelay("16Uiu2HAmTY71bbCHtmYD3nvVKUGbk7NWqLBbPFNng4jhaXJHi3W5", 25000),
+		gridRelay("16Uiu2HAmT72TapomemeWskZbmzd4hZcakAzYnTwLtbdsvdaSUvXU", 25002),
 	],
 };
 const state = new Map();

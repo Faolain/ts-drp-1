@@ -40,23 +40,23 @@ import {
 } from "./index.js";
 
 const PRIMARY_RELAY = {
-	address: "/ip4/127.0.0.1/tcp/50000/ws/p2p/16Uiu2HAmTY71bbCHtmYD3nvVKUGbk7NWqLBbPFNng4jhaXJHi3W5",
+	address: "/ip4/127.0.0.1/tcp/25000/ws/p2p/16Uiu2HAmTY71bbCHtmYD3nvVKUGbk7NWqLBbPFNng4jhaXJHi3W5",
 	operatorGroup: "fixture-routing-a",
 	peerId: "16Uiu2HAmTY71bbCHtmYD3nvVKUGbk7NWqLBbPFNng4jhaXJHi3W5",
 } as const;
 const REPLACEMENT_RELAY = {
-	address: "/ip4/127.0.0.1/tcp/50002/ws/p2p/16Uiu2HAmT72TapomemeWskZbmzd4hZcakAzYnTwLtbdsvdaSUvXU",
+	address: "/ip4/127.0.0.1/tcp/25002/ws/p2p/16Uiu2HAmT72TapomemeWskZbmzd4hZcakAzYnTwLtbdsvdaSUvXU",
 	operatorGroup: "fixture-routing-b",
 	peerId: "16Uiu2HAmT72TapomemeWskZbmzd4hZcakAzYnTwLtbdsvdaSUvXU",
 } as const;
 const REFUSAL_RELAYS = [
 	{
-		address: "/ip4/127.0.0.1/tcp/50004/ws/p2p/16Uiu2HAm4WvcWKEkvP1pX5tqyQogncus5EwZHrxvShSGm2EywxS8",
+		address: "/ip4/127.0.0.1/tcp/25004/ws/p2p/16Uiu2HAm4WvcWKEkvP1pX5tqyQogncus5EwZHrxvShSGm2EywxS8",
 		operatorGroup: "fixture-routing-refusal-a",
 		peerId: "16Uiu2HAm4WvcWKEkvP1pX5tqyQogncus5EwZHrxvShSGm2EywxS8",
 	},
 	{
-		address: "/ip4/127.0.0.1/tcp/50006/ws/p2p/16Uiu2HAmRgxW71ra5FBwuKQXxm5XdidPXdopkPf5boqjgTdfoioN",
+		address: "/ip4/127.0.0.1/tcp/25006/ws/p2p/16Uiu2HAmRgxW71ra5FBwuKQXxm5XdidPXdopkPf5boqjgTdfoioN",
 		operatorGroup: "fixture-routing-refusal-b",
 		peerId: "16Uiu2HAmRgxW71ra5FBwuKQXxm5XdidPXdopkPf5boqjgTdfoioN",
 	},
@@ -391,7 +391,7 @@ async function startPreparedGridBrowserPeer(
 }
 
 async function setRelayFixtureRunning(peerId: string, running: boolean): Promise<void> {
-	const controlPort = peerId === PRIMARY_RELAY.peerId ? 51000 : peerId === REPLACEMENT_RELAY.peerId ? 51002 : undefined;
+	const controlPort = peerId === PRIMARY_RELAY.peerId ? 26000 : peerId === REPLACEMENT_RELAY.peerId ? 26002 : undefined;
 	if (controlPort === undefined) throw new Error(`relay fixture control missing for ${peerId}`);
 	const response = await fetch(`http://127.0.0.1:${controlPort}/${running ? "start" : "stop"}`, {
 		method: "POST",
@@ -893,7 +893,7 @@ interface RelayTrafficCapture {
 function captureRelayWebSocketTraffic(): RelayTrafficCapture {
 	const prototype = WebSocket.prototype;
 	const original = prototype.send;
-	const relayPorts = new Set(["50000", "50002", "50004", "50006"]);
+	const relayPorts = new Set(["25000", "25002", "25004", "25006"]);
 	const sockets = new WeakSet<WebSocket>();
 	let received = 0;
 	let sent = 0;
