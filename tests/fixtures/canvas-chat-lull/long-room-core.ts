@@ -30,11 +30,16 @@ import {
 } from "./long-room-driver.js";
 import { CANVAS_GENESIS_PROFILE } from "../../../examples/canvas/src/profile.js";
 import catalogMaterial from "../../../examples/chat/src/chat-catalog-material.json";
+import { openShippingChatCatalogs } from "../../../examples/chat/src/chat-catalogs.js";
 import { CHAT_GENESIS_PROFILE } from "../../../examples/chat/src/profile.js";
 import {
 	createShippingChatGenesisStateBytes,
 	createShippingV3ChatApplication,
 } from "../../../examples/chat/src/v3-chat-application.js";
+import {
+	createShippingChatSharesGenesisStateBytes,
+	SHIPPING_CHAT_RETAINED_BYTES_V7,
+} from "../../../examples/chat/src/v3-chat-shares.js";
 import {
 	createBrowserV3RoomDatabaseStorageHost,
 	createV3RoomCreatorInviteMaterial,
@@ -77,6 +82,8 @@ export interface RoleEnvironment {
 	relay?(request: string): Promise<string[]>;
 	/** Creator: the live archive the shipped Chat page opens; omitted, the room keeps none. */
 	openCreatorArchive?: Parameters<typeof createV3RoomSession>[0]["openCreatorArchive"];
+	/** Chat: the text of one of this role's messages (default: a short label). */
+	chatText?(role: number, epoch: number, ordinal: number): string;
 	/**
 	 * `false` opens the session without its scheduled lull (the driver calls every lull itself);
 	 * omitted, the session takes the SDK default (on, since the owner's decision of 2026-11-22).
@@ -254,7 +261,12 @@ function withBound<Application extends object>(application: Application, bound: 
 	return Object.freeze(rest) as Application;
 }
 
-async function applicationFor(app: AppKind, exactCanonicalLatchedAclBytes: Uint8Array, bound: BoundMode) {
+async function applicationFor(
+	app: AppKind,
+	exactCanonicalLatchedAclBytes: Uint8Array,
+	bound: BoundMode,
+	chatFormat: LongRoomOptions["chatFormat"]
+) {
 	if (app === "canvas") {
 		const canvas = createV3CanvasApplication(CANVAS_SIDE, CANVAS_SIDE);
 		const genesis = required(canvas.migration).canonicalStateBytes(
@@ -262,7 +274,7 @@ async function applicationFor(app: AppKind, exactCanonicalLatchedAclBytes: Uint8
 		);
 		return { application: withBound(canvas, bound), genesis, admission: undefined, catalog: canvas.catalog };
 	}
-	const catalog = chatCatalog();
+	const catalog = chatFormat === "v7" ? openShippingChatCatalogs().v7.catalog : chatCatalog();
 	const blueprintDigest = required(catalog.blueprintDigests[0]);
 	const chat = await createShippingV3ChatApplication({
 		catalog,
@@ -271,13 +283,22 @@ async function applicationFor(app: AppKind, exactCanonicalLatchedAclBytes: Uint8
 	});
 	return {
 		application: withBound(chat, bound),
-		genesis: createShippingChatGenesisStateBytes({ exactCanonicalLatchedAclBytes }),
+		genesis:
+			chatFormat === "v7"
+				? createShippingChatSharesGenesisStateBytes({ version: 7, exactCanonicalLatchedAclBytes })
+				: createShippingChatGenesisStateBytes({ exactCanonicalLatchedAclBytes }),
 		admission: chat.createOperationAdmissionPolicy,
 		catalog,
 	};
 }
 
-function operationFor(app: AppKind, role: number, epoch: number, ordinal: number): Readonly<Record<string, unknown>> {
+function operationFor(
+	app: AppKind,
+	role: number,
+	epoch: number,
+	ordinal: number,
+	chatText: RoleEnvironment["chatText"]
+): Readonly<Record<string, unknown>> {
 	if (app === "canvas")
 		return toCanvasWireOperation(
 			{ action: "paint", offset: [(epoch + ordinal) % CANVAS_SIDE, role], rgb: [1 + role, 2 + (ordinal % 200), 3] },
@@ -287,7 +308,7 @@ function operationFor(app: AppKind, role: number, epoch: number, ordinal: number
 		action: "message",
 		clientOperationId: `m-${role}-${epoch}-${ordinal}`,
 		displayTimeMs: 1_791_662_400_000 + epoch * 1000 + ordinal * 10 + role,
-		text: `e${epoch} o${ordinal}`,
+		text: chatText?.(role, epoch, ordinal) ?? `e${epoch} o${ordinal}`,
 	});
 }
 
@@ -387,14 +408,18 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 		// The latched-ACL version the app's own exported profile requires.
 		version: genesisProfile.latchedAclVersion,
 	});
-	const selected = await applicationFor(options.app, exactCanonicalLatchedAclBytes, options.bound);
+	const selected = await applicationFor(options.app, exactCanonicalLatchedAclBytes, options.bound, options.chatFormat);
 	const application = selected.application;
 	const signers = [{ publicKey: creator.author, signerId: "creator" }];
 	const invite = await createV3RoomCreatorInviteMaterial({
 		blueprintDigest: required(application.catalog.blueprintDigests[0]),
 		exactCanonicalApplicationStateBytes: selected.genesis,
 		exactCanonicalLatchedAclBytes,
-		exactCanonicalParametersCarrierBytes: encodeCanonical(PARAMETERS),
+		exactCanonicalParametersCarrierBytes: encodeCanonical(
+			options.app === "chat" && options.chatFormat === "v7"
+				? { ...PARAMETERS, maxApplicationStateBytes: SHIPPING_CHAT_RETAINED_BYTES_V7 }
+				: PARAMETERS
+		),
 		exactCanonicalProfileBytes: encodeCanonical({
 			cryptoSuiteId: "ed25519-sha256-v3",
 			// Each app's own exported genesis profile (examples/<app>/src/profile.ts), so this room
@@ -567,7 +592,7 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 	return Object.freeze({
 		issue: async (epoch: number, ordinal: number) => {
 			const started = performance.now();
-			await room.issue(operationFor(options.app, index, epoch, ordinal));
+			await room.issue(operationFor(options.app, index, epoch, ordinal, env.chatText));
 			return performance.now() - started;
 		},
 		// Every published own row above `after`, in issue order (observation handle).
@@ -763,7 +788,7 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 				localIssuedDuringLull = settledAt === undefined;
 				const issuedIndex = events.length;
 				const localStarted = performance.now();
-				await room.issue(operationFor(options.app, index, epoch, ordinal));
+				await room.issue(operationFor(options.app, index, epoch, ordinal, env.chatText));
 				return {
 					ms: performance.now() - localStarted,
 					settledAt: performance.now(),

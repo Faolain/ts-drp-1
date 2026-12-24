@@ -1,18 +1,23 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Transparent fixture inference preserves the native capability signatures. */
-import { decodeCanonical } from "@ts-drp/canonical";
-import {
-	archiveManifestToColdJoinPin,
-	createArchiveStorageSegmentProvider,
-	createVerifiedArchivePageSource,
-	fetchVerifiedArchiveContentPage,
-} from "@ts-drp/node/v3-room";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 
-import { openRole } from "./fixtures/canvas-chat-lull/long-room-core.js";
+import {
+	archivedMessages,
+	CAPACITY,
+	closeCreatorRooms,
+	creatorRoom,
+	directoryFor,
+	LIMITS,
+	openNodeArchive,
+	preserveArchive,
+	readArchive,
+	rollover,
+	type Scope,
+	type Store,
+} from "./fixtures/canvas-chat-lull/creator-archive-room.js";
 import {
 	closeLongRooms,
 	type EpochRecord,
@@ -20,9 +25,6 @@ import {
 	runLongRoom,
 } from "./fixtures/canvas-chat-lull/node-long-room.js";
 import { createBrowserArchiveStorage } from "../packages/storage-browser/src/archive.js";
-import { createNodeArchiveStorage } from "../packages/storage-node/src/archive.js";
-import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-head.js";
-import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
 
 // Every shipped Chat creator opens a live archive (examples/chat/src/archive-history.ts). Until this test, a
 // creator with an archive never ran its background clean-up: `maintainRecoveryPool()` answered
@@ -32,48 +34,11 @@ import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-roo
 // while the archive durably holds every closed epoch. These cases check the clean-up, that condition, and a
 // process death at every observable point of a clean-up and of the close that follows it.
 
-/** The shipped Chat page's own policy (openChatCreatorArchive, CHAT_ARCHIVE_DEFAULT_LIMITS). */
-const CAPACITY = Object.freeze({
-	maxArtifactBytes: 1_048_576,
-	maxTotalEncodedBytes: 134_217_728,
-	maxArtifacts: 65_536,
-	maxAppendArtifacts: 1024,
-	maxAppendEncodedBytes: 16_777_216,
-	maxControlBytes: 16_384,
-	maxReadPageEntries: 64,
-	maxReadPageBytes: 4_194_304,
-	maxReadHandles: 4,
-	maxQueuedCalls: 16,
-});
-const LIMITS = Object.freeze({
-	maxSegmentBytes: 1_048_576,
-	maxRecordsPerSegment: 4096,
-	chunkBytes: 262_144,
-	maxChunks: 16,
-	maxSegments: 64,
-});
-type Scope = Readonly<{ databaseName: string; objectId: string; pinnedGenesisAnchorDigest: string }>;
-type Store = ReturnType<typeof createNodeArchiveStorage>;
-
-const scratch = new Set<string>();
-const openCreators = new Set<() => Promise<void>>();
 afterEach(async () => {
-	// A failed case must not leave its room's writer lock to fail the next one.
-	for (const close of openCreators) await close().catch(() => undefined);
+	await closeCreatorRooms();
 	expect(await closeLongRooms()).toEqual([]);
-	for (const directory of scratch) rmSync(directory, { recursive: true, force: true });
-	scratch.clear();
 }, 300_000);
 
-const archiveFile = (directory: string) => join(directory, "creator-archive.sqlite");
-const openNode = (directory: string, scope: Omit<Scope, "databaseName">) =>
-	createNodeArchiveStorage({
-		filename: archiveFile(directory),
-		initialization: existsSync(archiveFile(directory)) ? "reopen" : "create",
-		objectId: scope.objectId,
-		pinnedGenesisAnchorDigest: scope.pinnedGenesisAnchorDigest,
-		capacity: CAPACITY,
-	});
 const openIndexedDb = async (directory: string, scope: Scope) => {
 	const databaseName = `archive-${directory}`;
 	const exists = (await indexedDB.databases()).some((row) => row.name === databaseName);
@@ -85,38 +50,6 @@ const openIndexedDb = async (directory: string, scope: Scope) => {
 		capacity: CAPACITY,
 	});
 };
-
-/** Every message in the archive, each page verified against the archive's own Merkle root. */
-async function archivedMessages(store: Store, objectId: string) {
-	const provider = createArchiveStorageSegmentProvider({ store, objectId, limits: LIMITS, readEpoch: () => 0 });
-	const manifest = await provider.getManifest({ objectId });
-	if (manifest === null) throw new TypeError("archive manifest is unavailable");
-	const pin = archiveManifestToColdJoinPin(manifest);
-	const messages: string[] = [];
-	const epochs = new Set<number>();
-	let next = 0;
-	for (let leafIndex = 0; leafIndex < manifest.archiveIndexSize; leafIndex++) {
-		const read = await fetchVerifiedArchiveContentPage({
-			pin,
-			leafIndex,
-			limits: LIMITS,
-			source: createVerifiedArchivePageSource(provider),
-		});
-		if (!read.ok) throw new TypeError(`archive leaf ${leafIndex}: ${read.code} ${read.detail}`);
-		for (const row of read.page.records) {
-			expect(row.ordinal, "the archive has no gap").toBe(next++);
-			const vertex = decodeCanonical(row.exactCanonicalPreimageBytes) as { epoch: number };
-			epochs.add(vertex.epoch);
-			messages.push(
-				...(Buffer.from(row.exactCanonicalPreimageBytes)
-					.toString("latin1")
-					.match(/m-\d+-\d+-\d+/gu) ?? [])
-			);
-		}
-	}
-	expect(next).toBe(manifest.lastArchivedOrdinal + 1);
-	return { messages: messages.sort(), epochs: [...epochs].sort((left, right) => left - right) };
-}
 
 const summaryOf = (epochs: readonly EpochRecord[]) =>
 	JSON.stringify(
@@ -151,7 +84,7 @@ it.each<HostKind>(["node", "browser", "room"])(
 			{
 				creatorArchive: (directory) => async (scope) => {
 					opened = { directory, scope };
-					const store = host === "node" ? openNode(directory, scope) : await openIndexedDb(directory, scope);
+					const store = host === "node" ? openNodeArchive(directory, scope) : await openIndexedDb(directory, scope);
 					return { store, limits: LIMITS, schemaVersion: 2 as const };
 				},
 			}
@@ -171,7 +104,9 @@ it.each<HostKind>(["node", "browser", "room"])(
 			if (record.lullIngress !== undefined) expect(record.lullIngress.allAdmitted).toBe(true);
 		if (opened === undefined) throw new TypeError("the creator never opened its archive");
 		const store =
-			host === "node" ? openNode(opened.directory, opened.scope) : await openIndexedDb(opened.directory, opened.scope);
+			host === "node"
+				? openNodeArchive(opened.directory, opened.scope)
+				: await openIndexedDb(opened.directory, opened.scope);
 		try {
 			const archived = await archivedMessages(store, opened.scope.objectId);
 			// Each closed epoch holds both sides' 2 moves, plus the 2 that arrived during the previous clean-up.
@@ -185,91 +120,6 @@ it.each<HostKind>(["node", "browser", "room"])(
 	1_800_000
 );
 
-/** Copies what a process killed now would leave: every SQLite file and its write-ahead log. */
-function preserveArchive(directory: string): string {
-	const target = mkdtempSync(join(tmpdir(), "chat-archive-image-"));
-	scratch.add(target);
-	for (const name of readdirSync(directory))
-		if (name.endsWith(".sqlite") || name.endsWith("-wal")) copyFileSync(join(directory, name), join(target, name));
-	return target;
-}
-
-/** One creator alone on SQLite, driven step by step. */
-async function creatorRoom(
-	directory: string,
-	hooks: Readonly<{ wrap?(store: Store): Store; event?(event: Readonly<Record<string, unknown>>): void }> = {}
-) {
-	const reopen = existsSync(join(directory, "creator-external-floor.sqlite"));
-	const storage = () =>
-		createNodeV3RoomStorageHost({ directory, initialization: () => (reopen ? "reopen" : "create") });
-	const track = { rooms: new Set<never>(), heads: new Set<never>(), ports: new Set<never>() };
-	const previous = Reflect.get(globalThis, "__warmProofEvent") as unknown;
-	Reflect.set(globalThis, "__warmProofEvent", (event: Readonly<Record<string, unknown>>) => hooks.event?.(event));
-	let scope: Scope | undefined;
-	const role = await openRole(
-		{
-			app: "chat",
-			host: "node",
-			recipient: "receive-only",
-			bound: "shipped",
-			epochs: 0,
-			moves: 0,
-			lullMoves: 0,
-		},
-		0,
-		{
-			host: { storageHost: storage(), observe: storage() as never, census: () => Promise.resolve({}) },
-			unique: "chat-archive-background-cleanup",
-			openFloor: (name) =>
-				createNodeRoomHeadAuthority({
-					filename: join(directory, `${name}-external-floor.sqlite`),
-					initialization: { kind: reopen ? "reopen" : "create" },
-				}),
-			track,
-			scheduledLull: false,
-			openCreatorArchive: (input) => {
-				scope = input;
-				const store = openNode(directory, input);
-				return Promise.resolve({ store: hooks.wrap?.(store) ?? store, limits: LIMITS, schemaVersion: 2 as const });
-			},
-		}
-	);
-	const close = async () => {
-		openCreators.delete(close);
-		await role.close();
-		Reflect.set(globalThis, "__warmProofEvent", previous);
-	};
-	openCreators.add(close);
-	return {
-		role,
-		close,
-		scope: () => {
-			if (scope === undefined) throw new TypeError("the creator never opened its archive");
-			return scope;
-		},
-	};
-}
-const directoryFor = (label: string) => {
-	const directory = mkdtempSync(join(tmpdir(), `chat-archive-${label}-`));
-	scratch.add(directory);
-	return directory;
-};
-type Role = Awaited<ReturnType<typeof creatorRoom>>["role"];
-async function rollover(role: Role, epoch: number) {
-	await role.issue(epoch, 0);
-	await role.issue(epoch, 1);
-	await role.seal(epoch);
-	await role.adopt();
-}
-/** The archive, reopened from disk after its room closed. */
-async function readArchive(directory: string, scope: Scope) {
-	const store = openNode(directory, scope);
-	try {
-		return await archivedMessages(store, scope.objectId);
-	} finally {
-		await store.close();
-	}
-}
 const sent = (through: number) =>
 	Array.from({ length: through + 1 }, (_, epoch) => [`m-0-${epoch}-0`, `m-0-${epoch}-1`])
 		.flat()
