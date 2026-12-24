@@ -10,6 +10,7 @@ import {
 	V3RoomBusy,
 	V3RoomNotReachingHost,
 	V3RoomReadOnly,
+	V3RoomStorageFull,
 	V3RoomSuccessorUnavailable,
 } from "@ts-drp/example-v3-room";
 
@@ -74,7 +75,13 @@ export interface CanvasPage {
 }
 
 export function createCanvasPage(): CanvasPage {
-	let current: CanvasView = { canvasId: undefined, invite: "", observer: false, pixels: null };
+	let current: CanvasView = {
+		canvasId: undefined,
+		invite: "",
+		observer: false,
+		pixels: null,
+		storageNotice: undefined,
+	};
 	let renderedCanvasId: string | undefined;
 	let presence: ReturnType<typeof trackPresence> | undefined;
 	const events = new AbortController();
@@ -99,6 +106,7 @@ export function createCanvasPage(): CanvasPage {
 			status.removeAttribute("data-state");
 			renderedCanvasId = canvasId;
 		}
+		(document.getElementById("storageNotice") as HTMLElement).textContent = current.storageNotice ?? "";
 		const pixels = current.pixels;
 		if (!hasCanvas || pixels === null) return;
 		for (let x = 0; x < CANVAS_SIDE; x++) {
@@ -199,6 +207,13 @@ export function createCanvasPage(): CanvasPage {
 			if (error instanceof V3RoomSuccessorUnavailable) {
 				connectionStatus(
 					"No new checkpoint has arrived from the host yet. This paint is kept and sent once it does.",
+					"error"
+				);
+				return;
+			}
+			if (error instanceof V3RoomStorageFull) {
+				connectionStatus(
+					"Not painted: this device cannot save right now. Paint again once the notice is gone.",
 					"error"
 				);
 				return;

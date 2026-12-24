@@ -532,7 +532,11 @@ function sameMove(left: unknown, right: unknown): boolean {
 
 function message(error: unknown): string {
 	if (error instanceof Error) return `${error.message} ${message(error.cause)}`;
-	return error === undefined ? "" : String(error);
+	if (error === undefined) return "";
+	if (typeof error !== "object" || error === null) return String(error);
+	// A store's or a plane's refusal record: it need not have a prototype, so it cannot be made a string.
+	const { kind, detail } = error as { kind?: unknown; detail?: unknown };
+	return [kind, detail].filter((part) => typeof part === "string").join(": ");
 }
 
 /**
@@ -721,7 +725,8 @@ export function createV3RoomRolloverPolicy(
 	// creator's room says so for one that only reports the close it could not finish.
 	const storageFull = (error: unknown): V3RoomStorageFullReason | undefined => {
 		const own = storageFullReason(error);
-		if (own !== undefined || role !== "creator") return own;
+		// A room that closed says nothing about the move: it may be saved.
+		if (own !== undefined || role !== "creator" || SESSION_CLOSED.test(message(error))) return own;
 		const status = room?.historyStorage?.();
 		return status?.state === "full" ? status.reason : undefined;
 	};

@@ -219,6 +219,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	const copyInviteBtn = requiredEl<HTMLButtonElement>("copyInviteBtn");
 	const joinInviteInput = requiredEl<HTMLTextAreaElement>("joinInviteInput");
 	const joinRoomBtn = requiredEl<HTMLButtonElement>("joinRoomBtn");
+	const storageNotice = requiredEl<HTMLDivElement>("storageNotice");
 	const statusBanner = requiredEl<HTMLDivElement>("statusBanner");
 
 	const editorEl = requiredEl<HTMLDivElement>("editorSurface");
@@ -575,6 +576,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	};
 
 	const renderHud = (): void => {
+		storageNotice.textContent = currentSnap.storageNotice ?? "";
 		roleBadge.textContent = currentSnap.role.toUpperCase();
 		storageBadge.textContent = currentSnap.storageBackend;
 		peerIdValue.textContent = shortId(currentSnap.localPeerId);

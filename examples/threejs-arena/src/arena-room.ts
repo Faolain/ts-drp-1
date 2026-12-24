@@ -27,6 +27,7 @@ import {
 	type V3RoomHostMigrationController,
 	type V3RoomRolloverPolicy,
 	type V3RoomSession,
+	v3RoomStorageNotice,
 	type V3RoomSuccessorDelivery,
 } from "@ts-drp/example-v3-room";
 import type { DRPNode } from "@ts-drp/node";
@@ -122,6 +123,8 @@ export interface ArenaSnapshot {
 	readonly role: "creator" | "member" | "idle";
 	readonly rollovers: number;
 	readonly rolloverStatus: string;
+	/** What to say while changes cannot be saved, here or by the host. */
+	readonly storageNotice: string | null;
 	readonly roster: readonly Readonly<{ readonly author: string; readonly order: number; readonly peerId: string }>[];
 }
 
@@ -284,6 +287,7 @@ export function createArenaRoom(
 			role,
 			rollovers,
 			rolloverStatus,
+			storageNotice: v3RoomStorageNotice(room, delivery) ?? null,
 			roster: projection.roster,
 		});
 	};
@@ -347,6 +351,7 @@ export function createArenaRoom(
 				onError: (error) => console.warn("Arena successor delivery error; retrying", error),
 				onRefused: (error) => console.warn("Arena successor offer refused", error),
 				onMemberBehind: () => void rollover?.publishCurrent(),
+				onCreatorStorage: () => emit(),
 				onInstalled: (installedEpoch) => {
 					recordEpochTransition(installedEpoch);
 				},
@@ -453,6 +458,7 @@ export function createArenaRoom(
 			currentEpoch = opened.authority()?.epoch ?? 0;
 			policy.bind(opened);
 			delivery.bind(opened);
+			opened.onHistoryStorage?.(() => emit());
 			ephemeralManager.openEphemeralChannel(opened);
 			stopRoomAdopted = opened.onAdopted?.((adopted) => {
 				recordEpochTransition(adopted.epoch);

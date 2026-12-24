@@ -374,6 +374,11 @@ input[type="text"]:focus {
 	display: none;
 }
 
+.storage-notice {
+	font-size: 12px;
+	color: #fbbf24;
+}
+
 .status-line {
 	font-size: 11px;
 	color: #9ed4ff;

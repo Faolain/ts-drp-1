@@ -19,6 +19,7 @@ import {
 	type V3RoomRolloverHooks,
 	type V3RoomRolloverPolicy,
 	type V3RoomSession,
+	v3RoomStorageNotice,
 	type V3RoomSuccessorDelivery,
 } from "@ts-drp/example-v3-room";
 import type { DRPNode } from "@ts-drp/node";
@@ -65,6 +66,8 @@ export interface CanvasView {
 	readonly observer: boolean;
 	/** CANVAS_SIDE x CANVAS_SIDE pixels, x-major (pixel "x-y" at (x * CANVAS_SIDE + y) * 3), rgb. */
 	readonly pixels: readonly number[] | null;
+	/** What to say while changes cannot be saved, here or by the host. */
+	readonly storageNotice: string | undefined;
 }
 
 /** The page's peer panel. */
@@ -187,7 +190,13 @@ export function createCanvasRoom(
 	let opening: Promise<CanvasView> | undefined;
 	let closing = false;
 
-	const view = (): CanvasView => ({ canvasId: room?.objectId, invite: room?.invite ?? "", observer, pixels });
+	const view = (): CanvasView => ({
+		canvasId: room?.objectId,
+		invite: room?.invite ?? "",
+		observer,
+		pixels,
+		storageNotice: v3RoomStorageNotice(room, delivery),
+	});
 
 	const open = async (operation: "create" | "join", inviteInput: string): Promise<CanvasView> => {
 		let opened: V3RoomSession<CanvasProjection> | undefined;
@@ -217,6 +226,7 @@ export function createCanvasRoom(
 				onRefused: (error) => console.warn("Canvas successor offer was refused", error),
 				// A successor the room adopted outside the policy (its own close retry) is published on a member's pull.
 				onMemberBehind: () => void rollover?.publishCurrent(),
+				onCreatorStorage: () => onView(view()),
 			});
 			delivery = successors;
 			// Only the creator seals: it rolls the canvas over at its budget or after an idle period.
@@ -268,6 +278,7 @@ export function createCanvasRoom(
 			room = opened;
 			observer = operation === "join";
 			pixels = pixelsOf(opened.projection());
+			opened.onHistoryStorage?.(() => onView(view()));
 			const current = view();
 			onView(current);
 			return current;

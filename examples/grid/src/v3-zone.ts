@@ -23,6 +23,7 @@ import {
 	type V3RoomRolloverHooks,
 	type V3RoomRolloverPolicy,
 	type V3RoomSession,
+	v3RoomStorageNotice,
 	type V3RoomSuccessorDelivery,
 } from "@ts-drp/example-v3-room";
 import type { DRPNode } from "@ts-drp/node";
@@ -298,6 +299,8 @@ export interface ZoneSnapshot {
 	/** The trades the zone still keeps (its latest GRID_ZONE_TRADES_KEPT), not every trade ever made. */
 	readonly outcomeCount: number;
 	readonly outcomeContext: OutcomeContext | null;
+	/** What to say while changes cannot be saved, here or by the host. */
+	readonly storageNotice: string | null;
 	readonly ready: boolean;
 	readonly rawTransport: Readonly<{
 		readonly authenticatedConnectionLosses: number;
@@ -784,6 +787,7 @@ export function createV3ZoneApi(
 			localRoles: aclView.localRoles,
 			outcomeCount: projection.outcomes.length,
 			outcomeContext,
+			storageNotice: v3RoomStorageNotice(room, delivery) ?? null,
 			ready: isReady(),
 			rawTransport: Object.freeze({
 				authenticatedConnectionLosses: raw?.authenticatedConnectionLosses ?? 0,
@@ -968,6 +972,7 @@ export function createV3ZoneApi(
 					onRefused: (error) => console.warn("v3 zone successor offer was refused", error),
 					// A successor the room adopted outside the policy (its own close retry) is published on a member's pull.
 					onMemberBehind: () => void rollover?.publishCurrent(),
+					onCreatorStorage: () => emit(),
 				});
 			delivery = openDelivery(selectedZoneId);
 			// Only the creator, which holds the finality signer, seals.
@@ -1078,6 +1083,7 @@ export function createV3ZoneApi(
 						policyBound = true;
 					}
 					for (const operation of kept) void policy.issue(operation).catch(() => undefined);
+					target.onHistoryStorage?.(() => emit());
 					tradeIntent = undefined;
 					recoveredTradeIntent = false;
 					ephemeral?.close();
@@ -1134,6 +1140,7 @@ export function createV3ZoneApi(
 			sourceRoom = opened;
 			// A redirect during the open bound these to the target instead.
 			if (!policyBound) rollover.bind(opened);
+			opened.onHistoryStorage?.(() => emit());
 			if (redirectedDuringOpen === undefined) delivery?.bind(opened);
 			if (redirectedDuringOpen !== undefined) retainedSourceBridges.add(opened);
 			if (closeRequested) throw new Error("v3 zone closed during open");
