@@ -454,7 +454,7 @@ describe("Compact ephemeral wireVersion: 4 in examples/grid and examples/threejs
 				{ entityId: 0, sequence: 1, x: 14, y: -6 },
 			]);
 
-			// 2. Grid targeted 32-entity AOI projection (unreliable-unordered, key = null, 569 B payload)
+			// 2. Grid targeted 32-entity AOI projection (unreliable-unordered, key = null, 577 B payload)
 			const selectedEntities = selectAoiEntityDeltas({
 				entities: Array.from({ length: 64 }, (_, index) => ({
 					entityId: index + 1,
@@ -472,7 +472,7 @@ describe("Compact ephemeral wireVersion: 4 in examples/grid and examples/threejs
 			const aoiPackets = aoiSender.encode({ entities: selectedEntities, sequence: 0 });
 			expect(aoiPackets).toHaveLength(1);
 			const aoiPayload = required(aoiPackets[0], "aoi packet");
-			expect(aoiPayload.byteLength).toBe(25 + 32 * 17);
+			expect(aoiPayload.byteLength).toBe(33 + 32 * 17);
 
 			expect(
 				await creatorCh.publishTo([observerPeerId], {
@@ -487,8 +487,8 @@ describe("Compact ephemeral wireVersion: 4 in examples/grid and examples/threejs
 			).bytes;
 			expect(v4AoiWire[0]).toBe(EPHEMERAL_COMPACT_WIRE_VERSION);
 			expect(inspectEphemeralDeliveryClass(v4AoiWire)).toBe("unreliable-unordered");
-			// 35 B compact v4 header + 569 B AOI payload = 604 B (vs 658 B in v3; +33 B route header = 637 B vs 691 B)
-			expect(v4AoiWire.byteLength).toBe(604);
+			// 35 B compact v4 header + 577 B AOI payload = 612 B (vs 666 B in v3; +33 B route header = 645 B vs 699 B)
+			expect(v4AoiWire.byteLength).toBe(612);
 
 			expect(
 				await legacyCh.publishTo([observerPeerId], {
@@ -502,7 +502,7 @@ describe("Compact ephemeral wireVersion: 4 in examples/grid and examples/threejs
 				"v3 aoi wire frame"
 			).bytes;
 			expect(v3AoiWire[0]).toBe(2);
-			expect(v3AoiWire.byteLength).toBe(658);
+			expect(v3AoiWire.byteLength).toBe(666);
 			expect(v3AoiWire.byteLength - v4AoiWire.byteLength).toBe(54);
 
 			// Verify AOI receiver ingests the v4-delivered packet cleanly

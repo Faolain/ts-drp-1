@@ -328,3 +328,32 @@ it.each(WIRES)(
 		for (const count of Object.values(covered)) expect(count).toBeGreaterThan(300);
 	}
 );
+
+describe("an AOI sender that starts again", () => {
+	const entities = (x: number): { entityId: number; sequence: number; x: number; y: number }[] => [
+		{ entityId: 1, sequence: 0, x, y: 0 },
+	];
+
+	it("is shown from its first batch, and a late batch of the earlier start is not taken twice", () => {
+		const receiver = pages[0]?.createAoiProjectionReceiver({ authorityGeneration: 1 });
+		if (receiver === undefined) throw new Error("no page");
+		const ingest = (bytes: Uint8Array | undefined): boolean =>
+			receiver.ingest({ authorityGeneration: 1, bytes: bytes ?? new Uint8Array(), receivedAtMs: 1 });
+		const load = (page: number): ((sequence: number) => Uint8Array | undefined) => {
+			// As in Link.load, no two loads share a millisecond.
+			now += 1;
+			const sender = pages[page]?.createAoiProjectionSender({ generation: 1, maxPayloadBytes: 512 });
+			return (sequence) => sender?.encode({ entities: entities(page * 100 + sequence), sequence })[0];
+		};
+		const first = load(1);
+		const earlier = Array.from({ length: 40 }, (_, sequence) => first(sequence));
+		for (const bytes of earlier) expect(ingest(bytes)).toBe(true);
+		const second = load(2);
+		expect(ingest(second(0))).toBe(true);
+		expect(receiver.snapshot().entities).toMatchObject([{ x: 200 }]);
+		for (const bytes of earlier) expect(ingest(bytes)).toBe(false);
+		expect(receiver.snapshot().entities).toMatchObject([{ x: 200 }]);
+		expect(ingest(second(1))).toBe(true);
+		expect(receiver.snapshot().entities).toMatchObject([{ x: 201 }]);
+	});
+});

@@ -1,5 +1,7 @@
+import { nextSenderStart, SenderStarts } from "./sender-starts.js";
+
 export const AOI_PROJECTION_VERSION = 1;
-export const AOI_PROJECTION_HEADER_BYTES = 25;
+export const AOI_PROJECTION_HEADER_BYTES = 33;
 export const AOI_PROJECTION_RECORD_BYTES = 17;
 export const AOI_PROJECTION_KEYFRAME_INTERVAL = 30;
 export const AOI_PROJECTION_MAX_CHUNKS = 32;
@@ -70,6 +72,8 @@ interface ProjectionPacket {
 	readonly kind: 1 | 2;
 	readonly records: readonly ProjectionRecord[];
 	readonly sequence: number;
+	/** Which projection sender counted the batches: a reloaded page counts from 0 again. */
+	readonly start: number;
 }
 
 interface PendingAssembly {
@@ -173,6 +177,7 @@ function encodePacket(
 	view.setUint8(22, chunkIndex);
 	view.setUint8(23, metadata.chunkCount);
 	view.setUint8(24, records.length);
+	view.setBigUint64(25, BigInt(metadata.start), false);
 	for (let index = 0; index < records.length; index += 1) {
 		const record = records[index];
 		if (record === undefined) throw new TypeError("AOI projection record is absent");
@@ -197,7 +202,10 @@ function decodePacket(input: Uint8Array): ProjectionPacket | undefined {
 	const chunkIndex = view.getUint8(22);
 	const chunkCount = view.getUint8(23);
 	const recordCount = view.getUint8(24);
+	const start = Number(view.getBigUint64(25, false));
 	if (
+		!Number.isSafeInteger(start) ||
+		start < 1 ||
 		chunkCount < 1 ||
 		chunkCount > AOI_PROJECTION_MAX_CHUNKS ||
 		chunkIndex >= chunkCount ||
@@ -234,6 +242,7 @@ function decodePacket(input: Uint8Array): ProjectionPacket | undefined {
 		kind,
 		records: Object.freeze(records),
 		sequence: view.getUint32(10, false),
+		start,
 	});
 }
 
@@ -264,6 +273,7 @@ export function createAoiProjectionSender(
 		RECORD_COUNT_MAX,
 		Math.floor((maxPayloadBytes - AOI_PROJECTION_HEADER_BYTES) / AOI_PROJECTION_RECORD_BYTES)
 	);
+	const start = nextSenderStart();
 	let batchId = 0;
 	let lastSequence: number | undefined;
 	let baseEntities: readonly AoiProjectionEntity[] = Object.freeze([]);
@@ -304,6 +314,7 @@ export function createAoiProjectionSender(
 				generation,
 				kind: keyframe ? KEYFRAME_KIND : DELTA_KIND,
 				sequence: selectedSequence,
+				start,
 			} as const;
 			const packets = Array.from({ length: chunkCount }, (_value, chunkIndex) =>
 				encodePacket(
@@ -324,12 +335,15 @@ export function createAoiProjectionSender(
 	});
 }
 
-/** Create one bounded atomic AOI receiver for an authenticated authority generation. */
-export function createAoiProjectionReceiver(
-	input: Readonly<{ readonly authorityGeneration: number }>
-): AoiProjectionReceiver {
-	if (input === null || typeof input !== "object") throw new TypeError("AOI projection receiver input differs");
-	let authorityGeneration = integer(input.authorityGeneration, 0, UINT32_MAX, "AOI projection authority generation");
+/** What one start of a sender has projected so far. */
+interface ProjectionStream {
+	expire(nowMs: number): void;
+	ingest(packet: ProjectionPacket, byteLength: number, receivedAtMs: number): boolean;
+	nextExpiryAtMs(): number | null;
+	snapshot(): Omit<AoiProjectionReceiverSnapshot, "authorityGeneration">;
+}
+
+function createProjectionStream(): ProjectionStream {
 	let generation: number | null = null;
 	let baseKeyframeId: number | null = null;
 	let baseKeyframeSequence: number | null = null;
@@ -352,7 +366,6 @@ export function createAoiProjectionReceiver(
 		pendingBytes = 0;
 	};
 	const expire = (nowMs: number): void => {
-		integer(nowMs, 0, Number.MAX_SAFE_INTEGER, "AOI projection expiry time");
 		let expired = false;
 		for (const [batchId, assembly] of assemblies) {
 			if (nowMs - assembly.createdAtMs >= AOI_PROJECTION_ASSEMBLY_LIFETIME_MS) {
@@ -362,9 +375,8 @@ export function createAoiProjectionReceiver(
 		}
 		if (expired) waitingForKeyframe = true;
 	};
-	const snapshot = (): AoiProjectionReceiverSnapshot =>
+	const snapshot = (): ReturnType<ProjectionStream["snapshot"]> =>
 		Object.freeze({
-			authorityGeneration,
 			baseKeyframeId,
 			baseKeyframeSequence,
 			entities: Object.freeze(entities.map((entry) => ({ ...entry }))),
@@ -377,22 +389,7 @@ export function createAoiProjectionReceiver(
 
 	return Object.freeze({
 		expire,
-		ingest({
-			authorityGeneration: selectedAuthority,
-			bytes,
-			receivedAtMs,
-		}: Readonly<{
-			readonly authorityGeneration: number;
-			readonly bytes: Uint8Array;
-			readonly receivedAtMs: number;
-		}>): boolean {
-			if (integer(selectedAuthority, 0, UINT32_MAX, "AOI projection authority generation") !== authorityGeneration) {
-				return false;
-			}
-			expire(receivedAtMs);
-			const packet = decodePacket(bytes);
-			if (packet === undefined) return false;
-			if (generation !== null && packet.generation < generation) return false;
+		ingest(packet: ProjectionPacket, byteLength: number, receivedAtMs: number): boolean {
 			if (waitingForKeyframe && packet.kind !== KEYFRAME_KIND) return false;
 			if (
 				packet.kind === KEYFRAME_KIND &&
@@ -425,11 +422,11 @@ export function createAoiProjectionReceiver(
 			}
 			const priorChunk = assembly.chunks.get(packet.chunkIndex);
 			if (priorChunk !== undefined) return false;
-			if (pendingBytes + bytes.byteLength > AOI_PROJECTION_MAX_BUFFERED_BYTES) return false;
-			const chunk = Object.freeze({ byteLength: bytes.byteLength, records: packet.records });
+			if (pendingBytes + byteLength > AOI_PROJECTION_MAX_BUFFERED_BYTES) return false;
+			const chunk = Object.freeze({ byteLength, records: packet.records });
 			assembly.chunks.set(packet.chunkIndex, chunk);
-			assembly.bytes += bytes.byteLength;
-			pendingBytes += bytes.byteLength;
+			assembly.bytes += byteLength;
+			pendingBytes += byteLength;
 			if (assembly.chunks.size !== assembly.chunkCount) return false;
 
 			const records: ProjectionRecord[] = [];
@@ -503,18 +500,70 @@ export function createAoiProjectionReceiver(
 			}
 			return next;
 		},
+		snapshot,
+	});
+}
+
+/** Create one bounded atomic AOI receiver for an authenticated authority generation. */
+export function createAoiProjectionReceiver(
+	input: Readonly<{ readonly authorityGeneration: number }>
+): AoiProjectionReceiver {
+	if (input === null || typeof input !== "object") throw new TypeError("AOI projection receiver input differs");
+	let authorityGeneration = integer(input.authorityGeneration, 0, UINT32_MAX, "AOI projection authority generation");
+	// Batches only follow on from batches of the same start, so each start is assembled on its own and
+	// the one that completed a batch last is shown.
+	let starts = new SenderStarts<ProjectionStream>();
+	let shown = createProjectionStream();
+	let shownGeneration: number | null = null;
+	const expire = (nowMs: number): void => {
+		integer(nowMs, 0, Number.MAX_SAFE_INTEGER, "AOI projection expiry time");
+		for (const stream of starts.states.values()) stream.expire(nowMs);
+	};
+
+	return Object.freeze({
+		expire,
+		ingest({
+			authorityGeneration: selectedAuthority,
+			bytes,
+			receivedAtMs,
+		}: Readonly<{
+			readonly authorityGeneration: number;
+			readonly bytes: Uint8Array;
+			readonly receivedAtMs: number;
+		}>): boolean {
+			if (integer(selectedAuthority, 0, UINT32_MAX, "AOI projection authority generation") !== authorityGeneration) {
+				return false;
+			}
+			expire(receivedAtMs);
+			const packet = decodePacket(bytes);
+			if (packet === undefined) return false;
+			if (shownGeneration !== null && packet.generation < shownGeneration) return false;
+			let stream = starts.states.get(packet.start);
+			if (stream === undefined) {
+				if (packet.kind !== KEYFRAME_KIND || starts.mayBeGivenUp(packet.start)) return false;
+				stream = createProjectionStream();
+				starts.add(packet.start, stream);
+				if (shownGeneration === null) shown = stream;
+			}
+			if (!stream.ingest(packet, bytes.byteLength, receivedAtMs)) return false;
+			shown = stream;
+			shownGeneration = packet.generation;
+			return true;
+		},
+		nextExpiryAtMs(): number | null {
+			let next: number | null = null;
+			for (const stream of starts.states.values()) {
+				const expiresAt = stream.nextExpiryAtMs();
+				if (expiresAt !== null && (next === null || expiresAt < next)) next = expiresAt;
+			}
+			return next;
+		},
 		resetAuthority(selectedAuthority: number): void {
 			authorityGeneration = integer(selectedAuthority, 0, UINT32_MAX, "AOI projection authority generation");
-			generation = null;
-			baseKeyframeId = null;
-			baseKeyframeSequence = null;
-			lastBatchId = null;
-			lastSequence = null;
-			waitingForKeyframe = true;
-			baseEntities = Object.freeze([]);
-			entities = Object.freeze([]);
-			clearAssemblies();
+			starts = new SenderStarts();
+			shown = createProjectionStream();
+			shownGeneration = null;
 		},
-		snapshot,
+		snapshot: (): AoiProjectionReceiverSnapshot => Object.freeze({ authorityGeneration, ...shown.snapshot() }),
 	});
 }

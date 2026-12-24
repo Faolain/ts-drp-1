@@ -10,7 +10,7 @@ const ZONE_SOURCE = readFileSync("examples/grid/src/v3-zone.ts", "utf8");
 const ROUTE_HEADER_BYTES = 33;
 // Compact v4 ephemeral frame header: 1 B version (4) + 1 B flags/class + 32 B contextTag + 1 B epoch varint (saves 54 B vs v3).
 const COMPACT_EPHEMERAL_HEADER_BYTES = 35;
-const PROJECTION_HEADER_BYTES = 25;
+const PROJECTION_HEADER_BYTES = 33;
 const PROJECTION_RECORD_BYTES = 17;
 const MAX_ENTITY_COUNT = 32;
 
