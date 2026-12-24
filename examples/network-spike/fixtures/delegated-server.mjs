@@ -93,7 +93,9 @@ async function handleRequest(request, response) {
 
 	if (endpoint === "primary") {
 		if (scenario === "timeout" || scenario === "abort") {
-			await delay(250);
+			// Never answer: only the client's own timeout or abort may end this request. A late answer would
+			// win whenever the page is busy for longer than the delay, as WebKit is while it loads.
+			return;
 		}
 		if (scenario === "outage") {
 			request.socket.destroy();
@@ -300,10 +302,6 @@ function writeText(response, status, body, contentType) {
 	response.setHeader("content-type", contentType);
 	response.setHeader("content-length", String(Buffer.byteLength(body)));
 	response.end(body);
-}
-
-function delay(durationMs) {
-	return new Promise((resolve) => setTimeout(resolve, durationMs));
 }
 
 function readJson(request, limit) {

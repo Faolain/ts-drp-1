@@ -1432,7 +1432,11 @@ test("two real network clients recover and converge one durable v3 zone while mo
 		await expect.poll(async () => (await zone(joiner)).blocks).toEqual((await zone(creator)).blocks);
 		expect((await zone(joiner)).rawTransport.fallbackCount).toBe(0);
 		expect((await zone(joiner)).acceptedOperationDigest).toBe((await zone(creator)).acceptedOperationDigest);
-		expect((await zone(joiner)).transientPositions).toEqual({});
+		// Positions come from live play, never from history: the creator, who has not moved since, is shown
+		// again, and the joiner's own position from before it left is not.
+		await expect
+			.poll(async () => (await zone(joiner)).transientPositions)
+			.toEqual({ [creatorPeerId]: afterOfflineProgress.transientPositions[creatorPeerId] });
 		expect((await zone(joiner)).durableVertexCount).toBe(afterOfflineProgress.durableVertexCount);
 		await expect(joiner.locator('[data-block-id="offline"]')).toBeVisible();
 
