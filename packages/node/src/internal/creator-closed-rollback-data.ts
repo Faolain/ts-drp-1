@@ -3147,6 +3147,7 @@ async function acquireRecoveryRoleCertificate(
 					const turn = backgroundCheckpoint();
 					if (turn !== undefined) await turn;
 				}
+				checkAbort(input.signal);
 				const closure = view(reader, reader.generations.indexOf(generation));
 				const carrier = readUnique(closure, "drp-anchor-trust-state"),
 					carrierRecord = readRecord(carrier.bytes);
@@ -3245,14 +3246,17 @@ async function acquireRecoveryRoleCertificate(
 				}
 				sources.push({ exactCanonicalGenerationBytes: encodeGenerationRecordV1(generation), closure, snapshot });
 			}
-			const opened = await openCreatorSnapshotRecoveryRoleReadbackSliced({
-				kind: checkpoint === undefined ? "native-local-recovery" : "native-checkpoint-recovery",
-				checkpoint: checkpoint ?? null,
-				currentTrust,
-				exactCanonicalNativeHeadBytes: encodeHeadRecordV1(expectedHead),
-				sourceMaterials: sources,
-				exactCanonicalPinnedGenesisTrustStateRecordBytes: input.exactCanonicalPinnedGenesisTrustStateRecordBytes,
-			});
+			const opened = await openCreatorSnapshotRecoveryRoleReadbackSliced(
+				{
+					kind: checkpoint === undefined ? "native-local-recovery" : "native-checkpoint-recovery",
+					checkpoint: checkpoint ?? null,
+					currentTrust,
+					exactCanonicalNativeHeadBytes: encodeHeadRecordV1(expectedHead),
+					sourceMaterials: sources,
+					exactCanonicalPinnedGenesisTrustStateRecordBytes: input.exactCanonicalPinnedGenesisTrustStateRecordBytes,
+				},
+				() => checkAbort(input.signal)
+			);
 			if (!opened.ok) throw new Refusal(failure("chain-invalid", "snapshot", opened.reason));
 			const identity = resolveCreatorNativeCheckpointRecoveryTransfer(opened.transfer);
 			requireLaw(identity !== undefined && sameRoleHead(identity.nativeHead, expectedHead), "chain-invalid");
@@ -5191,6 +5195,7 @@ async function authenticate(
 			if (held !== undefined)
 				requireLaw(chargeSnapshotTarget(accounting, held[held.length - 1]), "proof-budget-exceeded");
 			for (const rollback of rows.slice(1)) {
+				checkAbort(input.signal);
 				const closure = view(reader, reader.generations.indexOf(rollback));
 				const carrier = readUnique(closure, "drp-anchor-trust-state"),
 					record = readRecord(carrier.bytes);
@@ -13301,6 +13306,7 @@ async function acquireClosedData(
 						const turn = backgroundCheckpoint();
 						if (turn !== undefined) await turn;
 					}
+					checkAbort(input.signal);
 					const matches = sourceReader.generations
 						.map((row, index) => ({ row, closure: view(sourceReader, index) }))
 						.filter(
@@ -39476,6 +39482,7 @@ async function prepareSpeculativeSnapshotRecoveryRoles(
 			inventoryCarrier: "complete" as const,
 			targets: [],
 		});
+		checkAbort(input.signal);
 		// Speculative preparation holds ZERO native read reservations; exact held qualification runs
 		// in commitSpeculativeSnapshotRecoveryRoles inside the held maintenance boundary.
 		// Wrap via ownJournalHeaderHold so the internal frame checks succeed during pure preparation
@@ -39897,7 +39904,7 @@ async function prepareSpeculativeSnapshotRecoveryRoles(
 						}),
 				accounting: classificationAccounting,
 				check: () => Promise.resolve(),
-				checkAvailable: () => undefined,
+				checkAvailable: () => checkAbort(input.signal),
 			});
 			await releaseSpeculative();
 		}
@@ -39921,6 +39928,7 @@ async function prepareSpeculativeSnapshotRecoveryRoles(
 			const turn = backgroundCheckpoint();
 			if (turn !== undefined) await turn;
 		}
+		checkAbort(input.signal);
 		const signingSummaries = continuingGeneration
 			? undefined
 			: classifyClosedSigningSummaries({
@@ -39938,6 +39946,7 @@ async function prepareSpeculativeSnapshotRecoveryRoles(
 			const turn = backgroundCheckpoint();
 			if (turn !== undefined) await turn;
 		}
+		checkAbort(input.signal);
 		const signingDetails =
 			signingSummaries !== undefined || continuingGeneration
 				? { rows: savedSigningRows, reconstructed: false, entries: Object.freeze([]) }
@@ -39956,6 +39965,7 @@ async function prepareSpeculativeSnapshotRecoveryRoles(
 			const turn = backgroundCheckpoint();
 			if (turn !== undefined) await turn;
 		}
+		checkAbort(input.signal);
 		const retirementJournal = signingSummaries === undefined ? journalProof : journal;
 		const journalHeaders =
 			capturedHeaderScopes === undefined || unclassifiedSigning
@@ -39971,6 +39981,7 @@ async function prepareSpeculativeSnapshotRecoveryRoles(
 			const turn = backgroundCheckpoint();
 			if (turn !== undefined) await turn;
 		}
+		checkAbort(input.signal);
 		const generationSource =
 			continuingGeneration || (signingSummaries === undefined && signingDetails.entries.length === 0)
 				? classifyClosedGenerationSource({

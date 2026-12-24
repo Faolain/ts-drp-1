@@ -4101,6 +4101,73 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/speculative-prepare-lane.qnt",
+			"modules": [
+				{
+					"main": "speculativePrepareLane",
+					"step": "step",
+					"tests": [
+						"testCommitsBesideOtherWork",
+						"testDeferringSliceWaitsForOtherWork",
+						"testMoveAfterLastBoundary",
+						"testOwnMoveBetweenSlices",
+						"testOwnMoveStopsTheWalk",
+						"testWithoutAbortTheMoveWaits"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedCommit",
+								"reachedMoveAfterLastBoundary",
+								"reachedPreparedBesideOtherWork",
+								"reachedStoppedWalk"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoAbort",
+							"invariants": [
+								"moveGetsThread"
+							],
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initDefers",
+							"invariants": [
+								"walkGetsThread"
+							],
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initNoWitness",
+							"invariants": [
+								"noStaleCommit"
+							],
+							"samples": 20000,
+							"maxSteps": 30
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/host-foreground-priority.qnt",
 			"modules": [
 				{
