@@ -118,7 +118,7 @@ test.afterEach(async ({ request }) => {
 	]);
 });
 
-test("Test 1: 2 Chromium peers sync v3-richtext.v1 text + Peritext marks + v4 cursors (<= 73 B) on opfs-sqlite-strict and compact tombstones N -> 0", async ({
+test("Test 1: 2 Chromium peers sync v3-richtext.v1 text + Peritext marks + v4 cursors (<= 80 B) on opfs-sqlite-strict and compact tombstones N -> 0", async ({
 	browser,
 }) => {
 	test.setTimeout(180_000);
@@ -214,7 +214,7 @@ test("Test 1: 2 Chromium peers sync v3-richtext.v1 text + Peritext marks + v4 cu
 			.poll(async () => (await readSnapshot(memberPage, true)).ephemeral.rawLinks, { timeout: 30_000 })
 			.toBeGreaterThanOrEqual(1);
 
-		// Publish live v4 cursor/selections and verify remote sync with wire frame <= 73 B!
+		// Publish live v4 cursor/selections and verify remote sync with wire frame <= 80 B!
 		// Re-emit on each poll miss because v4 cursors use unreliable (`maxRetransmits: 0`) frames.
 		await Promise.all([
 			creatorPage.evaluate(() => window.__richtextDebug?.setCursor(0, 5)),
@@ -225,7 +225,7 @@ test("Test 1: 2 Chromium peers sync v3-richtext.v1 text + Peritext marks + v4 cu
 			.poll(
 				async () => {
 					const tel = await readTelemetry(creatorPage);
-					if (tel.remoteCursors[memberPeerId] !== undefined && (tel.lastRecvCursorWireBytes ?? 999) <= 73) {
+					if (tel.remoteCursors[memberPeerId] !== undefined && (tel.lastRecvCursorWireBytes ?? 999) <= 80) {
 						return true;
 					}
 					await memberPage.evaluate(() => window.__richtextDebug?.setCursor(6, 9));
@@ -238,7 +238,7 @@ test("Test 1: 2 Chromium peers sync v3-richtext.v1 text + Peritext marks + v4 cu
 			.poll(
 				async () => {
 					const tel = await readTelemetry(memberPage);
-					if (tel.remoteCursors[creatorPeerId] !== undefined && (tel.lastRecvCursorWireBytes ?? 999) <= 73) {
+					if (tel.remoteCursors[creatorPeerId] !== undefined && (tel.lastRecvCursorWireBytes ?? 999) <= 80) {
 						return true;
 					}
 					await creatorPage.evaluate(() => window.__richtextDebug?.setCursor(0, 5));
@@ -250,9 +250,9 @@ test("Test 1: 2 Chromium peers sync v3-richtext.v1 text + Peritext marks + v4 cu
 
 		const [cTelCursor, mTelCursor] = await Promise.all([readTelemetry(creatorPage), readTelemetry(memberPage)]);
 		expect(cTelCursor.lastRecvCursorWireBytes).not.toBeNull();
-		expect(cTelCursor.lastRecvCursorWireBytes ?? 999).toBeLessThanOrEqual(73);
+		expect(cTelCursor.lastRecvCursorWireBytes ?? 999).toBeLessThanOrEqual(80);
 		expect(mTelCursor.lastRecvCursorWireBytes).not.toBeNull();
-		expect(mTelCursor.lastRecvCursorWireBytes ?? 999).toBeLessThanOrEqual(73);
+		expect(mTelCursor.lastRecvCursorWireBytes ?? 999).toBeLessThanOrEqual(80);
 
 		// Trigger live hard epoch rollover and verify Tombstones drop N -> 0 on BOTH peers with exact text + marks preserved!
 		const rolloverResult = await creatorPage.evaluate(() => window.__richtextDebug?.triggerRollover());

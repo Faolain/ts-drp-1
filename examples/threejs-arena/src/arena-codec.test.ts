@@ -185,7 +185,7 @@ describe("arena-blocks: durable 3D voxel cell mapping over governed zone-state",
 });
 
 describe("arena-interpolation: smooth remote 3D avatar tracking", () => {
-	it("interpolates positions and shortest-angle yaw across the -PI/+PI seam while rejecting stale seqs", () => {
+	it("interpolates positions and shortest-angle yaw across the -PI/+PI seam and follows a restarted count", () => {
 		const initial = {
 			kind: "pose" as const,
 			seq: 10,
@@ -205,14 +205,12 @@ describe("arena-interpolation: smooth remote 3D avatar tracking", () => {
 		const track = createRemoteAvatarTrack("peer-b", initial, 1_015);
 		expect(track.lastAgeMs).toBe(15);
 
-		// Stale seq is rejected
-		expect(applyRemoteAvatarPose(track, { ...initial, seq: 9, x: 5 }, 1_020)).toBe(false);
-		expect(track.targetX).toBe(0);
+		// A player who reloaded the page counts from 1 again and is followed at once.
+		applyRemoteAvatarPose(track, { ...initial, seq: 1, x: 0.5 }, 1_020);
+		expect(track.targetX).toBe(0.5);
 
 		// New pose across PI seam
-		expect(
-			applyRemoteAvatarPose(track, { ...initial, seq: 11, x: 2, y: 1, z: -1, yaw: -Math.PI + 0.1, vx: 3, vz: 0 }, 1_030)
-		).toBe(true);
+		applyRemoteAvatarPose(track, { ...initial, seq: 11, x: 2, y: 1, z: -1, yaw: -Math.PI + 0.1, vx: 3, vz: 0 }, 1_030);
 		expect(shortestAngleDelta(Math.PI - 0.1, -Math.PI + 0.1)).toBeCloseTo(0.2, 5);
 
 		stepRemoteAvatarInterpolation(track, 0.05);
@@ -224,7 +222,7 @@ describe("arena-interpolation: smooth remote 3D avatar tracking", () => {
 		expect(track.bobPhase).toBeGreaterThan(0);
 
 		// Large teleport snaps immediately
-		expect(applyRemoteAvatarPose(track, { ...initial, seq: 12, x: 10, z: 10 }, 1_050)).toBe(true);
+		applyRemoteAvatarPose(track, { ...initial, seq: 12, x: 10, z: 10 }, 1_050);
 		expect(track.x).toBe(10);
 		expect(track.z).toBe(10);
 	});

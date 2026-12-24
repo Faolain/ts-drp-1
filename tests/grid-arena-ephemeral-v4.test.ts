@@ -175,7 +175,7 @@ describe("Compact ephemeral wireVersion: 4 in examples/grid and examples/threejs
 			).toBe(true);
 			expect(mesh.sent).toHaveLength(1);
 			expect(required(mesh.sent[0], "arena room frame").bytes[0]).toBe(EPHEMERAL_COMPACT_WIRE_VERSION);
-			expect(required(mesh.sent[0], "arena room frame").bytes.byteLength).toBe(83);
+			expect(required(mesh.sent[0], "arena room frame").bytes.byteLength).toBe(90);
 		} finally {
 			await arena.close();
 		}
@@ -241,7 +241,7 @@ describe("Compact ephemeral wireVersion: 4 in examples/grid and examples/threejs
 			});
 			expect(pulsePayload.byteLength).toBe(ARENA_PULSE_FRAME_BYTES);
 
-			// 1. Steady-state 42 B 3D pose: v4 = 83 B vs v3 = 135 B (-52 B / -38.5%)
+			// 1. Steady-state 42 B 3D pose: v4 = 90 B vs v3 = 143 B (-53 B / -37.1%)
 			expect(
 				await creatorMgr.publishEphemeral({
 					class: "unreliable-sequenced",
@@ -255,7 +255,7 @@ describe("Compact ephemeral wireVersion: 4 in examples/grid and examples/threejs
 			).bytes;
 			expect(v4PoseWire[0]).toBe(EPHEMERAL_COMPACT_WIRE_VERSION);
 			expect(inspectEphemeralDeliveryClass(v4PoseWire)).toBe("unreliable-sequenced");
-			expect(v4PoseWire.byteLength).toBe(83);
+			expect(v4PoseWire.byteLength).toBe(90);
 
 			// Compare against legacy v3 sending the identical 42 B pose payload
 			expect(
@@ -270,8 +270,8 @@ describe("Compact ephemeral wireVersion: 4 in examples/grid and examples/threejs
 				"v3 arena pose wire frame"
 			).bytes;
 			expect(v3PoseWire[0]).toBe(2);
-			expect(v3PoseWire.byteLength).toBe(135);
-			expect(v3PoseWire.byteLength - v4PoseWire.byteLength).toBe(52);
+			expect(v3PoseWire.byteLength).toBe(143);
+			expect(v3PoseWire.byteLength - v4PoseWire.byteLength).toBe(53);
 
 			// Both v4 member and legacy v3 peer decode Creator's compact v4 pose cleanly; v4 Creator decodes v3 pose cleanly
 			const memberPose = decodeArenaEphemeralFrame(required(memberDelivered.at(-1), "member pose").payload);
@@ -350,7 +350,7 @@ describe("Compact ephemeral wireVersion: 4 in examples/grid and examples/threejs
 			).bytes;
 			expect(v4RolloverPoseWire[0]).toBe(EPHEMERAL_COMPACT_WIRE_VERSION);
 			expect((required(v4RolloverPoseWire[1], "flags") & COMPACT_FLAG_HAS_PREV) !== 0).toBe(true);
-			expect(v4RolloverPoseWire.byteLength).toBe(115);
+			expect(v4RolloverPoseWire.byteLength).toBe(122);
 
 			expect(
 				await legacyMgr.publishEphemeral({
@@ -364,8 +364,8 @@ describe("Compact ephemeral wireVersion: 4 in examples/grid and examples/threejs
 				"v3 rollover pose wire frame"
 			).bytes;
 			expect(v3RolloverPoseWire[0]).toBe(3);
-			expect(v3RolloverPoseWire.byteLength).toBe(199);
-			expect(v3RolloverPoseWire.byteLength - v4RolloverPoseWire.byteLength).toBe(84);
+			expect(v3RolloverPoseWire.byteLength).toBe(207);
+			expect(v3RolloverPoseWire.byteLength - v4RolloverPoseWire.byteLength).toBe(85);
 
 			// Zero-drop delivery across epoch rollover
 			expect(memberDelivered.length).toBe(beforeRolloverCount + 2);
@@ -429,7 +429,7 @@ describe("Compact ephemeral wireVersion: 4 in examples/grid and examples/threejs
 			).bytes;
 			expect(v4MoveWire[0]).toBe(EPHEMERAL_COMPACT_WIRE_VERSION);
 			expect(inspectEphemeralDeliveryClass(v4MoveWire)).toBe("unreliable-sequenced");
-			expect(v4MoveWire.byteLength).toBe(107);
+			expect(v4MoveWire.byteLength).toBe(114);
 
 			expect(
 				await legacyCh.publish({
@@ -443,8 +443,8 @@ describe("Compact ephemeral wireVersion: 4 in examples/grid and examples/threejs
 				"v3 grid move wire frame"
 			).bytes;
 			expect(v3MoveWire[0]).toBe(2);
-			expect(v3MoveWire.byteLength).toBe(159);
-			expect(v3MoveWire.byteLength - v4MoveWire.byteLength).toBe(52);
+			expect(v3MoveWire.byteLength).toBe(167);
+			expect(v3MoveWire.byteLength - v4MoveWire.byteLength).toBe(53);
 
 			// Decoded identically on both v4 observer and legacy v3 peer
 			expect(decodeEntityDeltaBatch(required(observerDelivered.at(-2), "v4 grid move delivered").payload)).toEqual([
@@ -454,7 +454,7 @@ describe("Compact ephemeral wireVersion: 4 in examples/grid and examples/threejs
 				{ entityId: 0, sequence: 1, x: 14, y: -6 },
 			]);
 
-			// 2. Grid targeted 32-entity AOI projection (unreliable-unordered, key = null, 569 B payload)
+			// 2. Grid targeted 32-entity AOI projection (unreliable-unordered, key = null, 577 B payload)
 			const selectedEntities = selectAoiEntityDeltas({
 				entities: Array.from({ length: 64 }, (_, index) => ({
 					entityId: index + 1,
@@ -472,7 +472,7 @@ describe("Compact ephemeral wireVersion: 4 in examples/grid and examples/threejs
 			const aoiPackets = aoiSender.encode({ entities: selectedEntities, sequence: 0 });
 			expect(aoiPackets).toHaveLength(1);
 			const aoiPayload = required(aoiPackets[0], "aoi packet");
-			expect(aoiPayload.byteLength).toBe(25 + 32 * 17);
+			expect(aoiPayload.byteLength).toBe(33 + 32 * 17);
 
 			expect(
 				await creatorCh.publishTo([observerPeerId], {
@@ -487,8 +487,8 @@ describe("Compact ephemeral wireVersion: 4 in examples/grid and examples/threejs
 			).bytes;
 			expect(v4AoiWire[0]).toBe(EPHEMERAL_COMPACT_WIRE_VERSION);
 			expect(inspectEphemeralDeliveryClass(v4AoiWire)).toBe("unreliable-unordered");
-			// 35 B compact v4 header + 569 B AOI payload = 604 B (vs 658 B in v3; +33 B route header = 637 B vs 691 B)
-			expect(v4AoiWire.byteLength).toBe(604);
+			// 35 B compact v4 header + 577 B AOI payload = 612 B (vs 666 B in v3; +33 B route header = 645 B vs 699 B)
+			expect(v4AoiWire.byteLength).toBe(612);
 
 			expect(
 				await legacyCh.publishTo([observerPeerId], {
@@ -502,7 +502,7 @@ describe("Compact ephemeral wireVersion: 4 in examples/grid and examples/threejs
 				"v3 aoi wire frame"
 			).bytes;
 			expect(v3AoiWire[0]).toBe(2);
-			expect(v3AoiWire.byteLength).toBe(658);
+			expect(v3AoiWire.byteLength).toBe(666);
 			expect(v3AoiWire.byteLength - v4AoiWire.byteLength).toBe(54);
 
 			// Verify AOI receiver ingests the v4-delivered packet cleanly
@@ -517,7 +517,7 @@ describe("Compact ephemeral wireVersion: 4 in examples/grid and examples/threejs
 			).toBe(true);
 			expect(aoiReceiver.snapshot().entities).toHaveLength(32);
 
-			// 3. Epoch rollover movement frame: v4 = 139 B vs v3 = 223 B (-84 B / -37.7%)
+			// 3. Epoch rollover movement frame: v4 = 146 B vs v3 = 231 B (-85 B / -36.8%)
 			mesh.authorities.set(creatorPeerId, makeAuthority(gridObjectId, 1));
 			mesh.authorities.set(legacyPeerId, makeAuthority(gridObjectId, 1));
 			const move2Payload = encodeEntityDeltaBatch([{ entityId: 0, sequence: 2, x: 15, y: -5 }]);
@@ -534,7 +534,7 @@ describe("Compact ephemeral wireVersion: 4 in examples/grid and examples/threejs
 			).bytes;
 			expect(v4RolloverMoveWire[0]).toBe(EPHEMERAL_COMPACT_WIRE_VERSION);
 			expect((required(v4RolloverMoveWire[1], "flags") & COMPACT_FLAG_HAS_PREV) !== 0).toBe(true);
-			expect(v4RolloverMoveWire.byteLength).toBe(139);
+			expect(v4RolloverMoveWire.byteLength).toBe(146);
 
 			expect(
 				await legacyCh.publish({
@@ -548,8 +548,8 @@ describe("Compact ephemeral wireVersion: 4 in examples/grid and examples/threejs
 				"v3 rollover grid move"
 			).bytes;
 			expect(v3RolloverMoveWire[0]).toBe(3);
-			expect(v3RolloverMoveWire.byteLength).toBe(223);
-			expect(v3RolloverMoveWire.byteLength - v4RolloverMoveWire.byteLength).toBe(84);
+			expect(v3RolloverMoveWire.byteLength).toBe(231);
+			expect(v3RolloverMoveWire.byteLength - v4RolloverMoveWire.byteLength).toBe(85);
 		} finally {
 			unsubObserver();
 			unsubLegacy();

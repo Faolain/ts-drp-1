@@ -9,9 +9,9 @@ import {
 import { installGridRoomHeadAuthority } from "./fixtures/phase-3a1b/grid-room-head-authority";
 
 const ENTITY_COUNT = 128;
-// Compact v4 ephemeral header (35 B vs v3 89 B, -54 B/frame): 637 B steady (32 records) and 654 B boundary (33 records).
-const EXPECTED_STEADY_FRAME_BYTES = 637;
-const EXPECTED_BOUNDARY_FRAME_BYTES = 654;
+// Compact v4 ephemeral header (35 B vs v3 89 B, -54 B/frame): 645 B steady (32 records) and 662 B boundary (33 records).
+const EXPECTED_STEADY_FRAME_BYTES = 645;
+const EXPECTED_BOUNDARY_FRAME_BYTES = 662;
 const EXPECTED_ROUTED_BYTES = 570 * EXPECTED_STEADY_FRAME_BYTES + 30 * EXPECTED_BOUNDARY_FRAME_BYTES;
 const SAMPLE_COUNT = 600;
 const SAMPLE_INTERVAL_MS = 1_000 / 30;

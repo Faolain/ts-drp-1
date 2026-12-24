@@ -115,7 +115,7 @@ setTimeout(() => {
 			"",
 			"  Features showcased live:",
 			"    • v3-richtext.v1 YATA/RGA + all 7 Peritext marks",
-			"    • @ts-drp/ephemeral v4 compact cursors (47-56 B wire frames)",
+			"    • @ts-drp/ephemeral v4 compact cursors (54-63 B wire frames)",
 			"    • Tombstone N -> 0 hard epoch compaction + opfs-sqlite-strict",
 			"    • Live Host Migration (+ Backup 1/2, Quorum, BFT, Handoff)",
 			"    • Phase 7a/7c columnar version history & DEK key erasure",

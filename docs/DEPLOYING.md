@@ -493,7 +493,7 @@ Prefer `schemaVersion: 2` (`buildArchiveSegmentV2` / `encryptArchiveSegmentV2` /
 
 ### 7. High-concurrency & compact wire profiles (`SV v2`, `v4` Ephemeral, 256-writer proofs)
 
-- **Compact authenticated ephemeral (`wireVersion: 4`):** Pass `wireVersion: 4` in `EphemeralChannelOptions` (used by `examples/richtext-editor` and supported by `createV3RoomEphemeralManager`) to bind frames via a compact 32-byte context tag instead of raw epoch+anchor+ACL digests — cutting live rich-text cursors to **`47–56 B`** (`<= 73 B`) and 128 Hz 3D poses to **`74 B`** while preserving epoch/ACL auth, rate limits, and zero-drop rollover rebinding.
+- **Compact authenticated ephemeral (`wireVersion: 4`):** Pass `wireVersion: 4` in `EphemeralChannelOptions` (used by `examples/richtext-editor` and supported by `createV3RoomEphemeralManager`) to bind frames via a compact 32-byte context tag instead of raw epoch+anchor+ACL digests — cutting live rich-text cursors to **`54–63 B`** (`<= 80 B`) and 128 Hz 3D poses to **`81 B`** while preserving epoch/ACL auth, rate limits, and zero-drop rollover rebinding.
 - **256-writer sync & proof headroom:** Wave 3 enables `SV v2` (`124–325 B` across 64–256 writers, `1 RTT`, `0×` duplicate ops), Binary ACL v4 (`3.3×` smaller), compact frontiers (`31–33×` smaller), and columnar snapshots v2 (`5.3–15.2×` smaller), keeping **256 concurrent writers under the `1.25 MiB` ordinary proof cap (`1.168 MiB`)** and `4.00 MiB` maintenance cap (`2.843 MiB`). See [docs/production-hardening/benchmarks-c21/README.md](production-hardening/benchmarks-c21/README.md) for the verified scaling tables.
 
 ### 8. Running & deploying collaborative rich-text (`v3-richtext.v1` / `examples/richtext-editor`)

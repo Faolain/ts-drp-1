@@ -65,7 +65,7 @@ const registrationWith = (hint?: () => boolean): Registration =>
  */
 async function runPrime(
 	registration: Registration,
-	options: Readonly<{ receipt?: object; readiness?: boolean; fail?: Stage; archive?: boolean }> = {}
+	options: Readonly<{ receipt?: object; readiness?: boolean; fail?: Stage; archive?: boolean; reader?: false }> = {}
 ): Promise<Run> {
 	let seals = 0,
 		acquires = 0,
@@ -107,7 +107,7 @@ async function runPrime(
 	}) as (registration: object, input: object, receipt?: object, readiness?: boolean) => Promise<unknown>;
 	const input = {
 		promotionContext: {},
-		readOrdinaryApplicationResourceBound: (): undefined => undefined,
+		...(options.reader === false ? {} : { readOrdinaryApplicationResourceBound: (): undefined => undefined }),
 		storageIncarnation: 1,
 		...(options.archive === true ? { archive: {} } : {}),
 	};
@@ -218,7 +218,7 @@ it("outside the optional source domain the hint is not consulted", async () => {
 		reads++;
 		return true;
 	});
-	expect(await runPrime(registration, { archive: true })).toEqual({
+	expect(await runPrime(registration, { reader: false })).toEqual({
 		result: "unavailable",
 		seals: 0,
 		acquires: 0,
@@ -227,6 +227,23 @@ it("outside the optional source domain the hint is not consulted", async () => {
 		events: [],
 	});
 	expect(reads).toBe(0);
+});
+
+it("a room with a live archive is inside the domain: same hint, same prime", async () => {
+	expect(
+		await runPrime(
+			registrationWith(() => true),
+			{ archive: true }
+		)
+	).toMatchObject({ result: "unavailable", seals: 0, acquires: 0, events: [skipped] });
+	expect(await runPrime(registrationWith(), { archive: true })).toEqual({
+		result: "source",
+		seals: 1,
+		acquires: 1,
+		captures: ["ordinary"],
+		releases: 1,
+		events: [],
+	});
 });
 
 it("narrowed claim: a skipped lifetime raises nothing, and an entered lifetime still raises the same failures", async () => {

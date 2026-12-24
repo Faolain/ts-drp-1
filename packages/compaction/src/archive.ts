@@ -371,6 +371,9 @@ export function measureArchiveAppendCapacityForSizing(
 		maxArtifactBytes = 0;
 	const segments: Array<{ descriptorByteLength: number; indexEntryByteLength: number }> = [];
 	let pending: Array<{ ordinal: number; width: number }> = [];
+	// Kept as rows are added: summing the segment again for each row costs its square on every admission.
+	let pendingBase = 0,
+		pendingRows = 0;
 	const base = (startOrdinal: number): number =>
 		canonicalWidth({
 			kind: "drp-archive-segment-payload",
@@ -381,20 +384,12 @@ export function measureArchiveAppendCapacityForSizing(
 			startOrdinal,
 			records: [],
 		});
-	const payloadWidth = (rows: typeof pending): number =>
-		rows.length === 0
-			? 0
-			: add(
-					base(rows[0].ordinal),
-					add(
-						rows.reduce((n, row) => add(n, row.width), 0),
-						countWidth(rows.length) - 1
-					)
-				);
+	const payloadWidth = (rowsWidth: number, count: number): number =>
+		add(pendingBase, add(rowsWidth, countWidth(count) - 1));
 	const flush = (): void => {
 		if (pending.length === 0) return;
 		if (++indexEntries > limits.maxSegments) throw new RangeError("archive prospective segment capacity exhausted");
-		const payloadBytes = payloadWidth(pending),
+		const payloadBytes = payloadWidth(pendingRows, pending.length),
 			startOrdinal = pending[0].ordinal,
 			endOrdinal = pending[pending.length - 1].ordinal;
 		const count = Math.ceil(payloadBytes / limits.chunkBytes);
@@ -446,6 +441,7 @@ export function measureArchiveAppendCapacityForSizing(
 			...chunks.map((chunk) => chunk.byteLength)
 		);
 		pending = [];
+		pendingRows = 0;
 	};
 	let prior = -1;
 	for (const row of input.records) {
@@ -465,10 +461,12 @@ export function measureArchiveAppendCapacityForSizing(
 		const next = { ordinal: row.ordinal, width };
 		if (
 			pending.length >= limits.maxRecordsPerSegment ||
-			(pending.length > 0 && payloadWidth([...pending, next]) > limits.maxSegmentBytes)
+			(pending.length > 0 && payloadWidth(add(pendingRows, width), pending.length + 1) > limits.maxSegmentBytes)
 		)
 			flush();
+		if (pending.length === 0) pendingBase = base(row.ordinal);
 		pending.push(next);
+		pendingRows = add(pendingRows, width);
 	}
 	flush();
 	return Object.freeze({
