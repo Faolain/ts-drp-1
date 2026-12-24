@@ -568,7 +568,8 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 				const track = createRemoteAvatarTrack(frame.sender, decoded, nowWall);
 				remoteTracks.set(frame.sender, track);
 				lastRemoteAgeMs = track.lastAgeMs;
-			} else if (applyRemoteAvatarPose(existing, decoded, nowWall)) {
+			} else {
+				applyRemoteAvatarPose(existing, decoded, nowWall);
 				lastRemoteAgeMs = existing.lastAgeMs;
 			}
 			return;
