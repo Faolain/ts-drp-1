@@ -4635,6 +4635,63 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/member-fence-custody.qnt",
+			"modules": [
+				{
+					"main": "memberFenceCustody",
+					"step": "step",
+					"tests": [
+						"anyRowKeepsMoveTest",
+						"baseStopsReaddedRefereeTest",
+						"baseStopsRefereeTest",
+						"ownMoveOfRefereeRefusedTest",
+						"readdedRefereeFollowsTest",
+						"writerGateStopsRemovedRefereeTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedRemovedWithRefereeFence",
+								"reachedReadded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initBase",
+							"invariants": [
+								"follows"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "initWriterGate",
+							"invariants": [
+								"follows"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "initAnyRow",
+							"invariants": [
+								"onlyAdmittedKept"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/member-received-close-pending-release.qnt",
 			"modules": [
 				{
