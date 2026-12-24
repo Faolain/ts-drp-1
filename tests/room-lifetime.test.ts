@@ -22,9 +22,10 @@ import type * as RoomModule from "../examples/v3-room/src/index.js";
  * because none opened that store. This one opens each shipped app as its page does, with every store beside the
  * room's own, and fails when a stored total keeps growing with the epochs.
  *
- * It sees growth of about half a row or 64 bytes per epoch and more, not anything slower.
+ * It sees growth of about half a row or 64 bytes per epoch and more, not anything slower. Growth must go on
+ * through a second comparison: a total that only goes up and down can look like growth in one.
  *
- * Nightly: ROOM_LIFETIME=1 (one to three minutes per app). One app: ROOM_LIFETIME_APPS=grid.
+ * Nightly: ROOM_LIFETIME=1 (one to five minutes per app). One app: ROOM_LIFETIME_APPS=grid. Chat needs Node 24.
  */
 const wiring = vi.hoisted(() => {
 	// tslib 1 (from a dependency of @libp2p/webrtc) puts its own private-field helpers on globalThis, where the
@@ -105,6 +106,8 @@ export function growingTables(early: readonly LifetimeCensus[], late: readonly L
 	});
 }
 
+const tableOf = (line: string): string => line.slice(0, line.lastIndexOf(": "));
+
 const sourceFiles = (directory: string): string[] =>
 	readdirSync(directory, { recursive: true, encoding: "utf8" })
 		.filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"))
@@ -152,13 +155,19 @@ describe("room lifetime", () => {
 					}
 					return censuses;
 				};
-				const early = await sample();
-				next = await playEpochs(room, APART_EPOCHS, next);
-				const growing = growingTables(early, await sample());
 				const known = KNOWN_GROWTH.filter((entry) => entry.app === app);
-				expect(
-					growing.filter((line) => !known.some(({ table }) => table.test(line.slice(0, line.lastIndexOf(": ")))))
-				).toEqual([]);
+				const unknownGrowth = async (early: readonly LifetimeCensus[]): Promise<[string[], LifetimeCensus[]]> => {
+					next = await playEpochs(room, APART_EPOCHS, next);
+					const late = await sample();
+					return [
+						growingTables(early, late).filter((line) => !known.some(({ table }) => table.test(tableOf(line)))),
+						late,
+					];
+				};
+				const [suspects, late] = await unknownGrowth(await sample());
+				if (suspects.length === 0) return;
+				const [again] = await unknownGrowth(late);
+				expect(again.filter((line) => suspects.some((suspect) => tableOf(suspect) === tableOf(line)))).toEqual([]);
 			} finally {
 				await room.close();
 				rmSync(root, { recursive: true, force: true });
