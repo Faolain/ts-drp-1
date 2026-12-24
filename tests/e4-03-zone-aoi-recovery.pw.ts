@@ -85,6 +85,12 @@ declare global {
 	}
 }
 
+// 0 means no limit. Chrome puts all WebRTC traffic of the page through one queue, so with a short one the page's libp2p
+// traffic pushes raw AOI packets out while `packetLoss` is 0.
+const PACKET_QUEUE_LENGTH = 0;
+const KEYFRAME_INTERVAL = 30;
+const LAST_KEYFRAME = 120;
+
 function networkProfile(packetLoss: number): Readonly<Record<string, boolean | number | string>> {
 	return Object.freeze({
 		connectionType: "wifi",
@@ -92,7 +98,7 @@ function networkProfile(packetLoss: number): Readonly<Record<string, boolean | n
 		latency: 40,
 		offline: false,
 		packetLoss,
-		packetQueueLength: 10,
+		packetQueueLength: PACKET_QUEUE_LENGTH,
 		packetReordering: packetLoss > 0,
 		uploadThroughput: -1,
 	});
@@ -159,6 +165,20 @@ function projectionPackets(
 		)
 		.map(({ bytes }) => projectionPacketFromCarrier(bytes))
 		.filter((packet): packet is ProjectionPacket => packet !== undefined);
+}
+
+/** The raw packets that the observer's browser received, seen before any product code handles them. */
+async function receivedPackets(observer: Page): Promise<readonly ProjectionPacket[]> {
+	return projectionPackets(await rtcObservations(observer), "message");
+}
+
+async function browserReceives(observer: Page, sequence: number): Promise<boolean> {
+	const deadline = Date.now() + 5_000;
+	for (;;) {
+		if ((await receivedPackets(observer)).some((packet) => packet.sequence === sequence)) return true;
+		if (Date.now() >= deadline) return false;
+		await new Promise((resolve) => setTimeout(resolve, 50));
+	}
 }
 
 async function openGrid(page: Page): Promise<void> {
@@ -331,9 +351,11 @@ test("three real clients recover targeted AOI state after raw loss without durab
 
 		expect(await emulateLoss(lossSession, 0)).toHaveLength(1);
 		await publishCampaign(creator, observerPeerId, 36, 1);
+		// Wait for 36 itself: SCTP can hold packets of the 100% phase back and send them now, and they open the gap too.
+		await expect.poll(async () => (await receivedPackets(observer)).at(-1)?.sequence).toBe(36);
 		await expect.poll(async () => (await zone(observer)).aoiProjection[creatorPeerId]?.waitingForKeyframe).toBe(true);
 		expect((await zone(observer)).aoiPopulations[creatorPeerId]).toEqual(installed);
-		const afterGapPackets = projectionPackets(await rtcObservations(observer), "message");
+		const afterGapPackets = await receivedPackets(observer);
 		expect(afterGapPackets.at(-1)).toMatchObject({
 			baseKeyframeId: 30,
 			baseKeyframeSequence: 30,
@@ -344,27 +366,36 @@ test("three real clients recover targeted AOI state after raw loss without durab
 		expect(await emulateLoss(lossSession, LOSS_PERCENT)).toHaveLength(1);
 		await publishCampaign(creator, observerPeerId, 37, 23);
 		expect(await emulateLoss(lossSession, 0)).toHaveLength(1);
-		await publishCampaign(creator, observerPeerId, 60, 1);
-		await expect.poll(async () => (await zone(observer)).aoiProjection[creatorPeerId]?.lastSequence).toBe(60);
+		// Nothing resends a keyframe on this channel, and one can be lost without emulated loss: when the retransmission
+		// timer of a packet lost earlier expires, SCTP also gives up a message of which it has sent only a part. A player
+		// then recovers on the next keyframe, so the stream goes on until the observer's browser has received one. The
+		// product must install that very keyframe.
+		let keyframe = 60;
+		await publishCampaign(creator, observerPeerId, keyframe, 1);
+		while (keyframe < LAST_KEYFRAME && !(await browserReceives(observer, keyframe))) {
+			await publishCampaign(creator, observerPeerId, keyframe + 1, KEYFRAME_INTERVAL);
+			keyframe += KEYFRAME_INTERVAL;
+		}
+		await expect.poll(async () => (await zone(observer)).aoiProjection[creatorPeerId]?.lastSequence).toBe(keyframe);
 		const senderPackets = projectionPackets(await rtcObservations(creator), "send");
 		const receiverPackets = projectionPackets(await rtcObservations(observer), "message");
 		expect(senderPackets.map(({ sequence }) => sequence)).toEqual(
-			Array.from({ length: 30 }, (_value, index) => index + 31)
+			Array.from({ length: keyframe - 30 }, (_value, index) => index + 31)
 		);
 		expect(receiverPackets.some(({ sequence }) => sequence >= 37 && sequence < 60)).toBe(true);
 		expect(receiverPackets.filter(({ sequence }) => sequence >= 37 && sequence < 60).length).toBeLessThan(23);
-		expect(receiverPackets.find(({ sequence }) => sequence === 60)).toMatchObject({
-			baseKeyframeId: 60,
-			baseKeyframeSequence: 60,
-			batchId: 60,
+		expect(receiverPackets.find(({ sequence }) => sequence === keyframe)).toMatchObject({
+			baseKeyframeId: keyframe,
+			baseKeyframeSequence: keyframe,
+			batchId: keyframe,
 			kind: 1,
-			sequence: 60,
+			sequence: keyframe,
 		});
 		const recovered = await zone(observer);
 		expect(recovered.aoiProjection[creatorPeerId]).toMatchObject({
-			baseKeyframeId: 60,
-			baseKeyframeSequence: 60,
-			lastSequence: 60,
+			baseKeyframeId: keyframe,
+			baseKeyframeSequence: keyframe,
+			lastSequence: keyframe,
 			waitingForKeyframe: false,
 		});
 		expect(recovered.aoiPopulations[creatorPeerId]).toHaveLength(32);
