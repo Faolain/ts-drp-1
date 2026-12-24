@@ -3786,6 +3786,8 @@ interface V3PlaneRegistration {
 	 * exist (`bindV3MissingDependencyRequest`), including before the first live row.
 	 */
 	deliveryRepair?: V3PlaneDeliveryRepair;
+	/** Exact wire bytes of the direct copies waiting in the input pool, each until its own check begins. */
+	waitingDirectIngress?: Set<Uint8Array>;
 	/**
 	 * Creator move equivocation recovery (R1): vertices under this creator's own key that it did not
 	 * sign, and every vertex depending on one. Never indexed, never parked; this plane only.
@@ -11894,6 +11896,11 @@ function enqueueCapturedV3Ingress(
 	ingressJobsInFlight.set(registration, (ingressJobsInFlight.get(registration) ?? 0) + 1);
 	// Measurement only. `typeof` (not `=== undefined`): source-text tests run this body without the trace binding.
 	const traceArrival = typeof activeMoveTrace === "undefined" ? undefined : moveTraceOpen();
+	let waiting: Set<Uint8Array> | undefined;
+	let waitingBytes: Uint8Array | undefined;
+	const stopWaiting = (): void => {
+		if (waitingBytes !== undefined) waiting?.delete(waitingBytes);
+	};
 	return enqueueRegistrationTask(
 		registration,
 		(custody): (() => Promise<void>) | Readonly<{ join: Promise<void> }> => {
@@ -11905,16 +11912,23 @@ function enqueueCapturedV3Ingress(
 				if (error instanceof InputCaptureCapacityError) throw error;
 				ingressFailureLog("envelope-rejected");
 			}
-			if (
-				captured !== undefined &&
-				transport === "retained" &&
-				registration.deliveryRepair !== undefined &&
-				indexedV3Copy(registration, captured)
-			)
-				return { join: Promise.resolve() };
-			return captured === undefined
-				? { join: Promise.resolve() }
-				: (): Promise<void> => authenticateV3Ingress(registration, captured, traceArrival);
+			if (captured === undefined) return { join: Promise.resolve() };
+			if (transport === "retained" && registration.deliveryRepair !== undefined) {
+				if (indexedV3Copy(registration, captured)) return { join: Promise.resolve() };
+				// Peers re-offer a row until it is admitted. A copy of one still waiting here can only end as
+				// that one does, so it takes no slot. The bytes include the signature: a forged copy never
+				// stands in for the genuine row.
+				waiting = registration.waitingDirectIngress ??= new IntrinsicSet<Uint8Array>();
+				for (const bytes of waiting) {
+					if (sameBytes(bytes, captured.exactWireBytes)) return { join: Promise.resolve() };
+				}
+				waitingBytes = captured.exactWireBytes;
+				waiting.add(waitingBytes);
+			}
+			return (): Promise<void> => {
+				stopWaiting();
+				return authenticateV3Ingress(registration, captured, traceArrival);
+			};
 		},
 		{
 			refuse,
@@ -11922,7 +11936,11 @@ function enqueueCapturedV3Ingress(
 			captureBeforeBarrier: true,
 			...(barrier === undefined ? {} : { barrier }),
 		}
-	).finally(() => settleIngressJob(registration));
+	).finally(() => {
+		// A failed barrier never runs the job: its copy must not stand for later ones.
+		stopWaiting();
+		settleIngressJob(registration);
+	});
 }
 
 /**
