@@ -255,11 +255,19 @@ describe("Phase 3h chat and zone migration composition RED", () => {
 		const historical = prepareZoneMigration(accepted);
 		const current = migrationCapability(application).prepare(accepted);
 		expect(current.importOperations).toEqual(historical.importOperations);
+		const historicalRows = (
+			decodeCanonical(historical.exactCanonicalApplicationStateBytes) as {
+				id: string;
+				kind: string;
+				x: number;
+				y: number;
+			}[]
+		).map(({ id, kind, x, y }) => [id, kind, x, y]);
 		expect(decodeCanonical(current.exactCanonicalApplicationStateBytes)).toEqual({
 			version: 3,
 			creatorAuthor: "a".repeat(64),
 			creatorPeerId: "creator",
-			blockChunks: [decodeCanonical(historical.exactCanonicalApplicationStateBytes)],
+			blockChunks: [historicalRows],
 			outcomes: [],
 			roster: [],
 		});
@@ -286,7 +294,7 @@ describe("Phase 3h chat and zone migration composition RED", () => {
 			version: 3,
 			creatorAuthor: "a".repeat(64),
 			creatorPeerId: "creator",
-			blockChunks: [decodeCanonical(historical.exactCanonicalApplicationStateBytes)],
+			blockChunks: [historicalRows],
 			outcomes: [],
 			roster,
 		});
@@ -326,14 +334,14 @@ describe("Phase 3h chat and zone migration composition RED", () => {
 			version: 3,
 			creatorAuthor: author,
 			creatorPeerId: "creator",
-			blockChunks: [[{ id: "inherited", kind: "stone", x: 1, y: 2 }]],
+			blockChunks: [[["inherited", "stone", 1, 2]]],
 			outcomes: [],
 			roster,
 		};
 		const source = encodeCanonical(state);
 		const prepared = migrationCapability(application).prepare([], source);
 		expect(prepared.exactCanonicalApplicationStateBytes).toEqual(source);
-		expect(prepared.importOperations).toEqual([{ action: "placeBlock", ...state.blockChunks[0]?.[0] }]);
+		expect(prepared.importOperations).toEqual([{ action: "placeBlock", id: "inherited", kind: "stone", x: 1, y: 2 }]);
 		expect(() =>
 			migrationCapability(application).prepare([], encodeCanonical({ ...state, creatorAuthor: "b".repeat(64) }))
 		).toThrow();

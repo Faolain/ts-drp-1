@@ -178,7 +178,7 @@ it("retains the real grid roster and placed block in a genuine successor snapsho
 		version: 3,
 		creatorAuthor: required(roster[0]).author,
 		creatorPeerId: required(roster[0]).peerId,
-		blockChunks: [[block]],
+		blockChunks: [[[block.id, block.kind, block.x, block.y]]],
 		outcomes: [],
 		roster,
 	});
@@ -228,7 +228,7 @@ it("ignores a noncreator's conflicting roster through genuine snapshot and adopt
 		version: 3,
 		creatorAuthor: required(roster[0]).author,
 		creatorPeerId: required(roster[0]).peerId,
-		blockChunks: [[block]],
+		blockChunks: [[[block.id, block.kind, block.x, block.y]]],
 		outcomes: [],
 		roster,
 	});
@@ -349,19 +349,19 @@ it("uses one world order for independent same-block branches live and after genu
 		);
 	});
 	const worldFor = (sequence: readonly string[]): Uint8Array => {
-		const blocks = new Map<string, Record<string, unknown>>();
+		const blocks = new Map<string, readonly unknown[]>();
 		for (const digest of sequence) {
 			const operation = required(required(graph.get(digest)).operation);
 			const { id, kind, x, y } = operation;
 			if (typeof id !== "string") throw new TypeError("GRID_BRANCH_ID_MISSING");
-			blocks.set(id, { id, kind, x, y });
+			blocks.set(id, [id, kind, x, y]);
 		}
 		// All eight slots and every writer are within tile (0,0).
 		return encodeCanonical({
 			version: 3,
 			creatorAuthor: creator.author,
 			creatorPeerId: required(roster[0]).peerId,
-			blockChunks: [[...blocks.values()].sort((a, b) => (String(a.id) < String(b.id) ? -1 : 1))],
+			blockChunks: [[...blocks.values()].sort((a, b) => (String(a[0]) < String(b[0]) ? -1 : 1))],
 			outcomes: [],
 			roster,
 		});

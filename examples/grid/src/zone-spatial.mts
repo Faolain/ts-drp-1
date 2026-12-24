@@ -19,7 +19,10 @@ interface Outcome<Bytes> {
 		exactCanonicalPayloadBytes: Bytes;
 	};
 }
-type Chunks = readonly (readonly Block[])[];
+// A block in the state is the row [id, kind, x, y]. The room limits the values in its state as well as its bytes:
+// with every field named, a board with a block on each cell passed that limit and left no room for a trade.
+type BlockRow = readonly [id: string, kind: string, x: number, y: number];
+type Chunks = readonly (readonly BlockRow[])[];
 interface ZoneState {
 	version: 3;
 	creatorAuthor: string;
@@ -63,6 +66,10 @@ interface Kernel {
 	apply(state: ZoneState, operation: Operation, author?: string): ReducerResult;
 }
 
+// The zone keeps only its latest trades: one more drops the oldest, in the room's linearized order. A dropped
+// trade cannot be made again: its proof names one epoch's anchor, and within that epoch the room's admission
+// policy remembers every trade.
+const TRADES_KEPT = 16;
 const HEX_CHARS = "0123456789abcdef";
 function reject(message: string): never {
 	throw message;
@@ -244,10 +251,11 @@ function tile(n: number): number {
 	const remainder = n % 16;
 	return (n - remainder) / 16 - (remainder < 0 ? 1 : 0);
 }
-function compareTile(a: Block, b: Block): number {
-	return tile(a.y) - tile(b.y) || tile(a.x) - tile(b.x);
+function compareTile(a: BlockRow, b: BlockRow): number {
+	return tile(a[3]) - tile(b[3]) || tile(a[2]) - tile(b[2]);
 }
-function upsertBlockChunked(chunks: Chunks, block: Block): Chunks {
+function upsertBlockChunked(chunks: Chunks, { id, kind, x, y }: Block): Chunks {
+	const block: BlockRow = canonicalValue([id, kind, x, y]);
 	const next = chunks.slice();
 	// IDs are independent of coordinates. A move may empty the old tile.
 	for (let c = 0; c < chunks.length; c++) {
@@ -256,12 +264,12 @@ function upsertBlockChunked(chunks: Chunks, block: Block): Chunks {
 		let hi = chunk.length;
 		while (lo < hi) {
 			const mid = (lo + hi) >>> 1;
-			if (chunk[mid].id < block.id) lo = mid + 1;
+			if (chunk[mid][0] < id) lo = mid + 1;
 			else hi = mid;
 		}
-		if (lo === chunk.length || chunk[lo].id !== block.id) continue;
-		const old = chunk.at(lo) as Block;
-		if (old.x === block.x && old.y === block.y && old.kind === block.kind) return chunks;
+		if (lo === chunk.length || chunk[lo][0] !== id) continue;
+		const old = chunk.at(lo) as BlockRow;
+		if (old[2] === x && old[3] === y && old[1] === kind) return chunks;
 		if (compareTile(old, block) === 0) {
 			const changed = chunk.slice();
 			changed[lo] = block;
@@ -279,7 +287,7 @@ function upsertBlockChunked(chunks: Chunks, block: Block): Chunks {
 	} else {
 		const chunk = next[index];
 		let at = 0;
-		while (at < chunk.length && chunk[at].id < block.id) at++;
+		while (at < chunk.length && chunk[at][0] < id) at++;
 		next[index] = canonicalValue([...chunk.slice(0, at), block, ...chunk.slice(at)]);
 	}
 	return canonicalValue(next);
@@ -287,7 +295,7 @@ function upsertBlockChunked(chunks: Chunks, block: Block): Chunks {
 function flattenChunks(chunks: Chunks): Block[] {
 	const out = [];
 	for (const chunk of chunks) {
-		for (const item of chunk) out.push(item);
+		for (const [id, kind, x, y] of chunk) out.push({ id, kind, x, y });
 	}
 	return out;
 }
@@ -453,7 +461,7 @@ function createZoneStateV3Kernel(creatorAuthor: string, creatorPeerId: string): 
 					creatorAuthor: state.creatorAuthor,
 					creatorPeerId: state.creatorPeerId,
 					blockChunks: state.blockChunks,
-					outcomes: canonicalValue([...state.outcomes, parsed.stateOutcome]),
+					outcomes: canonicalValue([...state.outcomes, parsed.stateOutcome].slice(-TRADES_KEPT)),
 					roster: state.roster,
 				}),
 				output: parsed.outputOutcome,
@@ -545,11 +553,14 @@ function createZoneStateV3Kernel(creatorAuthor: string, creatorPeerId: string): 
 					if (supplied.length !== state.blockChunks.length) reject("invalid inherited migration state");
 					const flattened = [];
 					for (let i = 0; i < supplied.length; i++) {
-						const chunk = supplied.at(i) as readonly Block[];
+						const chunk = supplied.at(i) as readonly BlockRow[];
 						if (!isCanonicalArray(chunk) || chunk.length !== state.blockChunks[i].length)
 							reject("invalid inherited migration state");
 						for (const candidate of chunk) {
-							const clean = blockValue(candidate, false);
+							const clean =
+								isCanonicalArray(candidate) && candidate.length === 4
+									? blockValue({ id: candidate[0], kind: candidate[1], x: candidate[2], y: candidate[3] }, false)
+									: undefined;
 							if (clean === undefined) reject("invalid inherited migration state");
 							flattened.push(clean);
 						}

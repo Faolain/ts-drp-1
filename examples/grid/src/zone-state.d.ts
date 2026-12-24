@@ -45,6 +45,9 @@ export interface ZoneBlock {
 	readonly y: number;
 }
 
+/** A block in the spatial state: [id, kind, x, y]. */
+export type ZoneBlockRow = readonly [id: string, kind: string, x: number, y: number];
+
 export interface ZoneState {
 	readonly version: 2;
 	readonly creatorAuthor: string;
@@ -65,25 +68,26 @@ export interface ZonePlainOutcome {
 	}>;
 }
 
-export interface ZoneStateV3 {
+/** The chunked state; its blocks are rows in the spatial state and records in the other. */
+export interface ZoneStateV3<Entry = ZoneBlockRow> {
 	readonly version: 3;
 	readonly creatorAuthor: string;
 	readonly creatorPeerId: string;
-	readonly blockChunks: readonly (readonly ZoneBlock[])[];
+	readonly blockChunks: readonly (readonly Entry[])[];
 	readonly outcomes: readonly ZonePlainOutcome[];
 	readonly roster: readonly Readonly<{ readonly author: string; readonly peerId: string; readonly order: number }>[];
 }
 
-export interface ChunkedZoneStateKernel {
-	emptyState(): ZoneStateV3;
+export interface ChunkedZoneStateKernel<Entry = ZoneBlockRow> {
+	emptyState(): ZoneStateV3<Entry>;
 	apply(
-		state: ZoneStateV3,
+		state: ZoneStateV3<Entry>,
 		operation: Readonly<Record<string, unknown>>,
 		author?: string
-	): Readonly<{ readonly state: ZoneStateV3; readonly output: unknown }>;
-	captureState(value: unknown, allowUninstalledRoster?: boolean): ZoneStateV3;
-	encodeCanonicalState(state: ZoneStateV3): Uint8Array;
-	materializeBlocks(state: ZoneState | ZoneStateV3): ZoneBlock[];
+	): Readonly<{ readonly state: ZoneStateV3<Entry>; readonly output: unknown }>;
+	captureState(value: unknown, allowUninstalledRoster?: boolean): ZoneStateV3<Entry>;
+	encodeCanonicalState(state: ZoneStateV3<Entry>): Uint8Array;
+	materializeBlocks(state: ZoneState | ZoneStateV3<Entry>): ZoneBlock[];
 	blockForOperation(operation: unknown): ZoneBlock | undefined;
 	readonly blueprint: Readonly<{
 		readonly exportSchemaVersion: 1;
@@ -96,11 +100,11 @@ export interface ChunkedZoneStateKernel {
 			string,
 			(
 				input: Readonly<{
-					readonly state: ZoneStateV3;
+					readonly state: ZoneStateV3<Entry>;
 					readonly operation: Readonly<Record<string, unknown>>;
 					readonly executionContext?: Readonly<{ readonly author: string }>;
 				}>
-			) => Readonly<{ readonly state: ZoneStateV3; readonly output: unknown }>
+			) => Readonly<{ readonly state: ZoneStateV3<Entry>; readonly output: unknown }>
 		>
 	>;
 }
@@ -145,11 +149,18 @@ export function createZoneStateKernel(
 	artifactVersion?: "current" | "predecessor" | "spatial"
 ): ZoneStateKernel;
 export function emptyZoneState(creatorAuthor: string, creatorPeerId: string): ZoneState;
-export function createChunkedZoneStateKernel(creatorAuthor: string, creatorPeerId: string): ChunkedZoneStateKernel;
-export function emptyZoneStateV3(creatorAuthor: string, creatorPeerId: string): ZoneStateV3;
-export function encodeZoneStateV3Canonical(state: ZoneStateV3): Uint8Array;
-export function materializeZoneBlocks(state: ZoneState | ZoneStateV3): ZoneBlock[];
-export function zoneStateV2ToV3(state: ZoneState, spatial?: boolean): ZoneStateV3;
-export function zoneStateV3ToV2(state: ZoneStateV3): ZoneState;
-export function zoneChunkDigest(chunk: readonly ZoneBlock[]): string;
+export function createChunkedZoneStateKernel(
+	creatorAuthor: string,
+	creatorPeerId: string
+): ChunkedZoneStateKernel<ZoneBlock>;
+export function emptyZoneStateV3<Entry = ZoneBlockRow>(
+	creatorAuthor: string,
+	creatorPeerId: string
+): ZoneStateV3<Entry>;
+export function encodeZoneStateV3Canonical(state: ZoneStateV3 | ZoneStateV3<ZoneBlock>): Uint8Array;
+export function materializeZoneBlocks(state: ZoneState | ZoneStateV3 | ZoneStateV3<ZoneBlock>): ZoneBlock[];
+export function zoneStateV2ToV3(state: ZoneState, spatial: true): ZoneStateV3;
+export function zoneStateV2ToV3(state: ZoneState, spatial?: false): ZoneStateV3<ZoneBlock>;
+export function zoneStateV3ToV2(state: ZoneStateV3<ZoneBlock>): ZoneState;
+export function zoneChunkDigest(chunk: readonly (ZoneBlock | ZoneBlockRow)[]): string;
 export function zoneBinaryOutcomes(values: ZoneStateV3["outcomes"]): ZoneState["outcomes"];
