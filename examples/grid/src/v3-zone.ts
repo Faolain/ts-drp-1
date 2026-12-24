@@ -519,6 +519,8 @@ export function createV3ZoneApi(
 	// The zone's successor delivery: the creator announces offers, members install them.
 	let delivery: V3RoomSuccessorDelivery | undefined;
 	let hostMigration: V3RoomHostMigrationController | undefined;
+	// Referee changes run one at a time, in the order asked: each reads the roles the one before it latched.
+	let refereeChange: Promise<void> = Promise.resolve();
 	let ephemeral: EphemeralChannel | undefined;
 	let projection = emptyProjection(localAuthor, localPeerId);
 	// Accepted-history identity belongs to the durable projection, not to an
@@ -557,6 +559,7 @@ export function createV3ZoneApi(
 		installProjection(emptyProjection(localAuthor, localPeerId));
 		migrationCreatorAuthor = "";
 		migrationMembers = Object.freeze([]);
+		refereeChange = Promise.resolve();
 		clearAoiProjection();
 		transientPositions.clear();
 		invite = "";
@@ -1755,21 +1758,28 @@ export function createV3ZoneApi(
 			if (aclView.aclVersion === 1 || !aclView.localRoles.includes("admin")) {
 				throw new TypeError("v3 zone referee role transition requires an admin on a referee-capable ACL");
 			}
-			const targetGroups = aclView.aclMembers.find((member) => member.author === input.author)?.groups ?? [];
-			if (input.enabled) {
-				if (!targetGroups.includes("referee")) {
-					await selected.issue(Object.freeze({ action: "acl", group: "referee", kind: "grant", target: input.author }));
+			const { author, enabled } = input;
+			const change = refereeChange.then(async (): Promise<void> => {
+				if (room !== selected || closeRequested)
+					throw new TypeError("v3 zone closed or migrated before the referee role changed");
+				const targetGroups =
+					latchedAclViewFor(selected).aclMembers.find((member) => member.author === author)?.groups ?? [];
+				// Through the policy, as a placement is: a change asked while an epoch closes waits for the next.
+				const offer = (group: "referee" | "writer", kind: "grant" | "revoke"): Promise<void> =>
+					(rollover ?? selected).issue(Object.freeze({ action: "acl", group, kind, target: author }));
+				if (enabled) {
+					if (!targetGroups.includes("referee")) await offer("referee", "grant");
+					if (targetGroups.includes("writer")) await offer("writer", "revoke");
+				} else if (targetGroups.includes("referee")) {
+					await offer("referee", "revoke");
 				}
-				if (targetGroups.includes("writer")) {
-					await selected.issue(Object.freeze({ action: "acl", group: "writer", kind: "revoke", target: input.author }));
-				}
-			} else if (targetGroups.includes("referee")) {
-				await selected.issue(Object.freeze({ action: "acl", group: "referee", kind: "revoke", target: input.author }));
-			}
-			await selected.sealEpoch();
-			await selected.adoptCreatorSuccessor();
-			await rollover?.publishCurrent();
-			emit();
+				await selected.sealEpoch();
+				await selected.adoptCreatorSuccessor();
+				await rollover?.publishCurrent();
+				emit();
+			});
+			refereeChange = change.catch(() => undefined);
+			return change;
 		},
 		snapshot,
 	};
