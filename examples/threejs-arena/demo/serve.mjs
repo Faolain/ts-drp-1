@@ -3,7 +3,7 @@
 //
 // Stands up the full modular ts-drp v3 stack on localhost:
 // - Dual rendezvous registries + delegated routing fixture server (port 4175)
-// - Two operator-diverse Circuit Relay v2 relays (ports 51000 & 51002)
+// - Two operator-diverse Circuit Relay v2 relays (ports 26000 & 26002)
 // - Vite dev server hosting examples/threejs-arena (port 4182)
 //
 // Usage (from repo root): pnpm --filter ts-drp-example-threejs-arena demo
@@ -49,11 +49,11 @@ const processes = [
 	},
 	{
 		name: "relay-a",
-		command: "pnpm --filter @ts-drp/network-spike grid:relay ../../configs/network-spike-relay.json 51000",
+		command: "pnpm --filter @ts-drp/network-spike grid:relay ../../configs/network-spike-relay.json 26000",
 	},
 	{
 		name: "relay-b",
-		command: "pnpm --filter @ts-drp/network-spike grid:relay ../../configs/network-spike-relay-replacement.json 51002",
+		command: "pnpm --filter @ts-drp/network-spike grid:relay ../../configs/network-spike-relay-replacement.json 26002",
 	},
 	{
 		name: "threejs-arena",

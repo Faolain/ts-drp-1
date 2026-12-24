@@ -540,7 +540,7 @@ test.afterAll(async () => {
 
 test.beforeEach(async ({ request }) => {
 	await request.post("http://127.0.0.1:4175/grid-control/registry/reset");
-	await Promise.all([request.post("http://127.0.0.1:51000/start"), request.post("http://127.0.0.1:51002/start")]);
+	await Promise.all([request.post("http://127.0.0.1:26000/start"), request.post("http://127.0.0.1:26002/start")]);
 });
 
 test("1. WebKit WebCrypto: Ed25519 keygen/sign/verify + SHA-256 on main thread and DedicatedWorker", async ({

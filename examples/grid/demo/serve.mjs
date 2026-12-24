@@ -70,11 +70,11 @@ const processes = [
 	...discoveryProcesses,
 	{
 		name: "relay-a",
-		command: "pnpm --filter @ts-drp/network-spike grid:relay ../../configs/network-spike-relay.json 51000",
+		command: "pnpm --filter @ts-drp/network-spike grid:relay ../../configs/network-spike-relay.json 26000",
 	},
 	{
 		name: "relay-b",
-		command: "pnpm --filter @ts-drp/network-spike grid:relay ../../configs/network-spike-relay-replacement.json 51002",
+		command: "pnpm --filter @ts-drp/network-spike grid:relay ../../configs/network-spike-relay-replacement.json 26002",
 	},
 	{ name: "grid", command: "pnpm --filter ts-drp-example-grid dev --host 127.0.0.1 --port 4174", env: gridEnv },
 ];

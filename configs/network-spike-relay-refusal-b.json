@@ -1,7 +1,7 @@
 {
 	"network_config": {
 		"autonat": true,
-		"listen_addresses": ["/ip4/0.0.0.0/tcp/50006/ws"],
+		"listen_addresses": ["/ip4/0.0.0.0/tcp/25006/ws"],
 		"bootstrap_peers": [],
 		"relay_service": {
 			"enabled": true,
