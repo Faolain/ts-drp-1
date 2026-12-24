@@ -28,7 +28,12 @@ import {
 	readCreatorSettlementSourceAnchor,
 	readCreatorSettlementSourceConstants,
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
-import { type LatchedAclSnapshot, openCanonicalLatchedAclSnapshot } from "@ts-drp/protocol-v3/latched-acl";
+import {
+	authorizeLatchedApplicationWrite,
+	authorizeLatchedEnvelopeAuthor,
+	type LatchedAclSnapshot,
+	openCanonicalLatchedAclSnapshot,
+} from "@ts-drp/protocol-v3/latched-acl";
 import registry from "@ts-drp/protocol-v3/registry/registry-v1.json" with { type: "json" };
 import {
 	ROOM_APPLICATION_STATE_CEILING_BYTES,
@@ -38,6 +43,7 @@ import {
 	roomApplicationStateLimit,
 	roomAuthorSequenceBlocksEnabled,
 } from "@ts-drp/protocol-v3/room-parameters";
+import { settlementProfileFor } from "@ts-drp/protocol-v3/settlement-profile";
 import { creatorQ1SealQcFields, creatorQ1SealVoteFields } from "@ts-drp/seal/creator";
 
 import { creatorIssuanceUnionBytes } from "./creator-capacity.js";
@@ -468,6 +474,37 @@ export function resolveCreatorSourceCustody(
 					exactCanonicalContextBytes: new Uint8Array(identity.context.exactCanonicalContextBytes),
 				},
 			};
+}
+
+/**
+ * Whether a source epoch's ACL lets an author keep custody of one of its own signed rows. A Writer of that
+ * epoch keeps any row. An enrolled member that is not a Writer (a referee) signs only the author fence of
+ * its own sequence there, the no-op every enrolled member issues once per epoch, so that is all it keeps.
+ * Custody of a closed epoch's row: no current membership, Writer role or replacement authority.
+ * @param source - The authenticated source epoch.
+ * @param author - The row's author.
+ * @param sequence - The row's author sequence.
+ * @param operation - The row's signed operation.
+ * @returns Whether the row may be kept.
+ */
+export function creatorSourceRowAuthorized(
+	source: Pick<CreatorSourceCustodyIdentity, "acl" | "trust">,
+	author: string,
+	sequence: number,
+	operation: unknown
+): boolean {
+	const writer = authorizeLatchedApplicationWrite({ author, snapshot: source.acl });
+	if (!writer.ok || writer.authorized) return writer.ok;
+	const enrolled = authorizeLatchedEnvelopeAuthor({ author, snapshot: source.acl });
+	return (
+		enrolled.ok &&
+		enrolled.authorized &&
+		settlementProfileFor(source.trust.profileId) === "v1" &&
+		isClosedDurableIssuanceRecord(operation, ["action", "fenceSequence", "version"]) &&
+		operation.action === "$drp.author-fence.v1" &&
+		operation.version === 1 &&
+		operation.fenceSequence === sequence
+	);
 }
 
 /** Captures the source while its current signed anchor and ACL still have an authenticated owner. */
