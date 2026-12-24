@@ -350,7 +350,7 @@ test("Test 1: 2 Chromium peers sync v3-richtext.v1 text + Peritext marks + v4 cu
 	}
 });
 
-test("Test 2: Live + Backup (1/2) host failover — Creator closes tab abruptly, Member promotes to Leader and continues rich-text editing", async ({
+test("Test 2: Live + Backup (1/2) — Creator closes tab abruptly, the room is read-only for the backup, and goes on when the Creator returns", async ({
 	browser,
 }) => {
 	test.setTimeout(180_000);
@@ -359,7 +359,6 @@ test("Test 2: Live + Backup (1/2) host failover — Creator closes tab abruptly,
 
 	const creatorContext = await browser.newContext();
 	const memberContext = await browser.newContext();
-	let creatorClosed = false;
 
 	try {
 		const creatorPage = await creatorContext.newPage();
@@ -399,50 +398,48 @@ test("Test 2: Live + Backup (1/2) host failover — Creator closes tab abruptly,
 		expect(preFailover.hostMigration.epoch).toBe(1);
 		expect(preFailover.hostMigration.signerPeers).toContain(memberPeerId);
 
-		// 2. Abruptly close Creator's tab!
+		// 2. Abruptly close Creator's tab. The backup holds no key that closes the room's epochs, so the
+		// room is read-only: nobody takes over in name only.
+		const invite = (await readSnapshot(creatorPage)).invite;
 		await creatorPage.close();
-		await creatorContext.close();
-		creatorClosed = true;
-
-		// 3. Member automatically runs pacemaker failover -> promotes to Leader!
-		await expect(memberPage.getByTestId("host-migration-failover-badge")).toBeVisible({ timeout: 25_000 });
-		await expect(memberPage.getByTestId("host-migration-role")).toHaveText("Leader", { timeout: 15_000 });
-		await expect(memberPage.getByTestId("host-migration-epoch")).toContainText("Ep 2", { timeout: 15_000 });
-
-		// 4. Member continues rich-text editing & marks after Creator is gone, then seals next epoch!
-		await memberPage.evaluate(async () => {
-			await window.__richtextDebug?.applyEdit({ kind: "insert", offset: 16, text: " Continued by backup!" });
-			await window.__richtextDebug?.applyEdit({ kind: "addMark", start: 17, end: 26, markType: "bold" });
+		const notice = memberPage.getByTestId("read-only-notice");
+		await expect(notice).toBeVisible({ timeout: 25_000 });
+		await expect(notice).toContainText("The host has left. This room can only be viewed until the host comes back.");
+		await expect(memberPage.getByTestId("host-migration-failover-badge")).toBeHidden();
+		await expect(memberPage.getByTestId("btn-compact-epoch")).toBeDisabled();
+		await expect(memberPage.locator("#editorSurface")).toHaveAttribute("contenteditable", "false");
+		const refused = await memberPage.evaluate(async () => {
+			const outcome = (task: Promise<unknown> | undefined): Promise<string> | undefined =>
+				task?.then(
+					() => "accepted",
+					(error: unknown) => (error instanceof Error ? error.message : String(error))
+				);
+			return outcome(window.__richtextDebug?.triggerRollover());
 		});
+		expect(refused).toContain("The host has left.");
+		const alone = await readSnapshot(memberPage, true);
+		expect(alone).toMatchObject({ epoch: preFailover.epoch, visibleText: "Before failover." });
+		expect(alone.hostMigration.epoch).toBe(preFailover.hostMigration.epoch);
 
-		await expect
-			.poll(async () => (await readSnapshot(memberPage, true)).visibleText, { timeout: 15_000 })
-			.toBe("Before failover. Continued by backup!");
-
-		const sealedNext = await memberPage.evaluate(() => window.__richtextDebug?.triggerRollover());
-		expect(sealedNext?.epoch).toBeGreaterThanOrEqual(3);
-		await expect(memberPage.getByTestId("host-migration-epoch")).toContainText("Ep 3", { timeout: 15_000 });
-
-		const postSnap = await readSnapshot(memberPage, true);
-		expect(postSnap.visibleText).toBe("Before failover. Continued by backup!");
-		expect(postSnap.marks.some((m) => m.markType === "bold")).toBe(true);
-
-		console.log(
-			JSON.stringify({
-				scenario: "richtext-e2e-test2-backup-failover",
-				preFailoverEpoch: preFailover.hostMigration.epoch,
-				postFailoverEpoch: postSnap.hostMigration.epoch,
-				failoverCount: postSnap.hostMigration.failoverCount,
-				visibleText: postSnap.visibleText,
-			})
+		// 3. The Creator opens the document again in the same browser: editing goes on by itself.
+		const returnedPage = await creatorContext.newPage();
+		await openEditorPage(returnedPage, creatorErrors);
+		const returned = await returnedPage.evaluate((value) => window.__richtextDebug?.join(value), invite);
+		expect(returned?.role).toBe("creator");
+		await expect(notice).toBeHidden({ timeout: 60_000 });
+		await expect(memberPage.locator("#editorSurface")).toHaveAttribute("contenteditable", "true");
+		await memberPage.evaluate(() =>
+			window.__richtextDebug?.applyEdit({ kind: "insert", offset: 16, text: " Continued." })
 		);
+		await expect
+			.poll(async () => (await readSnapshot(returnedPage, true)).visibleText, { timeout: 30_000 })
+			.toBe("Before failover. Continued.");
 
 		expect(creatorErrors).toEqual([]);
-		expect(memberErrors).toEqual([]);
+		// The member's node dials the creator that left; that this fails is the point of the test.
+		expect(memberErrors.filter((error) => !error.includes("::connect:group: AggregateError"))).toEqual([]);
 	} finally {
-		if (!creatorClosed) {
-			await creatorContext.close().catch(() => undefined);
-		}
+		await creatorContext.close().catch(() => undefined);
 		await memberContext.close().catch(() => undefined);
 	}
 });

@@ -617,8 +617,7 @@ export function createRichTextRoom(
 			const rolloverHooks = ephemeralManager.wrapRolloverHooks({
 				publishSuccessor: (offer, epoch) => delivery?.publish(offer, epoch) ?? Promise.resolve(),
 				requestSuccessor: () => delivery?.request(),
-				creatorReachable: () =>
-					(hostMigration?.isLocalHostAuthority() ?? false) || (delivery?.creatorReachable() ?? true),
+				creatorReachable: () => hostMigration?.epochsClosable() ?? delivery?.creatorReachable() ?? true,
 				onRollover: (event) => {
 					recordEpochTransition(event.successorEpoch);
 				},
@@ -761,6 +760,7 @@ export function createRichTextRoom(
 					custodyMode: "fate-shared-webcrypto",
 					correlatedEvictionTrustLabel: "Browser quorum · simultaneous eviction may stall the room",
 				},
+				epochCloserPresent: () => delivery?.creatorReachable() ?? true,
 				isCreator,
 				node,
 				objectId: selectedDocId,
@@ -809,6 +809,7 @@ export function createRichTextRoom(
 	const authorizeSignerHosts = async (signerPeers: readonly string[]): Promise<void> => {
 		const selected = room;
 		if (selected === undefined || closeRequested) return;
+		hostMigration?.assertEpochsClosable();
 		const knownHosts = new Set(projection.blueprintState.hosts);
 		for (const peerId of signerPeers) {
 			const entry = projection.roster.find((m) => m.peerId === peerId);
@@ -984,6 +985,7 @@ export function createRichTextRoom(
 		> {
 			const selected = room;
 			if (selected === undefined || closeRequested) throw new TypeError("richtext room is not open");
+			hostMigration?.assertEpochsClosable();
 			if (role !== "creator" && !(hostMigration?.isLocalHostAuthority() ?? false)) {
 				throw new TypeError("only the active richtext host can trigger an epoch rollover");
 			}

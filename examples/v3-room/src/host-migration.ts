@@ -10,6 +10,11 @@
  * 2. Upgrade to `2-of-3` Lobby Quorum (`delegated-trusted-v1`)
  * 3. Upgrade to `3-of-4` BFT (`attested-bft-v1`, strict `floor(2N/3)+1`)
  * 4. Direct Host Handoff (`1-of-1` transfer of sole authority to a remote peer)
+ *
+ * These actions rotate the signers of a certified chain beside the room. The room's own epochs are
+ * closed under the signer set of its genesis, which no action changes, so a new host here cannot
+ * close them. While nobody who can is present (`epochCloserPresent`), the room is read-only for
+ * every member and no action runs (`HostMigrationState.readOnlyNotice`).
  */
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
@@ -45,8 +50,14 @@ const SEND_TIMEOUT_MS = 6_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 700;
 const DEFAULT_LEADER_TIMEOUT_MS = 2_200;
 const DEFAULT_DISCONNECT_DEBOUNCE_MS = 180;
+const CREATOR_SIGNER_PREFIX = "0-";
 const DEFAULT_GENESIS_ACK_TIMEOUT_MS = 8_000;
 const MAX_BUFFERED_WIRE_PER_GEN = 128;
+
+/** What every member sees while nobody present can close the room's epochs. */
+export const V3_ROOM_HOST_GONE_NOTICE =
+	"The host has left. This room can only be viewed until the host comes back. " +
+	"Changes made just before the host left are kept on this device and are saved when the host returns.";
 
 const CERTIFIED_PARAMETERS_BYTES = encodeCanonical({
 	maxDependencies: 32,
@@ -113,6 +124,8 @@ export interface HostMigrationState {
 	readonly quorumPeerIds: readonly string[];
 	readonly availablePeers: readonly HostMigrationPeerInfo[];
 	readonly pendingAction: HostMigrationActionKind | null;
+	/** V3_ROOM_HOST_GONE_NOTICE while nobody present can close the room's epochs, else null. */
+	readonly readOnlyNotice: string | null;
 	readonly error: string | null;
 }
 
@@ -169,6 +182,12 @@ export interface CreateV3RoomHostMigrationControllerInput {
 	readonly autoFailover?: boolean;
 	readonly channel: V3RoomHostMigrationChannel;
 	readonly disconnectDebounceMs?: number;
+	/**
+	 * Whether someone who can close the room's epochs is present now: this peer or a connected one that
+	 * holds a finality key of the room's signer set. Only the creator does today (the successor
+	 * delivery's `creatorReachable`). Absent: the certified chain is the room, and its signers close it.
+	 */
+	epochCloserPresent?(): boolean;
 	readonly heartbeatIntervalMs?: number;
 	readonly identity: V3RoomHostMigrationIdentity;
 	readonly initialProfileId?: MultiSignerProfileId;
@@ -185,9 +204,16 @@ export interface CreateV3RoomHostMigrationControllerInput {
 
 export interface V3RoomHostMigrationController {
 	addBackupHost(targetPeerId?: string): Promise<HostMigrationState>;
+	/** Throws the read-only notice when nobody present can close the room's epochs. */
+	assertEpochsClosable(): void;
 	close(): Promise<void>;
 	coordinatorStatus(): MultiSignerCloseCoordinatorStatus | null;
 	currentTrust(): CertifiedAnchorTrust | null;
+	/**
+	 * Whether the room's epochs can be closed: `epochCloserPresent`, following a change only once it
+	 * has lasted the disconnect debounce. The rollover policy's `creatorReachable`.
+	 */
+	epochsClosable(): boolean;
 	handoffHost(targetPeerId?: string): Promise<HostMigrationState>;
 	isLocalHostAuthority(): boolean;
 	recordOperation(operation: Readonly<Record<string, unknown>>): Promise<void>;
@@ -303,7 +329,7 @@ function plainRecord(value: unknown): value is Readonly<Record<string, unknown>>
  * @returns Canonical signerId (<=64 UTF-8 bytes).
  */
 export function hostMigrationSignerId(peerId: string, isCreator: boolean): string {
-	const prefix = isCreator ? "0-" : "1-";
+	const prefix = isCreator ? CREATOR_SIGNER_PREFIX : "1-";
 	let sanitized = "";
 	for (let i = 0; i < peerId.length; i += 1) {
 		const code = peerId.charCodeAt(i);
@@ -368,6 +394,7 @@ export function emptyHostMigrationState(localPeerId = ""): HostMigrationState {
 		quorumPeerIds: Object.freeze([]),
 		availablePeers: Object.freeze([]),
 		pendingAction: null,
+		readOnlyNotice: null,
 		error: null,
 	});
 }
@@ -628,6 +655,7 @@ export function openV3RoomHostMigration(
 		readonly allowProfileSwitch?: boolean;
 		readonly autoFailover?: boolean;
 		readonly disconnectDebounceMs?: number;
+		epochCloserPresent?(): boolean;
 		readonly heartbeatIntervalMs?: number;
 		readonly initialProfileId?: MultiSignerProfileId;
 		readonly isCreator: boolean;
@@ -650,6 +678,7 @@ export function openV3RoomHostMigration(
 		...(input.autoFailover === undefined ? {} : { autoFailover: input.autoFailover }),
 		channel,
 		...(input.disconnectDebounceMs === undefined ? {} : { disconnectDebounceMs: input.disconnectDebounceMs }),
+		...(input.epochCloserPresent === undefined ? {} : { epochCloserPresent: input.epochCloserPresent }),
 		...(input.heartbeatIntervalMs === undefined ? {} : { heartbeatIntervalMs: input.heartbeatIntervalMs }),
 		identity,
 		...(input.initialProfileId === undefined ? {} : { initialProfileId: input.initialProfileId }),
@@ -737,6 +766,29 @@ export function createV3RoomHostMigrationController(
 	let unsubDisconnect: (() => void) | undefined;
 	let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
 	let disconnectTimer: ReturnType<typeof setTimeout> | undefined;
+
+	const epochCloserPresent = (): boolean => input.epochCloserPresent?.() ?? true;
+	let closable = epochCloserPresent();
+	let closableTimer: ReturnType<typeof setTimeout> | undefined;
+	// Either change, leaving or returning, counts only once it has lasted the disconnect debounce, so a
+	// flapping connection does not flip the room between read-only and writable.
+	const epochsClosable = (): boolean => {
+		if (epochCloserPresent() === closable) {
+			if (closableTimer !== undefined) clearTimeout(closableTimer);
+			closableTimer = undefined;
+		} else if (!closed) {
+			closableTimer ??= setTimeout(() => {
+				closableTimer = undefined;
+				if (closed || epochCloserPresent() === closable) return;
+				closable = !closable;
+				emitState();
+			}, disconnectDebounceMs);
+		}
+		return closable;
+	};
+	const assertEpochsClosable = (): void => {
+		if (!epochCloserPresent()) throw new Error(V3_ROOM_HOST_GONE_NOTICE);
+	};
 
 	let actionQueue: Promise<void> = Promise.resolve();
 	const runSerialized = <T>(task: () => Promise<T>): Promise<T> => {
@@ -858,6 +910,7 @@ export function createV3RoomHostMigrationController(
 			),
 			availablePeers,
 			pendingAction,
+			readOnlyNotice: closable ? null : V3_ROOM_HOST_GONE_NOTICE,
 			error: lastError,
 		});
 	};
@@ -1279,6 +1332,7 @@ export function createV3RoomHostMigrationController(
 		return runSerialized(async () => {
 			if (closed) throw new Error("HOST_MIGRATION_CLOSED");
 			if (!started) throw new Error("HOST_MIGRATION_NOT_STARTED");
+			assertEpochsClosable();
 			pendingAction = action;
 			lastError = null;
 			activeActionReason = closeReason;
@@ -1344,6 +1398,8 @@ export function createV3RoomHostMigrationController(
 
 	const maybeTriggerAutoFailover = (): void => {
 		if (!autoFailover || closed || !started || autoFailoverInFlight || pendingAction !== null) return;
+		// The survivors would elect a host in name only: it could not close the room's epochs.
+		if (!epochCloserPresent()) return;
 		const activeCoord = coordinator;
 		if (activeCoord === null) return;
 		const status = activeCoord.status();
@@ -1352,6 +1408,8 @@ export function createV3RoomHostMigrationController(
 		if (failoverActive) return;
 		const primaryLeaderId = status.signerIds[0];
 		if (primaryLeaderId === undefined || primaryLeaderId === status.localSignerId) return;
+		// Nobody replaces the creator, whom the network can still list as connected seconds after its tab closed.
+		if (input.epochCloserPresent !== undefined && primaryLeaderId.startsWith(CREATOR_SIGNER_PREFIX)) return;
 		if (autoFailoverAttemptedEpoch === status.currentEpoch) return;
 
 		const primaryLeaderPeerId = signerIdToPeerId.get(primaryLeaderId);
@@ -1596,6 +1654,7 @@ export function createV3RoomHostMigrationController(
 	};
 
 	const handlePeerConnected = (peerId: string): void => {
+		epochsClosable();
 		if (closed || peerId === localPeerId || isInfrastructure(peerId)) return;
 		const existing = knownPeers.get(peerId);
 		if (existing !== undefined) {
@@ -1616,6 +1675,7 @@ export function createV3RoomHostMigrationController(
 	};
 
 	const handlePeerDisconnected = (peerId: string): void => {
+		epochsClosable();
 		if (closed || peerId === localPeerId || isInfrastructure(peerId)) return;
 		const existing = knownPeers.get(peerId);
 		if (existing !== undefined) {
@@ -1641,6 +1701,7 @@ export function createV3RoomHostMigrationController(
 
 	const runHeartbeatTick = (): void => {
 		if (closed || !started) return;
+		epochsClosable();
 		const connectedPeers = new Set(input.channel.peers());
 
 		// Announce hello to any connected peers we haven't discovered yet, and re-admit known peers that are back.
@@ -1865,8 +1926,12 @@ export function createV3RoomHostMigrationController(
 
 		isLocalHostAuthority(): boolean {
 			const current = computeState();
-			return current.ready && current.localRole === "leader";
+			return current.ready && current.localRole === "leader" && closable;
 		},
+
+		assertEpochsClosable,
+
+		epochsClosable,
 
 		state(): HostMigrationState {
 			return computeState();
@@ -1899,6 +1964,10 @@ export function createV3RoomHostMigrationController(
 			if (disconnectTimer !== undefined) {
 				clearTimeout(disconnectTimer);
 				disconnectTimer = undefined;
+			}
+			if (closableTimer !== undefined) {
+				clearTimeout(closableTimer);
+				closableTimer = undefined;
 			}
 			unlistenChannel?.();
 			unlistenChannel = undefined;
