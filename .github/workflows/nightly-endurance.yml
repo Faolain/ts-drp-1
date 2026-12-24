@@ -67,6 +67,27 @@ jobs:
           R10_EPOCHS: "64"
         run: pnpm exec vitest run --no-coverage tests/phase-6c-r-64writer-sharded-native.test.ts
 
+  room-lifetime:
+    name: Nightly Room Lifetime (nothing grows per epoch)
+    timeout-minutes: 60
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.24.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
+      - shell: bash
+        run: pnpm install --frozen-lockfile
+      - shell: bash
+        env:
+          ROOM_LIFETIME: "1"
+        run: pnpm exec vitest run --no-coverage tests/room-lifetime.test.ts
+
   active-app-endurance:
     name: Nightly Active App Endurance (30 Epochs)
     timeout-minutes: 90
