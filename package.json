@@ -165,7 +165,8 @@
 		],
 		"patchedDependencies": {
 			"fake-indexeddb@6.2.5": "patches/fake-indexeddb@6.2.5.patch",
-			"libp2p@3.5.6": "patches/libp2p@3.5.6.patch"
+			"libp2p@3.5.6": "patches/libp2p@3.5.6.patch",
+			"@libp2p/webrtc@8.0.2": "patches/@libp2p__webrtc@8.0.2.patch"
 		}
 	}
 }
