@@ -1860,7 +1860,7 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 			})
 		).toThrow(TypeError);
 
-		// 65 (Pass-14 P2): Large-offset active-run selection with 16-byte display name fits strictly <= 32 B payload (<= 73 B v4 wire frame)!
+		// 65 (Pass-14 P2): Large-offset active-run selection with 16-byte display name fits strictly <= 32 B payload (<= 80 B v4 wire frame)!
 		const largeCursorPayload = encodeRichTextCursorPayload({
 			epoch: 12,
 			anchor: 20_000,

@@ -122,7 +122,7 @@ import {
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 import { authorizeLatchedEnvelopeAuthor, openCanonicalLatchedAclSnapshot } from "@ts-drp/protocol-v3/latched-acl";
 import registry from "@ts-drp/protocol-v3/registry/registry-v1.json" with { type: "json" };
-import { resolveSealRecoveryTrust } from "@ts-drp/protocol-v3/seal";
+import { resolveSealRecoveryTrust, SEAL_CANONICAL_RECORD_MAX_BYTES } from "@ts-drp/protocol-v3/seal";
 import { settlementProfileFor } from "@ts-drp/protocol-v3/settlement-profile";
 import {
 	creatorSnapshotManifestFields,
@@ -178,6 +178,7 @@ import {
 	aheRetirementGenerationIdentity,
 	type AheRetirementGenerationSource,
 	type AheRetirementPreparation,
+	type ArchiveCapacityDeclaration,
 	boundCompletedFields,
 	boundCompletionPayload,
 	boundPreparedFields,
@@ -9508,6 +9509,17 @@ async function prepareCreatorOrdinarySourceReadinessForSizing(
 		const materialOwner = proofMaterialOwners.get(frame.accounting);
 		if (materialOwner === undefined) return;
 		const totals = materialOwner.captureKnownResourceTotals();
+		const archive = options.archive?.({
+			preimageByteLengths: [
+				...preparation.current.currentSignedPreimageByteLengths,
+				preparation.nativeCapacity.preimage,
+			],
+			successorFencePreimageByteLengths: creatorOrdinarySuccessorFencePreimages(
+				preparation.current.successorFenceCount,
+				preparation.nativeCapacity.fencePreimage
+			),
+		});
+		if (options.archive !== undefined && archive === undefined) return;
 		const stages = buildCreatorOrdinaryFinishingResourceProgramForSizing(
 			{
 				source,
@@ -9518,6 +9530,7 @@ async function prepareCreatorOrdinarySourceReadinessForSizing(
 				unsignedByteLength: preparation.nativeCapacity.preimage,
 				received: false,
 				knownCarriers: Object.freeze([]),
+				...(archive === undefined ? {} : { archive }),
 				nativeControlRevisionDelta: 0,
 				knownResourceTotals: totals,
 				lifetimeMaterial: creatorOrdinaryFinishingLifetimeMaterialForSizing(source),
@@ -19769,6 +19782,8 @@ export interface CreatorPlacementFinishingArtifactCapacityInput {
 	readonly successorAcl: CanonicalResourceFootprint;
 	readonly recoveryRoles?: CanonicalResourceFootprint;
 	readonly forwardPromotion?: CanonicalResourceFootprint;
+	/** The archive binding a close with an archive writes into its Cut. */
+	readonly archiveAppend?: CanonicalResourceFootprint;
 	readonly catalog: Readonly<{
 		artifactDigest: string;
 		artifactId: string;
@@ -19860,6 +19875,7 @@ export function readCreatorPlacementFinishingArtifactCapacityForSizing(
 			input.signerSet,
 			...(input.recoveryRoles === undefined ? [] : [input.recoveryRoles]),
 			...(input.forwardPromotion === undefined ? [] : [input.forwardPromotion]),
+			...(input.archiveAppend === undefined ? [] : [input.archiveAppend]),
 		])
 			creatorCanonicalCapacityForSizing(child);
 		const payload = record(
@@ -19924,8 +19940,13 @@ export function readCreatorPlacementFinishingArtifactCapacityForSizing(
 			availabilityPolicyDigest: digest,
 			...(input.recoveryRoles === undefined ? {} : { recoveryRoles: input.recoveryRoles }),
 			...(input.forwardPromotion === undefined ? {} : { forwardPromotion: input.forwardPromotion }),
+			...(input.archiveAppend === undefined ? {} : { archiveAppend: input.archiveAppend }),
 		});
 		const cut = record(cutFields);
+		if (input.archiveAppend !== undefined) {
+			if (cut.byteLength > SEAL_CANONICAL_RECORD_MAX_BYTES) return undefined;
+			constrain(cut, SEAL_CANONICAL_RECORD_MAX_BYTES);
+		}
 		const anchorFields = creatorSuccessorAnchorFields({
 			currentAnchor: input.currentAnchor,
 			cut: cutFields,
@@ -20531,7 +20552,32 @@ export interface CreatorOrdinaryFinishingCapacityResult {
 	readonly knownCarriers: readonly Uint8Array[];
 	readonly unknownEncodedLengths: readonly number[];
 	readonly fullFutureProofEnvelopeByteLengths: readonly number[];
+	/** The archive space this epoch's close needs, to be reserved durably before the message is accepted. */
+	readonly archiveDeclaration?: ArchiveCapacityDeclaration;
 }
+
+/** The archive's own work for one epoch and the fence after it, measured from the archive's actual limits,
+ * schema version and status read under this proof. Every width is also in the slow proof
+ * (`archiveConstruction`); this never sizes less. */
+export interface CreatorOrdinaryArchiveSizing {
+	readonly declaration: ArchiveCapacityDeclaration;
+	/** The Cut's archive binding at its exact width; its digests are placeholders. */
+	readonly binding: Readonly<Record<string, unknown>>;
+	/** The status and declaration this quote reads and keeps. */
+	readonly knownCarriers: readonly Uint8Array[];
+	/** What this quote still reads back: the archive's control and the durable promise. */
+	readonly unknownByteLength: number;
+	/** What the close builds and reads back: artifacts, declaration and control. */
+	readonly futureUnknownByteLength: number;
+}
+/** Undefined (or a throw) means the fast proof does not cover this shape; the slow proof decides. */
+export type CreatorOrdinaryArchiveSizer = (
+	input: Readonly<{
+		/** Every message of the epoch, the candidate included. */
+		preimageByteLengths: readonly number[];
+		successorFencePreimageByteLengths: readonly number[];
+	}>
+) => CreatorOrdinaryArchiveSizing | undefined;
 
 /** Source-owned ordinary resource admission. No first-context close preview,
  * snapshot export, signing request, post-adoption census, future schedule or
@@ -20558,6 +20604,8 @@ type CreatorOrdinaryCapacityOptions = Readonly<{
 	settlementPreview?: CreatorRoomSettlementPreview;
 	window?: CreatorOrdinaryFinishingWindowLimits;
 	suffix?: CreatorOrdinaryIssuanceSuffixForSizing;
+	/** Present exactly when the creator keeps a live archive. Neither a window nor a suffix sizes one. */
+	archive?: CreatorOrdinaryArchiveSizer;
 }>;
 type CreatorOrdinarySourceResourceProgram = Readonly<{
 	kind: "ordinary-resource-program";
@@ -20578,6 +20626,8 @@ type CreatorOrdinarySourceResourceProgram = Readonly<{
 		maxRecoveryContentBytes: number;
 		authorMaximum: CanonicalResourceFootprint;
 	}>;
+	/** The program charges a live archive's work, from inputs measured for each message. */
+	archive: boolean;
 	/** Per-lifetime annotation projection prepared at an explicit boundary. */
 	preparedMaterial?: true;
 	preparedParameters?: readonly (readonly [string, number])[];
@@ -21354,6 +21404,13 @@ function creatorOrdinaryResourceCurrentFactsEligible(
 	);
 }
 
+/** The next epoch's fence, as the slow proof's archive continuation reserves it. */
+function creatorOrdinarySuccessorFencePreimages(count: 0 | 1, preimageByteLength: number | undefined): number[] {
+	if (count === 0) return [];
+	if (preimageByteLength === undefined) throw new TypeError("ordinary archive continuation fence is unavailable");
+	return [preimageByteLength];
+}
+
 /** A numerical profile selects no authority. Only the original held runtime,
  * on this fresh candidate and original preview callback, can establish the
  * terminal-plan/one-successor-fence law. Keep this fact local to one derivation. */
@@ -21540,6 +21597,7 @@ function deriveCreatorOrdinarySourceResourceProgramForSizing(
 ): CreatorOrdinaryFinishingCapacityResult | undefined {
 	try {
 		if (!creatorOrdinaryResourceCurrentFactsEligible(facts, options)) return undefined;
+		if (profile.archive !== (options.archive !== undefined)) return undefined;
 
 		const source = facts.sourceFacts,
 			current = facts.current,
@@ -21603,6 +21661,18 @@ function deriveCreatorOrdinarySourceResourceProgramForSizing(
 		if (facts.applicationResource === undefined) return undefined;
 		setResource("application", facts.applicationResource.value);
 		setResource("author", primitive(runtime.issuanceScope.author));
+		const archive = options.archive?.({
+			preimageByteLengths: [...current.currentSignedPreimageByteLengths, unsignedBytes.byteLength],
+			successorFencePreimageByteLengths: creatorOrdinarySuccessorFencePreimages(
+				current.successorFenceCount,
+				facts.settlementCapacity?.canonicalSuccessorFencePreimageByteLength
+			),
+		});
+		if (options.archive !== undefined) {
+			if (archive === undefined) return undefined;
+			setResource("archive.binding", actual(archive.binding));
+			parameters.set("archive.unknown", archive.unknownByteLength + archive.futureUnknownByteLength);
+		}
 		parameters.set("graph.count", current.currentEpochVertexCount);
 		parameters.set("witness.count", current.currentSignedPreimageByteLengths.length + 1);
 		parameters.set(
@@ -21887,12 +21957,14 @@ function deriveCreatorOrdinarySourceResourceProgramForSizing(
 			current.candidate.exactCanonicalEpochVertexBytes.slice(),
 			current.candidate.exactCanonicalOperationBytes.slice(),
 			...(received === undefined ? [] : [received.signature.slice()]),
+			...(archive?.knownCarriers ?? []),
 		]);
 		const unknownEncodedLengths = Object.freeze([
 			received === undefined
 				? Math.max(issuance.ordinaryPending.nativeCensusBytes, issuance.ordinaryFinal.nativeCensusBytes)
 				: 0,
 			runtimeWidths.currentClose,
+			...(archive === undefined ? [] : [archive.unknownByteLength]),
 		]);
 		const ownerBook = proofMaterialOwners.get(proof.accounting);
 		if (
@@ -21938,7 +22010,12 @@ function deriveCreatorOrdinarySourceResourceProgramForSizing(
 		const envelopes = Object.freeze([0, 1, 2, 3].map((index) => output(result, `envelope.${index}`)));
 
 		if (envelopes.some((value) => value > proofCeiling)) return undefined;
-		return Object.freeze({ knownCarriers, unknownEncodedLengths, fullFutureProofEnvelopeByteLengths: envelopes });
+		return Object.freeze({
+			knownCarriers,
+			unknownEncodedLengths,
+			fullFutureProofEnvelopeByteLengths: envelopes,
+			...(archive === undefined ? {} : { archiveDeclaration: archive.declaration }),
+		});
 	} catch {
 		return undefined;
 	}
@@ -23228,14 +23305,7 @@ function deriveCreatorOrdinaryFinishingCapacityForSizing(
 	if (isCreatorOrdinarySourceResourceProgram(cached)) {
 		const result = deriveCreatorOrdinarySourceResourceProgramForSizing(cached, facts, proof, unsignedBytes, options);
 		if (result !== undefined) {
-			const { knownCarriers, unknownEncodedLengths, fullFutureProofEnvelopeByteLengths: envelopes } = result;
-			return Object.freeze({
-				capacity: Object.freeze({
-					knownCarriers,
-					unknownEncodedLengths,
-					fullFutureProofEnvelopeByteLengths: envelopes,
-				}),
-			});
+			return Object.freeze({ capacity: result });
 		}
 		return deriveCreatorOrdinaryFinishingCapacityScalarForSizing(facts, proof, unsignedBytes, options);
 	}
@@ -23327,9 +23397,18 @@ function deriveCreatorOrdinaryFinishingCapacityScalarForSizing(
 			facts.current.candidate.exactCanonicalOperationBytes.slice(),
 			...(received === undefined ? [] : [received.signature.slice()]),
 		]);
+		const archive = options.archive?.({
+			preimageByteLengths: [...facts.current.currentSignedPreimageByteLengths, unsignedBytes.byteLength],
+			successorFencePreimageByteLengths: creatorOrdinarySuccessorFencePreimages(
+				facts.current.successorFenceCount,
+				facts.settlementCapacity?.canonicalSuccessorFencePreimageByteLength
+			),
+		});
+		if (options.archive !== undefined && archive === undefined) return undefined;
 		const derived = runCreatorOrdinarySizingStages(
 			buildCreatorOrdinaryFinishingResourceProgramForSizing(
 				{
+					...(archive === undefined ? {} : { archive }),
 					source: facts.sourceFacts,
 					capture: facts.proofFacts.capture,
 					current: facts.current,
@@ -23408,6 +23487,8 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 		unsignedByteLength: number;
 		received: boolean;
 		knownCarriers: readonly Uint8Array[];
+		/** The live archive's work, for a creator that keeps one. */
+		archive?: CreatorOrdinaryArchiveSizing;
 		nativeControlRevisionDelta: number;
 		knownResourceTotals: Readonly<{ knownBytes: number; protectedBytes: number; unknownEncodedBytes: number }>;
 		/** Present only for explicit source-ready preparation, never caller authority. */
@@ -23640,6 +23721,9 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 				application,
 				successorAcl,
 				recoveryRoles,
+				...(input.archive === undefined
+					? {}
+					: { archiveAppend: inputResource("archive.binding", actual(input.archive.binding)) }),
 				catalog: current.blueprint.catalog,
 			},
 			compiler === undefined ? undefined : { compiler }
@@ -24909,7 +24993,26 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 			evidenceEntries.byteLength,
 			summarySource.byteLength
 		);
+		// The slow proof adds these to every future envelope (archive-unknown-construction): the archive's root changes
+		// the snapshot and anchor bytes, so each is charged again as unknown, never as the bytes counted below.
+		const archiveUnknown =
+			input.archive === undefined ? 0 : input.archive.unknownByteLength + input.archive.futureUnknownByteLength;
+		const archiveMaterial =
+			input.archive === undefined
+				? 0
+				: sum(
+						artifacts.cut.byteLength,
+						artifacts.manifest.byteLength,
+						artifacts.payload.byteLength,
+						artifacts.chunkPayloadByteLengthsTotal,
+						artifacts.anchor.byteLength,
+						artifacts.history.byteLength,
+						artifacts.projection.byteLength,
+						actual(input.archive.binding).byteLength,
+						archiveUnknown
+					);
 		const newMaterial = sum(
+			archiveMaterial,
 			artifacts.cut.byteLength,
 			artifacts.manifest.byteLength,
 			artifacts.payload.byteLength,
@@ -24931,14 +25034,19 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 		const received = input.received;
 		// Do not publish a private dimension vector's byte aliases. Copies are
 		// charged by the SAME original content owner, never paid-credit handles.
-		const knownCarriers = Object.freeze(
-			input.knownCarriers.length === 0
+		const knownCarriers = Object.freeze([
+			...(input.knownCarriers.length === 0
 				? [parametersBytes.slice()]
-				: [input.knownCarriers[0], parametersBytes.slice(), ...input.knownCarriers.slice(1)]
-		);
-		const unknownEncodedLengths = Object.freeze([
+				: [input.knownCarriers[0], parametersBytes.slice(), ...input.knownCarriers.slice(1)]),
+			...(input.archive?.knownCarriers ?? []),
+		]);
+		const ordinaryUnknown = Object.freeze([
 			!received ? Math.max(issuance.ordinaryPending.nativeCensusBytes, issuance.ordinaryFinal.nativeCensusBytes) : 0,
 			runtimeWidths.currentClose,
+		] as const);
+		const unknownEncodedLengths = Object.freeze([
+			...ordinaryUnknown,
+			...(input.archive === undefined ? [] : [input.archive.unknownByteLength]),
 		]);
 		// Protection is an annotation on this SAME exact-byte union, not a second
 		// raw encoding occurrence. Keep full PRE/source bytes and prior UNKNOWN
@@ -24948,7 +25056,7 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 			input.knownResourceTotals.unknownEncodedBytes,
 			...knownCarriers.map((raw) => raw.byteLength)
 		);
-		const base = sum(allCurrentRaw, newMaterial, ...unknownEncodedLengths, !received ? 64 : 0, futureNative.futureLeaf);
+		const base = sum(allCurrentRaw, newMaterial, ...ordinaryUnknown, !received ? 64 : 0, futureNative.futureLeaf);
 		const lifetimeBase = (phase: keyof CreatorOrdinaryFinishingLifetimeMaterial): number =>
 			input.lifetimeMaterial === undefined
 				? base
@@ -24957,7 +25065,7 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 						input.knownResourceTotals.unknownEncodedBytes,
 						...knownCarriers.map((raw) => raw.byteLength),
 						newMaterial,
-						...unknownEncodedLengths,
+						...ordinaryUnknown,
 						!received ? 64 : 0,
 						futureNative.futureLeaf
 					);
@@ -25141,6 +25249,19 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 				width(summarySource)
 			);
 			const newMaterialTerm = compiler.sum(
+				...(input.archive === undefined
+					? []
+					: [
+							width(artifacts.cut),
+							width(artifacts.manifest),
+							width(artifacts.payload),
+							width(artifacts.payload),
+							width(artifacts.anchor),
+							width(artifacts.history),
+							width(artifacts.projection),
+							width(inputResource("archive.binding", actual(input.archive.binding))),
+							inputNumber("archive.unknown", archiveUnknown),
+						]),
 				width(artifacts.cut),
 				width(artifacts.manifest),
 				width(artifacts.payload),
@@ -25159,8 +25280,8 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 				width(application),
 				parametersBytes.byteLength
 			);
-			const unknownNativeTerm = inputNumber("ordinary.nativeUnknown", unknownEncodedLengths[0]),
-				unknownRuntimeTerm = inputNumber("ordinary.runtimeUnknown", unknownEncodedLengths[1]);
+			const unknownNativeTerm = inputNumber("ordinary.nativeUnknown", ordinaryUnknown[0]),
+				unknownRuntimeTerm = inputNumber("ordinary.runtimeUnknown", ordinaryUnknown[1]);
 			const baseTerm = compiler.sum(
 				inputNumber("book.wholeCurrentRaw", allCurrentRaw),
 				newMaterialTerm,
@@ -25259,6 +25380,7 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 				kind: "ordinary-resource-program",
 				program: compiler.finish(),
 				firstStageThroughNode,
+				archive: input.archive !== undefined,
 				sourceIdentity: source.identity,
 				sourceBasis: Object.freeze({
 					generationCount,
@@ -25311,7 +25433,12 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(
 				});
 			};
 		return Object.freeze({
-			capacity: Object.freeze({ knownCarriers, unknownEncodedLengths, fullFutureProofEnvelopeByteLengths: envelopes }),
+			capacity: Object.freeze({
+				knownCarriers,
+				unknownEncodedLengths,
+				fullFutureProofEnvelopeByteLengths: envelopes,
+				...(input.archive === undefined ? {} : { archiveDeclaration: input.archive.declaration }),
+			}),
 			...(sealedProgram === undefined ? {} : { program: sealedProgram }),
 			commit,
 		});

@@ -380,6 +380,7 @@ describe("D.93.48 corrected E2 RED", () => {
 					key: null,
 					payload: new TextEncoder().encode("legacy-into-v3"),
 					sequence: 0,
+					start: 0,
 				}),
 			];
 			for (const bytes of malformed) target.route(bytes, "peer-writer");
@@ -411,6 +412,7 @@ describe("D.93.48 corrected E2 RED", () => {
 					key: null,
 					payload: new TextEncoder().encode("legacy-control"),
 					sequence: 0,
+					start: 0,
 				}),
 				sender: "peer-writer",
 			});

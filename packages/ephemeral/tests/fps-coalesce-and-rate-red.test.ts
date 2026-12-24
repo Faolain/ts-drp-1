@@ -499,25 +499,8 @@ describe("FPS ephemeral hardening: immediate coalescing, smooth rate limit, cach
 			const deliveredB: DeliveredEphemeralFrame[] = [];
 			channelB.subscribe((frame) => deliveredB.push(frame));
 			try {
-				const expectedFirstV2 = buildExpectedV2Wire(
-					encodeEphemeralFrame({
-						class: "unreliable-sequenced",
-						key: "aim",
-						payload: Uint8Array.of(1, 0x42),
-						sequence: 1,
-					}),
-					epoch0
-				);
-				const expectedFirstV3 = buildExpectedV3Wire(
-					encodeEphemeralFrame({
-						class: "unreliable-sequenced",
-						key: "aim",
-						payload: Uint8Array.of(0x77),
-						sequence: 101,
-					}),
-					epoch1,
-					epoch0
-				);
+				const expectedAim = (payload: Uint8Array, sequence: number, start: number): Uint8Array =>
+					encodeEphemeralFrame({ class: "unreliable-sequenced", key: "aim", payload, sequence, start });
 
 				// Steady-state v2 frames (epoch 0): verify byte-exact wire layout and 0 hex re-parses per frame.
 				const parseIntSpy = vi.spyOn(Number, "parseInt");
@@ -542,7 +525,9 @@ describe("FPS ephemeral hardening: immediate coalescing, smooth rate limit, cach
 				const v2RegexCalls = regexSpy.mock.calls.length;
 				expect(v2ParseIntCalls).toBe(0);
 				expect(v2RegexCalls).toBe(0);
-				expect(firstV2Wire).toEqual(expectedFirstV2);
+				// The channel picks its start itself; everything else on the wire is known in advance.
+				const { start } = decodeEphemeralFrame(firstV2Wire?.subarray(73) ?? new Uint8Array());
+				expect(firstV2Wire).toEqual(buildExpectedV2Wire(expectedAim(Uint8Array.of(1, 0x42), 1, start), epoch0));
 				expect(deliveredB).toHaveLength(100);
 
 				// Tampering a single byte in anchorDigest or aclDigest must be rejected.
@@ -569,7 +554,7 @@ describe("FPS ephemeral hardening: immediate coalescing, smooth rate limit, cach
 				expect(publishedV3).toBe(true);
 				const v3Wire = portA.sent.at(-1)?.bytes;
 				if (v3Wire === undefined) throw new Error("missing v3 wire frame");
-				expect(v3Wire).toEqual(expectedFirstV3);
+				expect(v3Wire).toEqual(buildExpectedV3Wire(expectedAim(Uint8Array.of(0x77), 101, start), epoch1, epoch0));
 				// First publish after rollover parses the new authority's two 32-byte digests once (64 hex bytes).
 				expect(parsesOnRollover).toBeLessThanOrEqual(64);
 

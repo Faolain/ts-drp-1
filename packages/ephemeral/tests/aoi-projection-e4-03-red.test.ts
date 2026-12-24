@@ -77,15 +77,15 @@ function u32(view: DataView, offset: number): number {
 }
 
 function decodeExpected(bytes: Uint8Array): DecodedPacket {
-	if (bytes.byteLength < 25) throw new TypeError("E403_EXPECTED_TRUNCATED_HEADER");
+	if (bytes.byteLength < 33) throw new TypeError("E403_EXPECTED_TRUNCATED_HEADER");
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	if (view.getUint8(0) !== 1) throw new TypeError("E403_EXPECTED_VERSION");
 	const kind = view.getUint8(1);
 	if (kind !== 1 && kind !== 2) throw new TypeError("E403_EXPECTED_KIND");
 	const recordCount = view.getUint8(24);
-	if (bytes.byteLength !== 25 + recordCount * 17) throw new TypeError("E403_EXPECTED_LENGTH");
+	if (bytes.byteLength !== 33 + recordCount * 17) throw new TypeError("E403_EXPECTED_LENGTH");
 	const records = Array.from({ length: recordCount }, (_, index) => {
-		const offset = 25 + index * 17;
+		const offset = 33 + index * 17;
 		const operation = view.getUint8(offset);
 		if (operation !== 1 && operation !== 2) throw new TypeError("E403_EXPECTED_OPERATION");
 		const x = view.getInt32(offset + 9, false);
@@ -126,6 +126,11 @@ function mutate(bytes: Uint8Array, offset: number, value: number): Uint8Array {
 	return copy;
 }
 
+/** Every sender picks its own start number, at offset 25; the rest of a packet is known in advance. */
+function withoutStart(bytes: Uint8Array): readonly number[] {
+	return [...bytes.subarray(0, 25), ...bytes.subarray(33)];
+}
+
 function required<T>(value: T | undefined, label: string): T {
 	if (value === undefined) throw new TypeError(`E403_EXPECTED_${label}`);
 	return value;
@@ -144,7 +149,7 @@ describe.skipIf(!ownerExists)("E4-03 bounded loss-tolerant AOI projection", () =
 		expect(publicModule.createAoiProjectionReceiver).toBe(owner.createAoiProjectionReceiver);
 		expect(owner).toMatchObject({
 			AOI_PROJECTION_ASSEMBLY_LIFETIME_MS: 1_000,
-			AOI_PROJECTION_HEADER_BYTES: 25,
+			AOI_PROJECTION_HEADER_BYTES: 33,
 			AOI_PROJECTION_KEYFRAME_INTERVAL: 30,
 			AOI_PROJECTION_MAX_ASSEMBLIES: 4,
 			AOI_PROJECTION_MAX_BUFFERED_BYTES: 32_768,
@@ -161,7 +166,7 @@ describe.skipIf(!ownerExists)("E4-03 bounded loss-tolerant AOI projection", () =
 			sequence: 9,
 		});
 		const packet = required(bytes, "PACKET");
-		expect([...packet]).toEqual([
+		expect(withoutStart(packet)).toEqual([
 			1, 1, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 9, 0, 1, 1, 1, 1, 2, 3, 4, 5, 6, 7, 8, 255, 255,
 			255, 254, 0, 0, 0, 3,
 		]);
@@ -235,17 +240,17 @@ describe.skipIf(!ownerExists)("E4-03 bounded loss-tolerant AOI projection", () =
 	it("is permutation-deterministic, chunks below the caller route capacity, and detaches output", async () => {
 		const { createAoiProjectionSender } = await loadModule(OWNER_PATH);
 		const entities = Array.from({ length: 12 }, (_, index) => entity(12 - index, index, index, -index));
-		const first = createAoiProjectionSender({ generation: 1, maxPayloadBytes: 76 }).encode({
+		const first = createAoiProjectionSender({ generation: 1, maxPayloadBytes: 84 }).encode({
 			entities,
 			sequence: 4,
 		});
-		const second = createAoiProjectionSender({ generation: 1, maxPayloadBytes: 76 }).encode({
+		const second = createAoiProjectionSender({ generation: 1, maxPayloadBytes: 84 }).encode({
 			entities: [...entities].reverse(),
 			sequence: 4,
 		});
-		expect(first).toEqual(second);
+		expect(first.map(withoutStart)).toEqual(second.map(withoutStart));
 		expect(first.length).toBeGreaterThan(1);
-		expect(first.every(({ byteLength }) => byteLength <= 76)).toBe(true);
+		expect(first.every(({ byteLength }) => byteLength <= 84)).toBe(true);
 		expect(first.map(decodeExpected)).toEqual(
 			Array.from({ length: first.length }, (_, index) =>
 				expect.objectContaining({
@@ -268,7 +273,7 @@ describe.skipIf(!ownerExists)("E4-03 bounded loss-tolerant AOI projection", () =
 	it("applies only a complete consistent batch and loses no installed state on first, interior, or last chunk loss", async () => {
 		const { createAoiProjectionReceiver, createAoiProjectionSender } = await loadModule(OWNER_PATH);
 		const baseline = [entity(1, 0, 0, 0)];
-		const sender = createAoiProjectionSender({ generation: 5, maxPayloadBytes: 59 });
+		const sender = createAoiProjectionSender({ generation: 5, maxPayloadBytes: 67 });
 		const initial = sender.encode({ entities: baseline, sequence: 0 });
 		const update = sender.encode({
 			entities: Array.from({ length: 6 }, (_, index) => entity(index + 1, 1, index, index)),
@@ -298,7 +303,7 @@ describe.skipIf(!ownerExists)("E4-03 bounded loss-tolerant AOI projection", () =
 
 	it("recovers deterministically after 30 percent loss and reordering on the next complete keyframe", async () => {
 		const { createAoiProjectionReceiver, createAoiProjectionSender } = await loadModule(OWNER_PATH);
-		const sender = createAoiProjectionSender({ generation: 8, maxPayloadBytes: 59 });
+		const sender = createAoiProjectionSender({ generation: 8, maxPayloadBytes: 67 });
 		const receiver = createAoiProjectionReceiver({ authorityGeneration: 21 });
 		for (let sequence = 0; sequence < 30; sequence += 1) {
 			const packets = sender.encode({
@@ -337,11 +342,11 @@ describe.skipIf(!ownerExists)("E4-03 bounded loss-tolerant AOI projection", () =
 			expect(receiver.ingest({ authorityGeneration: 9, bytes: hostile, receivedAtMs: 0 })).toBe(false);
 			expect(receiver.snapshot().entities).toEqual([]);
 		}
-		const duplicate = new Uint8Array(25 + 34);
-		duplicate.set(validPacket.subarray(0, 25));
+		const duplicate = new Uint8Array(33 + 34);
+		duplicate.set(validPacket.subarray(0, 33));
 		duplicate[24] = 2;
-		duplicate.set(validPacket.subarray(25), 25);
-		duplicate.set(validPacket.subarray(25), 42);
+		duplicate.set(validPacket.subarray(33), 33);
+		duplicate.set(validPacket.subarray(33), 50);
 		const receiver = createAoiProjectionReceiver({ authorityGeneration: 9 });
 		expect(receiver.ingest({ authorityGeneration: 9, bytes: duplicate, receivedAtMs: 0 })).toBe(false);
 		expect(receiver.ingest({ authorityGeneration: 8, bytes: validPacket, receivedAtMs: 0 })).toBe(false);
@@ -360,7 +365,7 @@ describe.skipIf(!ownerExists)("E4-03 bounded loss-tolerant AOI projection", () =
 			expect(() => createAoiProjectionSender({ generation: 1, maxPayloadBytes: 256 }).encode(input)).toThrow();
 		}
 		expect(() => createAoiProjectionSender({ generation: -1, maxPayloadBytes: 256 })).toThrow();
-		expect(() => createAoiProjectionSender({ generation: 1, maxPayloadBytes: 41 })).toThrow();
+		expect(() => createAoiProjectionSender({ generation: 1, maxPayloadBytes: 49 })).toThrow();
 
 		const sender = createAoiProjectionSender({ generation: 4, maxPayloadBytes: 256 });
 		const keyframe = sender.encode({ entities: [entity(1, 0, 0, 0)], sequence: 0 });
@@ -380,21 +385,21 @@ describe.skipIf(!ownerExists)("E4-03 bounded loss-tolerant AOI projection", () =
 
 	it("pins the exact chunk, assembly, and buffered-byte resource boundaries", async () => {
 		const { createAoiProjectionReceiver, createAoiProjectionSender } = await loadModule(OWNER_PATH);
-		const exactly32 = createAoiProjectionSender({ generation: 1, maxPayloadBytes: 42 }).encode({
+		const exactly32 = createAoiProjectionSender({ generation: 1, maxPayloadBytes: 50 }).encode({
 			entities: Array.from({ length: 32 }, (_, index) => entity(index, 0, index, 0)),
 			sequence: 0,
 		});
 		expect(exactly32).toHaveLength(32);
 		expect(exactly32.every((bytes) => decodeExpected(bytes).chunkCount === 32)).toBe(true);
 		expect(() =>
-			createAoiProjectionSender({ generation: 1, maxPayloadBytes: 42 }).encode({
+			createAoiProjectionSender({ generation: 1, maxPayloadBytes: 50 }).encode({
 				entities: Array.from({ length: 33 }, (_, index) => entity(index, 0, index, 0)),
 				sequence: 0,
 			})
 		).toThrow();
 
 		const receiver = createAoiProjectionReceiver({ authorityGeneration: 4 });
-		const assemblySender = createAoiProjectionSender({ generation: 1, maxPayloadBytes: 59 });
+		const assemblySender = createAoiProjectionSender({ generation: 1, maxPayloadBytes: 67 });
 		expect(
 			receiveBatch(receiver, assemblySender.encode({ entities: [entity(1, 0, 0, 0)], sequence: 0 }), 4, 0).at(-1)
 		).toBe(true);
@@ -414,21 +419,21 @@ describe.skipIf(!ownerExists)("E4-03 bounded loss-tolerant AOI projection", () =
 		expect(receiver.snapshot().pendingAssemblies).toBe(4);
 
 		const byteBoundReceiver = createAoiProjectionReceiver({ authorityGeneration: 4 });
-		const byteBoundSender = createAoiProjectionSender({ generation: 10, maxPayloadBytes: 2_048 });
-		const byteBoundBaseline = Array.from({ length: 596 }, (_value, index) => entity(index, 0, index, 0));
+		const byteBoundSender = createAoiProjectionSender({ generation: 10, maxPayloadBytes: 4_096 });
+		const byteBoundBaseline = Array.from({ length: 717 }, (_value, index) => entity(index, 0, index, 0));
 		expect(
 			receiveBatch(byteBoundReceiver, byteBoundSender.encode({ entities: byteBoundBaseline, sequence: 0 }), 4, 0).at(-1)
 		).toBe(true);
 		const byteBoundBatches = Array.from({ length: 4 }, (_value, batchIndex) => {
 			const sequence = batchIndex + 1;
 			return byteBoundSender.encode({
-				entities: Array.from({ length: 596 }, (_entry, index) => entity(index, sequence, index, sequence)),
+				entities: Array.from({ length: 717 }, (_entry, index) => entity(index, sequence, index, sequence)),
 				sequence,
 			});
 		});
 		for (const packets of byteBoundBatches) {
-			expect(packets).toHaveLength(6);
-			for (const packet of packets.slice(0, 4)) {
+			expect(packets).toHaveLength(3);
+			for (const packet of packets.slice(0, 2)) {
 				expect(byteBoundReceiver.ingest({ authorityGeneration: 4, bytes: packet, receivedAtMs: 0 })).toBe(false);
 			}
 		}
@@ -436,7 +441,7 @@ describe.skipIf(!ownerExists)("E4-03 bounded loss-tolerant AOI projection", () =
 		expect(
 			byteBoundReceiver.ingest({
 				authorityGeneration: 4,
-				bytes: required(byteBoundBatches[0]?.[4], "OVER_BUFFER_BOUNDARY_CHUNK"),
+				bytes: required(byteBoundBatches[0]?.[2], "OVER_BUFFER_BOUNDARY_CHUNK"),
 				receivedAtMs: 1,
 			})
 		).toBe(false);

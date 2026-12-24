@@ -1270,11 +1270,20 @@ describe("mandatory fence immutable source handoff", () => {
 		expect(f.charge.mock.calls[0][4]).toBe(false);
 		expect(result.ordinaryProofSource).toBe(f.hint);
 		expect(result.ordinaryTemplateReady).toBe(false);
-		for (const unsupported of ["replacement", "received", "archive", "no-bound"] as const) {
+		// A live archive changes nothing here: the captured DATA holds no archive fact. The fast proof that uses it
+		// sizes the archive itself, from a status it reads when it is prepared and again for each message.
+		const archived = make();
+		archived.state.input.archive = {};
+		const archivedResult = await archived.run();
+		expect(archived.events.slice(0, 3)).toEqual(["cold-proof", "capture-hint", "charge-UNKNOWN"]);
+		expect(archived.capture).toHaveBeenCalledExactlyOnceWith(archived.proof, archived.unsignedBytes);
+		expect(archived.charge.mock.calls[0][3]).toBeUndefined();
+		expect(archivedResult.ordinaryProofSource).toBe(archived.hint);
+		expect(archivedResult.ordinaryTemplateReady).toBe(false);
+		for (const unsupported of ["replacement", "received", "no-bound"] as const) {
 			const g = make();
 			if (unsupported === "replacement") g.state.planEffect = { kind: "replacement" };
 			if (unsupported === "received") g.state.receivedReceipt = {};
-			if (unsupported === "archive") g.state.input.archive = {};
 			if (unsupported === "no-bound") delete g.state.input.readOrdinaryApplicationResourceBound;
 			expect((await g.run()).ordinaryProofSource).toBeUndefined();
 			expect(g.capture).not.toHaveBeenCalled();

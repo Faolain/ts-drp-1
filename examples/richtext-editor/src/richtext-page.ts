@@ -1,7 +1,7 @@
 /**
  * Shared Live Collaborative Rich-Text Editor page controller:
  * - Drives the `v3-richtext.v1` editor surface + 7 Peritext mark toolbar buttons
- * - Streams `@ts-drp/ephemeral` `wireVersion: 4` live cursors (`47-56 B` wire frames)
+ * - Streams `@ts-drp/ephemeral` `wireVersion: 4` live cursors (`54-63 B` wire frames)
  * - Displays live Tombstone `N -> 0` hard epoch compaction HUD + `opfs-sqlite-strict` badge
  * - Exposes live Host Migration controls (`+ Backup 1/2`, `2/3 Quorum`, `3/4 BFT`, `Handoff 1/1`)
  * - Exposes live Phase 7a/7c Version History & Cryptographic Key Erasure panel
@@ -33,6 +33,8 @@ import {
 
 const PEER_PALETTE = ["#38bdf8", "#f472b6", "#34d399", "#fbbf24", "#a78bfa", "#fb7185"] as const;
 const V4_FIXED_HEADER_BYTES = 34;
+/** The number of the sender's start: 49 bits as a varint. */
+const V4_START_BYTES = 7;
 const pageDescriptor = createV3RichTextDescriptor("");
 
 export interface RichTextTransportBridge {
@@ -155,6 +157,7 @@ function computeV4CursorWireBytes(epoch: number, sequence: number, payloadBytes:
 	return (
 		V4_FIXED_HEADER_BYTES +
 		varUintBytes(epoch) +
+		V4_START_BYTES +
 		varUintBytes(sequence) +
 		1 +
 		RICHTEXT_CURSOR_EPHEMERAL_KEY.length +

@@ -6,7 +6,7 @@
  * - Trusted blueprint catalog (`v3-richtext-editor.v1`) built via `@ts-drp/blueprint-toolchain`
  * - Reserved Sequence Blocks (`authorSequenceBlocks: 1`) + `writeBehindOperationActions: ["rtEdit"]`
  * - `createV3RoomSession` selecting `opfs-sqlite-strict` inside DedicatedWorker (zero COOP/COEP) with `idb-strict` fallback
- * - `@ts-drp/ephemeral` `wireVersion: 4` compact cursor sync (`47-56 B` wire frames) with automatic rollover rebinding
+ * - `@ts-drp/ephemeral` `wireVersion: 4` compact cursor sync (`54-63 B` wire frames) with automatic rollover rebinding
  * - Phase 5 live Host Migration (`+ Backup 1/2`, `2/3 Quorum`, `3/4 BFT`, `Handoff 1/1`)
  * - Phase 7a/7c `drp-columnar-v1` v2 encrypted version history + RFC 9162 Merkle proofs + irreversible DEK erasure
  */
@@ -74,7 +74,7 @@ export const RICHTEXT_ROOM_PARAMETERS = Object.freeze({
 	maxApplicationStateBytes: 98_304,
 });
 
-/** `@ts-drp/ephemeral` `wireVersion: 4` compact channel config for 47-56 B live cursor frames. */
+/** `@ts-drp/ephemeral` `wireVersion: 4` compact channel config for 54-63 B live cursor frames. */
 export const RICHTEXT_EPHEMERAL_OPTIONS: EphemeralChannelOptions = Object.freeze({
 	wireVersion: 4 as const,
 	maxMessageBytes: 1_024,

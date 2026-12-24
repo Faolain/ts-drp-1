@@ -613,7 +613,7 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 		expect(() => computeEphemeralContextTag({ ...a0, objectId: "room-\uDC00" })).toThrow(TypeError);
 	});
 
-	it("shrinks 32 B pose frame from 125 B (v2) to exact 73 B (v4) and supports dual-mode v3/v4 + rollover continuity", async () => {
+	it("shrinks 32 B pose frame from 133 B (v2) to exact 80 B (v4) and supports dual-mode v3/v4 + rollover continuity", async () => {
 		expect(EPHEMERAL_COMPACT_WIRE_VERSION).toBe(4);
 		const writers = (epoch: number): Set<string> =>
 			new Set(epoch === 0 ? ["author-c", "author-a", "author-x"] : ["author-c", "author-a"]);
@@ -690,14 +690,14 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 
 		try {
 			const pose32 = new Uint8Array(32).fill(0x5a);
-			// 1. Steady-state v4 sequenced pose frame = EXACTLY 73 bytes!
+			// 1. Steady-state v4 sequenced pose frame = EXACTLY 80 bytes!
 			expect(await chC.publish({ class: "unreliable-sequenced", key: "pose", payload: pose32 })).toBe(true);
 			const v4PoseFrame = required(
 				sentFrames.find((f) => f.from === "peer-c" && f.to === "peer-a"),
 				"peer-c to peer-a pose"
 			).bytes;
 			expect(v4PoseFrame[0]).toBe(4);
-			expect(v4PoseFrame.byteLength).toBe(73);
+			expect(v4PoseFrame.byteLength).toBe(80);
 			expect(inspectEphemeralDeliveryClass(v4PoseFrame)).toBe("unreliable-sequenced");
 
 			// Legacy v3 receiver (Peer A) seamlessly decoded Peer C's v4 frame!
@@ -707,14 +707,14 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 			expect(firstPose.key).toBe("pose");
 			expect(firstPose.payload).toEqual(pose32);
 
-			// 2. Peer A (default v3) sends same 32 B pose -> 125 B wire frame; Peer C (v4) decodes it seamlessly!
+			// 2. Peer A (default v3) sends same 32 B pose -> 133 B wire frame; Peer C (v4) decodes it seamlessly!
 			expect(await chA.publish({ class: "unreliable-sequenced", key: "pose", payload: pose32 })).toBe(true);
 			const v2PoseFrame = required(
 				sentFrames.find((f) => f.from === "peer-a" && f.to === "peer-c"),
 				"peer-a to peer-c pose"
 			).bytes;
 			expect(v2PoseFrame[0]).toBe(2);
-			expect(v2PoseFrame.byteLength).toBe(125);
+			expect(v2PoseFrame.byteLength).toBe(133);
 			expect(lookup(delivered, "peer-c").some((f) => f.sender === "peer-a" && f.key === "pose")).toBe(true);
 
 			// 3. Unordered 32 B v4 frame = 67 bytes (vs 121 B in v2)
@@ -731,8 +731,8 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 				sentFrames.findLast((f) => f.from === "peer-c" && f.to === "peer-a"),
 				"latest peer-c to peer-a frame"
 			).bytes;
-			// Rollover v4 frame carries 32 B prevContextTag -> 105 B (vs 189 B in v3!)
-			expect(rolloverV4Frame.byteLength).toBe(105);
+			// Rollover v4 frame carries 32 B prevContextTag -> 112 B (vs 197 B in v3!)
+			expect(rolloverV4Frame.byteLength).toBe(112);
 			expect(inspectEphemeralDeliveryClass(rolloverV4Frame)).toBe("unreliable-sequenced");
 			expect(peerAFrames.length).toBe(beforeCountA + 1);
 
@@ -761,7 +761,7 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 			lookup(listeners, "peer-a")({ bytes: oversized, sender: "peer-c" });
 			expect(chA.stats().overLimit).toBe(overBefore + 1);
 
-			// 8. After Peer A installs epoch 1 and Peer C observes Peer A on epoch 1, Peer C drops prevContextTag back to 73 B!
+			// 8. After Peer A installs epoch 1 and Peer C observes Peer A on epoch 1, Peer C drops prevContextTag back to 80 B!
 			authorities.set("peer-a", auth(ROOM_A, 1));
 			expect(await chA.publish({ class: "unreliable-sequenced", key: "pose", payload: pose32 })).toBe(true);
 			expect(await chC.publish({ class: "unreliable-sequenced", key: "pose", payload: pose32 })).toBe(true);
@@ -769,7 +769,7 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 				sentFrames.findLast((f) => f.from === "peer-c" && f.to === "peer-a"),
 				"latest peer-c to peer-a frame"
 			).bytes;
-			expect(steadyAgain.byteLength).toBe(73);
+			expect(steadyAgain.byteLength).toBe(80);
 		} finally {
 			chC.close();
 			chA.close();
@@ -779,16 +779,17 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 
 	it("inspectEphemeralDeliveryClass rejects every malformed compact v4 header without throwing", () => {
 		const tag = computeEphemeralContextTag(auth(ROOM_A, 1));
-		// Build a valid minimal v4 sequenced frame: ver=4, flags=0x02, tag(32), epoch=1, seq=1, keyLen=1, 'a', payload=[9]
-		const valid = new Uint8Array(39);
+		// Build a valid minimal v4 sequenced frame: ver=4, flags=0x02, tag(32), epoch=1, start=1, seq=1, keyLen=1, 'a', payload=[9]
+		const valid = new Uint8Array(40);
 		valid[0] = 4;
 		valid[1] = 2;
 		valid.set(tag, 2);
 		valid[34] = 1; // epoch
-		valid[35] = 1; // seq
-		valid[36] = 1; // keyLen
-		valid[37] = 0x61; // 'a'
-		valid[38] = 9;
+		valid[35] = 1; // start
+		valid[36] = 1; // seq
+		valid[37] = 1; // keyLen
+		valid[38] = 0x61; // 'a'
+		valid[39] = 9;
 		expect(inspectEphemeralDeliveryClass(valid)).toBe("unreliable-sequenced");
 
 		// Reserved flag bit set
@@ -819,24 +820,30 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 		overlongEpoch[35] = 0x00;
 		expect(inspectEphemeralDeliveryClass(overlongEpoch)).toBeUndefined();
 
+		// Sequenced with start=0
+		const start0 = valid.slice();
+		start0[35] = 0;
+		expect(inspectEphemeralDeliveryClass(start0)).toBeUndefined();
+
 		// Sequenced with seq=0
 		const seq0 = valid.slice();
-		seq0[35] = 0;
+		seq0[36] = 0;
 		expect(inspectEphemeralDeliveryClass(seq0)).toBeUndefined();
 
 		// Sequenced with keyLen=0
 		const keyLen0 = valid.slice();
-		keyLen0[36] = 0;
+		keyLen0[37] = 0;
 		expect(inspectEphemeralDeliveryClass(keyLen0)).toBeUndefined();
 
 		// Sequenced with keyLen=129 (> KEY_BYTES_LIMIT)
-		const keyLen129 = new Uint8Array(37 + 129);
+		const keyLen129 = new Uint8Array(38 + 129);
 		keyLen129[0] = 4;
 		keyLen129[1] = 2;
 		keyLen129.set(tag, 2);
 		keyLen129[34] = 1;
 		keyLen129[35] = 1;
-		keyLen129[36] = 129;
+		keyLen129[36] = 1;
+		keyLen129[37] = 129;
 		expect(inspectEphemeralDeliveryClass(keyLen129)).toBeUndefined();
 
 		// Truncated header (< 35 bytes)
@@ -844,14 +851,15 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 
 		// Leading U+FEFF BOM key
 		const bomBytes = new TextEncoder().encode("\uFEFFx");
-		const bomFrame = new Uint8Array(37 + bomBytes.byteLength);
+		const bomFrame = new Uint8Array(38 + bomBytes.byteLength);
 		bomFrame[0] = 4;
 		bomFrame[1] = 2;
 		bomFrame.set(tag, 2);
 		bomFrame[34] = 1;
 		bomFrame[35] = 1;
-		bomFrame[36] = bomBytes.byteLength;
-		bomFrame.set(bomBytes, 37);
+		bomFrame[36] = 1;
+		bomFrame[37] = bomBytes.byteLength;
+		bomFrame.set(bomBytes, 38);
 		expect(inspectEphemeralDeliveryClass(bomFrame)).toBeUndefined();
 	});
 
