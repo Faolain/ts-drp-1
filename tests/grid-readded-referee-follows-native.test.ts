@@ -45,7 +45,7 @@ vi.mock("@ts-drp/example-v3-room", async (original) => {
 				...session,
 				installCreatorSuccessor: (request: InstallRequest) =>
 					session.installCreatorSuccessor(request).catch((error: unknown) => {
-						if (/contract is unavailable|chain-invalid|preparation-rejected/u.test(String(error)))
+						if (/contract is unavailable|chain-invalid|(?:preparation|authorization)-rejected/u.test(String(error)))
 							wiring.refused.push(String(error));
 						throw error;
 					}),
@@ -194,9 +194,13 @@ async function nextEpoch(): Promise<void> {
 	await expect.poll(() => creatorZone.snapshot().outcomeContext?.epoch, WAIT).toBe(epoch + 1);
 }
 
-async function rejoin(): Promise<void> {
+async function leave(): Promise<void> {
 	await playerZone.close();
 	zones.delete(playerZone);
+}
+
+async function rejoin(): Promise<void> {
+	if (zones.has(playerZone)) await leave();
 	playerZone = openPlayerZone();
 	await playerZone.join(creatorZone.snapshot().invite);
 }
@@ -255,3 +259,27 @@ it("a removed referee that joins the zone again still follows it", async () => {
 	await nextEpoch();
 	await follows(["referee"]);
 }, 300_000);
+
+// Offline while it was given a role again, and back only after one more epoch closed: recovery took the epoch
+// it left in as the source of its own old rows only if it had been admitted in the very epoch it came back to.
+it.each(["referee", "writer"])(
+	"a removed player made %s again while it was away follows the room",
+	async (role) => {
+		const grant = { action: "acl", group: "writer", kind: "grant", target: player } as const;
+		await (await session(creator)).issue({ ...grant, kind: "revoke" });
+		await nextEpoch();
+		await follows([]);
+		await leave();
+		if (role === "referee") await creatorZone.setRefereeRole({ author: player, enabled: true });
+		else await (await session(creator)).issue(grant);
+		await nextEpoch();
+		await nextEpoch();
+		expect(view(creatorZone).groups).toEqual([role]);
+		await rejoin();
+		await follows([role]);
+		if (role === "writer") await writes("by-player-again");
+		await nextEpoch();
+		await follows([role]);
+	},
+	300_000
+);

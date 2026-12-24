@@ -4692,6 +4692,41 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/member-return-skipped-epochs.qnt",
+			"modules": [
+				{
+					"main": "memberReturnSkippedEpochs",
+					"step": "step",
+					"tests": [
+						"baseRefusesReturnTest",
+						"baseReturnsInAdmissionEpochTest",
+						"returnsAfterAdmissionTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"follows"
+							],
+							"witnesses": [
+								"reachedAdmittedWhileAway"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initBase",
+							"invariants": [
+								"follows"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/member-received-close-pending-release.qnt",
 			"modules": [
 				{

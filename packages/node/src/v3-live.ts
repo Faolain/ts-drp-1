@@ -21234,7 +21234,10 @@ async function recoverV3LiveReplica(
 						historicalIdentity !== undefined &&
 						historicalIdentity.author === selectedScope.author &&
 						historicalIdentity.objectId === selectedScope.objectId &&
-						(historicalIdentity.admissionEpoch === payload.provenance.epoch ||
+						// Admitted after the source epoch: in this epoch, or in one closed while the member was away.
+						((historicalIdentity.admissionEpoch !== undefined &&
+							historicalIdentity.admissionEpoch > sourcePayload.provenance.epoch &&
+							historicalIdentity.admissionEpoch <= payload.provenance.epoch) ||
 							(historicalIdentity.admissionEpoch === undefined &&
 								historicalIdentity.admittedAuthorSequence === null)) &&
 						historicalIdentity.successorEpoch === payload.provenance.epoch &&
