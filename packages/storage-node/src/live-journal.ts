@@ -1484,8 +1484,20 @@ function existingProbe(row: StoredRow | undefined): Readonly<Record<string, unkn
 /** How long a room write waits for in-process holders: the connection's busy_timeout. */
 const ROOM_WRITE_BUDGET_MS = 1000;
 
-function failed(kind: LiveJournalFailureKind): Readonly<{ readonly kind: LiveJournalFailureKind; readonly ok: false }> {
-	return Object.freeze({ kind, ok: false });
+/**
+ * A refusal. The substrate error behind it stays reachable as a non-enumerable `cause`, for diagnosis and to tell
+ * a full disk from a damaged store; the record's own shape is unchanged.
+ * @param kind - The refusal.
+ * @param cause - The substrate error, where there is one.
+ * @returns The refusal record.
+ */
+function failed(
+	kind: LiveJournalFailureKind,
+	cause?: unknown
+): Readonly<{ readonly kind: LiveJournalFailureKind; readonly ok: false }> {
+	const refusal = { kind, ok: false as const };
+	if (cause !== undefined) Object.defineProperty(refusal, "cause", { enumerable: false, value: cause });
+	return Object.freeze(refusal);
 }
 
 function captureAddressedClosure(
@@ -1783,7 +1795,8 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 			return failed(
 				error instanceof Error && (error.message === "retirement-fenced" || error.message === "retirement-exhausted")
 					? error.message
-					: "substrate-failure"
+					: "substrate-failure",
+				error
 			);
 		}
 		let observation: VersionedSnapshot | typeof UNSTABLE_VERSION | undefined;
@@ -2040,7 +2053,8 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 			return failed(
 				error instanceof Error && (error.message === "retirement-fenced" || error.message === "retirement-exhausted")
 					? error.message
-					: "substrate-failure"
+					: "substrate-failure",
+				error
 			);
 		}
 		if (rejected !== undefined) {
@@ -2366,7 +2380,8 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 			return failed(
 				error instanceof Error && (error.message === "retirement-fenced" || error.message === "retirement-exhausted")
 					? error.message
-					: "substrate-failure"
+					: "substrate-failure",
+				error
 			);
 		}
 		if (rejected !== undefined) {

@@ -552,8 +552,10 @@ function mapOpenError(error: unknown): Error {
 }
 
 function mapSubstrateError(error: unknown, message: string): Error {
-	if (errorName(error) === "QuotaExceededError") return substrate(message, "resource-exhausted");
-	return substrate(message, "transient");
+	const failure = substrate(message, errorName(error) === "QuotaExceededError" ? "resource-exhausted" : "transient");
+	// Diagnostics only, as in the node store: a full quota stays recognizable by its cause.
+	Object.defineProperty(failure, "cause", { configurable: true, enumerable: false, value: error, writable: true });
+	return failure;
 }
 
 function sameKeyPath(actual: string | string[] | null, expected: readonly string[]): boolean {

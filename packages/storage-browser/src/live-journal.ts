@@ -1069,8 +1069,20 @@ async function readReservedPage(
 	});
 }
 
-function failed(kind: LiveJournalFailureKind): Readonly<{ readonly kind: LiveJournalFailureKind; readonly ok: false }> {
-	return Object.freeze({ kind, ok: false });
+/**
+ * A refusal. The substrate error behind it stays reachable as a non-enumerable `cause`, for diagnosis and to tell
+ * a full disk from a damaged store; the record's own shape is unchanged.
+ * @param kind - The refusal.
+ * @param cause - The substrate error, where there is one.
+ * @returns The refusal record.
+ */
+function failed(
+	kind: LiveJournalFailureKind,
+	cause?: unknown
+): Readonly<{ readonly kind: LiveJournalFailureKind; readonly ok: false }> {
+	const refusal = { kind, ok: false as const };
+	if (cause !== undefined) Object.defineProperty(refusal, "cause", { enumerable: false, value: cause });
+	return Object.freeze(refusal);
 }
 
 function captureAddressedClosure(
@@ -2015,8 +2027,8 @@ function createJournalStoreOver(
 		let outcome: WriterOutcome;
 		try {
 			outcome = await installWriter(database, selected.stored);
-		} catch {
-			return failed("substrate-failure");
+		} catch (error) {
+			return failed("substrate-failure", error);
 		}
 		// A definite fence refusal joins the native abort before any mutation.
 		// Retained headers may now have drained detail, not a live replay prefix.
@@ -2067,8 +2079,8 @@ function createJournalStoreOver(
 		let outcome: WriterOutcome;
 		try {
 			outcome = await appendWriter(database, candidate, expectedNativeImage, snapshotValidation);
-		} catch {
-			return failed("substrate-failure");
+		} catch (error) {
+			return failed("substrate-failure", error);
 		}
 		// Preserve the definite joined native refusal; applying full-prefix
 		// validation to deliberately drained old detail would poison this facade.
@@ -2161,8 +2173,8 @@ function createJournalStoreOver(
 		let outcome: BatchWriterOutcome;
 		try {
 			outcome = await appendLocalBatchWriter(database, candidates, expectedNativeImage, snapshotValidation);
-		} catch {
-			return failed("substrate-failure");
+		} catch (error) {
+			return failed("substrate-failure", error);
 		}
 		if (outcome.rejected === "retirement-fenced" || outcome.rejected === "retirement-stale")
 			return failed(outcome.rejected);

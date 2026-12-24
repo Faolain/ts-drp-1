@@ -137,9 +137,13 @@ function bytesToHex(bytes: Uint8Array): string {
 
 function failure(
 	reason: string,
-	existing?: ExactSealCarrier
+	existing?: ExactSealCarrier,
+	cause?: unknown
 ): Readonly<{ existing?: ExactSealCarrier; ok: false; reason: string }> {
-	return Object.freeze({ ...(existing === undefined ? {} : { existing }), ok: false as const, reason });
+	const refusal = { ...(existing === undefined ? {} : { existing }), ok: false as const, reason };
+	// The store's own failure stays reachable for diagnosis; the refusal's shape is unchanged.
+	if (cause !== undefined) Object.defineProperty(refusal, "cause", { enumerable: false, value: cause });
+	return Object.freeze(refusal);
 }
 
 /**
@@ -478,9 +482,9 @@ export async function createSealVoter(
 					let result: SealDetailRetirementResult;
 					try {
 						result = await store.retireDetails(mintSealDetailRetirementIntent(selection));
-					} catch {
+					} catch (error) {
 						terminal = true;
-						return failure("AMBIGUOUS_STORAGE_OUTCOME");
+						return failure("AMBIGUOUS_STORAGE_OUTCOME", undefined, error);
 					}
 					if (!plainRecord(result) || typeof result.ok !== "boolean") {
 						terminal = true;
@@ -534,9 +538,9 @@ export async function createSealVoter(
 					return refreshFailure === undefined
 						? Object.freeze({ advanced: revision > beforeRevision, ok: true as const, revision })
 						: failure(refreshFailure);
-				} catch {
+				} catch (error) {
 					terminal = true;
-					return failure("AMBIGUOUS_STORAGE_OUTCOME");
+					return failure("AMBIGUOUS_STORAGE_OUTCOME", undefined, error);
 				} finally {
 					active = false;
 				}
@@ -604,7 +608,7 @@ export async function createSealVoter(
 				} catch (cause) {
 					if (cause instanceof SigningAdmissionRefusal) return failure(cause.reason);
 					terminal = true;
-					return failure("AMBIGUOUS_STORAGE_OUTCOME");
+					return failure("AMBIGUOUS_STORAGE_OUTCOME", undefined, cause);
 				} finally {
 					active = false;
 				}
@@ -710,9 +714,9 @@ export async function createSealVoter(
 								valueDigest: prepared.valueDigest,
 							})
 						);
-					} catch {
+					} catch (error) {
 						terminal = true;
-						return failure("AMBIGUOUS_STORAGE_OUTCOME");
+						return failure("AMBIGUOUS_STORAGE_OUTCOME", undefined, error);
 					}
 					if (!plainRecord(committed) || typeof committed.ok !== "boolean") {
 						terminal = true;
@@ -905,9 +909,9 @@ export async function createSealVoter(
 								expectedEvidencePhase: null,
 							})
 						);
-					} catch {
+					} catch (error) {
 						terminal = true;
-						return failure("AMBIGUOUS_STORAGE_OUTCOME");
+						return failure("AMBIGUOUS_STORAGE_OUTCOME", undefined, error);
 					}
 					if (!plainRecord(committed) || typeof committed.ok !== "boolean") {
 						terminal = true;
@@ -945,7 +949,7 @@ export async function createSealVoter(
 				} catch (cause) {
 					if (cause instanceof SigningAdmissionRefusal) return failure(cause.reason);
 					terminal = true;
-					return failure("AMBIGUOUS_STORAGE_OUTCOME");
+					return failure("AMBIGUOUS_STORAGE_OUTCOME", undefined, cause);
 				} finally {
 					active = false;
 				}

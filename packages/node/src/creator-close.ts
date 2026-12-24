@@ -4961,7 +4961,8 @@ export async function stageCombinedGeneration(
 						phase === "stage"
 							? await acquired.value.stageNominatedFutureGeneration(capability)
 							: await acquired.value.publishNominatedFutureGeneration(capability);
-					if (!result.ok) throw new TypeError(`creator close native future ${phase} failed:${result.reason}`);
+					if (!result.ok)
+						throw new TypeError(`creator close native future ${phase} failed:${result.reason}`, { cause: result });
 				} catch (cause) {
 					failed = true;
 					primary = cause;
@@ -4981,25 +4982,23 @@ export async function stageCombinedGeneration(
 		}
 	}
 	if (existingCompleteGeneration === undefined) {
-		const begun = successfulValue<Readonly<{ readonly closureDigest: string }>>(
-			await store.beginGeneration({
-				baseExpectedHead: current.head,
-				closure: proposed,
+		const begun = await store.beginGeneration({
+			baseExpectedHead: current.head,
+			closure: proposed,
+			generationId: selectedGenerationId,
+			objectId: current.head.objectId,
+		});
+		if (successfulValue<Readonly<{ readonly closureDigest: string }>>(begun)?.closureDigest !== closureDigest.value)
+			throw new TypeError("creator close generation staging failed", { cause: begun });
+		for (const blob of newBlobs) {
+			const cached = await store.putCachedBlob({
+				bytes: blob.bytes,
+				digest: blob.ref.digest,
 				generationId: selectedGenerationId,
 				objectId: current.head.objectId,
-			})
-		);
-		if (begun?.closureDigest !== closureDigest.value) throw new TypeError("creator close generation staging failed");
-		for (const blob of newBlobs) {
-			const cached = successfulValue<Readonly<{ readonly inserted: boolean }>>(
-				await store.putCachedBlob({
-					bytes: blob.bytes,
-					digest: blob.ref.digest,
-					generationId: selectedGenerationId,
-					objectId: current.head.objectId,
-				})
-			);
-			if (cached === undefined) throw new TypeError("creator close blob staging failed");
+			});
+			if (successfulValue<Readonly<{ readonly inserted: boolean }>>(cached) === undefined)
+				throw new TypeError("creator close blob staging failed", { cause: cached });
 		}
 		for (const ref of proposed) {
 			const promoted = await store.promoteReference({
@@ -5007,13 +5006,15 @@ export async function stageCombinedGeneration(
 				generationId: selectedGenerationId,
 				objectId: current.head.objectId,
 			});
-			if (!successfulUndefined(promoted)) throw new TypeError("creator close reference promotion failed");
+			if (!successfulUndefined(promoted))
+				throw new TypeError("creator close reference promotion failed", { cause: promoted });
 		}
-		const completed = successfulValue<Readonly<{ readonly closureDigest: string }>>(
-			await store.completeGeneration({ generationId: selectedGenerationId, objectId: current.head.objectId })
-		);
-		if (completed?.closureDigest !== closureDigest.value)
-			throw new TypeError("creator close generation completion failed");
+		const completed = await store.completeGeneration({
+			generationId: selectedGenerationId,
+			objectId: current.head.objectId,
+		});
+		if (successfulValue<Readonly<{ readonly closureDigest: string }>>(completed)?.closureDigest !== closureDigest.value)
+			throw new TypeError("creator close generation completion failed", { cause: completed });
 	}
 	await commitArchiveBeforePublish();
 	let swapped: PresentHead | undefined;
@@ -6294,7 +6295,7 @@ export async function bindCreatorLiveClose(
 					!(finalized.exactCanonicalCommitQcBytes instanceof Uint8Array) ||
 					!(finalized.exactCanonicalTrustStateRecordBytes instanceof Uint8Array)
 				)
-					throw new TypeError(`creator close actor failed: ${String(finalized.reason)}`);
+					throw new TypeError(`creator close actor failed: ${String(finalized.reason)}`, { cause: finalized });
 				const successor = (
 					forwardPromotion === undefined ? openCreatorSuccessorTrust : openCreatorForwardPromotionSuccessorTrust
 				)({
