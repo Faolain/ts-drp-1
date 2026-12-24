@@ -1,4 +1,4 @@
-import { writeFile } from "node:fs/promises";
+import { rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 
@@ -19,7 +19,10 @@ it("native sealed successor process-death worker", async () => {
 			expect(await creator.room.sealEpoch()).toMatchObject({ ok: true });
 			if (current < epoch) await creator.room.adoptCreatorSuccessor();
 		}
-		await writeFile(join(directory, "sealed-ready.json"), JSON.stringify({ pid: process.pid, epoch }));
+		// The parent polls for this file: renaming it into place means it is never read half written.
+		const ready = join(directory, "sealed-ready.json");
+		await writeFile(`${ready}.tmp`, JSON.stringify({ pid: process.pid, epoch }));
+		await rename(`${ready}.tmp`, ready);
 		// Parent sends SIGKILL to this worker while every native owner is still open.
 		await new Promise<void>(() => {});
 	} else {
