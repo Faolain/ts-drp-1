@@ -41,6 +41,7 @@ import {
 	V3RoomMoveDeclined,
 	V3RoomNotReachingHost,
 	V3RoomReadOnly,
+	V3RoomStorageFull,
 	V3RoomSuccessorUnavailable,
 } from "./rollover.js";
 
@@ -56,6 +57,7 @@ export const V3_ROOM_WORKER_ERROR_CODECS: readonly RoomWorkerErrorCodec[] = Obje
 	errorCodec("V3RoomNotReachingHost", V3RoomNotReachingHost),
 	errorCodec("V3RoomAwaitingFence", V3RoomAwaitingFence),
 	errorCodec("V3RoomBusy", V3RoomBusy),
+	errorCodec("V3RoomStorageFull", V3RoomStorageFull),
 	errorCodec("V3RoomKeptMoveRefused", V3RoomKeptMoveRefused),
 	errorCodec("V3RoomKeptMoveSuperseded", V3RoomKeptMoveSuperseded),
 	errorCodec("V3RoomHandBackRefused", V3RoomHandBackRefused),
