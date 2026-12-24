@@ -7320,6 +7320,7 @@ async function recoverPendingCreatorSuccessorMaterial(
 				"snapshot-migration-required",
 				"creator pending publication requires ready inherited custody"
 			);
+		let publishFailure: unknown;
 		try {
 			if (nativeFuture !== undefined) {
 				await applyCreatorPendingNativeFuture(
@@ -7336,6 +7337,7 @@ async function recoverPendingCreatorSuccessorMaterial(
 					generationId: selected.generation.generationId,
 					objectId,
 				});
+				if (!swapped.ok) publishFailure = swapped;
 				if (
 					swapped.ok &&
 					input.proofAccounting !== undefined &&
@@ -7345,6 +7347,7 @@ async function recoverPendingCreatorSuccessorMaterial(
 			}
 		} catch (error) {
 			if (nativeFuture !== undefined && error instanceof AggregateError) throw error;
+			publishFailure = error;
 			// The authenticated reread below is the only authority after an ambiguous CAS.
 		}
 		const published = await acquireCreatorRecoveryCensus(input.store, objectId, input.proofAccounting);
@@ -7371,7 +7374,10 @@ async function recoverPendingCreatorSuccessorMaterial(
 				!sameHead(selected.head, published.head) ||
 				!(await published.checkCurrency()).ok
 			)
-				return pendingRecoveryFailure("pending-old", "creator pending successor remains unpublished");
+				return Object.freeze({
+					...pendingRecoveryFailure("pending-old", "creator pending successor remains unpublished"),
+					...(publishFailure === undefined ? {} : { cause: publishFailure }),
+				});
 			await authenticateReceivedCandidateCustody(
 				input,
 				await readReceivedCustody(input, expectedPrevious),

@@ -672,19 +672,20 @@ async function authenticatedStaged(
 }
 
 function successfulMutation(result: unknown, accounting?: CreatorClosedRollbackProofAccounting): boolean {
+	if (!record(result) || result.ok !== true) return false;
 	if (accounting !== undefined) {
 		// A void native acknowledgement has no encoded value. Preserve every
 		// other observed field; the original value-presence check below remains.
 		// Rich native replies and independently reopened postimages stay whole.
-		let observation = result;
-		if (record(result) && Object.hasOwn(result, "value") && result.value === undefined) {
+		let observation: Record<string, unknown> = result;
+		if (Object.hasOwn(result, "value") && result.value === undefined) {
 			const fields: Record<string, unknown> = { ...result };
 			delete fields.value;
 			observation = fields;
 		}
 		if (!accounting.charge(encodeCanonical(observation))) return false;
 	}
-	return record(result) && result.ok === true && Object.hasOwn(result, "value");
+	return Object.hasOwn(result, "value");
 }
 
 async function stageCandidate(
@@ -905,9 +906,10 @@ async function nominatedFuture(
 			phase === "stage"
 				? await current.value.stageNominatedFutureGeneration(material.nativeIntent)
 				: await current.value.publishNominatedFutureGeneration(material.nativeIntent);
+		// Before the charge: a refusal carries the store's own error, which has no canonical encoding.
+		if (!result.ok) throw new TypeError(`creator native future ${phase} refused:${result.reason}`, { cause: result });
 		if (facts.proofAccounting !== undefined && !facts.proofAccounting.charge(encodeCanonical(result)))
 			throw new TypeError("creator native stage/publication full proof charge is exhausted");
-		if (!result.ok) throw new TypeError(`creator native future ${phase} refused:${result.reason}`, { cause: result });
 		return material;
 	} catch (error) {
 		primary = error;

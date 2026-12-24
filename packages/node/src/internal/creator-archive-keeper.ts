@@ -38,6 +38,7 @@ export function storageFullReason(error: unknown): V3RoomStorageFullReason | und
 		seen.add(current);
 		const { code, cause, errors } = current as Record<string, unknown>;
 		if (code === "ARCHIVE_CAPACITY") return "history-limit";
+		if (code === "V3_ROOM_SAVING_FAILED") return "device-storage";
 		queue.push(cause);
 		if (Array.isArray(errors)) queue.push(...errors);
 	}

@@ -384,6 +384,7 @@ import {
 	installV3RuntimeReclamationKernel,
 	prepareCreatorCloseRuntimeRelease,
 } from "./internal/runtime-reclamation.js";
+import { isPassingSaveFailure, leftNothingSaved, type V3SaveFault } from "./internal/save-fault.js";
 import {
 	acquireCoalescedNativeReadReservations,
 	attachIssuanceSharedRoomHook,
@@ -3746,6 +3747,10 @@ interface V3PlaneRegistration {
 	readonly networkNode: DRPNetworkNode;
 	readonly onAdmittedVertex: V3AdmittedVertexSink;
 	operationAdmissionHalted: boolean;
+	/** This device could not save (internal/save-fault.ts): admission is halted until the room recovers it. */
+	saveFault?: V3SaveFault | undefined;
+	/** Admission is halted for any other reason than a save fault. */
+	haltedForGood?: boolean;
 	/** Original addressed native intent, captured before activation. It permits
 	 * only the original close owner to reconstruct and resume, never new issue. */
 	retirementResumeControl?: AheRetirementControl;
@@ -3954,6 +3959,8 @@ function releaseIdleEgressAdmissionOwner(registration: V3PlaneRegistration, owne
 // The room transport's bounded retained-history request, per network node and stable
 // room topic (the topic outlives every successor plane of one room session).
 const v3MissingDependencyRequests = new WeakMap<DRPNetworkNode, Map<string, (gap?: V3DeliveryGap) => void>>();
+// The room session's listener for a plane that could not save. Keyed like the dependency request.
+const v3SaveFaultListeners = new WeakMap<DRPNetworkNode, Map<string, (error: unknown) => void>>();
 // Track G: a room's display-only presenter for gossiped envelopes its plane queued (row 9). Keyed like
 // the dependency request: the live topic is stable across successors, so one binding serves every epoch.
 const v3IngressPresenters = new WeakMap<DRPNetworkNode, Map<string, (message: Message) => void>>();
@@ -9757,6 +9764,82 @@ export function bindV3MissingDependencyRequest(
 }
 
 /**
+ * Tells a room session that the live plane of its topic could not save and stopped admitting.
+ * @param networkNode - The room's network node.
+ * @param topic - The room's stable live topic.
+ * @param listener - The session's listener; it must not throw.
+ * @returns Unbind.
+ */
+export function bindV3SaveFault(
+	networkNode: DRPNetworkNode,
+	topic: string,
+	listener: (error: unknown) => void
+): () => void {
+	let byTopic = v3SaveFaultListeners.get(networkNode);
+	if (byTopic === undefined) {
+		byTopic = new IntrinsicMap<string, (error: unknown) => void>();
+		v3SaveFaultListeners.set(networkNode, byTopic);
+	}
+	const bound = byTopic;
+	ReflectApply(MapPrototypeSet, bound, [topic, listener]);
+	return (): void => {
+		if (ReflectApply(MapPrototypeGet, bound, [topic]) === listener) ReflectApply(MapPrototypeDelete, bound, [topic]);
+	};
+}
+
+/**
+ * Notes that the plane could not save, when that is what the failure says.
+ * @param registration - The plane.
+ * @param error - The failure, or a store's refusal record.
+ * @param reopen - Whether the plane must be rebuilt from its stores (V3SaveFault).
+ * @returns False when the failure is any other one.
+ */
+function noteSaveFault(registration: V3PlaneRegistration, error: unknown, reopen: boolean): boolean {
+	if (!isPassingSaveFailure(error)) return false;
+	const prior = registration.saveFault;
+	registration.saveFault = ObjectFreeze({
+		error: prior?.error ?? error,
+		reopen: reopen || prior?.reopen === true,
+	});
+	const byTopic = v3SaveFaultListeners.get(registration.networkNode);
+	const listener =
+		byTopic === undefined ? undefined : (ReflectApply(MapPrototypeGet, byTopic, [registration.topic]) as unknown);
+	if (typeof listener === "function") ReflectApply(listener, undefined, [error]);
+	return true;
+}
+
+/**
+ * Stops the plane's admission: until the room recovers it when it only could not save, else for good.
+ * @param registration - The plane.
+ * @param error - The failure.
+ * @param reopen - Whether a save fault needs the plane rebuilt from its stores.
+ */
+function haltAdmission(registration: V3PlaneRegistration, error: unknown, reopen = true): void {
+	if (!noteSaveFault(registration, error, reopen)) registration.operationAdmissionHalted = true;
+}
+
+/**
+ * The plane's save fault, unless it is also halted for another reason: then only a new opening helps.
+ * @param handle - Exact live plane handle.
+ * @returns The fault to recover from, or undefined.
+ */
+export function v3PlaneSaveFault(handle: V3PlaneHandle): V3SaveFault | undefined {
+	const registration = v3HandleRegistrations.get(handle);
+	return registration?.haltedForGood === true ? undefined : registration?.saveFault;
+}
+
+/**
+ * Lets a plane whose unsaved rows are now saved admit again.
+ * @param handle - Exact live plane handle.
+ */
+export function clearV3PlaneSaveFault(handle: V3PlaneHandle): void {
+	const registration = v3HandleRegistrations.get(handle);
+	if (registration === undefined) return;
+	registration.saveFault = undefined;
+	resumePendingIngress(registration);
+}
+
+/**
  * Binds a room session's display-only presenter for the gossiped envelopes of its live topic. The
  * production gossip route (`routeV3Ingress`, called by the node for every gossip message) hands each
  * envelope it queued for durable admission to the presenter, after the queue step. The presenter
@@ -10357,6 +10440,40 @@ function retainPendingIngress(
 	registration.pendingIngressBytes += pendingByteCharge;
 }
 
+function retainWholeIngress(registration: V3PlaneRegistration, evidence: VerifiedV3IngressEvidence): void {
+	retainPendingIngress(
+		registration,
+		evidence,
+		V3Envelope.encode({
+			canonicalPreimage: new Uint8ArrayConstructor(evidence.exactCanonicalPreimageBytes),
+			signature: new Uint8ArrayConstructor(evidence.signature),
+		}).finish().byteLength
+	);
+}
+
+/**
+ * Keeps a received row this device could not save, to be admitted once it can.
+ * @param registration - The plane; it stops admitting until the room recovers it.
+ * @param evidence - The row.
+ * @param reservation - The row's operation reservation, given back.
+ * @param error - The failure, or the journal's refusal record.
+ * @param reopen - Whether the plane must be rebuilt although the write left nothing behind.
+ * @returns False when the failure is not one of saving; nothing was changed then.
+ */
+function retainUnsavedIngress(
+	registration: V3PlaneRegistration,
+	evidence: VerifiedV3IngressEvidence,
+	reservation: FreshOperationAdmissionReservation | undefined,
+	error: unknown,
+	reopen = false
+): boolean {
+	if (!noteSaveFault(registration, error, reopen || !leftNothingSaved(error))) return false;
+	releaseOperationReservation(reservation);
+	retainWholeIngress(registration, evidence);
+	ingressFailureLog("journal-rejected");
+	return true;
+}
+
 /**
  * Schedules one drain of retained pending ingress through the original FIFO and full admission
  * path, when a retained row has become admissible. Never inside a drain: the drain's own admission
@@ -10534,6 +10651,7 @@ async function admitAdoptedOwnVertex(
 		return false;
 	}
 	if (registration.operationAdmissionHalted) {
+		if (registration.saveFault !== undefined) retainWholeIngress(registration, evidence);
 		ingressFailureLog("admission-rejected");
 		return false;
 	}
@@ -10623,7 +10741,8 @@ async function admitAdoptedOwnVertex(
 			sourceKind: "local-issued",
 			vertexDigest: authenticated.digest,
 		});
-	} catch {
+	} catch (error) {
+		if (retainUnsavedIngress(registration, evidence, reservation, error, true)) return false;
 		if (reservation !== undefined) registration.operationAdmissionHalted = true;
 		ingressFailureLog("journal-rejected");
 		return false;
@@ -10633,6 +10752,7 @@ async function admitAdoptedOwnVertex(
 		appended.vertexDigest !== authenticated.digest ||
 		!sameLiveJournalScope(appended.scope, liveJournalScope(registration.payload))
 	) {
+		if (!appended.ok && retainUnsavedIngress(registration, evidence, reservation, appended)) return false;
 		if (reservation !== undefined) registration.operationAdmissionHalted = true;
 		ingressFailureLog("journal-rejected");
 		return false;
@@ -10742,6 +10862,7 @@ async function handleV3IngressScoped(
 		try {
 			await flushWriteBehindPrefix(registration);
 		} catch {
+			if (registration.saveFault !== undefined) retainWholeIngress(registration, evidence);
 			ingressFailureLog("journal-rejected");
 			return false;
 		}
@@ -10906,6 +11027,7 @@ async function handleV3IngressWithSource(
 	);
 	const alreadyAccepted = registration.index.has(authenticated.digest);
 	if (!alreadyAccepted && registration.operationAdmissionHalted) {
+		if (registration.saveFault !== undefined) retainWholeIngress(registration, evidence);
 		ingressFailureLog("admission-rejected");
 		return false;
 	}
@@ -11134,12 +11256,14 @@ async function handleV3IngressWithSource(
 			);
 		if (custody !== undefined) {
 			if (!appended.ok || appended.nativeImage === undefined)
-				throw new TypeError("remote replacement native readback is unavailable");
+				throw new TypeError("remote replacement native readback is unavailable", { cause: appended });
 			await custody.resumeJournalReads(appended.nativeImage);
 		}
 		if (maintenanceImage !== undefined && (!appended.ok || appended.nativeImage === undefined))
-			throw new TypeError("ordinary received journal postimage is unavailable");
-	} catch {
+			throw new TypeError("ordinary received journal postimage is unavailable", { cause: appended });
+	} catch (error) {
+		// A held replacement custody or creator maintenance admission is not undone in memory: rebuild.
+		if (retainUnsavedIngress(registration, evidence, reservation, error, true)) return false;
 		if (reservation !== undefined || custody !== undefined) registration.operationAdmissionHalted = true;
 		ingressFailureLog("journal-rejected");
 		return false;
@@ -11152,6 +11276,7 @@ async function handleV3IngressWithSource(
 		!sameLiveJournalScope(appended.scope, liveJournalScope(registration.payload)) ||
 		(alreadyAccepted ? !appended.idempotent : appended.idempotent || appended.sourceKind !== "received")
 	) {
+		if (!appended.ok && retainUnsavedIngress(registration, evidence, reservation, appended)) return false;
 		if (reservation !== undefined) registration.operationAdmissionHalted = true;
 		ingressFailureLog("journal-rejected");
 		return false;
@@ -13231,9 +13356,13 @@ function countHistoricalIssuanceRow(context: HistoricalIssuanceContext | undefin
 
 function recoveryFailure(
 	kind: RecoverV3LiveReplicaFailureKind,
-	detail: string
+	detail: string,
+	cause?: unknown
 ): Extract<RecoverV3LiveReplicaResult, { readonly ok: false }> {
-	return ObjectFreeze({ detail, kind, ok: false as const });
+	const refusal = { detail, kind, ok: false as const };
+	// The store's own failure stays reachable for diagnosis; the refusal's shape is unchanged.
+	if (cause !== undefined) ObjectDefineProperty(refusal, "cause", { enumerable: false, value: cause });
+	return ObjectFreeze(refusal);
 }
 
 function liveJournalScope(payload: PreparedV3LivePayload): LiveJournalScope {
@@ -18850,7 +18979,7 @@ async function runCreatorOrdinaryReadinessMaintenance(
 		if (failed || !available()) {
 			// An uncertain native result, stale owner or failed join is recovery
 			// work. Never reopen admission by clearing a halt in a finally block.
-			registration.operationAdmissionHalted = true;
+			haltAdmission(registration, primary);
 			finished = true;
 			registration.readinessMaintenanceEntered = false;
 			throw failed ? primary : new TypeError("creator readiness maintenance boundary was revoked during release");
@@ -21523,8 +21652,8 @@ async function recoverV3LiveReplica(
 		if (receiveOnly) {
 			try {
 				await assertEmptyReceiveOnlyIssuance(issuance, selectedScope);
-			} catch {
-				return recoveryFailure("issuance-rejected", "v3 receive-only local issuance custody is not empty");
+			} catch (error) {
+				return recoveryFailure("issuance-rejected", "v3 receive-only local issuance custody is not empty", error);
 			}
 		}
 		if (displacedSource?.activationVertexDigest !== undefined) {
@@ -21537,8 +21666,8 @@ async function recoverV3LiveReplica(
 			let sourceReadiness;
 			try {
 				sourceReadiness = await sourceJournal.readiness({ scope: liveJournalScope(displacedSource.prepared) });
-			} catch {
-				return recoveryFailure("journal-rejected", "v3 displaced source journal readiness failed");
+			} catch (error) {
+				return recoveryFailure("journal-rejected", "v3 displaced source journal readiness failed", error);
 			}
 			if (
 				!sourceReadiness.ok ||
@@ -21562,8 +21691,8 @@ async function recoverV3LiveReplica(
 						scope: liveJournalScope(displacedSource.prepared),
 						snapshot: sourceReadiness.snapshot,
 					});
-				} catch {
-					return recoveryFailure("journal-rejected", "v3 displaced source journal read failed");
+				} catch (error) {
+					return recoveryFailure("journal-rejected", "v3 displaced source journal read failed", error);
 				}
 				if (!page.ok || page.rows.length !== 1) {
 					return recoveryFailure("journal-rejected", "v3 displaced source journal is incomplete");
@@ -21582,8 +21711,8 @@ async function recoverV3LiveReplica(
 					let sourceCommit: unknown;
 					try {
 						sourceCommit = await sourceStore.readIssued(sourceScope, sourceRow.authorSequence);
-					} catch {
-						return recoveryFailure("issuance-rejected", "v3 displaced source issued record read failed");
+					} catch (error) {
+						return recoveryFailure("issuance-rejected", "v3 displaced source issued record read failed", error);
 					}
 					issued = outboxRowSnapshot(
 						ObjectFreeze({ commit: sourceCommit, publishState: "pending" as const }),
@@ -21670,8 +21799,8 @@ async function recoverV3LiveReplica(
 				),
 				objectId: payload.provenance.objectId,
 			});
-		} catch {
-			return recoveryFailure("journal-rejected", "v3 journal genesis installation failed");
+		} catch (error) {
+			return recoveryFailure("journal-rejected", "v3 journal genesis installation failed", error);
 		}
 		if (
 			!installed.ok ||
@@ -21680,7 +21809,11 @@ async function recoverV3LiveReplica(
 			installed.scope.anchorDigest !== scope.anchorDigest ||
 			installed.parametersDigest !== payload.provenance.parametersDigest
 		) {
-			return recoveryFailure("journal-rejected", "v3 journal genesis does not match");
+			return recoveryFailure(
+				"journal-rejected",
+				"v3 journal genesis does not match",
+				installed.ok ? undefined : installed
+			);
 		}
 
 		let readiness;
@@ -21690,8 +21823,8 @@ async function recoverV3LiveReplica(
 			// first call below).
 			replay = await readLiveJournalReplay(journal, scope, LIVE_JOURNAL_REPLAY_PAGE_ROWS);
 			readiness = replay.readiness;
-		} catch {
-			return recoveryFailure("journal-rejected", "v3 journal readiness failed");
+		} catch (error) {
+			return recoveryFailure("journal-rejected", "v3 journal readiness failed", error);
 		}
 		if (
 			!readiness.ok ||
@@ -21700,7 +21833,11 @@ async function recoverV3LiveReplica(
 			readiness.rowCount < 0 ||
 			!sameLiveJournalScope(readiness.scope, scope)
 		) {
-			return recoveryFailure("journal-rejected", "v3 journal is not ready for recovery");
+			return recoveryFailure(
+				"journal-rejected",
+				"v3 journal is not ready for recovery",
+				readiness.ok ? undefined : readiness
+			);
 		}
 
 		let index: CausalityIndex;
@@ -21739,8 +21876,8 @@ async function recoverV3LiveReplica(
 			let emptyPage;
 			try {
 				emptyPage = await replay.readPage({ afterSequence: null, limit: 1, scope, snapshot: readiness.snapshot });
-			} catch {
-				return recoveryFailure("journal-rejected", "v3 journal page read failed");
+			} catch (error) {
+				return recoveryFailure("journal-rejected", "v3 journal page read failed", error);
 			}
 			if (!emptyPage.ok || emptyPage.rows.length !== 0 || emptyPage.nextSequence !== null) {
 				return recoveryFailure("journal-rejected", "v3 empty journal snapshot is inconsistent");
@@ -21764,8 +21901,8 @@ async function recoverV3LiveReplica(
 							scope,
 							snapshot: readiness.snapshot,
 						});
-					} catch {
-						return recoveryFailure("journal-rejected", "v3 journal page read failed");
+					} catch (error) {
+						return recoveryFailure("journal-rejected", "v3 journal page read failed", error);
 					}
 					// A page holds 1..limit rows (a store may answer a shorter page; its cursor says where it stopped).
 					const taken = rawJournalPage.ok ? rawJournalPage.rows.length : 0;
@@ -21995,8 +22132,8 @@ async function recoverV3LiveReplica(
 				rawPage = await issuance.readOutboxPage(
 					afterKey === undefined ? { limit: 64, scope: selectedScope } : { afterKey, limit: 64, scope: selectedScope }
 				);
-			} catch {
-				return recoveryFailure("issuance-rejected", "v3 recovery outbox read failed");
+			} catch (error) {
+				return recoveryFailure("issuance-rejected", "v3 recovery outbox read failed", error);
 			}
 			const page = captureOutboxPage(rawPage, 64);
 			if (page === undefined) return recoveryFailure("issuance-rejected", "v3 recovery outbox page is invalid");
@@ -22012,8 +22149,8 @@ async function recoverV3LiveReplica(
 				let issuedCommit: unknown;
 				try {
 					issuedCommit = await issuance.readIssued(selectedScope, row.authorSequence);
-				} catch {
-					return recoveryFailure("issuance-rejected", "v3 recovery issued record read failed");
+				} catch (error) {
+					return recoveryFailure("issuance-rejected", "v3 recovery issued record read failed", error);
 				}
 				const issuedRow = outboxRowSnapshot(
 					ObjectFreeze({ commit: issuedCommit, publishState: row.publishState }),
@@ -22230,15 +22367,19 @@ async function recoverV3LiveReplica(
 						sourceKind: "local-issued",
 						vertexDigest: authenticated.digest,
 					});
-				} catch {
-					return recoveryFailure("journal-rejected", "v3 recovery journal append failed");
+				} catch (error) {
+					return recoveryFailure("journal-rejected", "v3 recovery journal append failed", error);
 				}
 				if (
 					!appended.ok ||
 					appended.vertexDigest !== authenticated.digest ||
 					(alreadyRecovered ? !appended.idempotent : appended.idempotent || appended.sourceKind !== "local-issued")
 				) {
-					return recoveryFailure("journal-rejected", "v3 recovery journal append was rejected");
+					return recoveryFailure(
+						"journal-rejected",
+						"v3 recovery journal append was rejected",
+						appended.ok ? undefined : appended
+					);
 				}
 				if (!alreadyRecovered) {
 					try {
@@ -23253,10 +23394,13 @@ async function appendWriteBehindJournalRows(
 > {
 	const scope = liveJournalScope(registration.payload);
 	const appendBatch = registration.liveJournalStore.appendAcceptedLocalBatch;
-	if (typeof appendBatch === "function") {
+	// After a save fault a row may already be journaled: the single append confirms it, a batch refuses it.
+	if (typeof appendBatch === "function" && registration.saveFault === undefined) {
 		const res = await appendBatch({ rows, scope });
 		if (!res.ok || res.rows.length !== rows.length) {
-			throw new TypeError(`v3 write-behind journal batch append failed: ${res.ok ? "length-mismatch" : res.kind}`);
+			throw new TypeError(`v3 write-behind journal batch append failed: ${res.ok ? "length-mismatch" : res.kind}`, {
+				cause: res,
+			});
 		}
 		return ObjectFreeze({ nativeImage: res.nativeImage, rows: res.rows });
 	}
@@ -23269,10 +23413,25 @@ async function appendWriteBehindJournalRows(
 			sourceKind: "local-issued",
 			vertexDigest: row.vertexDigest,
 		});
-		if (!res.ok) throw new TypeError(`v3 write-behind journal append failed: ${res.kind}`);
+		if (!res.ok) throw new TypeError(`v3 write-behind journal append failed: ${res.kind}`, { cause: res });
 		out.push(ObjectFreeze({ journalSequence: res.journalSequence, vertexDigest: res.vertexDigest }));
 	}
 	return ObjectFreeze({ rows: ObjectFreeze(out) });
+}
+
+async function countIssuedPrefix(
+	registration: V3PlaneRegistration,
+	chunk: readonly Readonly<{ authorSequence: number; commit: DurableIssueCommit }>[]
+): Promise<number> {
+	let count = 0;
+	for (const entry of chunk) {
+		const issued = await registration.issuanceStore.readIssued(registration.issuanceScope, entry.authorSequence);
+		if (issued === null) break;
+		if (!canonicalValuesEqual(issued.envelope.digest, entry.commit.envelope.digest))
+			throw new TypeError("v3 write-behind row differs from the durable row at its sequence");
+		count += 1;
+	}
+	return count;
 }
 
 function startWriteBehindFlushRun(registration: V3PlaneRegistration, maxChunkRows: number): Promise<void> | undefined {
@@ -23302,38 +23461,43 @@ function startWriteBehindFlushRun(registration: V3PlaneRegistration, maxChunkRow
 		if (chunk.length === 0) return;
 		registration.writeBehindInFlightCount = chunk.length;
 		try {
-			const journalRows = chunk.map((entry) =>
+			// After a save fault, rows whose failed commit reached the store after all are not issued twice.
+			const issuedBefore = registration.saveFault === undefined ? 0 : await countIssuedPrefix(registration, chunk);
+			const journalRows = chunk.slice(coordinator === undefined ? 0 : issuedBefore).map((entry) =>
 				ObjectFreeze({
 					author: entry.author,
 					authorSequence: entry.authorSequence,
 					vertexDigest: entry.vertexDigest,
 				})
 			);
+			const commits = chunk.slice(issuedBefore).map((entry) => entry.commit);
 			if (coordinator !== undefined) {
-				await coordinator.commitSingleAtomic({
-					issuance: ObjectFreeze({
-						commits: chunk.map((entry) => entry.commit),
+				if (commits.length > 0)
+					await coordinator.commitSingleAtomic({
+						issuance: ObjectFreeze({
+							commits,
+							publishState,
+							scope: registration.issuanceScope,
+						}),
+						journal: ObjectFreeze({
+							enforceBatchRetirementBounds: true,
+							rows: journalRows,
+							scope: liveJournalScope(registration.payload),
+						}),
+					});
+			} else {
+				if (commits.length > 0)
+					await sequenceBlocks.flushIssued({
+						commits,
 						publishState,
 						scope: registration.issuanceScope,
-					}),
-					journal: ObjectFreeze({
-						enforceBatchRetirementBounds: true,
-						rows: journalRows,
-						scope: liveJournalScope(registration.payload),
-					}),
-				});
-			} else {
-				await sequenceBlocks.flushIssued({
-					commits: chunk.map((entry) => entry.commit),
-					publishState,
-					scope: registration.issuanceScope,
-				});
+					});
 				await appendWriteBehindJournalRows(registration, journalRows);
 			}
 			ordinaryRuntimeCapacityGeometry.delete(registration);
 		} catch (error) {
 			unsaved.unshift(...chunk);
-			registration.operationAdmissionHalted = true;
+			haltAdmission(registration, error, false);
 			throw error;
 		} finally {
 			registration.writeBehindInFlightCount = 0;
@@ -23653,15 +23817,22 @@ async function issueAuthorGapIfOwed(
 	if (retained.value !== undefined) {
 		retained.value = ObjectFreeze({ ...retained.value, authorization: registration.authorization });
 	}
-	const appended = await registration.liveJournalStore.appendAccepted({
-		author: scope.author,
-		authorSequence: row.authorSequence,
-		scope: liveJournalScope(registration.payload),
-		sourceKind: "local-issued",
-		vertexDigest: authenticated.digest,
-	});
+	let appended: Awaited<ReturnType<typeof registration.liveJournalStore.appendAccepted>>;
+	try {
+		appended = await registration.liveJournalStore.appendAccepted({
+			author: scope.author,
+			authorSequence: row.authorSequence,
+			scope: liveJournalScope(registration.payload),
+			sourceKind: "local-issued",
+			vertexDigest: authenticated.digest,
+		});
+	} catch (error) {
+		// The gap is issued: only a plane rebuilt from the stores admits it.
+		haltAdmission(registration, error);
+		throw error;
+	}
 	if (!appended.ok) {
-		registration.operationAdmissionHalted = true;
+		haltAdmission(registration, appended);
 		throw new TypeError(`v3 author gap journal append failed: ${appended.kind}`);
 	}
 	const updatedEpochBytes = nextEpochBytes(
@@ -24262,9 +24433,10 @@ async function issueOneVertex(
 					if (capacityRejected || stateLimitRejected) {
 						releaseOperationReservation(reservation);
 					} else if (cryptoEntered) {
-						registration.operationAdmissionHalted = true;
+						haltAdmission(registration, error);
 					} else {
 						releaseOperationReservation(reservation);
+						noteSaveFault(registration, error, false);
 					}
 					return capacityRejected
 						? localIssueFailure("graph-rejected", "v3 local issue graph is at capacity")
@@ -24293,6 +24465,7 @@ async function issueOneVertex(
 			let fallbackToOrdinaryTransact = false;
 			let creatorRoomCurrencyDigest: string | undefined;
 			let creatorFloorHold: Readonly<{ release(): Promise<void> }> | undefined;
+			let signedUnsaved: NonNullable<V3PlaneRegistration["writeBehindUnsaved"]>[number] | undefined;
 			const resumeIdleFlush =
 				strictCoordinator !== undefined && typeof strictCoordinator.pauseIdlePublishedFlush === "function"
 					? strictCoordinator.pauseIdlePublishedFlush()
@@ -24461,6 +24634,14 @@ async function issueOneVertex(
 				const { row, authenticated } = prepared;
 				const maintenanceContext = maintenanceAdmission?.context;
 				const maintenanceJournal = maintenanceAdmission?.journalContext;
+				signedUnsaved = ObjectFreeze({
+					author: scope.author,
+					authorSequence: row.authorSequence,
+					commit: signedCommit,
+					publishState: "pending" as const,
+					scope,
+					vertexDigest: authenticated.digest,
+				});
 				const single = await strictCoordinator.commitSingleAtomic({
 					issuance: ObjectFreeze({
 						commits: [signedCommit],
@@ -24489,6 +24670,7 @@ async function issueOneVertex(
 						? {}
 						: { expectedCreatorRoomCurrencyDigest: creatorRoomCurrencyDigest }),
 				});
+				signedUnsaved = undefined;
 				const ownJournalRow = single.journalRows[0];
 				if (ownJournalRow === undefined) {
 					return committedFailure("journal-rejected", "v3 local issue single-commit journal row missing");
@@ -24525,11 +24707,18 @@ async function issueOneVertex(
 					if (capacityRejected || stateLimitRejected) {
 						releaseOperationReservation(reservation);
 					} else if (cryptoEntered) {
-						registration.operationAdmissionHalted = true;
-						registration.writeBehindBlockCursor = undefined;
-						registration.writeBehindBlockEnd = undefined;
+						// Its sequence is signed: the same row is saved later, never another one at that sequence.
+						if (signedUnsaved !== undefined && noteSaveFault(registration, error, true)) {
+							registration.writeBehindUnsaved ??= [];
+							registration.writeBehindUnsaved.push(signedUnsaved);
+						} else {
+							haltAdmission(registration, error);
+							registration.writeBehindBlockCursor = undefined;
+							registration.writeBehindBlockEnd = undefined;
+						}
 					} else {
 						releaseOperationReservation(reservation);
+						noteSaveFault(registration, error, false);
 					}
 					return capacityRejected
 						? localIssueFailure("graph-rejected", "v3 local issue graph is at capacity")
@@ -24946,9 +25135,13 @@ async function issueOneVertex(
 					error !== null && typeof error === "object" && Reflect.get(error, "code") === "ISSUANCE_OUTCOME_UNKNOWN";
 				if (issuanceOutcomeUnknown || cryptoEntered) {
 					// Durable entered debt is not disproved by this callback's entry count.
-					registration.operationAdmissionHalted = true;
+					if (requireTerminalAuthorization) registration.operationAdmissionHalted = true;
+					else haltAdmission(registration, error);
 				} else if (!terminalTransactionStarted || capacityRejected || stateLimitRejected) {
 					releaseOperationReservation(reservation);
+					if (!requireTerminalAuthorization && !capacityRejected && !stateLimitRejected)
+						// Nothing was signed; a creator's unsigned intent may still be durable.
+						noteSaveFault(registration, error, registration.creatorMaintenanceBound === true);
 				} else if (reservation !== undefined) {
 					registration.operationAdmissionHalted = true;
 				}
@@ -25142,12 +25335,14 @@ async function admitCommittedLocalVertex(
 		);
 		if (input.settlementCustody !== undefined) {
 			if (!appended.ok || appended.nativeImage === undefined)
-				throw new TypeError("replacement journal source-bound readback is unavailable");
+				throw new TypeError("replacement journal source-bound readback is unavailable", { cause: appended });
 			await input.settlementCustody.resumeJournalReads(appended.nativeImage);
 		}
 		if (maintenanceImage !== undefined && (!appended.ok || appended.nativeImage === undefined))
-			throw new TypeError("ordinary local journal postimage is unavailable");
-	} catch {
+			throw new TypeError("ordinary local journal postimage is unavailable", { cause: appended });
+	} catch (error) {
+		if (!requireTerminalAuthorization && noteSaveFault(registration, error, true))
+			return localIssueFailure("journal-rejected", "v3 local issue journal append failed");
 		return committedFailure("journal-rejected", "v3 local issue journal append failed");
 	}
 	if (
@@ -25157,6 +25352,8 @@ async function admitCommittedLocalVertex(
 		appended.vertexDigest !== authenticated.digest ||
 		!sameLiveJournalScope(appended.scope, liveJournalScope(registration.payload))
 	) {
+		if (!appended.ok && !requireTerminalAuthorization && noteSaveFault(registration, appended, true))
+			return localIssueFailure("journal-rejected", "v3 local issue journal append failed");
 		return committedFailure("journal-rejected", "v3 local issue journal append was rejected");
 	}
 	const finishAppended = appended;
@@ -25724,7 +25921,7 @@ async function issueReplacementBatch(
 		const code = isObject(error) ? Reflect.get(error, "code") : undefined;
 		if (code === "ISSUANCE_OUTCOME_UNKNOWN" || cryptoEntered) {
 			// Durable entered debt (the whole batch's marker) is resumed whole, never re-issued singly.
-			registration.operationAdmissionHalted = true;
+			haltAdmission(registration, error);
 		} else {
 			releaseReservations();
 			if (code === "ISSUANCE_RETRY_REQUIRED")
@@ -25815,7 +26012,7 @@ async function issueReplacementBatch(
 					);
 		if (!admitted.ok) {
 			// The rest are durably committed: recovery admits them from the outbox, never re-issues them.
-			registration.operationAdmissionHalted = true;
+			if (registration.saveFault === undefined) registration.operationAdmissionHalted = true;
 			return admitted.kind === "split-required"
 				? localIssueFailure("issuance-rejected", "v3 replacement batch admission is invalid")
 				: admitted;
@@ -25909,9 +26106,12 @@ async function journalReplacementBatch(
 				expectedNativeImage,
 			}),
 		])) as Awaited<ReturnType<typeof appendBatch>>;
-		if (!appended.ok) throw new TypeError(`replacement batch journal append refused: ${appended.kind}`);
+		if (!appended.ok)
+			throw new TypeError(`replacement batch journal append refused: ${appended.kind}`, { cause: appended });
 		await custody.resumeJournalReads(appended.nativeImage);
-	} catch {
+	} catch (error) {
+		if (noteSaveFault(registration, error, true))
+			return localIssueFailure("journal-rejected", "v3 replacement batch journal append failed");
 		return committedFailure("journal-rejected", "v3 replacement batch journal append failed");
 	}
 	const sequences = appended.rows.map((row) => row.journalSequence);
@@ -35026,9 +35226,10 @@ async function recordCreatorReceivedClosedMembership(
 			scope,
 			exactCanonicalMembershipBytes: membershipBytes,
 		});
-		if (!membershipAt.image.ok || !available()) return false;
-		const recorded = membershipAt.recorded;
-		if (recorded === undefined || !recorded.ok || !available()) return false;
+		const refused = membershipAt.image.ok ? membershipAt.recorded : membershipAt.image;
+		if (refused?.ok === false && isPassingSaveFailure(refused))
+			throw new TypeError("creator received close membership persistence refused", { cause: refused });
+		if (refused?.ok !== true || !available()) return false;
 		return ObjectFreeze({
 			registration,
 			payload,
@@ -35038,7 +35239,9 @@ async function recordCreatorReceivedClosedMembership(
 			exactCanonicalReceivedMembershipBytes: membershipBytes,
 			members: memberDigests,
 		});
-	} catch {
+	} catch (error) {
+		// A device that cannot save now is no refusal of the membership: the install is tried again.
+		if (isPassingSaveFailure(error)) throw error;
 		return false;
 	}
 }
@@ -36144,7 +36347,13 @@ export function activateV3LivePlane(rawInput: V3PlaneActivationInput): V3PlaneAc
 				mode,
 				networkNode: boundNetworkNode,
 				onAdmittedVertex: boundSink,
-				operationAdmissionHalted: false,
+				// A save fault halts admission too, apart from every halt only a new opening ends.
+				get operationAdmissionHalted(): boolean {
+					return this.haltedForGood === true || this.saveFault !== undefined;
+				},
+				set operationAdmissionHalted(halted: boolean) {
+					this.haltedForGood = halted;
+				},
 				operationAdmissionPolicy: recovered.operationAdmissionPolicy,
 				payload,
 				pendingIngress: new IntrinsicMap<string, PendingV3Ingress>(),
@@ -36916,7 +37125,8 @@ async function activateCreatorSuccessorLive(
 		if (!validatedPredecessor.ok) {
 			return rejected(
 				"recovery-rejected",
-				`creator predecessor recovery failed: ${validatedPredecessor.kind}: ${validatedPredecessor.detail}`
+				`creator predecessor recovery failed: ${validatedPredecessor.kind}: ${validatedPredecessor.detail}`,
+				Reflect.get(validatedPredecessor, "cause")
 			);
 		}
 		if (consumeRecoveredV3Live(validatedPredecessor.capability) === undefined) {
@@ -37079,7 +37289,11 @@ async function activateCreatorSuccessorLive(
 			liveJournalStore: material.liveJournalStore,
 		});
 		if (!recovered.ok)
-			return rejected("recovery-rejected", `creator successor recovery failed: ${recovered.kind}: ${recovered.detail}`);
+			return rejected(
+				"recovery-rejected",
+				`creator successor recovery failed: ${recovered.kind}: ${recovered.detail}`,
+				Reflect.get(recovered, "cause")
+			);
 		creatorSuccessorInitialState.set(
 			recovered.capability,
 			ObjectFreeze({

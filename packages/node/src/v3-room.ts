@@ -144,7 +144,9 @@ import {
 	bindV3MissingDependencyRequest,
 	bindV3PlaneWriteBehindPolicy,
 	bindV3RetainedPrefixClosed,
+	bindV3SaveFault,
 	carryV3PendingIngress,
+	clearV3PlaneSaveFault,
 	consumeV3WriteBehindPublished,
 	deactivateV3LivePlaneJoined,
 	diffV3AuthorSequenceVector,
@@ -196,6 +198,7 @@ import {
 	v3PlaneAuthorSequenceBlocksEnabled,
 	type V3PlaneHandle,
 	v3PlaneIngressSettled,
+	v3PlaneSaveFault,
 	type V3RetainedHashPage,
 	type V3RetainedHashQuery,
 	type V3RetainedSummary,
@@ -330,6 +333,8 @@ import type {
 	CreatorOrdinaryApplicationResourceProjectionInput,
 	CreatorOrdinaryFinishingWindowLimits,
 } from "./internal/runtime-reclamation.js";
+import { isPassingSaveFailure } from "./internal/save-fault.js";
+import { createSaveRecovery, V3RoomSavingFailed } from "./internal/save-recovery.js";
 import { v3RoomParametersApplicationStateLimit } from "./internal/v3-room-parameters.js";
 import { type WriterChange, writerChangeEpoch, writerChangeHandler } from "./internal/writer-rotation.js";
 import {
@@ -1324,9 +1329,10 @@ export interface V3RoomSession<Projection extends V3RoomProjectionAuthority = V3
 	 */
 	onAdopted?(listener: (adoption: V3RoomCreatorAdoption) => void): () => void;
 	/**
-	 * Creator: whether the room's history can still be saved. While it cannot, the room accepts no message, from
-	 * anyone, and closes no epoch; nothing is lost, and it continues by itself once there is room again (received
-	 * moves it had to refuse are kept, within its input bounds, and admitted then).
+	 * Whether this device can still save the room. While it cannot (a full disk or browser quota, a creator archive
+	 * at its limit), the room stays readable but accepts no change here, from anyone, and as creator closes no
+	 * epoch: a local change is refused with V3RoomSavingFailed. Nothing accepted is lost, and it continues by
+	 * itself once saving works (received moves it had to refuse are kept, within its input bounds, and admitted then).
 	 */
 	historyStorage?(): V3RoomHistoryStorageStatus;
 	/**
@@ -3211,8 +3217,8 @@ function validateProjectionOrder(
 const PROJECTION_REFUSED_ISSUE = "v3 room issued operation was not accepted by projection";
 const V3_LOCAL_ISSUE_MALFORMED_INDEX_SYMBOL = Symbol.for("ts-drp.node.v3LocalIssueMalformedIndex.v1");
 
-function roomHeadFailure(code: string): never {
-	throw new TypeError(code);
+function roomHeadFailure(code: string, options?: ErrorOptions): never {
+	throw new TypeError(code, options);
 }
 
 function captureRoomHead(value: unknown): V3RoomHead | undefined {
@@ -3296,8 +3302,8 @@ async function callRoomHeadAuthority(
 	let result: unknown;
 	try {
 		result = await operation();
-	} catch {
-		return roomHeadFailure("D110C_FLOOR_UNAVAILABLE");
+	} catch (error) {
+		return roomHeadFailure("D110C_FLOOR_UNAVAILABLE", { cause: error });
 	}
 	const failure = exactRecord(result, ROOM_HEAD_RESULT_FAILURE_KEYS);
 	if (failure?.ok === false) {
@@ -5146,6 +5152,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	if (browserWriterLock !== undefined) creatorCloseStoreClosers.push(() => browserWriterLock.release());
 	let creatorArchiveTask: Promise<NonNullable<BindCreatorLiveCloseInput["archive"]>> | undefined;
 	let creatorArchiveKeeper: CreatorArchiveKeeper | undefined;
+	// Whether this device can save the room, and the retry that goes on once it can (recoverSaving below).
+	const saving = createSaveRecovery(() => recoverSaving());
+	let recoverSaving = (): Promise<void> => Promise.resolve();
+	// The live plane must be rebuilt from its stores: a failed save left it unknown, half replaced or gone.
+	let planeRebuildOwed = false;
 	let localArchiveProvider: ArchiveSegmentTransport | undefined;
 	const genesisArchiveRootDigest = ((): string => {
 		try {
@@ -5184,6 +5195,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			const store = keeper.store;
 			creatorCloseStoreClosers.push(() => store.close());
 			creatorArchiveKeeper = keeper;
+			saving.watchArchive(keeper);
 			const rawSchemaVersion = record.schemaVersion;
 			if (rawSchemaVersion !== undefined && rawSchemaVersion !== 1 && rawSchemaVersion !== 2) {
 				throw new TypeError("v3 creator archive schemaVersion is invalid");
@@ -6843,6 +6855,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		sessionLifetime.abort(new TypeError("v3 room session is closed"));
 		cancelSuccessorServingHolds();
 	};
+	// Local changes whose write failed without saying whether it left them saved: recovery finds out.
+	const undecidedIssues: Readonly<{ logicalTime: number; reject(reason: unknown): void; resolve(): void }>[] = [];
+	let unbindSaveFault: (() => void) | undefined;
 	let creatorCloseRebindFailure: TypeError | undefined;
 	let cancelRedirectCreation!: () => void;
 	const redirectCancellation = new Promise<void>((resolve) => {
@@ -6955,6 +6970,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		for (const controller of selectionApprovalControllers) controller.abort();
 		unbindMissingDependencyRequest?.();
 		unbindMissingDependencyRequest = undefined;
+		unbindSaveFault?.();
+		unbindSaveFault = undefined;
 		unbindIngressPresentation?.();
 		unbindIngressPresentation = undefined;
 		unbindCreatorSupersession?.();
@@ -6986,6 +7003,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		closed = true;
 		endSessionWaits();
 		creatorRestoreGate?.close();
+		saving.close();
+		for (const request of undecidedIssues.splice(0)) request.reject(new TypeError("v3 room session is closed"));
 		closePresentation();
 		revokeTransport();
 		cancelRedirectCreation();
@@ -8010,7 +8029,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 										kind === "stale-head" ||
 										kind === "malformed-input"
 										? "D110C_FLOOR_PENDING_INVALID"
-										: "D110C_FLOOR_RECOVERY_UNAVAILABLE"
+										: "D110C_FLOOR_RECOVERY_UNAVAILABLE",
+									{ cause: Reflect.get(recoveredPending, "cause") }
 								);
 							}
 							openedRoomHeadState = await commitRoomHeadAdvance(roomHeadAuthority, roomHeadScope, pending);
@@ -8122,6 +8142,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				activeHandle.topic,
 				presentRemoteIngress
 			);
+		unbindSaveFault = bindV3SaveFault(openedTransport.networkNode, activeHandle.topic, (error) => {
+			if (!closed) saving.planeFailed(error);
+		});
 		// The live topic is stable across successors, so one binding serves every epoch.
 		if (
 			typeof openedTransport.requestMissingRetainedHistory === "function" ||
@@ -9014,10 +9037,27 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	const rejectOwned = (owned: readonly PendingIssue[], reason: unknown): void => {
 		for (const request of owned) request.reject(reason);
 	};
+	const SAVE_REFUSALS: ReadonlySet<string> = new Set(["admission-rejected", "issuance-rejected", "journal-rejected"]);
+	/**
+	 * Settles local changes the plane could not save: refused when nothing of them can be saved, else held
+	 * until the recovery knows (they are refused or accepted then, never made twice).
+	 * @param plane - The plane that issued them.
+	 * @param owned - The changes.
+	 * @returns False when the plane has no save fault; nothing was settled then.
+	 */
+	const rejectUnsaved = (plane: RoomPlaneHandle, owned: readonly PendingIssue[]): boolean => {
+		const fault = v3PlaneSaveFault(plane);
+		if (fault === undefined) return false;
+		if (fault.reopen && !closed) undecidedIssues.push(...owned);
+		else rejectOwned(owned, new V3RoomSavingFailed("device-storage", { cause: fault.error }));
+		return true;
+	};
 	const issueOwned = async (owned: readonly PendingIssue[]): Promise<void> => {
 		if (owned.length === 0) return;
-		if (terminalFailure !== undefined) return rejectOwned(owned, terminalFailure);
 		const publicIssue = owned.every(({ source }) => source === "public-new");
+		const unsaved = publicIssue ? saving.refusal() : undefined;
+		if (unsaved !== undefined) return rejectOwned(owned, unsaved);
+		if (terminalFailure !== undefined) return rejectOwned(owned, terminalFailure);
 		if (activeHandle !== undefined && issuesHeld() && !installPreDrain && publicIssue) {
 			for (const request of owned) holdIssue(request);
 			return;
@@ -9068,7 +9108,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					: {}),
 			})
 			.catch((error: unknown) => {
-				rejectOwned(owned, error);
+				if (!rejectUnsaved(plane, owned)) rejectOwned(owned, error);
 				return undefined;
 			});
 		for (const request of owned) traceMark(request.logicalTime, "localEnd", true);
@@ -9122,6 +9162,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			return;
 		}
 		if (!issued.ok) {
+			if (publicIssue && SAVE_REFUSALS.has(issued.kind) && rejectUnsaved(plane, owned)) return;
 			const handBack = owned.length === 1 ? owned[0]?.handBack : undefined;
 			rejectOwned(
 				owned,
@@ -9156,6 +9197,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			const resolved: PendingIssueResolution = Object.freeze({ row: issued.digest, epoch: plane.epoch });
 			for (const request of owned) request.resolve(resolved);
 		} catch (error) {
+			if (publicIssue && isPassingSaveFailure(error)) {
+				// The change is saved and admitted; only its publication record is not. Recovery publishes it.
+				saving.planeFailed(error);
+				const saved: PendingIssueResolution = Object.freeze({ row: issued.digest, epoch: plane.epoch });
+				for (const request of owned) request.resolve(saved);
+				return;
+			}
 			rejectOwned(owned, error);
 		}
 	};
@@ -10231,9 +10279,28 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			entry.replacementSequence === (effect.throughIntent === progress.intentCount ? authorSequence : null)
 		);
 	};
+	/**
+	 * Notes that a step stopped half way because this device cannot save: nothing uses the plane until the
+	 * recovery rebuilt it from the stores, exactly as a new opening after a crash there would.
+	 * @param error - The step's failure.
+	 * @returns False when the failure is any other one; the room ends with it as before.
+	 */
+	const oweRebuild = (error: unknown): boolean => {
+		const unsaved = isPassingSaveFailure(error)
+			? error
+			: activeHandle === undefined
+				? undefined
+				: v3PlaneSaveFault(activeHandle)?.error;
+		if (closed || unsaved === undefined) return false;
+		planeRebuildOwed = true;
+		terminalFailure = error;
+		saving.planeFailed(unsaved);
+		return true;
+	};
 	const recoverSettlementOwner = async (receivedRetry = false): Promise<void> => {
 		const predecessor = activeHandle;
 		const predecessorClose = creatorCloseHandle;
+		const rebindClose = predecessorClose !== undefined || (planeRebuildOwed && bindCurrentCreatorClose !== undefined);
 		if ((!receivedRetry && predecessor === undefined) || recoverStartupPlane === undefined)
 			throw new TypeError("v3 room recovery custody is unavailable");
 		// Deactivation clears the predecessor's pending ingress, and its in-flight ingress jobs end on a
@@ -10241,15 +10308,20 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		// them through its ordinary ingress (model plane-recovery-pending-carry.qnt).
 		const carried = predecessor === undefined ? undefined : carryV3PendingIngress(predecessor);
 		try {
+			// Accepted rows that are not saved yet are saved first: the stores must hold all the room showed.
+			if (predecessor !== undefined) await flushV3PlaneWriteBehind(predecessor);
 			await Promise.resolve(predecessor?.deactivate());
 			activeHandle = undefined;
 			// Recovery uses independently authenticated native current truth, not
 			// the displaced close's sealed facts. Join that owner's readers before
 			// any recovered successor can perform native cleanup or turnover.
-			await predecessorClose?.stop();
+			await predecessorClose?.stop().catch((error: unknown) => {
+				// It has joined its work all the same. What it reports is the failed save this recovery is for.
+				if (!isPassingSaveFailure(error)) throw error;
+			});
 			await recoverStartupPlane();
 			if (activeHandle === undefined) throw new TypeError("v3 room recovery activation is unavailable");
-			if (predecessorClose !== undefined) {
+			if (rebindClose) {
 				const rebound = await bindCurrentCreatorClose?.(activeHandle);
 				if (rebound?.ok !== true) {
 					creatorCloseRebindFailure = new TypeError("D110C_B_CLOSE_REBIND_FAILED");
@@ -10262,9 +10334,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			// Decision row 125: a seal-time row of the same epoch and anchor is re-offered to the recovered plane.
 			if (predecessor !== undefined) handV3SealIngress(predecessor, activeHandle);
 			if (receivedRetry) terminalFailure = undefined;
+			planeRebuildOwed = false;
+			// Changes nobody could answer yet still need the recovery itself.
+			if (undecidedIssues.length === 0) saving.planeRebuilt();
 		} catch (error) {
-			terminalFailure = error;
 			if (carried !== undefined) releaseV3CarriedPendingIngress(carried);
+			if (oweRebuild(error)) throw error;
+			terminalFailure = error;
 			return throwAfterJoinedCleanup(error, [
 				shutdown,
 				(): Promise<void> => predecessorClose?.stop() ?? Promise.resolve(),
@@ -12529,25 +12605,35 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			const nextRoomHead = expectedRoomHeadFromDescriptor(staged.descriptor as Readonly<Record<string, unknown>>);
 			await yieldToHost();
 			assertSessionOpen();
-			// Do not add a scheduling checkpoint between starting floor publication
-			// and installing the replacement authority/projection below.
-			const pendingRoomHead = await beginRoomHeadAdvance(
-				roomHeadAuthority,
-				roomHeadScope,
-				openedRoomHeadState.stable,
-				nextRoomHead,
-				{ capability: staged.capability, owner: adoptionOwner }
-			);
-			openedRoomHeadState = pendingRoomHead;
-			assertSessionOpen();
-			const published = await publishStagedCreatorSuccessorAdoption({
-				capability: staged.capability,
-				handle: adoptionOwner,
-			});
-			if (!published.ok) throw new TypeError(`v3 room successor publication failed: ${String(published.kind)}`);
-			openedRoomHeadState = await commitRoomHeadAdvance(roomHeadAuthority, roomHeadScope, pendingRoomHead);
-			if (openedRoomHeadState.pending !== null || !sameRoomHead(openedRoomHeadState.stable, nextRoomHead)) {
-				return roomHeadFailure("D110C_FLOOR_MISMATCH");
+			let published: Awaited<ReturnType<typeof publishStagedCreatorSuccessorAdoption>>;
+			try {
+				// Do not add a scheduling checkpoint between starting floor publication
+				// and installing the replacement authority/projection below.
+				const pendingRoomHead = await beginRoomHeadAdvance(
+					roomHeadAuthority,
+					roomHeadScope,
+					openedRoomHeadState.stable,
+					nextRoomHead,
+					{ capability: staged.capability, owner: adoptionOwner }
+				);
+				openedRoomHeadState = pendingRoomHead;
+				assertSessionOpen();
+				published = await publishStagedCreatorSuccessorAdoption({
+					capability: staged.capability,
+					handle: adoptionOwner,
+				});
+				if (!published.ok)
+					throw new TypeError(`v3 room successor publication failed: ${String(published.kind)}`, {
+						cause: published.cause,
+					});
+				openedRoomHeadState = await commitRoomHeadAdvance(roomHeadAuthority, roomHeadScope, pendingRoomHead);
+				if (openedRoomHeadState.pending !== null || !sameRoomHead(openedRoomHeadState.stable, nextRoomHead)) {
+					return roomHeadFailure("D110C_FLOOR_MISMATCH");
+				}
+			} catch (error) {
+				// The successor is staged, and perhaps published: only the stores say how far it got.
+				oweRebuild(error);
+				throw error;
 			}
 			assertSessionOpen();
 			startupReplay = [];
@@ -12577,7 +12663,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						cause: activated.cause === undefined ? activated : activated.cause,
 					}
 				);
-				terminalFailure = failure;
+				if (!oweRebuild(failure)) terminalFailure = failure;
 				creatorCloseHandle = undefined;
 				creatorCloseUnavailableContinuity = "stalled";
 				const stale = activeHandle;
@@ -12700,9 +12786,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				releaseV3AdoptionIngressHold(replacement);
 			} catch (error) {
 				startupReplay = undefined;
-				terminalFailure = error;
+				const rebuild = oweRebuild(error);
+				if (!rebuild) terminalFailure = error;
 				return await throwAfterJoinedCleanup(error, [
-					shutdown,
+					...(rebuild ? [] : [shutdown]),
 					async (): Promise<void> => {
 						await predecessorClose?.stop();
 					},
@@ -13124,10 +13211,55 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			await prepareCurrentCreatorOrdinaryReadiness();
 			await publishAccepted();
 		} catch (error) {
+			if (oweRebuild(error)) throw error;
 			terminalFailure = error;
 			return throwAfterJoinedCleanup(error, [shutdown]);
 		}
 	};
+	// One attempt to go on after this device could not save, in the lifetime FIFO: accepted rows still in
+	// memory are saved first, then a plane whose stores are ahead of it is rebuilt from them, and what the
+	// failure left open is finished: publications, displaced work, and changes nobody could answer.
+	recoverSaving = (): Promise<void> =>
+		enqueueLifetimeTransition(async () => {
+			if (closed || redirectedSession !== undefined) return;
+			await drainPendingIssues();
+			const rebuild =
+				planeRebuildOwed || (activeHandle !== undefined && v3PlaneSaveFault(activeHandle)?.reopen === true);
+			if (rebuild) {
+				planeRebuildOwed = true;
+				await recoverSettlementOwner(true);
+				await refreshRoomHeadState();
+				await resumeRecoveredRecipientRetirement();
+				await finishRebuiltPlane();
+			} else if (activeHandle !== undefined) {
+				await flushV3PlaneWriteBehind(activeHandle);
+				clearV3PlaneSaveFault(activeHandle);
+			}
+			if (activeHandle === undefined) return;
+			try {
+				if (!input.receiveOnly) await publishAccepted();
+			} catch (error) {
+				if (oweRebuild(error)) throw error;
+				if (!rebuild) throw error;
+				terminalFailure = error;
+				return throwAfterJoinedCleanup(error, [shutdown]);
+			}
+			for (const request of undecidedIssues.splice(0)) {
+				const saved = [...acceptedVertices.values()].some(
+					(vertex) =>
+						vertex.author === input.author &&
+						(expand(vertex) ?? []).some((row) => row.logicalTime === request.logicalTime)
+				);
+				if (saved) request.resolve();
+				else request.reject(new V3RoomSavingFailed());
+			}
+		}).then(() => {
+			if (closed) return;
+			interruptedCloseRetry?.kick();
+			// What was refused meanwhile is asked for again, as after a reconnect.
+			transport?.requestRetainedHistory();
+			requestMissingRetainedHistory();
+		});
 	const installCreatorSuccessor = (request: V3RoomCreatorSuccessorInstallRequest): Promise<void> => {
 		let offer: CreatorSuccessorOffer;
 		let peers: readonly string[];
@@ -13361,7 +13493,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				);
 			} catch (error) {
 				// Received native dependency already exists: never resume the old writer on ambiguous publication.
-				terminalFailure = error;
+				if (!oweRebuild(error)) terminalFailure = error;
 				creatorRecipientRecoveryRequired = true;
 				const stale = activeHandle;
 				activeHandle = undefined;
@@ -13386,6 +13518,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			requestMissingRetainedHistory();
 			scheduleHeldLull();
 		});
+		void attempt.then(saving.stepSucceeded, saving.stepFailed);
 		const shared: Promise<void> = attempt.finally(() => {
 			if (creatorSuccessorAdoptionTask === shared) creatorSuccessorAdoptionTask = undefined;
 			if (recipientInstallTask === shared) recipientInstallTask = undefined;
@@ -13567,9 +13700,14 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	const watchStorage = <Result>(step: Promise<Result>, completes = false): Promise<Result> => {
 		step.then(
 			() => {
-				if (completes) creatorArchiveKeeper?.closeSucceeded();
+				if (!completes) return;
+				creatorArchiveKeeper?.closeSucceeded();
+				saving.stepSucceeded();
 			},
-			(error: unknown) => creatorArchiveKeeper?.closeFailed(error)
+			(error: unknown) => {
+				creatorArchiveKeeper?.closeFailed(error);
+				saving.stepFailed(error);
+			}
 		);
 		return step;
 	};
@@ -13592,7 +13730,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			started();
 			throw error;
 		}
-		return watchStorage(closing.finally(started));
+		return watchStorage(closing.finally(started)).catch((error: unknown) => {
+			// Votes that could not be saved end this close for good; how far it got is what the stores say.
+			if (creatorCloseHandle?.status().continuity === "stalled") oweRebuild(error);
+			throw error;
+		});
 	};
 	// A close is final once it returns: its epoch cannot be closed again. What follows it (serving the
 	// successor here, the adoption after it) can still fail, and a retried seal then resumes from this
@@ -14374,6 +14516,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				if (row !== undefined) uncountedLocalRows.set(row, Object.freeze({ epoch, moves: (prior?.moves ?? 0) + 1 }));
 			};
 			if (redirectPromise === undefined && redirectedSession === undefined) {
+				const unsaved = saving.refusal();
+				if (unsaved !== undefined) throw unsaved;
 				if (terminalFailure !== undefined) throw terminalFailure;
 				if (closed) throw new TypeError("v3 room session is closed");
 			}
@@ -14419,6 +14563,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					if (recoveredActivation !== undefined) return await redirectedSession.issue(captured, options);
 					throw new TypeError("v3 room terminal source cannot issue operations");
 				}
+				const unsavedNow = saving.refusal();
+				if (unsavedNow !== undefined) throw unsavedNow;
 				if (terminalFailure !== undefined) throw terminalFailure;
 				if (closed) throw new TypeError("v3 room session is closed");
 				if (Reflect.get(captured, "action") === "migrationActivation") {
@@ -14462,6 +14608,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						await poolMaintenanceBarrier;
 					}
 					if (traced !== undefined) traced.pool = performance.now();
+					const unsaved = saving.refusal();
+					if (unsaved !== undefined) throw unsaved;
 					if (terminalFailure !== undefined) throw terminalFailure;
 					if (closed) throw new TypeError("v3 room session is closed");
 					if (activeHandle === undefined) throw new TypeError("v3 room live plane is unavailable");
@@ -14845,10 +14993,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				adoptionListeners.delete(listener);
 			};
 		},
-		historyStorage: (): V3RoomHistoryStorageStatus =>
-			redirectedSession?.historyStorage?.() ?? creatorArchiveKeeper?.status() ?? Object.freeze({ state: "ready" }),
+		historyStorage: (): V3RoomHistoryStorageStatus => redirectedSession?.historyStorage?.() ?? saving.status(),
 		onHistoryStorage: (listener: (status: V3RoomHistoryStorageStatus) => void): (() => void) =>
-			creatorArchiveKeeper?.subscribe(listener) ?? ((): void => undefined),
+			saving.subscribe(listener),
 		sealEpoch(): Promise<CreatorLiveCloseResult> {
 			if (input.receiveOnly) return Promise.reject(new TypeError("v3 room is receive-only"));
 			// The session's own retry of an interrupted close is in flight: this is
@@ -15377,7 +15524,7 @@ async function prepareDurableRoomState<Projection extends V3RoomProjectionAuthor
 				recovered = await recoverPrepared();
 			}
 		}
-		if (!recovered.ok) throw new TypeError(`v3 room recovery failed: ${recovered.kind}`);
+		if (!recovered.ok) throw new TypeError(`v3 room recovery failed: ${recovered.kind}`, { cause: recovered });
 		return Object.freeze({
 			aheStores: Object.freeze([...aheStores]),
 			issuanceStore: openedIssuanceStore,
@@ -15418,6 +15565,7 @@ export {
 	type V3RoomHistoryStorageStatus,
 	type V3RoomStorageFullReason,
 } from "./internal/creator-archive-keeper.js";
+export { V3RoomSavingFailed } from "./internal/save-recovery.js";
 export {
 	applyArchiveOverlayMutation,
 	archiveManifestToColdJoinPin,
