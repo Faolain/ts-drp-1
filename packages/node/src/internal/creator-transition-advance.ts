@@ -61,6 +61,7 @@ import {
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 import {
 	authorizeLatchedApplicationWrite,
+	authorizeLatchedEnvelopeAuthor,
 	type LatchedAclSnapshot,
 	openCanonicalLatchedAclSnapshot,
 } from "@ts-drp/protocol-v3/latched-acl";
@@ -1615,20 +1616,21 @@ export function openVerifiedCreatorHistoricalIssuance(
 			});
 		}
 		// A removed local identity may retain old authenticated work. This grants
-		// no latest frontier, membership, inclusion, noninclusion or Writer role.
+		// no latest frontier, membership, inclusion, noninclusion or Writer role. An enrolled
+		// non-Writer (a referee) has such work too: its own author fence.
 		if (selected === undefined && evidence.settlement !== undefined && input.retainedSourceCustody !== undefined) {
 			const retained = resolveCreatorSourceCustody(input.retainedSourceCustody);
-			const sourceWriter =
+			const sourceMember =
 				retained === undefined
 					? undefined
-					: authorizeLatchedApplicationWrite({ author: input.author, snapshot: retained.acl });
+					: authorizeLatchedEnvelopeAuthor({ author: input.author, snapshot: retained.acl });
 			if (
 				retained !== undefined &&
 				retained.trust.objectId === input.floorTrust.objectId &&
 				retained.trust.genesisAnchorDigest === input.floorTrust.genesisAnchorDigest &&
 				retained.trust.currentEpoch <= closedEpoch &&
-				sourceWriter?.ok &&
-				sourceWriter.authorized
+				sourceMember?.ok &&
+				sourceMember.authorized
 			) {
 				const identity = evidence.settlement.identity;
 				selected = Object.freeze({

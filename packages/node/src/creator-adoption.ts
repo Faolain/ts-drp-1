@@ -41,7 +41,7 @@ import {
 	readCreatorSettlementSourceAnchor,
 	resolveCreatorSettlementAuthor,
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
-import { authorizeLatchedApplicationWrite, openCanonicalLatchedAclSnapshot } from "@ts-drp/protocol-v3/latched-acl";
+import { authorizeLatchedEnvelopeAuthor, openCanonicalLatchedAclSnapshot } from "@ts-drp/protocol-v3/latched-acl";
 import { settlementProfileFor } from "@ts-drp/protocol-v3/settlement-profile";
 import { decodeSnapshotManifest, snapshotChunkDigest } from "@ts-drp/protocol-v3/snapshot-transfer";
 import { createCreatorSigningRecoveryOwner } from "@ts-drp/seal/creator";
@@ -4231,10 +4231,12 @@ async function authenticatedSuccessorIssuanceScope(
 				const context = plan?.sourceContexts?.find((value) => sameBytes(value.digest, contextDigest));
 				const capability = context === undefined ? undefined : openCreatorSourceCustody({ currentTrust, context });
 				const source = capability === undefined ? undefined : resolveCreatorSourceCustody(capability);
+				// An enrolled non-Writer (a referee) keeps custody of its own author fence of that epoch;
+				// the plane recovery refuses any other row of its (creatorSourceRowAuthorized).
 				const authorized =
 					source === undefined
 						? undefined
-						: authorizeLatchedApplicationWrite({ author: input.author, snapshot: source.acl });
+						: authorizeLatchedEnvelopeAuthor({ author: input.author, snapshot: source.acl });
 				if (
 					source === undefined ||
 					source.trust.currentEpoch >= expectedEpoch ||

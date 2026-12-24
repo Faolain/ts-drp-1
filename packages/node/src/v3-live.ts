@@ -303,6 +303,7 @@ import {
 	CREATOR_SETTLEMENT_RETAINED_FENCE_RESERVE,
 	creatorSourceCustodyGeometryForSizing,
 	type CreatorSourceCustodyIdentity,
+	creatorSourceRowAuthorized,
 	openCreatorReplacedSourceResolution,
 	openCreatorSourceAuthority,
 	openCreatorSourceCompletion,
@@ -15205,8 +15206,7 @@ function authenticateRetainedSourceVertex(
 	const identity = resolveCreatorSourceCustody(source.capability);
 	if (identity === undefined || identity.trust !== source.identity.trust || typeof V3_VERTEX_SUITE_ID !== "string")
 		return undefined;
-	const authority = authorizeLatchedApplicationWrite({ author, snapshot: identity.acl });
-	if (!authority.ok || !authority.authorized || bytes.byteLength > source.parameters.maxEpochBytes) return undefined;
+	if (bytes.byteLength > source.parameters.maxEpochBytes) return undefined;
 	const extracted = (vertexFacts?.extract ?? extractAdmittedReceivedVertex)({
 		domain: V3_VERTEX_DOMAIN,
 		expectedAnchor: identity.trust.currentAnchorDigest,
@@ -15225,7 +15225,8 @@ function authenticateRetainedSourceVertex(
 		extracted.vertex.epoch !== identity.trust.currentEpoch ||
 		extracted.vertex.author !== author ||
 		extracted.vertex.authorSequence !== sequence ||
-		!sameBytes(extracted.vertex.digest, digest)
+		!sameBytes(extracted.vertex.digest, digest) ||
+		!creatorSourceRowAuthorized(identity, author, sequence, extracted.vertex.operation)
 	)
 		return undefined;
 	const authenticated = authenticatedRecoveryVertex(extracted.vertex, bytes.byteLength);
@@ -21156,15 +21157,16 @@ async function recoverV3LiveReplica(
 					historicalIdentity.successorAnchorDigest === payload.provenance.anchorDigest)) &&
 			[...(historicalIssuance?.retainedSources?.values() ?? [])].some(({ contract }) => {
 				const source = resolveCreatorSourceCustody(contract.capability);
-				const writer =
+				// Enrolled there is enough: which rows it may hold is creatorSourceRowAuthorized's rule.
+				const enrolled =
 					source === undefined
 						? undefined
-						: authorizeLatchedApplicationWrite({ author: selectedScope.author, snapshot: source.acl });
+						: authorizeLatchedEnvelopeAuthor({ author: selectedScope.author, snapshot: source.acl });
 				return (
 					source?.trust.objectId === selectedScope.objectId &&
 					source.trust.genesisAnchorDigest === payload.trust.trust.genesisAnchorDigest &&
-					writer?.ok === true &&
-					writer.authorized
+					enrolled?.ok === true &&
+					enrolled.authorized
 				);
 			});
 		if (
@@ -21232,7 +21234,10 @@ async function recoverV3LiveReplica(
 						historicalIdentity !== undefined &&
 						historicalIdentity.author === selectedScope.author &&
 						historicalIdentity.objectId === selectedScope.objectId &&
-						(historicalIdentity.admissionEpoch === payload.provenance.epoch ||
+						// Admitted after the source epoch: in this epoch, or in one closed while the member was away.
+						((historicalIdentity.admissionEpoch !== undefined &&
+							historicalIdentity.admissionEpoch > sourcePayload.provenance.epoch &&
+							historicalIdentity.admissionEpoch <= payload.provenance.epoch) ||
 							(historicalIdentity.admissionEpoch === undefined &&
 								historicalIdentity.admittedAuthorSequence === null)) &&
 						historicalIdentity.successorEpoch === payload.provenance.epoch &&
