@@ -122,12 +122,15 @@ export function zoneCellPlacement(
 const FABRIC_CAMPAIGN_INTERVAL_MS = 33;
 const FABRIC_CAMPAIGN_SAMPLE_COUNT = 600;
 const FABRIC_RELIABLE_OBSERVATION_TAIL_MS = 15_000;
+/** Players a creator can invite; the zone's roster, the creator and these, never changes afterwards. */
+export const ZONE_INVITED_MEMBER_LIMIT = 8;
 /** `@ts-drp/ephemeral` `wireVersion: 4` compact channel config for Grid movement, AOI projection, and fabric frames. */
 export const ZONE_EPHEMERAL_OPTIONS = Object.freeze({
 	wireVersion: 4 as const,
 	maxMessageBytes: 65_536,
 	maxSequencedKeys: 9,
-	maxSequencedSenders: 2,
+	// Every other player in a full zone. The channel ignores the moves of any sender beyond this number.
+	maxSequencedSenders: ZONE_INVITED_MEMBER_LIMIT,
 });
 /**
  * A position is one unacknowledged packet, and it has no recipient until the room's roster has arrived.
@@ -1485,7 +1488,7 @@ export function createV3ZoneApi(
 		async create(memberEnrollments: string | readonly string[]): Promise<void> {
 			await trackOpen(async (): Promise<void> => {
 				const encodedMembers = typeof memberEnrollments === "string" ? [memberEnrollments] : [...memberEnrollments];
-				if (encodedMembers.length < 1 || encodedMembers.length > 8) {
+				if (encodedMembers.length < 1 || encodedMembers.length > ZONE_INVITED_MEMBER_LIMIT) {
 					throw new TypeError("v3 zone member enrollment count differs");
 				}
 				const decodedMembers = encodedMembers.map((encoded) => decodeEnrollment(encoded));

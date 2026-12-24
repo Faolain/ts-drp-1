@@ -7,6 +7,7 @@ import {
 	encodeEntityDeltaBatch,
 	encodeEphemeralFrame,
 	type EphemeralChannel,
+	type EphemeralChannelOptions,
 	type EphemeralIngress,
 } from "@ts-drp/ephemeral";
 import type { createV3RoomSession, V3RoomHeadAuthority } from "@ts-drp/example-v3-room";
@@ -14,7 +15,13 @@ import type { DRPNode } from "@ts-drp/node";
 import * as fc from "fast-check";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createV3ZoneApi, type V3ZoneApi, type ZoneSnapshot, type ZoneTransientSnapshot } from "./v3-zone";
+import {
+	createV3ZoneApi,
+	type V3ZoneApi,
+	ZONE_INVITED_MEMBER_LIMIT,
+	type ZoneSnapshot,
+	type ZoneTransientSnapshot,
+} from "./v3-zone";
 import { Keychain } from "../../../packages/keychain/dist/src/index.js";
 
 function currentRoom(rooms: RoomProbe[]): RoomProbe {
@@ -40,7 +47,7 @@ interface RoomStub {
 	invite: string;
 	close(): Promise<undefined>;
 	previewLatchedAcl: RoomProbe["preview"];
-	openEphemeral(): EphemeralChannel;
+	openEphemeral(options: EphemeralChannelOptions): EphemeralChannel;
 	issue: RoomProbe["issue"];
 }
 const probe: {
@@ -101,7 +108,7 @@ async function fixture(transient = true): Promise<{
 	positions: ZoneTransientSnapshot[];
 	rooms: RoomProbe[];
 	project(acceptedDigests: readonly string[], blocks?: ZoneSnapshot["blocks"]): void;
-	deliver(sequence: number, x: number, payload?: Uint8Array, selected?: RoomProbe): void;
+	deliver(sequence: number, x: number, payload?: Uint8Array, selected?: RoomProbe, sender?: string): void;
 }> {
 	const keychain = new Keychain({ private_key_seed: "grid-transient-presentation-owner" });
 	await keychain.start();
@@ -118,24 +125,32 @@ async function fixture(transient = true): Promise<{
 		const state = { authorized: true, epoch: 0, reachable: true },
 			preview = vi.fn(() => ({ current: { epoch: state.epoch } })),
 			issue = vi.fn(() => Promise.resolve(undefined));
-		const channel = createEphemeralChannel(
-			{
-				localPeerId: "creator",
-				authorizedPeers: () => ["recipient"],
-				isAuthorized: () => state.authorized,
-				maxEnvelopeBytes: () => 65_536,
-				onMessage: (listener) => {
-					receive = listener;
-					return (): undefined => undefined;
-				},
-				send: ({ bytes }) => {
-					if (state.reachable) sent.push(bytes);
-					return Promise.resolve(state.reachable);
-				},
+		const port: Parameters<typeof createEphemeralChannel>[0] = {
+			localPeerId: "creator",
+			authorizedPeers: () => ["recipient"],
+			isAuthorized: () => state.authorized,
+			maxEnvelopeBytes: () => 65_536,
+			onMessage: (listener) => {
+				receive = listener;
+				return (): undefined => undefined;
 			},
-			{ maxMessageBytes: 65_536, maxSequencedKeys: 9, maxSequencedSenders: 2 }
-		);
-		rooms.push({ input, channel, receive: (ingress) => receive(ingress), preview, issue, state, sent });
+			send: ({ bytes }) => {
+				if (state.reachable) sent.push(bytes);
+				return Promise.resolve(state.reachable);
+			},
+		};
+		let channel: EphemeralChannel | undefined;
+		// The limits are the ones Grid asks for; this fixture's frames are the plain, unversioned kind.
+		const openEphemeral = ({
+			maxMessageBytes,
+			maxSequencedKeys,
+			maxSequencedSenders,
+		}: EphemeralChannelOptions): EphemeralChannel => {
+			if (channel !== undefined) return channel;
+			channel = createEphemeralChannel(port, { maxMessageBytes, maxSequencedKeys, maxSequencedSenders });
+			rooms.push({ input, channel, receive: (ingress) => receive(ingress), preview, issue, state, sent });
+			return channel;
+		};
 		return {
 			objectId: input.objectId,
 			roomId: "a".repeat(64),
@@ -145,7 +160,7 @@ async function fixture(transient = true): Promise<{
 					: hex(encodeCanonical({ ...input.creatorInvite, kind: "ts-drp-example-v3-room-creator-invite", version: 1 })),
 			close: (): Promise<undefined> => Promise.resolve(undefined),
 			previewLatchedAcl: preview,
-			openEphemeral: (): EphemeralChannel => channel,
+			openEphemeral,
 			issue,
 		};
 	};
@@ -189,12 +204,18 @@ async function fixture(transient = true): Promise<{
 			}) as never
 		);
 	};
-	const deliver = (sequence: number, x: number, payload?: Uint8Array, selected = currentRoom(rooms)): void =>
+	const deliver = (
+		sequence: number,
+		x: number,
+		payload?: Uint8Array,
+		selected = currentRoom(rooms),
+		sender = "recipient"
+	): void =>
 		selected.receive({
-			sender: "recipient",
+			sender,
 			bytes: encodeEphemeralFrame({
 				class: "unreliable-sequenced",
-				key: "recipient",
+				key: sender,
 				sequence,
 				start: 1,
 				payload: payload ?? encodeEntityDeltaBatch([{ entityId: 0, sequence, x, y: 2 }]),
@@ -271,6 +292,24 @@ describe("Grid transient presentation owner", () => {
 		expect(reopened.zoneId).toBe(f.positions[0].zoneId);
 		f.deliver(1, 1);
 		expect(f.zone.snapshot().transientPositions.recipient).toEqual({ x: 1, y: 2 });
+	});
+
+	it("shows every other player of a full zone", async () => {
+		const f = await fixture();
+		const others = Array.from({ length: ZONE_INVITED_MEMBER_LIMIT }, (_, index) => `player-${String(index)}`);
+		others.forEach((player, index) => f.deliver(1, index, undefined, undefined, player));
+		expect(f.zone.snapshot().transientPositions).toEqual(
+			Object.fromEntries(others.map((player, index) => [player, { x: index, y: 2 }]))
+		);
+		expect(currentRoom(f.rooms).channel.stats().overLimit).toBe(0);
+	});
+
+	it("invites no more players than it can show", async () => {
+		const f = await fixture();
+		await f.zone.close();
+		await expect(f.zone.create(Array(ZONE_INVITED_MEMBER_LIMIT + 1).fill("00"))).rejects.toThrow(
+			"member enrollment count differs"
+		);
 	});
 
 	it("preserves full projection notifications for consumers without a transient observer", async () => {
