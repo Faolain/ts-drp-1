@@ -219,6 +219,58 @@ describe("a room whose creator is gone is read-only for everyone", () => {
 		120_000
 	);
 
+	it("goes on by itself when the creator returns, with every accepted move", async () => {
+		const { peers, rooms } = await openArena("return", 3);
+		const [creatorPeer, first, second] = peers as [Peer, Peer, Peer];
+		const [creator, firstRoom, secondRoom] = rooms as [Arena, Arena, Arena];
+		await creator.hostMigrationQuorum2of3();
+		await place(creator, 0, 0);
+		await vi.waitFor(() => expect(cells(firstRoom)).toHaveLength(1), 30_000);
+		const invite = creator.snapshot().invite;
+
+		// The creator's process ends; within the debounce both members still place blocks, which the
+		// room accepts and the creator never sees.
+		await creator.close();
+		const gone = creatorPeer.node.stop();
+		const accepted: string[] = ["0:0"];
+		for (let x = 1; x <= 40; x += 1) {
+			for (const [z, room] of [firstRoom, secondRoom].entries()) {
+				if (notice(room) !== null) continue;
+				await place(room, x % 24, 1 + z + 4 * Math.floor(x / 24)).then(
+					() => accepted.push(`${x % 24}:${1 + z + 4 * Math.floor(x / 24)}`),
+					(error: unknown) => expect(error).toMatchObject({ name: "V3RoomReadOnly" })
+				);
+			}
+		}
+		await gone;
+		expect(accepted.length).toBeGreaterThan(1);
+		await vi.waitFor(() => {
+			for (const room of [firstRoom, secondRoom]) expect(notice(room)).toBe(V3_ROOM_HOST_GONE_NOTICE);
+		}, 30_000);
+
+		const back = await start(creatorPeer.name, [first, second]);
+		const reopened = arenaOf(back);
+		await reopened.join(invite);
+		expect(reopened.snapshot().role).toBe("creator");
+		await vi.waitFor(() => {
+			for (const room of [firstRoom, secondRoom]) expect(notice(room)).toBeNull();
+		}, 30_000);
+
+		// Every member writes again, the creator closes the epoch, and all hold the same room.
+		await place(firstRoom, 20, 20);
+		await place(secondRoom, 21, 20);
+		accepted.push("20:20", "21:20");
+		const everyone = [reopened, firstRoom, secondRoom];
+		await vi.waitFor(() => {
+			for (const room of everyone) expect(cells(room)).toEqual(expect.arrayContaining(accepted));
+			const epochs = [back, first, second].map(epochOf);
+			expect(Math.min(...epochs)).toBeGreaterThan(0);
+			expect(new Set(epochs).size).toBe(1);
+			expect(new Set(everyone.map((room) => cells(room).join())).size).toBe(1);
+		}, 90_000);
+		expect(new Set(cells(reopened)).size).toBe(cells(reopened).length);
+	}, 180_000);
+
 	it("stays open while the creator is present, though the co-signers' quorum is lost and regained", async () => {
 		const { peers, rooms } = await openArena("quorum", 3);
 		const [, first, second] = peers as [Peer, Peer, Peer];

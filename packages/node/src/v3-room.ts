@@ -8419,10 +8419,18 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (!input.receiveOnly && activeHandle !== undefined && v3PlaneAuthorSequenceBlocksEnabled(activeHandle)) {
 			const gapLogicalTime = logicalTime;
 			logicalTime += 1;
-			void recoverV3PlaneSequenceBlockGap(activeHandle, {
-				logicalTime: gapLogicalTime,
-				signRegisteredVertexDigest: input.signRegisteredVertexDigest,
-			}).catch(() => undefined);
+			// A connected member can make a reopened creator current while its startup readiness still
+			// reads the issuance store: a gap row written then refuses the readiness and ends the session.
+			void enqueueLifetimeTransition(() => Promise.resolve())
+				.then(() =>
+					activeHandle === undefined
+						? undefined
+						: recoverV3PlaneSequenceBlockGap(activeHandle, {
+								logicalTime: gapLogicalTime,
+								signRegisteredVertexDigest: input.signRegisteredVertexDigest,
+							})
+				)
+				.catch(() => undefined);
 		}
 		const released = [...heldUntilCurrent.keys()].sort((left, right) => left.logicalTime - right.logicalTime);
 		for (const request of released) {
