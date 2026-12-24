@@ -1606,6 +1606,66 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/creator-arrival-copies.qnt",
+			"modules": [
+				{
+					"main": "creatorArrivalCopies",
+					"step": "step",
+					"tests": [
+						"failedThenAgainTest",
+						"forgedFirstTest",
+						"joinTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"all_"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initEveryCopy",
+							"invariants": [
+								"noCrowding"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initByContent",
+							"invariants": [
+								"noSwallow"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initEntryKept",
+							"invariants": [
+								"noSwallow"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"all_"
+							],
+							"maxSteps": 10,
+							"expect": "hold",
+							"timeoutMs": 3600000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/creator-archive-reserve-ahead.qnt",
 			"modules": [
 				{

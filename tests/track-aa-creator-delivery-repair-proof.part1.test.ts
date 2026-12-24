@@ -148,8 +148,10 @@ describe("Track AA proof: the admitted-copy filter (v3-live routeV3RetainedIngre
 			await fixture.network.idle();
 			expect(planeCensus(required(creator)).admittedInputJobs).toBe(before.admittedInputJobs + 10);
 			const handle = required(planes.get(creatorPeer)) as V3LiveModule.V3PlaneHandle;
-			while (planeCensus(required(creator)).admittedInputJobs < 32)
-				routeV3RetainedIngress(handle, envelopeMessage(topic, new Uint8Array(64).fill(1), hostile.peerId));
+			// Each different: an exact copy of a waiting arrival takes no slot.
+			for (let jobs = before.admittedInputJobs + 10; jobs < 32; jobs++)
+				routeV3RetainedIngress(handle, envelopeMessage(topic, new Uint8Array(64).fill(jobs + 1), hostile.peerId));
+			expect(planeCensus(required(creator)).admittedInputJobs).toBe(32);
 			const fullPoolDecode = vi.spyOn(V3Envelope, "decode");
 			try {
 				routeV3RetainedIngress(handle, required(rows[0]).message);

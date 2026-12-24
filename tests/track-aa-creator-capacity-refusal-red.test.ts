@@ -186,7 +186,9 @@ describe.each(PROFILES)("Track AA RED, %s profile: a first copy refused at a cre
 			let junkJobs = 0;
 			while (remaining > RESIDUAL_BYTES) {
 				const length = Math.min(1_000_000, remaining - RESIDUAL_BYTES);
-				await hostile.sendMessage(creatorPeer, envelopeMessage(topic, new Uint8Array(length), hostile.peerId));
+				// Each different: an exact copy of a waiting arrival takes no credit.
+				const junk = new Uint8Array(length).fill(junkJobs + 1);
+				await hostile.sendMessage(creatorPeer, envelopeMessage(topic, junk, hostile.peerId));
 				remaining -= length;
 				junkJobs++;
 			}
