@@ -15,7 +15,11 @@ import { nativePlayNetwork } from "./fixtures/active-endurance/native-network.js
 import { creatorDeliveryRoom, sleep } from "./fixtures/track-aa/creator-delivery-room.js";
 import { closeFixtures, directories, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { GRID_ROLLOVER_BUDGET } from "../examples/grid/src/rollover.js";
-import { createV3RoomRolloverPolicy, type V3RoomRolloverPolicy } from "../examples/v3-room/src/rollover.js";
+import {
+	createV3RoomRolloverPolicy,
+	V3RoomKeptMoveSuperseded,
+	type V3RoomRolloverPolicy,
+} from "../examples/v3-room/src/rollover.js";
 import {
 	createV3RoomSuccessorChannel,
 	createV3RoomSuccessorDelivery,
@@ -32,6 +36,9 @@ const errorText = (error: unknown) => (error instanceof Error ? `${error.name}: 
 async function manyWriters(writers: number) {
 	const network = await nativePlayNetwork(5, writers + 1);
 	const errors: string[] = [];
+	// Every accepted placement of a block, in the order its author asked for them (one author per block).
+	const placements = new Map<string, Readonly<Record<string, unknown>>[]>();
+	const superseded: { index: number; notice: V3RoomKeptMoveSuperseded }[] = [];
 	const policies: (V3RoomRolloverPolicy | undefined)[] = [];
 	const deliveries: (V3RoomSuccessorDelivery | undefined)[] = [];
 	const rollovers: { epoch: number; successorEpoch: number; at: number }[] = [];
@@ -77,11 +84,19 @@ async function manyWriters(writers: number) {
 			const policy = createV3RoomRolloverPolicy({
 				role,
 				budget,
+				// As Grid builds its policy (examples/grid/src/v3-zone.ts): a placement's identity is its block.
+				identity: (operation) =>
+					operation.action === "placeBlock"
+						? `placeBlock\u0000${fixture.application.displacedOperationIdentity(operation)}`
+						: undefined,
 				hooks: {
 					publishSuccessor: (offer, successorEpoch) => delivery.publish(offer, successorEpoch),
 					requestSuccessor: () => delivery.request(),
 					creatorReachable: () => delivery.creatorReachable(),
-					onError: (error) => errors.push(`policy ${index}: ${errorText(error)}`),
+					onError: (error) => {
+						if (error instanceof V3RoomKeptMoveSuperseded) superseded.push({ index, notice: error });
+						else errors.push(`policy ${index}: ${errorText(error)}`);
+					},
 					onRollover: (event) =>
 						rollovers.push({ epoch: event.epoch, successorEpoch: event.successorEpoch, at: performance.now() }),
 				},
@@ -116,14 +131,12 @@ async function manyWriters(writers: number) {
 			const from = epochOf(0);
 			// Every author's moves of this epoch; the creator rolls on the budget.
 			for (let move = 0; move < MOVES_PER_EPOCH && epochOf(0) === from; move++)
-				for (let index = 0; index <= writers && epochOf(0) === from; index++)
-					await required(policies[index]).issue({
-						action: "placeBlock",
-						id: `p${index}-${move % 8}`,
-						kind: "stone",
-						x: round * 16 + move,
-						y: index,
-					});
+				for (let index = 0; index <= writers && epochOf(0) === from; index++) {
+					const id = `p${index}-${move % 8}`;
+					const placement = { action: "placeBlock", id, kind: "stone", x: round * 16 + move, y: index };
+					await required(policies[index]).issue(placement);
+					placements.set(id, [...(placements.get(id) ?? []), placement]);
+				}
 			await required(policies[0]).settled();
 			const target = epochOf(0);
 			expect(target, "the creator rolled over on its budget").toBeGreaterThan(from);
@@ -134,6 +147,27 @@ async function manyWriters(writers: number) {
 			lagging.push(behind());
 			if (behind().length > 0) break;
 		}
+		// Every replica ends at each author's newest placement of every block, with no older placement left
+		// to offer again (kept by a policy, or still listed by a room as given back).
+		const unsettled = () =>
+			peers.flatMap(({ room }, index) => {
+				const blocks = new Map(room.projection().blocks.map((block) => [block.id, block]));
+				const wrong = [...placements].flatMap(([id, asked]) => {
+					const { x, y } = asked[asked.length - 1]!;
+					const block = blocks.get(id);
+					return block?.x === x && block?.y === y ? [] : [`peer ${index}: ${id} at ${block?.x}, newest ${String(x)}`];
+				});
+				const waiting =
+					required(policies[index]).status().kept.length + (room.settlementStatus?.().undelivered.length ?? 0);
+				return waiting === 0 ? wrong : [...wrong, `peer ${index}: ${waiting} moves still to offer again`];
+			});
+		// The replayed moves can roll the creator again, so the bound runs from its last rollover.
+		const settleFrom = performance.now();
+		while (
+			unsettled().length > 0 &&
+			performance.now() < Math.max(settleFrom, ...rollovers.map(({ at }) => at)) + INSTALL_BOUND_MS
+		)
+			await sleep(100);
 		const lastInstallMs = rollovers.map((rollover) => {
 			const times = (installedAt[rollover.successorEpoch] ?? []).filter(
 				(value): value is number => value !== undefined
@@ -150,6 +184,13 @@ async function manyWriters(writers: number) {
 				lastInstallMs,
 				lagging,
 				epochs: peers.map((_, index) => epochOf(index)),
+				superseded: superseded.map(({ index, notice }) => [
+					index,
+					notice.operation.id,
+					notice.operation.x,
+					notice.supersededBy.x,
+				]),
+				unsettled: unsettled().slice(0, 8),
 				errors: errors.slice(0, 8),
 			})}\n`
 		);
@@ -160,6 +201,20 @@ async function manyWriters(writers: number) {
 		expect(rollovers.length).toBeGreaterThanOrEqual(ROLLOVERS);
 		// HARNESS ARTIFACT: in-process members share one snapshot session bound; the delivery backs off and retries.
 		expect(errors.filter((error) => !error.includes("snapshot transfer session capacity is exhausted"))).toEqual([]);
+		// A Writer's replayed moves can spend the next epoch's budget, so the creator may roll again before a
+		// Writer has installed. That Writer installs two epochs ahead, the creator's frontier proves its rows
+		// were never admitted, and the room gives those moves back. One whose block its author has placed again
+		// since is superseded: a routine notice, but only for an older placement of the author's own block.
+		for (const { index, notice } of superseded) {
+			const asked = (placements.get(String(notice.operation.id)) ?? []).map(({ x }) => x);
+			const older = asked.indexOf(notice.operation.x);
+			const what = `policy ${index}: ${JSON.stringify([notice.operation, notice.supersededBy])}`;
+			expect(notice.operation.y, `${what} is the author's own move`).toBe(index);
+			expect(notice.supersededBy.id, `${what} names the same block`).toBe(notice.operation.id);
+			expect(older, `${what} is a placement the author made`).toBeGreaterThanOrEqual(0);
+			expect(asked.indexOf(notice.supersededBy.x), `${what} names a later placement`).toBeGreaterThan(older);
+		}
+		expect(unsettled(), "every replica holds each author's newest placement of every block").toEqual([]);
 	} catch (error) {
 		failed = true;
 		throw error;
