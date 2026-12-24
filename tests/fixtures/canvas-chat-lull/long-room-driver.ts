@@ -24,6 +24,8 @@ export interface LongRoomOptions {
 	readonly host: HostKind;
 	readonly recipient: RecipientMode;
 	readonly bound: BoundMode;
+	/** Chat's signed room format: "v7" is what the shipped page signs for every new room (default: the retired lifetime format). */
+	readonly chatFormat?: "lifetime" | "v7";
 	readonly epochs: number;
 	/** Ordinary moves per Writer per epoch, each delivered to the other role before the next. */
 	readonly moves: number;

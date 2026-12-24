@@ -1606,6 +1606,77 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/creator-archive-reserve-ahead.qnt",
+			"modules": [
+				{
+					"main": "creatorArchiveReserveAhead",
+					"step": "step",
+					"tests": [
+						"abandonedReservationTest",
+						"acceptFirstCrashTest",
+						"fallbackAcceptsAtLimitTest",
+						"fastMessageArchivedTest",
+						"slackFallsBackTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initAcceptFirst",
+							"invariants": [
+								"closable"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initUncharged",
+							"invariants": [
+								"closable"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initRemembered",
+							"invariants": [
+								"promiseFits"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initNoFallback",
+							"invariants": [
+								"refusedOnlyFull"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 3600000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/creator-adoption-fence-admission.qnt",
 			"modules": [
 				{

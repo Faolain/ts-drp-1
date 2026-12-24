@@ -191,6 +191,7 @@ import {
 	type CreatorIssuanceMaintenanceProof,
 	type CreatorLocalSessionWithdrawal,
 	type CreatorNextEpochAdmissionForecastSink,
+	type CreatorOrdinaryArchiveSizer,
 	type CreatorOrdinaryIssuanceMaintenanceProof,
 	type CreatorOrdinaryIssuanceProofSource,
 	type CreatorOrdinaryIssuanceSourceMaterial,
@@ -848,6 +849,162 @@ function adjustArchiveSizingForSchemaVersion(
 		maxArtifactBytes: Math.max(measured.maxArtifactBytes, ...segments.map((segment) => segment.descriptorByteLength)),
 		segments,
 	});
+}
+
+type CreatorLiveArchive = NonNullable<BindCreatorLiveCloseInput["archive"]>;
+type ArchiveSizing = ReturnType<typeof measureArchiveAppendCapacityForSizing>;
+
+/** One close captures its artifacts at construction, before its commit and after it. */
+const CREATOR_ARCHIVE_ARTIFACT_CAPTURES = 3;
+const CREATOR_ARCHIVE_CONTROL_CAPTURES = 10;
+
+/** The archive's own measure of one epoch's append, from its actual limits and schema version. */
+function creatorArchiveAppendMeasure(
+	registration: V3CreatorCloseRegistration,
+	archive: CreatorLiveArchive
+): (epoch: number, records: readonly Readonly<{ ordinal: number; preimageByteLength: number }>[]) => ArchiveSizing {
+	const limits = archive.limits,
+		schemaVersion = resolveLiveArchiveSchemaVersion(limits, archive.schemaVersion);
+	return (epoch, records) =>
+		adjustArchiveSizingForSchemaVersion(
+			measureArchiveAppendCapacityForSizing({ objectId: registration.currentTrust.objectId, epoch, limits, records }),
+			schemaVersion
+		);
+}
+
+function creatorArchiveCapacityDeclaration(
+	registration: V3CreatorCloseRegistration,
+	status: ArchiveStorageStatus,
+	current: ArchiveCapacityDeclaration["current"],
+	continuation: ArchiveCapacityDeclaration["continuation"]
+): ArchiveCapacityDeclaration {
+	return Object.freeze({
+		objectId: registration.currentTrust.objectId,
+		pinnedGenesisAnchorDigest: registration.currentTrust.genesisAnchorDigest,
+		sourceEpoch: registration.currentTrust.currentEpoch,
+		sourceAnchorDigest: registration.currentTrust.currentAnchorDigest,
+		expected: status.position,
+		current,
+		continuation,
+	});
+}
+
+/** The Cut's archive binding without its target root and segments. */
+function creatorArchiveBindingFields(
+	registration: V3CreatorCloseRegistration,
+	status: ArchiveStorageStatus,
+	indexEntries: number,
+	history: Readonly<{
+		sourceCloseSetRoot: string;
+		sourceHistoryRoot: string;
+		previousHistorySize: number;
+		historySize: number;
+	}>
+): Readonly<Record<string, unknown>> {
+	return {
+		kind: "closed-epoch-archive-append",
+		version: 1,
+		objectId: registration.currentTrust.objectId,
+		sourceEpoch: registration.currentTrust.currentEpoch,
+		sourceAnchorDigest: registration.currentTrust.currentAnchorDigest,
+		...history,
+		previousArchiveIndexRoot: status.position.root,
+		previousIndexSize: status.position.size,
+		indexSize: status.position.size + indexEntries,
+	};
+}
+
+/** Room in the quote's book for the durable promise: the declaration it echoes, with wider counts, and its own fields. */
+const CREATOR_ARCHIVE_PROMISE_ALLOWANCE_BYTES = 1024;
+
+/**
+ * Sizes the archive's own work for the fast proof of one message, from a status read under that proof.
+ * The slow proof orders the epoch exactly as its close will. The fast one knows every message but not that
+ * order, so it answers only while the whole epoch fits one segment, where the order changes no width.
+ * @param registration - The creator plane registration.
+ * @param archive - The live archive.
+ * @returns The sizer, or undefined when the archive cannot answer or does not hold exactly the closed history
+ * (the slow proof then decides, and reports the reason).
+ */
+async function creatorOrdinaryArchiveSizer(
+	registration: V3CreatorCloseRegistration,
+	archive: CreatorLiveArchive
+): Promise<CreatorOrdinaryArchiveSizer | undefined> {
+	let status: ArchiveStorageStatus;
+	try {
+		status = await archive.store.inspect();
+	} catch {
+		return undefined;
+	}
+	if (!creatorArchiveCoversClosedHistory(registration.exactCanonicalAnchorPreimageBytes, status)) return undefined;
+	const measure = creatorArchiveAppendMeasure(registration, archive);
+	const previousHistorySize = status.position.lastOrdinal + 1,
+		epoch = registration.currentTrust.currentEpoch,
+		digest = "0".repeat(64);
+	return ({ preimageByteLengths, successorFencePreimageByteLengths }) => {
+		const records = (first: number, lengths: readonly number[]): { ordinal: number; preimageByteLength: number }[] =>
+			lengths.map((preimageByteLength, index) => ({ ordinal: first + index, preimageByteLength }));
+		const historySize = previousHistorySize + preimageByteLengths.length;
+		let measured: ArchiveSizing, next: ArchiveSizing;
+		try {
+			measured = measure(epoch, records(previousHistorySize, preimageByteLengths));
+			next = measure(epoch + 1, records(historySize, successorFencePreimageByteLengths));
+		} catch {
+			return undefined; // Beyond the archive's own limits: the slow proof refuses it, with the reason.
+		}
+		if (measured.segments.length !== 1) return undefined;
+		const { segments, ...current } = measured;
+		const { segments: _nextSegments, ...continuation } = next;
+		const declaration = creatorArchiveCapacityDeclaration(registration, status, current, continuation);
+		const declarationBytes = encodeCanonical(declaration);
+		return Object.freeze({
+			declaration,
+			binding: {
+				...creatorArchiveBindingFields(registration, status, current.indexEntries, {
+					sourceCloseSetRoot: digest,
+					sourceHistoryRoot: digest,
+					previousHistorySize,
+					historySize,
+				}),
+				targetArchiveIndexRoot: digest,
+				segments: segments.map((segment) => ({
+					exactCanonicalDescriptorBytes: new Uint8Array(segment.descriptorByteLength),
+					exactCanonicalIndexEntryBytes: new Uint8Array(segment.indexEntryByteLength),
+				})),
+			},
+			knownCarriers: Object.freeze([encodeCanonical(status), declarationBytes]),
+			unknownByteLength:
+				status.maxControlByteLength + declarationBytes.byteLength + CREATOR_ARCHIVE_PROMISE_ALLOWANCE_BYTES,
+			futureUnknownByteLength:
+				CREATOR_ARCHIVE_ARTIFACT_CAPTURES * current.artifactBytes +
+				declarationBytes.byteLength +
+				CREATOR_ARCHIVE_CONTROL_CAPTURES * status.maxControlByteLength,
+		});
+	};
+}
+
+/**
+ * Durably reserves the archive space a fast proof sized. A refusal is not the message's: the slow proof then
+ * sizes and reserves again. Space already promised stays promised for this epoch, as after a slow quote whose
+ * message was never written.
+ * @param archive - The live archive.
+ * @param declaration - The space this epoch's close and the next fence need.
+ * @returns Whether the archive now holds a durable promise that covers it.
+ */
+async function reserveCreatorOrdinaryArchiveCapacity(
+	archive: CreatorLiveArchive,
+	declaration: ArchiveCapacityDeclaration
+): Promise<boolean> {
+	try {
+		const promise = await archive.store.reserveCapacity(declaration);
+		return (
+			archiveCapacityPromiseCovers(promise, declaration) &&
+			encodeCanonical(promise).byteLength <=
+				encodeCanonical(declaration).byteLength + CREATOR_ARCHIVE_PROMISE_ALLOWANCE_BYTES
+		);
+	} catch {
+		return false;
+	}
 }
 
 /** Private close-owner preparation, not portable authority or permission to prune/release history. */
@@ -3128,41 +3285,29 @@ async function prepareCreatorIssuanceMaintenanceQuote(
 			// Membership/charges come from the complete held prospective fold,
 			// including the received candidate and prepared current continuation.
 			// Do not reserve all hypothetical future ordinary maxEpoch admissions.
-			const limits = input.archive.limits;
-			const schemaVersion = resolveLiveArchiveSchemaVersion(limits, input.archive.schemaVersion);
-			const measuredCurrent = adjustArchiveSizingForSchemaVersion(
-				measureArchiveAppendCapacityForSizing({
-					objectId: registration.currentTrust.objectId,
-					epoch: registration.currentTrust.currentEpoch,
-					limits,
-					records: material.commitment.closeSetEntries.map((row) => ({
-						ordinal: row.ordinal,
-						preimageByteLength: row.authenticatedCanonicalPreimageByteLength,
-					})),
-				}),
-				schemaVersion
+			const measure = creatorArchiveAppendMeasure(registration, input.archive);
+			const { segments, ...current } = measure(
+				registration.currentTrust.currentEpoch,
+				material.commitment.closeSetEntries.map((row) => ({
+					ordinal: row.ordinal,
+					preimageByteLength: row.authenticatedCanonicalPreimageByteLength,
+				}))
 			);
-			const { segments, ...current } = measuredCurrent;
 			const continuationPlans = postAdoptionCensusSizing.map((variant) =>
-				adjustArchiveSizingForSchemaVersion(
-					measureArchiveAppendCapacityForSizing({
-						objectId: registration.currentTrust.objectId,
-						epoch: registration.currentTrust.currentEpoch + 1,
-						limits,
-						// Completing the existing authenticated fence does not grant fresh
-						// ordinary capacity or create another self-perpetuating fence debt.
-						// The original settlement constructor has already refused unresolved
-						// replacements; existing native promise surplus is never refunded.
-						records: (planEffect?.kind === "fence" &&
-						status.capacityPromise?.declaration.sourceEpoch === registration.currentTrust.currentEpoch - 1
-							? []
-							: (variant.archiveContinuationPreimageByteLengths ?? [])
-						).map((preimageByteLength, index) => ({
-							ordinal: material.commitment.historySize + index,
-							preimageByteLength,
-						})),
-					}),
-					schemaVersion
+				measure(
+					registration.currentTrust.currentEpoch + 1,
+					// Completing the existing authenticated fence does not grant fresh
+					// ordinary capacity or create another self-perpetuating fence debt.
+					// The original settlement constructor has already refused unresolved
+					// replacements; existing native promise surplus is never refunded.
+					(planEffect?.kind === "fence" &&
+					status.capacityPromise?.declaration.sourceEpoch === registration.currentTrust.currentEpoch - 1
+						? []
+						: (variant.archiveContinuationPreimageByteLengths ?? [])
+					).map((preimageByteLength, index) => ({
+						ordinal: material.commitment.historySize + index,
+						preimageByteLength,
+					}))
 				)
 			);
 			// Independent maxima are a conservative local quota bound only; they
@@ -3173,15 +3318,7 @@ async function prepareCreatorIssuanceMaintenanceQuote(
 				indexEntries: Math.max(0, ...continuationPlans.map((plan) => plan.indexEntries)),
 				maxArtifactBytes: Math.max(0, ...continuationPlans.map((plan) => plan.maxArtifactBytes)),
 			});
-			const declaration: ArchiveCapacityDeclaration = Object.freeze({
-				objectId: registration.currentTrust.objectId,
-				pinnedGenesisAnchorDigest: registration.currentTrust.genesisAnchorDigest,
-				sourceEpoch: registration.currentTrust.currentEpoch,
-				sourceAnchorDigest: registration.currentTrust.currentAnchorDigest,
-				expected: status.position,
-				current,
-				continuation,
-			});
+			const declaration = creatorArchiveCapacityDeclaration(registration, status, current, continuation);
 			await archiveLifetime.check();
 			const bytesWidth = (width: number): number => 1 + canonicalUnsignedCountWidth(width) + width;
 			const segmentWidths = segments.map((segment) =>
@@ -3194,20 +3331,12 @@ async function prepareCreatorIssuanceMaintenanceQuote(
 				)
 			);
 			const bindingWidth = canonicalProspectiveRecordWidth(
-				{
-					kind: "closed-epoch-archive-append",
-					version: 1,
-					objectId: registration.currentTrust.objectId,
-					sourceEpoch: registration.currentTrust.currentEpoch,
-					sourceAnchorDigest: registration.currentTrust.currentAnchorDigest,
+				creatorArchiveBindingFields(registration, status, current.indexEntries, {
 					sourceCloseSetRoot: material.commitment.closeSetRoot,
 					sourceHistoryRoot: material.commitment.historyRoot,
 					previousHistorySize: Number(anchor.historySize),
 					historySize: material.commitment.historySize,
-					previousArchiveIndexRoot: status.position.root,
-					previousIndexSize: status.position.size,
-					indexSize: status.position.size + current.indexEntries,
-				},
+				}),
 				{
 					targetArchiveIndexRoot: canonicalWidth("0".repeat(64)),
 					segments:
@@ -3238,15 +3367,13 @@ async function prepareCreatorIssuanceMaintenanceQuote(
 					bindingWidth,
 					// Construction, precommit and postcommit artifact captures. They
 					// remain three unknown occurrences: no forecast identity/refund.
-					current.artifactBytes,
-					current.artifactBytes,
-					current.artifactBytes,
+					...Array.from({ length: CREATOR_ARCHIVE_ARTIFACT_CAPTURES }, () => current.artifactBytes),
 					canonicalWidth(declaration),
 					// prepare: status/frontier/last-entry/begin/prepared (5);
 					// complete: retained intent/status/prepared/status (4);
 					// returned exact declaration carrier (1). Native-control quota
 					// bounds serializer widths here, never proof entitlement or heap.
-					...Array.from({ length: 10 }, () => status.maxControlByteLength),
+					...Array.from({ length: CREATOR_ARCHIVE_CONTROL_CAPTURES }, () => status.maxControlByteLength),
 				]),
 				check: () => archiveLifetime.check(),
 			});
@@ -3530,11 +3657,7 @@ async function captureCreatorOrdinarySourceWithoutForecast(
 	readiness = false,
 	cooperate?: () => Promise<void>
 ): Promise<CreatorOrdinaryIssuanceProofSource | undefined> {
-	if (
-		input.promotionContext === undefined ||
-		input.archive !== undefined ||
-		input.readOrdinaryApplicationResourceBound === undefined
-	)
+	if (input.promotionContext === undefined || input.readOrdinaryApplicationResourceBound === undefined)
 		return undefined;
 	// While the registration retains a cross-object migration source, this OPTIONAL lifetime
 	// can only end in the data owner's "native-or-cross-context-source" decline: skip it. Nothing
@@ -3600,10 +3723,16 @@ async function captureCreatorOrdinarySourceWithoutForecast(
 		await cooperate?.();
 		// Capture brackets all retained facts with the ORIGINAL cold terminal
 		// custody checks; the cold proof does not expose the warm check API.
+		// An archive that cannot be sized now leaves no prepared source: every message keeps the exact cold quote.
+		const archive =
+			!readiness || input.archive === undefined
+				? undefined
+				: await creatorOrdinaryArchiveSizer(registration, input.archive);
 		source = await captureCreatorOrdinaryIssuanceProofSource(
 			proof,
-			readiness
+			readiness && (input.archive === undefined || archive !== undefined)
 				? {
+						...(archive === undefined ? {} : { archive }),
 						reader: input.readOrdinaryApplicationResourceBound,
 						storageIncarnation: input.storageIncarnation,
 						actualProducerChunkBytes: 131_072,
@@ -3665,11 +3794,7 @@ async function refreshCreatorOrdinarySourceReadiness(
 	prior: CreatorOrdinaryIssuanceProofSource,
 	cooperate?: () => Promise<void>
 ): Promise<CreatorOrdinaryIssuanceProofSource | undefined> {
-	if (
-		input.promotionContext === undefined ||
-		input.archive !== undefined ||
-		input.readOrdinaryApplicationResourceBound === undefined
-	)
+	if (input.promotionContext === undefined || input.readOrdinaryApplicationResourceBound === undefined)
 		return undefined;
 	const hold = await registration.sealOrdinaryIssuanceMaintenanceRuntime();
 	if (hold === undefined) return undefined;
@@ -3700,8 +3825,13 @@ async function refreshCreatorOrdinarySourceReadiness(
 			prior
 		);
 		if (proof !== undefined) await cooperate?.();
-		if (proof !== undefined)
+		const archive =
+			proof === undefined || input.archive === undefined
+				? undefined
+				: await creatorOrdinaryArchiveSizer(registration, input.archive);
+		if (proof !== undefined && (input.archive === undefined || archive !== undefined))
 			source = await prepareCreatorOrdinaryIssuanceProofSourceReadiness(proof, {
+				...(archive === undefined ? {} : { archive }),
 				reader: input.readOrdinaryApplicationResourceBound,
 				storageIncarnation: input.storageIncarnation,
 				actualProducerChunkBytes: 131_072,
@@ -3769,7 +3899,7 @@ async function prepareCreatorIncrementalIssuanceMaintenanceQuote(
 	};
 	if (
 		input.promotionContext === undefined ||
-		input.archive !== undefined ||
+		(input.archive !== undefined && suffix !== undefined) ||
 		reader === undefined ||
 		(registration.currentTrust.profileId !== "creator-trusted-v1" &&
 			registration.currentTrust.profileId !== "creator-trusted-settlement-v1") ||
@@ -3824,7 +3954,13 @@ async function prepareCreatorIncrementalIssuanceMaintenanceQuote(
 		const received = proof.readReceivedAppendSizing(unsignedBytes);
 		if ((received === undefined) !== (receivedReceipt === undefined))
 			throw new TypeError("creator incremental received custody is unavailable");
+		// Read again under this message's own proof: the archive's position and limits are never remembered
+		// from readiness or from an earlier message.
+		const archive =
+			input.archive === undefined ? undefined : await creatorOrdinaryArchiveSizer(registration, input.archive);
+		if (input.archive !== undefined && archive === undefined) return await joinDeclined();
 		const capacity = await reserveCreatorOrdinaryFinishingCapacity(proof, unsignedBytes, {
+			...(archive === undefined ? {} : { archive }),
 			reader,
 			storageIncarnation: input.storageIncarnation,
 			actualProducerChunkBytes: 131_072,
@@ -3835,6 +3971,13 @@ async function prepareCreatorIncrementalIssuanceMaintenanceQuote(
 				: {}),
 		});
 		if (capacity === undefined) return await joinDeclined();
+		// Durable before the message can be signed or written; `beginWrite` still checks complete currency after it.
+		if (
+			input.archive !== undefined &&
+			(capacity.archiveDeclaration === undefined ||
+				!(await reserveCreatorOrdinaryArchiveCapacity(input.archive, capacity.archiveDeclaration)))
+		)
+			return await joinDeclined();
 		// The original combined owner delivered capacity only AFTER charging this
 		// SAME book and checking complete post-charge currency. Effects still owe
 		// their own fresh beginWrite boundary; this quote is not cached authority.
@@ -4943,6 +5086,12 @@ export async function bindCreatorLiveClose(
 							schemaVersion,
 						});
 					})();
+		// A finishing window certifies a whole run of future messages and sizes no archive. Such a room proves each
+		// message on its own.
+		if (archive !== undefined && input.ordinaryFinishingWindow !== undefined) {
+			const { ordinaryFinishingWindow: _window, ...withoutWindow } = input;
+			input = Object.freeze(withoutWindow);
+		}
 		if (archive !== undefined && input.promotionContext === undefined)
 			return Object.freeze({ ok: false as const, reason: "CREATOR_ARCHIVE_SOURCE_OWNER_UNAVAILABLE" });
 		const existing = bindings.get(input.plane);
@@ -5109,12 +5258,9 @@ export async function bindCreatorLiveClose(
 				try {
 					if (stopping) throw new TypeError("creator issuance maintenance admission was revoked");
 					const ordinaryDomain =
-						planEffect === undefined &&
-						input.archive === undefined &&
-						readCreatorOrdinaryPreimageCapacityForSizing(unsignedBytes) !== undefined;
+						planEffect === undefined && readCreatorOrdinaryPreimageCapacityForSizing(unsignedBytes) !== undefined;
 					const newWindowAdmission =
 						input.ordinaryFinishingWindow !== undefined &&
-						input.archive === undefined &&
 						planEffect === undefined &&
 						received?.protectedContinuation !== true;
 					if (newWindowAdmission && !ordinaryDomain)
@@ -5261,14 +5407,14 @@ export async function bindCreatorLiveClose(
 						const fenceSource =
 							planEffect?.kind === "fence" &&
 							receivedReceipt === undefined &&
-							input.archive === undefined &&
 							input.readOrdinaryApplicationResourceBound !== undefined
 								? await captureCreatorOrdinaryIssuanceProofSourceForFence(cold.proof, unsignedBytes)
 								: undefined;
 						await cooperate();
 						// A missing LOCAL/RECEIVED program compiles into the SAME
 						// immutable source cell; it never swaps in a new paid source.
-						let capture = ordinaryDomain ? ordinaryProofSource : undefined;
+						// The template it compiles sizes no archive, so such a room skips it.
+						let capture = ordinaryDomain && input.archive === undefined ? ordinaryProofSource : undefined;
 						if (
 							ordinaryDomain &&
 							cold.ordinaryFinishingCapacityDimensions !== undefined &&
@@ -6907,16 +7053,7 @@ export async function bindCreatorLiveClose(
 								};
 								// Match the existing optional source-capture domain: unsupported
 								// readiness must not acquire new native prerequisites or effects.
-								if (
-									input.promotionContext !== undefined &&
-									// An archive has no ordinary source to prepare, but a reopen may still owe it
-									// recovery: after a clean-up turned the pool over at this epoch the reopened owner
-									// is halted, and only this boundary lifts that. The debt finishes a retirement of
-									// epochs the archive already held (a close commits its append before it publishes
-									// the head), so an append under way for the current epoch does not bear on it.
-									(input.archive === undefined || registration.needsOrdinaryReadinessRecovery()) &&
-									input.readOrdinaryApplicationResourceBound !== undefined
-								) {
+								if (input.promotionContext !== undefined && input.readOrdinaryApplicationResourceBound !== undefined) {
 									// Unfinished recovery (e.g. a durable reopen after an early pool
 									// turnover at this epoch) is discharged here by the ORIGINAL
 									// reconstruction even without a finishing window; otherwise the
@@ -6925,6 +7062,9 @@ export async function bindCreatorLiveClose(
 										(input.ordinaryFinishingWindow !== undefined || registration.needsOrdinaryReadinessRecovery()) &&
 										registration.currentTrust.currentEpoch >= 3
 									) {
+										// With an archive, a debt owed here finishes a retirement of epochs the archive already
+										// held (a close commits its append before it publishes the head), so an append under
+										// way for the current epoch does not bear on it.
 										if (promotionSource !== undefined || recoverySource !== undefined)
 											throw new TypeError("creator readiness maintenance has retained source readers");
 										const native = registration.store as AheBoundedRecoveryRoleStore;

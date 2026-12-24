@@ -266,6 +266,8 @@ export interface RunHooks {
 	readonly probeLulls?: boolean;
 	/** Creator: opens its live archive for the room in `directory` (called again at a persisted reopen). */
 	creatorArchive?(directory: string): RoleEnvironment["openCreatorArchive"];
+	/** Chat: the text of each message (`RoleEnvironment.chatText`). */
+	chatText?: RoleEnvironment["chatText"];
 	/** Directory the room's native databases are created under (default: the OS temporary directory). */
 	readonly root?: string;
 	/**
@@ -400,6 +402,7 @@ export async function runLongRoom(
 					events: creatorEvents,
 					subscribe: subscribe("creator"),
 					...(hooks.creatorArchive === undefined ? {} : { openCreatorArchive: hooks.creatorArchive(directory) }),
+					...(hooks.chatText === undefined ? {} : { chatText: hooks.chatText }),
 					...(hooks.scheduledLull === true ? {} : { scheduledLull: false as const }),
 				})
 			)
