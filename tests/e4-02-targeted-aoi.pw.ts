@@ -55,6 +55,7 @@ interface ZoneSnapshot {
 		readonly routedBytesSent: number;
 	}>;
 	readonly ready: boolean;
+	readonly transientPositions: Readonly<Record<string, Readonly<{ readonly x: number; readonly y: number }>>>;
 	readonly zoneId: string;
 }
 
@@ -283,5 +284,63 @@ test("one real observer receives 32 targeted entities below the routed downstrea
 		}
 	} finally {
 		await Promise.all([creatorContext.close(), observerContext.close(), excludedContext.close()]);
+	}
+});
+
+test("a player who moved, reloaded the page and rejoined is seen on the first key press", async ({ browser }) => {
+	test.setTimeout(120_000);
+	const creatorContext = await browser.newContext();
+	const memberContext = await browser.newContext();
+	await Promise.all([
+		installGridRoomHeadAuthority([creatorContext]),
+		installGridRoomHeadAuthority([memberContext], undefined, "create-then-reopen"),
+	]);
+	const linked = async (page: Page, peerId: string): Promise<void> => {
+		await expect
+			.poll(async () => (await zone(page)).rawTransport.links.map((link) => link.peerId), { timeout: 30_000 })
+			.toContain(peerId);
+	};
+	const join = async (page: Page, invite: string): Promise<void> => {
+		await page.evaluate(async (value) => {
+			const api = window.__TS_DRP_V3_ZONE__;
+			if (api === undefined) throw new Error("E402_ZONE_API_ABSENT");
+			await api.join(value);
+		}, invite);
+	};
+	try {
+		const creator = await creatorContext.newPage();
+		await openGrid(creator);
+		await waitForPeerReady(creator);
+		const member = await memberContext.newPage();
+		await openGrid(member);
+		await waitForPeerReady(member);
+		const creatorPeerId = (await zone(creator)).localPeerId;
+		const { enrollment, localPeerId: memberPeerId } = await zone(member);
+		const seen = async (): Promise<unknown> => (await zone(creator)).transientPositions[memberPeerId];
+		await creator.evaluate(async (value) => {
+			const api = window.__TS_DRP_V3_ZONE__;
+			if (api === undefined) throw new Error("E402_ZONE_API_ABSENT");
+			await api.create([value]);
+		}, enrollment);
+		const { invite } = await zone(creator);
+		await join(member, invite);
+		await linked(member, creatorPeerId);
+		await linked(creator, memberPeerId);
+		for (let x = 1; x <= 10; x += 1) {
+			await member.keyboard.press("d");
+			await expect.poll(seen).toEqual({ x, y: 0 });
+		}
+
+		// The creator keeps its page, and with it what it remembers of the member's ten moves.
+		await openGrid(member);
+		await waitForPeerReady(member);
+		expect((await zone(member)).localPeerId).toBe(memberPeerId);
+		await join(member, invite);
+		await linked(member, creatorPeerId);
+		await linked(creator, memberPeerId);
+		await member.keyboard.press("w");
+		await expect.poll(seen).toEqual({ x: 0, y: 1 });
+	} finally {
+		await Promise.all([creatorContext.close(), memberContext.close()]);
 	}
 });

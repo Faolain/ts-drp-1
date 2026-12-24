@@ -18420,6 +18420,8 @@
 					"step": "step",
 					"tests": [
 						"v4SteadyAndMonotoneSeqTest",
+						"restartedSenderHeardTest",
+						"sharedWatermarkMutantViolatesTest",
 						"v4RolloverContinuityAndDualModeTest",
 						"crossRoomContextIsolationTest",
 						"removedSenderRefusedAfterInstallTest",
@@ -18442,11 +18444,13 @@
 								"reachedV4RolloverDeliver",
 								"reachedDualModeV3AndV4",
 								"reachedSeqMonotoneAdvance",
+								"reachedRestartHeard",
 								"reachedCrossRoomRefusal"
 							],
 							"samples": 500,
 							"maxSteps": 32,
-							"claim": "rows 499-504: opt-in Ephemeral Compact Header v4 preserves cross-room/branch contextTag isolation, current-epoch writer ACL, monotone sequence and sender-floor anti-replay, bounded elided payload DoS protection, and seamless dual-mode v3/v4 interoperability"
+							"claim": "rows 499-504: opt-in Ephemeral Compact Header v4 preserves cross-room/branch contextTag isolation, current-epoch writer ACL, monotone sequence and sender-floor anti-replay, a restarted sender heard from its first frame, bounded elided payload DoS protection, and seamless dual-mode v3/v4 interoperability",
+							"timeoutMs": 600000
 						},
 						{
 							"kind": "violate",
@@ -18474,6 +18478,16 @@
 							"step": "stepNoSeqMonotone",
 							"invariants": [
 								"invMonotoneSeqAndFloor"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepSharedWatermark",
+							"invariants": [
+								"invRestartHeard"
 							],
 							"samples": 500,
 							"maxSteps": 16
@@ -18547,6 +18561,17 @@
 							"step": "stepNoSeqMonotone",
 							"invariants": [
 								"invMonotoneSeqAndFloor"
+							],
+							"maxSteps": 4,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepSharedWatermark",
+							"invariants": [
+								"invRestartHeard"
 							],
 							"maxSteps": 4,
 							"expect": "violation",
