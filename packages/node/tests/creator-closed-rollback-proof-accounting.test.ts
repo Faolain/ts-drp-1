@@ -21571,13 +21571,9 @@ describe("protected recovery role observation slices between its steps", () => {
 			first !== undefined &&
 				ts.isBlock(first) &&
 				first.statements.length === 2 &&
-				/^const turn = preparationBoundary\(input\);$/.test(first.statements[0].getText()) &&
+				/^const turn = backgroundCheckpoint\(\);$/.test(first.statements[0].getText()) &&
 				/^if \(turn !== undefined\) await turn;$/.test(first.statements[1].getText())
 		).toBe(true);
-		// Every walk but an unheld speculative preparation, which brings its own, takes the background checkpoint.
-		expect(declaration("preparationBoundary")).toContain(
-			"return input.speculativeBoundary?.() ?? backgroundCheckpoint();"
-		);
 	});
 	it("parses each static source file once and keeps cached transpilations isolated per fixture bindings", () => {
 		const parsesBefore = staticSourceParseCount;

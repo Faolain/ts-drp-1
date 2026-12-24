@@ -4047,9 +4047,12 @@
 					"main": "speculativePrepareLane",
 					"step": "step",
 					"tests": [
-						"testAmbientRunsToItsEnd",
+						"testCommitsBesideOtherWork",
+						"testDeferringSliceWaitsForOtherWork",
 						"testMoveAfterLastBoundary",
-						"testMoveInWalkTask"
+						"testOwnMoveBetweenSlices",
+						"testOwnMoveStopsTheWalk",
+						"testWithoutAbortTheMoveWaits"
 					],
 					"checks": [
 						{
@@ -4060,13 +4063,14 @@
 							],
 							"witnesses": [
 								"reachedCommit",
-								"reachedMoveAfterLastSlice",
-								"reachedMoveBetweenSlices"
+								"reachedMoveAfterLastBoundary",
+								"reachedPreparedBesideOtherWork",
+								"reachedStoppedWalk"
 							]
 						},
 						{
 							"kind": "violate",
-							"init": "initAmbient",
+							"init": "initNoAbort",
 							"invariants": [
 								"moveGetsThread"
 							],
@@ -4074,9 +4078,9 @@
 						},
 						{
 							"kind": "violate",
-							"init": "initNoRecheck",
+							"init": "initDefers",
 							"invariants": [
-								"noDoomedWork"
+								"walkGetsThread"
 							],
 							"maxSteps": 30
 						},

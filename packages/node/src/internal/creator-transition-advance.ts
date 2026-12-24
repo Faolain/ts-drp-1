@@ -4892,12 +4892,12 @@ function openNativeCheckpointRecoveryRoleReadback(
  * every other caller runs it in one task, as before). Every material is still verified in full,
  * in the same order, from the input captured once on entry.
  * @param input - As for `openCreatorSnapshotRecoveryRoleReadback`.
- * @param boundary - The caller's own slice boundary, else the ambient one.
+ * @param checkAbort - Throws once the caller's walk is aborted; read between two materials.
  * @returns Its result.
  */
 export async function openCreatorSnapshotRecoveryRoleReadbackSliced(
 	input: unknown,
-	boundary: () => Promise<void> | undefined = backgroundCheckpoint
+	checkAbort?: () => void
 ): Promise<ReturnType<typeof openCreatorSnapshotRecoveryRoleReadback>> {
 	let checkpoint: Readonly<Record<string, unknown>> | undefined;
 	try {
@@ -4918,8 +4918,9 @@ export async function openCreatorSnapshotRecoveryRoleReadbackSliced(
 	for (;;) {
 		const next = steps.next();
 		if (next.done === true) return next.value;
-		const turn = boundary();
+		const turn = backgroundCheckpoint();
 		if (turn !== undefined) await turn;
+		checkAbort?.();
 	}
 }
 

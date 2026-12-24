@@ -1989,6 +1989,8 @@ export async function prepareCreatorRecipientRecoveryPoolStep(
 		expectedRoomHead: Readonly<{ objectId: string; epoch: number; currentAnchorDigest: string }>;
 		snapshotStore: SnapshotRecoveryStore<SnapshotVerificationReceipt>;
 		recoveryContext: CreatorRecipientRecoveryContext;
+		/** Called once the preparation has its host turn, before it reads anything. */
+		onBegin?(): void;
 	}>
 ): Promise<void> {
 	recipientSpeculativePrepared.delete(input.plane);
@@ -2021,8 +2023,7 @@ export async function prepareCreatorRecipientRecoveryPoolStep(
 		const signingOwner = opened.owner;
 		const pass = await runInBackgroundLane(async (): Promise<CreatorSpeculativeRecoveryPass | undefined> => {
 			if (aborted()) return undefined;
-			// Created before the first await, while this drain still holds the lane: a local move clears it.
-			const laneCheckpoint = createWorkCheckpoint();
+			input.onBegin?.();
 			const speculativeHold = await source.sealSpeculativeReceivedRecoveryDependencies?.(signingOwner);
 			if (speculativeHold === undefined) return undefined;
 			return prepareCreatorReceivedSpeculativeRecoveryPass(
@@ -2038,8 +2039,7 @@ export async function prepareCreatorRecipientRecoveryPoolStep(
 					liveJournalStore: source.liveJournalStore,
 				},
 				speculativeHold,
-				source.currentTrust,
-				laneCheckpoint
+				source.currentTrust
 			);
 		});
 		if (pass !== undefined && !aborted()) recipientSpeculativePrepared.set(input.plane, Object.freeze({ epoch, pass }));

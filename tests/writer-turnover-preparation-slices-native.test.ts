@@ -5,19 +5,24 @@
 // inside whatever drain it starts in; when that is the walk's own drain, the ambient slice boundary can no longer
 // tell the walk from the move and stops slicing. The walk then ran to its end (already doomed: the move had
 // changed what it read) in one host task, and the move, which needs a host turn to finish, waited for all of it.
+// So a local move aborts the preparation, as an install does, and it stops at its next boundary.
 //
 // Shown by count and order, never by a clock. Both share one thread and SQLite answers synchronously, so the SQL
 // statements run between a move's start and its completion are the move's own plus the walk's: their excess over
 // an undisturbed move is the preparation work the move waited for. Each move starts at a fixed point of the
 // preparation (its "detached" event, or a few host turns after it).
-// 1. The move waits for a small part of the preparation, not for the rest of it, and completes before it ends.
+// 1. The move waits for a small part of the preparation, not for the rest of it.
 // 2. The interrupted preparation is discarded: it never commits, the held step redoes the turnover, both peers
 //    converge, nothing is lost, and the next install and the next quiet turnover are unaffected.
 // 3. A Writer that interrupts every preparation in a row cannot keep the turnover from finishing.
+// 4. Foreground work of another room in this process (a co-located creator is almost always at work) never makes
+//    the preparation wait. A preparation that waited for that work at each slice settled its turnover only after
+//    the next install, whose own turnover retires less: the Writer's rows were retired an epoch late.
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterAll, afterEach, expect, it } from "vitest";
 
 import { closeLongRooms, openLongRoom, type RoleEndpoint } from "./fixtures/track-m-apps/app-long-room.js";
+import { beginForegroundWork, readBackgroundLaneCounts } from "../packages/node/src/internal/cooperative-work.js";
 
 afterEach(async () => {
 	expect(await closeLongRooms()).toEqual([]);
@@ -37,7 +42,13 @@ const INTERRUPTED: Readonly<Record<number, Readonly<{ turns: number; every: bool
 	6: { turns: 0, every: true },
 };
 const LAST_EPOCH = 7;
+// The move and the discard may end either way round.
 const INTERRUPTION = ["preparing", "move issued", "move finished", "preparation discarded", "held step"];
+const interruption = (order: readonly string[]) => [
+	...order.slice(0, 2),
+	...order.slice(2, 4).sort(),
+	...order.slice(4),
+];
 
 // Every SQL statement of this process (both peers' stores; the other peer is idle while a move is counted).
 let statements = 0;
@@ -107,6 +118,9 @@ it("finishes a move made during the turnover preparation before that preparation
 	// What a move costs with no turnover running.
 	const quietMoveStatements: number[] = [];
 	let watched: Turnover | null = null;
+	// The last turnover: another room's foreground work, registered from each preparation's start to its held step.
+	let otherRoom: { release(): void; deferred: number } | null = null;
+	const deferrals: number[] = [];
 	const turnovers: Record<number, Turnover> = {};
 	const ordinals: Record<Role, number> = { creator: 0, writer: 0 };
 	const previous: unknown = Reflect.get(globalThis, "__warmProofEvent");
@@ -120,10 +134,12 @@ it("finishes a move made during the turnover preparation before that preparation
 			if (turnover.held) return;
 			order.push("preparing");
 			turnover.from = statements;
-			const interruption = INTERRUPTED[turnover.epoch];
-			if (interruption === undefined || (!interruption.every && turnover.moves.length !== 0)) return;
+			if (turnover.epoch === LAST_EPOCH)
+				otherRoom = { release: beginForegroundWork(), deferred: readBackgroundLaneCounts().deferred };
+			const at = INTERRUPTED[turnover.epoch];
+			if (at === undefined || (!at.every && turnover.moves.length !== 0)) return;
 			const move = async (): Promise<void> => {
-				for (let turn = 0; turn < interruption.turns; turn++) await hostTurn();
+				for (let turn = 0; turn < at.turns; turn++) await hostTurn();
 				order.push("move issued");
 				const from = statements;
 				await endpoint("writer").issue(turnover.epoch, ordinals.writer++);
@@ -137,6 +153,11 @@ it("finishes a move made during the turnover preparation before that preparation
 			turnover.held = event.answer === "start";
 			if (!turnover.held) return;
 			order.push("held step");
+			if (otherRoom !== null) {
+				deferrals.push(readBackgroundLaneCounts().deferred - otherRoom.deferred);
+				otherRoom.release();
+				otherRoom = null;
+			}
 			turnover.preparationStatements.push(statements - turnover.from);
 		} else if (event.kind === "recipient-lull-turnover-settle") turnover.settled.push(event.settled === true);
 	});
@@ -193,6 +214,7 @@ it("finishes a move made during the turnover preparation before that preparation
 		}
 	} finally {
 		watched = null;
+		(otherRoom as { release(): void } | null)?.release();
 		if (previous === undefined) Reflect.deleteProperty(globalThis, "__warmProofEvent");
 		else Reflect.set(globalThis, "__warmProofEvent", previous);
 		await recipient.close();
@@ -201,23 +223,26 @@ it("finishes a move made during the turnover preparation before that preparation
 	}
 
 	const quiet = turnovers[LAST_EPOCH] ?? turnoverOf(LAST_EPOCH);
-	const summary = JSON.stringify({ turnovers, quietMoveStatements, states });
+	const summary = JSON.stringify({ turnovers, quietMoveStatements, deferrals, states });
 	console.info(`WRITER_TURNOVER_SLICES ${summary}`);
 	// A quiet turnover commits what it prepared, also after the interrupted ones.
 	expect(quiet.order.slice(0, 3), summary).toEqual(["preparing", "held step", "preparation committed"]);
+	// None of its slices waited for the other room's work, which was registered all along.
+	expect(deferrals.length, summary).toBeGreaterThan(0);
+	expect(deferrals, summary).toEqual(deferrals.map(() => 0));
 	const wholePreparation = quiet.preparationStatements[0] ?? 0;
 	const ownMove = Math.max(...quietMoveStatements);
 	expect(wholePreparation, summary).toBeGreaterThan(ownMove);
 	for (const [key, { every }] of Object.entries(INTERRUPTED)) {
 		const { order, settled, moves, moveStatements } = turnovers[Number(key)] ?? turnoverOf(Number(key));
 		expect(moves.length, summary).toBeGreaterThan(0);
-		// The move got the thread between two slices. Before the fix it waited for everything the preparation still
-		// had to do, about two fifths of a whole one; it now waits for about a twentieth.
+		// The move got the thread at the preparation's next boundary. Before the fix it waited for everything the
+		// preparation still had to do, about two fifths of a whole one; it now waits for about a twentieth.
 		for (const count of moveStatements)
 			expect(count - ownMove, `epoch ${key}: ${summary}`).toBeLessThan(wholePreparation / 4);
-		// It finished with the preparation unfinished, which was then discarded: only the held step ran that pass.
+		// The preparation stopped unfinished and was discarded before the held step: only the held step ran that pass.
 		for (let index = 0; index < moves.length; index++)
-			expect(order.slice(index * 5, index * 5 + 5), `epoch ${key}: ${summary}`).toEqual(INTERRUPTION);
+			expect(interruption(order.slice(index * 5, index * 5 + 5)), `epoch ${key}: ${summary}`).toEqual(INTERRUPTION);
 		if (every) expect(order, summary).not.toContain("preparation committed");
 		// The turnover finished all the same, even with every preparation interrupted.
 		expect(settled.at(-1), `epoch ${key}: ${summary}`).toBe(true);

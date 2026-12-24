@@ -8229,6 +8229,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	let pendingInputEntries = 0;
 	let pendingInputBytes = 0;
 	let pendingIssues: PendingIssue[] = [];
+	// The recipient lull's unheld preparation while it runs (`beforeAdmit` below). An install or a local move
+	// aborts it: either one changes what it read, so the rest of it is work the held step would discard. A move
+	// made before it `began` reading leaves it: it waits its turn behind that move and reads the result.
+	let recipientSpeculativePrepare:
+		| Readonly<{ controller: AbortController; done: Promise<void>; progress: { began: boolean } }>
+		| undefined;
 	// Sync before sending (owner decision B, 2026-10-28). A writer that reopened its own lineage from
 	// storage may hold a stale copy of it (a restored backup): a signature at a slot the room already
 	// admitted would be a second vertex for it. Such a session signs no new move until it is current:
@@ -9058,6 +9064,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			// Issuing through publication is the host's foreground: co-located
 			// background walks defer their host turns until this drain joins.
 			const releaseForeground = beginForegroundWork();
+			// The preparation shares this thread and, once this drain is registered, no longer slices: aborted, it
+			// stops at its next boundary instead of running to its end before the move's next host turn.
+			if (recipientSpeculativePrepare?.progress.began === true)
+				recipientSpeculativePrepare.controller.abort(
+					new TypeError("recipient speculative recovery prepare superseded by a local move")
+				);
 			try {
 				await drainSnapshot(snapshot);
 			} finally {
@@ -12612,7 +12624,6 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	// one step, never a whole lull. internal/lull-passes.ts.
 	// Preparation runs outside the lifecycle FIFO. An install must join its native signing
 	// reads before opening the next turnover. A pending install prevents the next prepare.
-	let recipientSpeculativePrepare: Readonly<{ controller: AbortController; done: Promise<void> }> | undefined;
 	const lullPasses = createLullPassScheduler({
 		stopped: () => closed,
 		// Decision row 198: a step after the lull's first waits until the moves received during the
@@ -12637,6 +12648,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				return;
 			const controller = new AbortController();
 			const signal = AbortSignal.any([sessionLifetime.signal, controller.signal]);
+			const progress = { began: false };
 			const done = (async (): Promise<void> => {
 				const snapshotStore = await ownRecipientSnapshots();
 				const recoveryContext = await recipientRecoveryContext();
@@ -12647,9 +12659,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					expectedRoomHead: roomHead,
 					snapshotStore,
 					recoveryContext: { ...recoveryContext, signal },
+					onBegin: () => {
+						progress.began = true;
+					},
 				});
 			})();
-			recipientSpeculativePrepare = { controller, done };
+			recipientSpeculativePrepare = { controller, done, progress };
 			try {
 				await done;
 			} finally {

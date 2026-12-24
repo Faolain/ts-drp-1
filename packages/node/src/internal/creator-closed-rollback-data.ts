@@ -1375,19 +1375,6 @@ function bindMethod<T extends (...args: never[]) => unknown>(owner: object, name
 	if (typeof method !== "function") throw new TypeError(`missing trusted port: ${name}`);
 	return ((...args: never[]) => Reflect.apply(method, owner, args)) as T;
 }
-type WorkBoundary = () => Promise<void> | undefined;
-/**
- * The slice boundary of the walk that owns `input`, for a caller between two complete steps. The ambient
- * boundary (`backgroundCheckpoint`) refuses to slice a drain whose lane was lost while foreground work is
- * registered, because it cannot tell that drain from the foreground's own. A speculative preparation shares
- * its drains with the local move that supersedes it (the move registers before its first await), so it brings
- * a boundary that kept the lane it was created in.
- * @param input - The walk's captured input.
- * @returns The host turn to await before the next step, or undefined to continue in this task.
- */
-function preparationBoundary(input: Pick<CapturedSnapshot, "speculativeBoundary">): Promise<void> | undefined {
-	return input.speculativeBoundary?.() ?? backgroundCheckpoint();
-}
 interface CapturedSnapshot extends Omit<CreatorClosedRollbackDataInput, "store" | "liveJournalStore"> {
 	/** Private verification-only context. Public input capture never accepts it;
 	 * it grants neither normal observation resolution nor retirement/delivery. */
@@ -1404,9 +1391,6 @@ interface CapturedSnapshot extends Omit<CreatorClosedRollbackDataInput, "store" 
 		/** References to the SAME serially prepared targets, not copied payloads. */
 		targets?: HeldTarget[];
 	}>;
-	/** An unheld speculative preparation's own slice boundary (`speculativePreparationBoundary`). Scheduling and
-	 * early refusal only; public capture cannot supply it. Read it through `preparationBoundary`. */
-	readonly speculativeBoundary?: WorkBoundary;
 	readonly floorRead: CreatorRollbackFloorReader["read"];
 	readonly lookup: CreatorClosedRollbackDataInput["snapshotStore"]["lookupRecoveryDeclaration"];
 	readonly snapshotAcquire: CreatorClosedRollbackDataInput["snapshotStore"]["acquireRecoveryRead"];
@@ -3160,9 +3144,10 @@ async function acquireRecoveryRoleCertificate(
 			for (const generation of reader.generations) {
 				// A slice boundary between two generations' source verification (Track 50).
 				{
-					const turn = preparationBoundary(input);
+					const turn = backgroundCheckpoint();
 					if (turn !== undefined) await turn;
 				}
+				checkAbort(input.signal);
 				const closure = view(reader, reader.generations.indexOf(generation));
 				const carrier = readUnique(closure, "drp-anchor-trust-state"),
 					carrierRecord = readRecord(carrier.bytes);
@@ -3270,7 +3255,7 @@ async function acquireRecoveryRoleCertificate(
 					sourceMaterials: sources,
 					exactCanonicalPinnedGenesisTrustStateRecordBytes: input.exactCanonicalPinnedGenesisTrustStateRecordBytes,
 				},
-				() => preparationBoundary(input)
+				() => checkAbort(input.signal)
 			);
 			if (!opened.ok) throw new Refusal(failure("chain-invalid", "snapshot", opened.reason));
 			const identity = resolveCreatorNativeCheckpointRecoveryTransfer(opened.transfer);
@@ -5210,10 +5195,7 @@ async function authenticate(
 			if (held !== undefined)
 				requireLaw(chargeSnapshotTarget(accounting, held[held.length - 1]), "proof-budget-exceeded");
 			for (const rollback of rows.slice(1)) {
-				{
-					const turn = input.speculativeBoundary?.();
-					if (turn !== undefined) await turn;
-				}
+				checkAbort(input.signal);
 				const closure = view(reader, reader.generations.indexOf(rollback));
 				const carrier = readUnique(closure, "drp-anchor-trust-state"),
 					record = readRecord(carrier.bytes);
@@ -12576,8 +12558,6 @@ async function acquireClosedData(
 		/** Returns only NEW genuine native custody after complete fresh images
 		 * qualify. It receives the original book, never a live proof/frame. */
 		qualify(accounting: CreatorClosedRollbackProofAccounting): Promise<NativeReadReservation>;
-		/** An unheld speculative preparation's own slice boundary. */
-		boundary?: WorkBoundary;
 	}>,
 	sealedHostTurns = false,
 	authentication?: CreatorClosedSourceAuthentication,
@@ -12595,7 +12575,6 @@ async function acquireClosedData(
 					...captured,
 					...(classificationRead === undefined ? {} : { classificationRead }),
 					...(snapshotPreparation === undefined ? {} : { snapshotPreparation }),
-					...(nativePreparation?.boundary === undefined ? {} : { speculativeBoundary: nativePreparation.boundary }),
 				});
 	let acquireRoles: AheBoundedRecoveryRoleStore["acquireBoundedRecoveryRoleRead"] | undefined;
 	if (protectedUnion || ownedStage !== undefined || ownedNomination !== undefined)
@@ -12988,10 +12967,6 @@ async function acquireClosedData(
 			rows = protectedImage.currentRows;
 			requireLaw(rows.length === 2 || rows.length === 3, "ahe-rejected");
 		}
-		{
-			const turn = input.speculativeBoundary?.();
-			if (turn !== undefined) await turn;
-		}
 		checkAbort(input.signal);
 		facts = await authenticate(
 			input,
@@ -13328,9 +13303,10 @@ async function acquireClosedData(
 					// slice is spent (Node's store answers synchronously); it reads the captured bounded read,
 					// and the final currency and floor checks below refuse a moved one.
 					{
-						const turn = preparationBoundary(input);
+						const turn = backgroundCheckpoint();
 						if (turn !== undefined) await turn;
 					}
+					checkAbort(input.signal);
 					const matches = sourceReader.generations
 						.map((row, index) => ({ row, closure: view(sourceReader, index) }))
 						.filter(
@@ -14562,7 +14538,7 @@ async function authenticateExcludedHistoricalGenerations(
 	for (const item of selected) {
 		// A slice boundary between two generations' authentication (Track 50).
 		{
-			const turn = preparationBoundary(input);
+			const turn = backgroundCheckpoint();
 			if (turn !== undefined) await turn;
 		}
 		checkAbort(input.signal);
@@ -16316,8 +16292,6 @@ async function classifyClosedJournalDetails(
 		journalMembershipAuthorities?: readonly ClosedJournalMembershipAuthority[];
 		verifyVertex?: typeof verifyReceivedVertex;
 		accounting: CreatorClosedRollbackProofAccounting;
-		/** An unheld speculative preparation's own slice boundary, else the ambient one. */
-		boundary?: WorkBoundary;
 		check(): void | Promise<void>;
 		/** SAME admitted owner's local revocation guard, never native currency or authority. */
 		checkAvailable?(): void;
@@ -16453,7 +16427,7 @@ async function prepareClosedJournalDetails(
 	for (const scope of closedNativeJournalScopes(input.objectId, input.image)) {
 		// A slice boundary between two scopes (Track 50); the held check below follows it.
 		{
-			const turn = input.boundary?.() ?? backgroundCheckpoint();
+			const turn = backgroundCheckpoint();
 			if (turn !== undefined) await turn;
 		}
 		await held?.check();
@@ -16527,7 +16501,7 @@ async function prepareClosedJournalDetails(
 					}),
 		};
 		{
-			const turn = input.boundary?.() ?? backgroundCheckpoint();
+			const turn = backgroundCheckpoint();
 			if (turn !== undefined) {
 				await turn;
 				await held?.check();
@@ -39365,37 +39339,11 @@ function speculativeStepDebugEnabled(): boolean {
 	}
 }
 
-/**
- * The slice boundary of one unheld speculative preparation. `checkpoint` was created in the walk's background
- * lane and keeps it, so a turn taken after a local move registered still defers behind that move (bounded, as
- * every background deferral) and gives the walk its lane back. Nothing the walk read is carried across a turn on
- * trust: after each one it refuses if the preparation was aborted (an install, a close) or its sealed plane moved
- * on (a move, an arrival), rather than finish work the held commit would discard. The held commit still compares
- * every witness.
- * @param checkpoint - The scheduling budget created at the walk's lane entry.
- * @param signal - The preparation's abort signal.
- * @param sourceCurrent - The speculative hold's own synchronous currency predicate.
- * @returns The boundary; its turn rejects with a refusal once the preparation is stale.
- */
-function speculativePreparationBoundary(
-	checkpoint: WorkBoundary,
-	signal: AbortSignal | undefined,
-	sourceCurrent: (() => boolean) | undefined
-): WorkBoundary {
-	return () =>
-		checkpoint()?.then(() => {
-			checkAbort(signal);
-			if (sourceCurrent?.() === false)
-				throw new Refusal(failure("aborted", "snapshot", "SPECULATIVE_SOURCE_SUPERSEDED"));
-		});
-}
-
 async function prepareSpeculativeSnapshotRecoveryRoles(
 	value: CreatorClosedRollbackDataInput,
 	speculativeHold: CreatorSnapshotRecoveryCloseHold,
 	currentTrust: CurrentAnchorTrust,
-	ownedMaintenance: CreatorRecoveryMaintenanceFacts,
-	laneCheckpoint: WorkBoundary
+	ownedMaintenance: CreatorRecoveryMaintenanceFacts
 ): Promise<CreatorSpeculativeRecoveryPass | undefined> {
 	const decline = (reason: string): undefined => {
 		try {
@@ -39425,7 +39373,6 @@ async function prepareSpeculativeSnapshotRecoveryRoles(
 		await lifetime?.release().catch(() => undefined);
 		return decline(lifetime === undefined ? "lifetime-unavailable" : "cannot-detach");
 	}
-	const boundary = speculativePreparationBoundary(laneCheckpoint, input.signal, lifetime.speculativeSourceCurrent);
 	let closeUnionMaterial: CreatorForwardPromotionSourceMaterial | undefined;
 	let lifetimeReleased = false;
 	const releaseSpeculative = async (): Promise<void> => {
@@ -39535,10 +39482,7 @@ async function prepareSpeculativeSnapshotRecoveryRoles(
 			inventoryCarrier: "complete" as const,
 			targets: [],
 		});
-		{
-			const turn = boundary();
-			if (turn !== undefined) await turn;
-		}
+		checkAbort(input.signal);
 		// Speculative preparation holds ZERO native read reservations; exact held qualification runs
 		// in commitSpeculativeSnapshotRecoveryRoles inside the held maintenance boundary.
 		// Wrap via ownJournalHeaderHold so the internal frame checks succeed during pure preparation
@@ -39559,7 +39503,6 @@ async function prepareSpeculativeSnapshotRecoveryRoles(
 				// authoritative held qualification across every store runs in commitSpeculativeSnapshotRecoveryRoles.
 				return Promise.resolve(speculativeHeaderHold);
 			},
-			boundary,
 		});
 		const closeObserved = await acquireClosedData(
 			value,
@@ -39922,7 +39865,7 @@ async function prepareSpeculativeSnapshotRecoveryRoles(
 			// Release ALL speculative source holds (including signingDependencies) BEFORE pure classification.
 			await releaseSpeculative();
 			checkAbort(input.signal);
-			journalDetails = await prepareClosedJournalDetails({ ...pureClassificationInput, verifyVertex, boundary });
+			journalDetails = await prepareClosedJournalDetails({ ...pureClassificationInput, verifyVertex });
 		} else {
 			const { readSettledLocalSource, readClosedJournalAuthority } = lifetime;
 			// Drained/empty closed scopes take the read-only page classifier (zero native leases, zero writes).
@@ -39960,9 +39903,8 @@ async function prepareSpeculativeSnapshotRecoveryRoles(
 								}),
 						}),
 				accounting: classificationAccounting,
-				boundary,
 				check: () => Promise.resolve(),
-				checkAvailable: () => undefined,
+				checkAvailable: () => checkAbort(input.signal),
 			});
 			await releaseSpeculative();
 		}
@@ -39983,9 +39925,10 @@ async function prepareSpeculativeSnapshotRecoveryRoles(
 			closedRetirementEqual(nativeGenerationSource.reclamation.expectedHead, closeFacts.summary.head) &&
 			(aheControl.active !== null || aheControl.completed?.generationDrain?.phase === "pending");
 		{
-			const turn = boundary() ?? backgroundCheckpoint();
+			const turn = backgroundCheckpoint();
 			if (turn !== undefined) await turn;
 		}
+		checkAbort(input.signal);
 		const signingSummaries = continuingGeneration
 			? undefined
 			: classifyClosedSigningSummaries({
@@ -40000,9 +39943,10 @@ async function prepareSpeculativeSnapshotRecoveryRoles(
 					accounting: classificationAccounting,
 				});
 		{
-			const turn = boundary() ?? backgroundCheckpoint();
+			const turn = backgroundCheckpoint();
 			if (turn !== undefined) await turn;
 		}
+		checkAbort(input.signal);
 		const signingDetails =
 			signingSummaries !== undefined || continuingGeneration
 				? { rows: savedSigningRows, reconstructed: false, entries: Object.freeze([]) }
@@ -40018,9 +39962,10 @@ async function prepareSpeculativeSnapshotRecoveryRoles(
 						accounting: classificationAccounting,
 					});
 		{
-			const turn = boundary() ?? backgroundCheckpoint();
+			const turn = backgroundCheckpoint();
 			if (turn !== undefined) await turn;
 		}
+		checkAbort(input.signal);
 		const retirementJournal = signingSummaries === undefined ? journalProof : journal;
 		const journalHeaders =
 			capturedHeaderScopes === undefined || unclassifiedSigning
@@ -40033,9 +39978,10 @@ async function prepareSpeculativeSnapshotRecoveryRoles(
 						accounting: classificationAccounting,
 					});
 		{
-			const turn = boundary() ?? backgroundCheckpoint();
+			const turn = backgroundCheckpoint();
 			if (turn !== undefined) await turn;
 		}
+		checkAbort(input.signal);
 		const generationSource =
 			continuingGeneration || (signingSummaries === undefined && signingDetails.entries.length === 0)
 				? classifyClosedGenerationSource({
@@ -40754,8 +40700,7 @@ async function commitSpeculativeSnapshotRecoveryRoles(
 export async function prepareCreatorReceivedSpeculativeRecoveryPass(
 	value: CreatorClosedRollbackDataInput,
 	speculativeHold: CreatorSnapshotRecoveryCloseHold,
-	currentTrust: CurrentAnchorTrust,
-	laneCheckpoint: ReturnType<typeof createWorkCheckpoint>
+	currentTrust: CurrentAnchorTrust
 ): Promise<CreatorSpeculativeRecoveryPass | undefined> {
 	const input = capture(value);
 	if (input === undefined || resolveSealRecoveryTrust(currentTrust) === undefined) return undefined;
@@ -40772,13 +40717,7 @@ export async function prepareCreatorReceivedSpeculativeRecoveryPass(
 	});
 	const ownedMaintenance = Object.freeze({ input, parsing: createCreatorClosedAcquisitionSyntax() });
 	try {
-		return await prepareSpeculativeSnapshotRecoveryRoles(
-			fixedValue,
-			speculativeHold,
-			currentTrust,
-			ownedMaintenance,
-			laneCheckpoint
-		);
+		return await prepareSpeculativeSnapshotRecoveryRoles(fixedValue, speculativeHold, currentTrust, ownedMaintenance);
 	} finally {
 		ownedMaintenance.parsing.release();
 	}
@@ -40824,8 +40763,7 @@ export function createCreatorSnapshotRecoveryMaintenanceJob(
 		requireClosedWorkflowCompletion?: boolean
 	): Promise<"complete" | "fresh-summary-required">;
 	prepareSpeculative(
-		speculativeHold: CreatorSnapshotRecoveryCloseHold,
-		laneCheckpoint: ReturnType<typeof createWorkCheckpoint>
+		speculativeHold: CreatorSnapshotRecoveryCloseHold
 	): Promise<CreatorSpeculativeRecoveryPass | undefined>;
 	commitSpeculative(
 		prepared: CreatorSpeculativeRecoveryPass,
@@ -40895,19 +40833,12 @@ export function createCreatorSnapshotRecoveryMaintenanceJob(
 			return task;
 		},
 		prepareSpeculative(
-			speculativeHold: CreatorSnapshotRecoveryCloseHold,
-			laneCheckpoint: ReturnType<typeof createWorkCheckpoint>
+			speculativeHold: CreatorSnapshotRecoveryCloseHold
 		): Promise<CreatorSpeculativeRecoveryPass | undefined> {
 			if (released || pending !== undefined || currentTrust === undefined) return Promise.resolve(undefined);
 			const task = Promise.resolve().then(
 				async (): Promise<CreatorSpeculativeRecoveryPass | undefined> =>
-					prepareSpeculativeSnapshotRecoveryRoles(
-						fixedValue,
-						speculativeHold,
-						currentTrust,
-						ownedMaintenance,
-						laneCheckpoint
-					)
+					prepareSpeculativeSnapshotRecoveryRoles(fixedValue, speculativeHold, currentTrust, ownedMaintenance)
 			);
 			pending = task;
 			void task.then(
