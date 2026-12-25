@@ -9567,7 +9567,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (
 			redirectSource === undefined ||
 			input.application.migration?.inheritAuthenticatedState !== true ||
-			!sources.some((source) => source.intents.length !== 0)
+			// An own row never inherits; the record is gone once the target's first epoch closed.
+			!sources.some((source) => source.sourceObjectId !== undefined && source.intents.length !== 0)
 		)
 			return Promise.resolve(result);
 		const decision = redirectSource.activation.decision;
