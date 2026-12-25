@@ -1038,6 +1038,15 @@ export type V3ReplacementBatchResult =
 	| Readonly<{ readonly ok: false; readonly kind: "batch-unavailable" | "batch-retry"; readonly detail: string }>
 	| Extract<V3LocalIssueResult, { readonly ok: false }>;
 
+/**
+ * What a migration's source room says about one of this author's own rows there.
+ * - "last-epoch": signed in the epoch the room moved in; the signed move decides what that epoch accepted.
+ * - "within": an earlier epoch, at or below the author's settled sequence in the creator-signed frontier.
+ * - "beyond": an earlier epoch the creator closed without it, so that room can never accept it.
+ * - "unproven": the frontier says nothing about it (a row from before the author was removed and let in again).
+ */
+export type V3MovedRowStanding = "last-epoch" | "within" | "beyond" | "unproven";
+
 type V3RebaseSource = Readonly<{
 	readonly author: string;
 	readonly authorSequence: number;
@@ -1050,6 +1059,8 @@ type V3RebaseSource = Readonly<{
 	 * row's scope names it. Absent for a row of this plane's own object. A settlement entry names exactly
 	 * this room (sourceObjectId), as the replacement owner requires. */
 	readonly sourceObjectId?: string;
+	/** With sourceObjectId: what that room's signed frontier says about the row (movedRowStanding). */
+	readonly sourceStanding?: V3MovedRowStanding;
 	issueReplacement(
 		input: V3LocalIssueInput & Readonly<{ planEffect: NonNullable<DurableIssueCommit["planEffect"]> }>
 	): Promise<V3LocalIssueResult>;
@@ -20125,6 +20136,39 @@ function authenticatedSettlementSourceRow(
 	}
 }
 
+/**
+ * Where a migration source's row stands in that room (V3MovedRowStanding), from the room's own prepared
+ * epoch and its installed creator-signed frontier, never from the target's.
+ * @param source - The displaced source of the target plane.
+ * @param epoch - The row's own signed epoch.
+ * @param authorSequence - The row's author sequence.
+ * @returns The standing.
+ */
+function movedRowStanding(
+	source: V3DisplacedSourceAuthority | undefined,
+	epoch: number,
+	authorSequence: number
+): V3MovedRowStanding {
+	if (source === undefined) return "unproven";
+	if (epoch === source.prepared.provenance.epoch) return "last-epoch";
+	const frontier = settlementFrontierFromHistory(source.historicalIssuance);
+	if (
+		frontier === undefined ||
+		!validSettlementFrontierContext(source.prepared, frontier) ||
+		epoch < frontier.admissionEpoch
+	)
+		return "unproven";
+	return settlementOwnRowClass(
+		epoch,
+		frontier.currentEpoch,
+		authorSequence,
+		frontier.admissionEpoch,
+		frontier.terminalThrough
+	) === "terminal"
+		? "within"
+		: "beyond";
+}
+
 function validSettlementFrontierContext(payload: PreparedV3LivePayload, frontier: SettlementFrontierContext): boolean {
 	return (
 		NumberIsSafeInteger(frontier.currentEpoch) &&
@@ -28039,7 +28083,10 @@ async function readRebaseOutbox(
 		// The same test as the replacement owner's (externalSource in prepareReplacement and issueReplacement).
 		...(selected.row.scope.objectId === registration.issuanceScope.objectId
 			? {}
-			: { sourceObjectId: selected.row.scope.objectId }),
+			: {
+					sourceObjectId: selected.row.scope.objectId,
+					sourceStanding: movedRowStanding(source, selected.authenticated.admitted.epoch, selected.row.authorSequence),
+				}),
 	};
 	const heldSource = selected;
 	if (selected.authenticated.admitted.settlementSource !== undefined) {
@@ -38095,6 +38142,24 @@ export async function diffV3AuthorSequenceVector(
 		loaded.release();
 		return svFallbackExactResult("anchor-mismatch");
 	}
+}
+
+/**
+ * Which of the given rows come before a row in this plane's exact graph (protocol control rows included, which
+ * a walk over application rows alone cannot follow).
+ * @param handle - The plane.
+ * @param vertexDigest - The later row.
+ * @param rows - The candidate rows.
+ * @returns The rows before it; none when the plane does not hold it.
+ */
+export function readV3RowsBefore(
+	handle: V3PlaneHandle,
+	vertexDigest: string,
+	rows: Iterable<string>
+): ReadonlySet<string> {
+	const index = v3HandleRegistrations.get(handle)?.index;
+	if (index?.has(vertexDigest) !== true) return new IntrinsicSet<string>();
+	return new IntrinsicSet([...rows].filter((row) => index.has(row) && index.isAncestor(row, vertexDigest)));
 }
 
 /**

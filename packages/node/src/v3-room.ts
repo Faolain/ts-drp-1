@@ -160,6 +160,7 @@ import {
 	readV3AuthorSequenceVector,
 	readV3PlaneArchiveIndexRoot,
 	readV3RetainedSummary,
+	readV3RowsBefore,
 	recoverV3LiveReplica,
 	recoverV3PlaneSequenceBlockGap,
 	releaseV3AdoptionIngressHold,
@@ -192,6 +193,7 @@ import {
 	type V3LiveDescriptor,
 	type V3LocalSettlementFloor,
 	type V3LocalSettlementPolicy,
+	type V3MovedRowStanding,
 	type V3OperationAdmissionPolicy,
 	v3PlaneAuthorSequenceBlocksEnabled,
 	type V3PlaneHandle,
@@ -710,6 +712,16 @@ export type V3RoomSettlementStatus = Readonly<{
 	 * up front with V3RoomAwaitingAuthorFence (not accepted, so not lost) until an install fences.
 	 */
 	awaitingFence: boolean;
+	/**
+	 * After a migration: own moves of the source room it can neither prove accepted nor never accepted there
+	 * (signed before the author was removed and let in again, retained as unknown work, or half sent again).
+	 * They are not sent, since that could put an old move over a newer one.
+	 */
+	unproven?: readonly Readonly<{
+		vertexDigest: string;
+		epoch: number;
+		operations: readonly Readonly<Record<string, unknown>>[];
+	}>[];
 }>;
 
 /** The key of one durable hand-back record (V3RoomSettlementStatus.undelivered). */
@@ -3468,15 +3480,19 @@ interface RedirectSourceRecovery {
 	readonly cancelled: Promise<void>;
 	readonly issuanceStore: Awaited<ReturnType<V3RoomStorageHost["openIssuance"]>>;
 	readonly journalStore: Awaited<ReturnType<V3RoomStorageHost["openJournal"]>>;
-	/** What the source's own final state proves moved to the target (undefined: it does not match the decision). */
-	readonly movedState?: MigrationMovedState;
+	/** The rows of the source's last epoch that the move took over. */
+	readonly acceptedRows: MigrationAcceptedRows;
 	onRetainedBootstrapHold(): void;
 }
 
-/** The migrated application state and the operations imported from it, as the activation decision signs them. */
-interface MigrationMovedState {
-	readonly importOperations: readonly Readonly<Record<string, unknown>>[];
-	readonly stateBytes: Uint8Array;
+/**
+ * The source's last epoch as the creator moved it: the rows its signed move follows. `complete` when they are
+ * exactly the rows the decision signs (sourceAcceptedOperationsDigest), so that a row missing here is proven
+ * never accepted, not merely unseen.
+ */
+interface MigrationAcceptedRows {
+	readonly complete: boolean;
+	readonly vertexDigests: ReadonlySet<string>;
 }
 
 function authenticatedMigrationActivation(
@@ -7046,46 +7062,21 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		})();
 		return closePromise;
 	};
-	// The target's first epoch holds the moved state, and a session joining after that epoch closed never
-	// receives it. The source's own final state is the same one, proven by the decision's digests, once the
-	// rows that never reached the creator (this Writer's unsent moves) are left out.
-	const movedState = (decision: Readonly<Record<string, unknown>>): MigrationMovedState | undefined => {
-		const migration = input.application.migration;
-		if (migration === undefined) return undefined;
-		try {
-			const reached =
-				input.author === roomCreatorAuthor
-					? acceptedVertices
-					: new Map([...acceptedVertices].filter(([identity]) => creatorReachedRows.has(identity)));
-			const rows = acceptedOperationSnapshot(reached);
-			const base = authenticatedProjectionBase;
-			const final =
-				reached.size === acceptedVertices.size
-					? projection
-					: input.application.projectAcceptedOperations(
-							Object.freeze({
-								authenticatedBase:
-									base === undefined
-										? undefined
-										: Object.freeze({
-												...base,
-												exactCanonicalApplicationStateBytes: new INTRINSIC_UINT8_ARRAY(
-													base.exactCanonicalApplicationStateBytes
-												),
-											}),
-								currentEpochOperations: rows,
-							})
-						);
-			const stateBytes = normalizeApplicationStateBytes(migration.canonicalStateBytes(final), "migration");
-			const prepared = migration.prepare(rows, new INTRINSIC_UINT8_ARRAY(stateBytes));
-			return digest("ts-drp/v3-room-migration-state/v1", stateBytes) === decision.applicationStateDigest &&
-				digest("ts-drp/v3-room-migration-import/v1", encodeCanonical(prepared.importOperations)) ===
-					decision.targetImportOperationsDigest
-				? Object.freeze({ importOperations: prepared.importOperations, stateBytes })
-				: undefined;
-		} catch {
-			return undefined;
-		}
+	// Which of this epoch's rows the move took over: the creator's signed move follows every row it had
+	// accepted, so they are the ones before it. This Writer's unsent moves are not.
+	const movedRows = ({ activationVertexDigest, decision }: AuthenticatedMigrationActivation): MigrationAcceptedRows => {
+		const before =
+			activeHandle === undefined
+				? new Set<string>()
+				: readV3RowsBefore(activeHandle, activationVertexDigest, acceptedVertices.keys());
+		const rows = acceptedOperationSnapshot(new Map([...acceptedVertices].filter(([identity]) => before.has(identity))));
+		return Object.freeze({
+			complete:
+				rows.length === decision.sourceAcceptedOperationCount &&
+				digest("ts-drp/v3-room-migration-source/v1", acceptedRowsEvidence(rows)) ===
+					decision.sourceAcceptedOperationsDigest,
+			vertexDigests: before,
+		});
 	};
 	const createRedirectSession = async (
 		activation: AuthenticatedMigrationActivation
@@ -7220,7 +7211,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					issuanceStore,
 					journalStore,
 					roomHeadAuthority: input.roomHeadAuthority,
-					movedState: movedState(activation.decision),
+					acceptedRows: movedRows(activation),
 					onRetainedBootstrapHold: reportRedirectBootstrapHold,
 				}),
 				false,
@@ -7519,6 +7510,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		frontierDisplaced: boolean;
 		/** The room of an external source row (a migration's source room); absent for an own row. */
 		sourceObjectId?: string;
+		sourceStanding?: V3MovedRowStanding;
 		intents: readonly Readonly<{
 			logicalTime: number;
 			operation: Readonly<Record<string, unknown>>;
@@ -7746,8 +7738,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	 * field: none, so a write that drops the last entry writes no entry). Omitted: the current plan's
 	 * unconsumed records and entries (prospective sizing).
 	 * @returns Completer for original fence fields, after the original source validation/read ordering.
-	 * @param movedSources - Source-room rows whose moves the migration, or a later source-room row, carries:
-	 * expired, never replaced.
+	 * @param movedSources - Source-room rows the target must not send (settledInSourceRoom): expired, never replaced.
 	 */
 	const mergedSettlementPlan = (
 		sources: readonly Pick<DisplacedSource, "authorSequence" | "intents" | "sourceObjectId" | "vertexDigest">[],
@@ -9722,77 +9713,83 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			return Object.freeze({ kind: "declined" as const, handBack });
 		}
 	};
+	// This author's moves of the source room that nothing proves either accepted or never accepted there.
+	let unprovenMoves: NonNullable<V3RoomSettlementStatus["unproven"]> = Object.freeze([]);
 	/**
-	 * This author's source-room rows whose every move the migration already carried into the target, for a
-	 * session that opened after the target's first epoch closed. The record naming them as inherited was in
-	 * that epoch, so nothing is inherited and nothing is sent again: they expire.
-	 * @param sources - The current rebase scan.
-	 * @returns The source sequences.
-	 */
-	const movedSettlementSources = (sources: readonly DisplacedSource[]): ReadonlySet<number> => {
-		const moved = redirectSource?.movedState;
-		const migration = input.application.migration;
-		if (!retainedPrefixClosed || !sources.some((source) => source.sourceObjectId !== undefined)) return new Set();
-		if (moved === undefined || redirectSource === undefined || migration === undefined)
-			throw new TypeError("v3 room migrated state is unavailable");
-		const { sourceBlueprintDigest, targetBlueprintDigest } = redirectSource.activation.decision;
-		const codec = sourceBlueprintDigest === targetBlueprintDigest ? migration : migration.upgradeSource;
-		const imports = new Set(moved.importOperations.map((operation) => hex(encodeCanonical(operation))));
-		return new Set(
-			sources
-				.filter(
-					(source) =>
-						source.sourceObjectId !== undefined &&
-						source.intents.length !== 0 &&
-						source.intents.every(
-							({ operation }) =>
-								imports.has(hex(encodeCanonical(operation))) ||
-								codec?.containsInheritedOperation?.(operation, moved.stateBytes, { sourceAuthor: source.author }) ===
-									true
-						)
-				)
-				.map((source) => source.authorSequence)
-		);
-	};
-	/**
-	 * This author's source-room rows whose move went on in a later row of the source room: replaced there, or
-	 * given back there and offered again. The later row is a source row too and carries the move; the older one
-	 * sent as well would place it twice, the second time over whatever was placed since. They expire.
+	 * This author's source-room rows the target must not send, whatever became of their value since:
+	 * - the source room had accepted the row, so the moved state already has what it did (the source's last
+	 *   epoch: the rows the signed move took over; an earlier one: its creator-signed frontier, unless the
+	 *   author's own plan there still owes the row);
+	 * - its move went on in a later row of the source room (replaced there, or given back there and offered
+	 *   again): that row carries it;
+	 * - neither is proven. Sending it could put an old move over a newer one, so it is not sent and the
+	 *   application is told (settlementStatus().unproven).
+	 * Every other row the source room never accepted; it is sent.
 	 * @param sources - The current rebase scan.
 	 * @param current - This room's durable plan: a row it already replaced stays as it is.
 	 * @returns The source sequences.
 	 */
-	const supersededInSourceRoom = async (
+	const settledInSourceRoom = async (
 		sources: readonly DisplacedSource[],
 		current: RoomSettlementPlan | null
 	): Promise<ReadonlySet<number>> => {
-		const external = new Set(
-			sources.filter((source) => source.sourceObjectId !== undefined).map((source) => source.authorSequence)
+		const begun = new Set(
+			(current?.entries ?? [])
+				.filter(
+					(entry) =>
+						settlementEntrySourceRoom(entry) !== undefined &&
+						(entry.replacementSequence !== null || entry.replacementProgress !== undefined)
+				)
+				.map((entry) => entry.sourceSequence)
 		);
-		if (redirectSource === undefined || external.size === 0) return new Set();
-		for (const entry of current?.entries ?? [])
-			if (
-				settlementEntrySourceRoom(entry) !== undefined &&
-				(entry.replacementSequence !== null || entry.replacementProgress !== undefined)
-			)
-				external.delete(entry.sourceSequence);
+		const external = sources.filter(
+			(source) =>
+				source.sourceObjectId !== undefined && source.intents.length !== 0 && !begun.has(source.authorSequence)
+		);
+		if (redirectSource === undefined || external.length === 0) return new Set();
+		const { acceptedRows, activation } = redirectSource;
 		const plan = await redirectSource.issuanceStore.readSettlementPlan(
-			Object.freeze({ author: input.author, objectId: redirectSource.activation.decision.sourceObjectId as string })
+			Object.freeze({ author: input.author, objectId: activation.decision.sourceObjectId as string })
 		);
 		const givenBack = new Set(
 			(plan?.handBacks ?? []).filter((record) => record.reissueSequence === null).map((record) => record.sourceSequence)
 		);
-		return new Set(
+		const entries = new Map(
 			(plan?.entries ?? [])
-				.filter(
-					(entry) =>
-						settlementEntrySourceRoom(entry) === undefined &&
-						external.has(entry.sourceSequence) &&
-						(entry.replacementSequence !== null ||
-							(entry.disposition === "expire" && !givenBack.has(entry.sourceSequence)))
-				)
-				.map((entry) => entry.sourceSequence)
+				.filter((entry) => settlementEntrySourceRoom(entry) === undefined)
+				.map((entry) => [entry.sourceSequence, entry] as const)
 		);
+		const outcome = (source: DisplacedSource): "settled" | "owed" | "unproven" => {
+			if (source.sourceStanding === "last-epoch")
+				return acceptedRows.vertexDigests.has(source.vertexDigest)
+					? "settled"
+					: acceptedRows.complete
+						? "owed"
+						: "unproven";
+			const entry = entries.get(source.authorSequence);
+			if (entry !== undefined) {
+				if (entry.replacementSequence !== null) return "settled";
+				if (entry.disposition === "expire") return givenBack.has(source.authorSequence) ? "owed" : "settled";
+				if (entry.disposition === "committed" || entry.disposition === "inherited") return "settled";
+				// Retained as unknown work, or sent again only in part.
+				if (entry.sourceContextDigest !== undefined || entry.replacementProgress !== undefined) return "unproven";
+				// Any other entry is a row whose epoch the creator closed without it.
+				return "owed";
+			}
+			if (source.sourceStanding === "within") return "settled";
+			return source.sourceStanding === "beyond" ? "owed" : "unproven";
+		};
+		const unproven = external.filter((source) => outcome(source) === "unproven");
+		unprovenMoves = Object.freeze(
+			unproven.map((source) =>
+				Object.freeze({
+					vertexDigest: source.vertexDigest,
+					epoch: source.epoch,
+					operations: Object.freeze(source.intents.map((intent) => intent.operation)),
+				})
+			)
+		);
+		return new Set(external.filter((source) => outcome(source) !== "owed").map((source) => source.authorSequence));
 	};
 	const authenticatedSettlementInheritance = (
 		sources: readonly DisplacedSource[]
@@ -10077,15 +10074,19 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						admittedThrough ?? null,
 						new Set(sources.map((source) => source.authorSequence))
 					);
+		const settled = await settledInSourceRoom(sources, current);
 		// Exactly these records and entries: undefined is "none" (every entry dropped), never "as before".
 		const completePlan = mergedSettlementPlan(
 			sources,
 			current,
-			await authenticatedSettlementInheritance(sources),
+			// Only a settled row can be inherited: an unsent one is sent, even if the moved state holds the same value.
+			await authenticatedSettlementInheritance(
+				sources.filter((source) => source.sourceObjectId === undefined || settled.has(source.authorSequence))
+			),
 			await completedSettlementSourcesPruned(current, sources),
 			expired,
 			{ handBacks: windowRecords.handBacks, reissueOrigins },
-			new Set([...movedSettlementSources(sources), ...(await supersededInSourceRoom(sources, current))])
+			settled
 		);
 		const priorFence =
 			current?.fenceSequence == null
@@ -10153,6 +10154,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			undelivered: handBackListing(plan),
 			deferred: deferredMovesOf(plan),
 			awaitingFence: authorFenceAwaited(),
+			...(unprovenMoves.length === 0 ? {} : { unproven: unprovenMoves }),
 		});
 	};
 	/**
@@ -11557,6 +11559,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		const acceptedRows = acceptedIdentityRows();
 		const migrationImportRows = migrationImportIdentityRows();
 		const inheritedSources = await authenticatedSettlementInheritance(sources);
+		const settledSources = await settledInSourceRoom(sources, null);
 		if (redirectSource === undefined && sourceMaterial !== undefined) {
 			for (const source of sources.filter(({ publishState }) => publishState === "published")) {
 				for (const intent of source.intents) {
@@ -11621,7 +11624,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			);
 		for (const { intent, state } of orderedIntents) {
 			const source = state.source;
-			if (inheritedSources.has(source.authorSequence)) continue;
+			if (inheritedSources.has(source.authorSequence) || settledSources.has(source.authorSequence)) continue;
 			const operation = detachedRoomOperation(intent.operation);
 			const action = operation === undefined ? undefined : Reflect.get(operation, "action");
 			if (operation === undefined || typeof action !== "string") {

@@ -163,6 +163,7 @@ type ExpectedRebaseSource = Readonly<
 		readonly epoch: number;
 		readonly frontierDisplaced: boolean;
 		readonly sourceObjectId?: string;
+		readonly sourceStanding?: "last-epoch" | "within" | "beyond" | "unproven";
 		readonly requiresCreatorSelection: boolean;
 		readonly author: string;
 		readonly authorSequence: number;

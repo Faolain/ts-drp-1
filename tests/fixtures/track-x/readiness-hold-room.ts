@@ -185,6 +185,8 @@ export async function readinessHoldRoom(
 			 * fault); unlike the hooks above, it may change results.
 			 */
 			host?(host: V3RoomStorageHost): V3RoomStorageHost;
+			/** Receives the session of the new room after a move (this peer's `room` stays the old room's). */
+			onMigrationTarget?(target: Room): void;
 			/** Optional SB9 rollout options passed straight to createV3RoomSession. */
 			authorSequenceBlocksRollout?: boolean;
 			memberSequenceBlocksSupport?(): ReadonlySet<string>;
@@ -329,6 +331,9 @@ export async function readinessHoldRoom(
 				return openOptions.sign === undefined ? genuine(digest) : openOptions.sign(digest, request, genuine);
 			},
 			onProjection: () => openOptions.onProjection?.(hookPeer),
+			...(openOptions.onMigrationTarget === undefined
+				? {}
+				: { onMigrationTarget: (target) => openOptions.onMigrationTarget?.(target as Room) }),
 			onAcceptedVertex: (vertex) => {
 				const digest = hex(vertex.digest);
 				if (!accepted.has(digest)) accepted.set(digest, performance.now());

@@ -88,6 +88,8 @@ export interface V3RoomRolloverHooks {
 	 * application state limit, or its admission policy): the policy declined it (the room drops its
 	 * record, so it holds no backlog slot and is never offered again). The page tells the user the move
 	 * did not happen. Called once per declined move.
+	 * Also for a move of the old room after the room moved, when the old room cannot prove whether it had
+	 * accepted it (settlementStatus().unproven): it is not sent in the new room.
 	 */
 	onDeclined?(declined: V3RoomMoveDeclined): void;
 	/**
@@ -308,7 +310,7 @@ export class V3RoomAwaitingFence extends Error {
  * room refused for a lasting reason (`reason`: "application-state-limit" or "admission-rejected"; the
  * room's V3RoomHandBackRefused is the `cause`). Offering it again would be refused again, so the policy
  * declined it (V3RoomSession.declineHandBack): it is not kept and never sent. The page tells the user
- * (hooks.onDeclined).
+ * (hooks.onDeclined). "moved-unproven": a move of the room this one moved from (settlementStatus().unproven).
  */
 export class V3RoomMoveDeclined extends Error {
 	/**
@@ -320,13 +322,15 @@ export class V3RoomMoveDeclined extends Error {
 	constructor(
 		readonly operation: Readonly<Record<string, unknown>>,
 		readonly epoch: number,
-		readonly reason: "application-state-limit" | "admission-rejected",
+		readonly reason: "application-state-limit" | "admission-rejected" | "moved-unproven",
 		options?: ErrorOptions
 	) {
 		super(
 			reason === "application-state-limit"
 				? "the room's state limit refused this given-back move; it was declined and is not sent"
-				: "the room's admission policy refused this given-back move; it was declined and is not sent",
+				: reason === "admission-rejected"
+					? "the room's admission policy refused this given-back move; it was declined and is not sent"
+					: "the room moved, and the old room cannot tell whether it had accepted this move; it is not sent again",
 			options
 		);
 		this.name = "V3RoomMoveDeclined";
@@ -631,6 +635,8 @@ export function createV3RoomRolloverPolicy(
 	// is offered again with its record, whose consumption is part of the new row's own issuance
 	// transaction: after a crash the room lists it again only if that row was never issued.
 	let settlement: V3RoomSettlementStatus | undefined;
+	// The unproven moves of the old room the page was told about.
+	const toldUnproven = new Set<string>();
 	const takenBack = new Set<string>();
 	const handBackOf = new WeakMap<object, V3RoomHandBack>();
 	// The room's durable author order for a given-back move (its listing's supersededBy): the author's
@@ -1233,6 +1239,12 @@ export function createV3RoomRolloverPolicy(
 				const next = room?.settlementStatus?.();
 				if (next !== undefined) {
 					settlement = next;
+					for (const move of next.unproven ?? []) {
+						if (toldUnproven.has(move.vertexDigest)) continue;
+						toldUnproven.add(move.vertexDigest);
+						for (const operation of move.operations)
+							hooks.onDeclined?.(new V3RoomMoveDeclined(operation, move.epoch, "moved-unproven"));
+					}
 					const listed = new Set<string>();
 					for (const given of next.undelivered) {
 						const key = handBackKey(given.handBack);
