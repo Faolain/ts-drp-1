@@ -3281,7 +3281,7 @@ async function prepareCreatorIssuanceMaintenanceQuote(
 				status.position.lastOrdinal !== Number(anchor.historySize) - 1 ||
 				status.pending !== null
 			)
-				throw new TypeError("archive admission predecessor differs from the authenticated complete history");
+				throw new TypeError(CREATOR_ARCHIVE_PREDECESSOR_DIFFERS);
 			// Membership/charges come from the complete held prospective fold,
 			// including the received candidate and prepared current continuation.
 			// Do not reserve all hypothetical future ordinary maxEpoch admissions.
@@ -4466,6 +4466,12 @@ export function issuanceCapacityRefusal(reason: string): string | undefined {
 export function issuanceCapacityRefusalOf(error: unknown): string | undefined {
 	return issuanceCapacityRefusal(error instanceof Error ? error.message : String(error));
 }
+/**
+ * A creator that reopened after its page stopped inside a rollover: its archive already holds the epoch
+ * the room still has to close. It is no capacity bound, but a rollover (finishing that close) clears it.
+ */
+export const CREATOR_ARCHIVE_PREDECESSOR_DIFFERS =
+	"archive admission predecessor differs from the authenticated complete history";
 
 async function chargeCreatorIssuanceMaintenanceQuote(
 	quote: CreatorIssuanceMaintenanceQuote,
