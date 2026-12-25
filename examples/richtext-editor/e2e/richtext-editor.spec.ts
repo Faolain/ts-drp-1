@@ -376,10 +376,21 @@ test("Test 2: Live + Backup (1/2) — Creator closes tab abruptly, the room is r
 			.poll(async () => (await readSnapshot(memberPage, true)).visibleText, { timeout: 20_000 })
 			.toBe("Before failover.");
 
-		// 1. Click "+ Backup (1/2)" in Creator's live HUD.
-		const backupBtn = creatorPage.getByTestId("btn-backup-1of2");
-		await expect(backupBtn).toBeEnabled({ timeout: 15_000 });
-		await backupBtn.click();
+		// 1. The Creator names the member as its backup (1/2). The page offers no takeover, as nobody could keep the
+		// room going without the Creator, so this uses the page's debug API.
+		await expect(creatorPage.getByRole("button", { name: /backup|quorum|bft|handoff/iu })).toHaveCount(0);
+		await expect
+			.poll(
+				async () => {
+					const { hostMigration } = await readSnapshot(creatorPage, true);
+					return hostMigration.ready && hostMigration.localRole === "leader"
+						? hostMigration.availablePeers.filter((peer) => peer.connected).length
+						: 0;
+				},
+				{ timeout: 15_000 }
+			)
+			.toBeGreaterThanOrEqual(1);
+		await creatorPage.evaluate(() => window.__richtextDebug?.hostMigrationBackup());
 
 		await expect(creatorPage.getByTestId("host-migration-topology")).toHaveText("1-of-2 Backup", { timeout: 20_000 });
 		await expect(memberPage.getByTestId("host-migration-topology")).toHaveText("1-of-2 Backup", { timeout: 20_000 });

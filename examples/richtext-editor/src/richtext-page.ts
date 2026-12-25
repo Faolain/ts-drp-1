@@ -231,11 +231,6 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	const hmEpochValue = requiredEl<HTMLSpanElement>("hmEpochValue");
 	const hmRolePill = requiredEl<HTMLSpanElement>("hmRolePill");
 	const hmFailoverBadge = requiredEl<HTMLSpanElement>("hmFailoverBadge");
-	const hmPeerSelect = requiredEl<HTMLSelectElement>("hmPeerSelect");
-	const hmBackupBtn = requiredEl<HTMLButtonElement>("hmBackupBtn");
-	const hmQuorum23Btn = requiredEl<HTMLButtonElement>("hmQuorum23Btn");
-	const hmBft34Btn = requiredEl<HTMLButtonElement>("hmBft34Btn");
-	const hmHandoffBtn = requiredEl<HTMLButtonElement>("hmHandoffBtn");
 
 	const readOnlyNotice = requiredEl<HTMLDivElement>("readOnlyNotice");
 	const archiveRootValue = requiredEl<HTMLSpanElement>("archiveRootValue");
@@ -572,32 +567,6 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 		readOnlyNotice.hidden = !viewOnly;
 		readOnlyNotice.textContent = hm.readOnlyNotice ?? "";
 		hmFailoverBadge.hidden = !hm.failoverActive || viewOnly;
-
-		const connectedTargets = hm.availablePeers.filter((p) => p.connected);
-		const prevSelected = hmPeerSelect.value;
-		hmPeerSelect.replaceChildren();
-		if (connectedTargets.length === 0) {
-			const opt = document.createElement("option");
-			opt.value = "";
-			opt.textContent = "No connected peers";
-			hmPeerSelect.appendChild(opt);
-		} else {
-			for (const peer of connectedTargets) {
-				const opt = document.createElement("option");
-				opt.value = peer.peerId;
-				opt.textContent = shortId(peer.peerId);
-				hmPeerSelect.appendChild(opt);
-			}
-			if (connectedTargets.some((p) => p.peerId === prevSelected)) {
-				hmPeerSelect.value = prevSelected;
-			}
-		}
-
-		const canMutate = writable() && hm.ready && hm.localRole === "leader" && hm.pendingAction === null;
-		hmBackupBtn.disabled = !canMutate || connectedTargets.length < 1;
-		hmHandoffBtn.disabled = !canMutate || connectedTargets.length < 1;
-		hmQuorum23Btn.disabled = !canMutate || hm.quorumPeerIds.length < 2;
-		hmBft34Btn.disabled = !canMutate || hm.quorumPeerIds.length < 3;
 	};
 
 	const renderHud = (): void => {
@@ -754,44 +723,6 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 			.finally(() => {
 				renderHud();
 			});
-	});
-
-	hmBackupBtn.addEventListener("click", () => {
-		const target = hmPeerSelect.value || undefined;
-		void bridge
-			.hostMigrationBackup(target)
-			.then(() => setStatus("Promoted peer to 1-of-2 Backup host!"))
-			.catch((error: unknown) =>
-				setStatus(`Backup failed: ${error instanceof Error ? error.message : String(error)}`, true)
-			);
-	});
-
-	hmQuorum23Btn.addEventListener("click", () => {
-		void bridge
-			.hostMigrationQuorum2of3()
-			.then(() => setStatus("Upgraded host topology to 2-of-3 Quorum!"))
-			.catch((error: unknown) =>
-				setStatus(`Quorum upgrade failed: ${error instanceof Error ? error.message : String(error)}`, true)
-			);
-	});
-
-	hmBft34Btn.addEventListener("click", () => {
-		void bridge
-			.hostMigrationBft3of4()
-			.then(() => setStatus("Upgraded host topology to 3-of-4 BFT!"))
-			.catch((error: unknown) =>
-				setStatus(`BFT upgrade failed: ${error instanceof Error ? error.message : String(error)}`, true)
-			);
-	});
-
-	hmHandoffBtn.addEventListener("click", () => {
-		const target = hmPeerSelect.value || undefined;
-		void bridge
-			.hostMigrationHandoff(target)
-			.then(() => setStatus("Completed clean 1-of-1 host handoff!"))
-			.catch((error: unknown) =>
-				setStatus(`Handoff failed: ${error instanceof Error ? error.message : String(error)}`, true)
-			);
 	});
 
 	const stopProjection = bridge.onProjection((snap) => {
