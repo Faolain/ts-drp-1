@@ -14,6 +14,8 @@ import {
 } from "@ts-drp/types";
 
 const RESERVATION_LIFETIME_MS = 60_000;
+/** The longest wait between dials to a peer that lookups still find but no dial reaches. Below the lifetime above. */
+const FAILED_DIAL_RETRY_MAX_MS = 30_000;
 
 const ROLE_PROFILES = Object.freeze({
 	browser: Object.freeze({ maxConnections: 48, maxParallelDials: 6 }),
@@ -83,6 +85,8 @@ interface Authorization {
 	/** Dials in progress that were charged to this authorization. */
 	dials: number;
 	discoveryPermit: boolean;
+	/** When the first and the last dial failed; a connection ends the authorization. */
+	failed?: Readonly<{ firstMs: number; lastMs: number }>;
 	kind: "explicit" | "selected";
 	reusable: boolean;
 	readonly tickets: Set<symbol>;
@@ -682,6 +686,12 @@ export function createConnectionAdmissionController(
 		!authorization.reusable &&
 		!priorityAuthorizations.has(authorization);
 
+	// A peer that left stays discoverable for a while, and each lookup would dial it again. The longer it has been
+	// unreachable, the longer the wait: a peer that only reloaded is reached within half the time it was away.
+	const isRetryDue = ({ failed }: Authorization): boolean =>
+		failed === undefined ||
+		performance.now() - failed.lastMs >= Math.min((failed.lastMs - failed.firstMs) / 2, FAILED_DIAL_RETRY_MAX_MS);
+
 	const admitDiscoveredPeers = (
 		peerIds: readonly PeerId[],
 		addresses: readonly Multiaddr[],
@@ -698,7 +708,7 @@ export function createConnectionAdmissionController(
 		const failed = retryFailed
 			? keys.flatMap((key) => {
 					const authorization = authorizations.get(key);
-					return !hasLivePeer([key]) && isFailedDial(authorization) ? [authorization] : [];
+					return !hasLivePeer([key]) && isFailedDial(authorization) && isRetryDue(authorization) ? [authorization] : [];
 				})
 			: [];
 		if (missing.length === 0 && failed.length === 0) {
@@ -1067,7 +1077,11 @@ export function createConnectionAdmissionController(
 					} finally {
 						if (admission.nestedKey !== undefined) decrementNestedPermit(admission.nestedKey);
 						clearTransportPermit(permit);
-						for (const authorization of admission.charged ?? []) authorization.dials--;
+						const lastMs = performance.now();
+						for (const authorization of admission.charged ?? []) {
+							authorization.dials--;
+							authorization.failed = { firstMs: authorization.failed?.firstMs ?? lastMs, lastMs };
+						}
 					}
 				},
 				writable: true,
