@@ -10079,12 +10079,48 @@
 						{
 							"kind": "verify",
 							"init": "init",
+							"inductiveInvariant": "inductiveSafety",
 							"invariants": [
 								"safety"
 							],
-							"maxSteps": 10,
+							"maxSteps": 1,
 							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "Apalache: inductive, so at every depth and for every value of the revision counters"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepNoEpochBump",
+							"inductiveInvariant": "inductiveSafety",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "violation",
 							"timeoutMs": 1800000
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepNoEpochBump",
+							"invariants": [
+								"revFixedHitIsCurrent"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"revNaiveHitIsCurrent"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"byRowHitIsCurrent"
+							]
 						}
 					]
 				}
