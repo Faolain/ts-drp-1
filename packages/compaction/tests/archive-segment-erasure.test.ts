@@ -28,6 +28,14 @@ const enc = new TextEncoder();
 const dec = new TextDecoder();
 
 describe("Phase 7c per-segment AEAD encryption, blind Merkle verification & cryptographic key erasure", () => {
+	it("reads back the key ring of a room with many closed epochs", () => {
+		const keyRing = new ArchiveKeyRing();
+		const dek = generateSegmentDek();
+		for (let epoch = 0; epoch < 20_000; epoch++)
+			keyRing.importSegmentKey({ roomId: ROOM_ID, epoch, segmentIndex: epoch, dek });
+		expect(ArchiveKeyRing.deserialize(keyRing.serialize()).activeKeyCount).toBe(20_000);
+	});
+
 	it("encrypts and decrypts segments via WebCrypto AES-256-GCM with HKDF & CSPRNG DEKs and DEK wrapping", async () => {
 		const masterKey = generateSegmentDek();
 		const salt = enc.encode("room-epoch-salt-v1");

@@ -1,0 +1,82 @@
+diff --git a/dist/src/private-to-private/initiate-connection.js b/dist/src/private-to-private/initiate-connection.js
+index 021bbc501022b4ddd72c681e049a8a5d7ec157ee..fc2eda98fd822b81f78f11f40442d5cdaca1545a 100644
+--- a/dist/src/private-to-private/initiate-connection.js
++++ b/dist/src/private-to-private/initiate-connection.js
+@@ -128,20 +128,24 @@ export async function initiateConnection({ rtcConfiguration, dataChannel, maxEar
+             onProgress
+         });
+         log.trace('initiator connected');
+-        if (channel.readyState !== 'open') {
+-            log.trace('wait for init channel to open');
+-            await pEvent(channel, 'open', {
++        // the init channel can close before it opens
++        if (channel.readyState === 'connecting') {
++            log.trace('wait for init channel to open or close');
++            await pEvent(channel, ['open', 'close'], {
++                signal
++            });
++        }
++        // the recipient may already have closed the init channel
++        if (channel.readyState !== 'closed') {
++            log.trace('closing init channel');
++            channel.close();
++            // wait for init channel to close before proceeding, otherwise the channel
++            // id can be reused before both sides have seen the channel close
++            log.trace('waiting for init channel to close');
++            await pEvent(channel, 'close', {
+                 signal
+             });
+         }
+-        log.trace('closing init channel');
+-        channel.close();
+-        // wait for init channel to close before proceeding, otherwise the channel
+-        // id can be reused before both sides have seen the channel close
+-        log.trace('waiting for init channel to close');
+-        await pEvent(channel, 'close', {
+-            signal
+-        });
+         onProgress?.(new CustomProgressEvent('webrtc:close-signaling-stream'));
+         log.trace('closing signaling channel');
+         await stream.close({
+diff --git a/src/private-to-private/initiate-connection.ts b/src/private-to-private/initiate-connection.ts
+index 9db971a95d8a53126609949f29e766b1f57f3606..5e7cd5af65d3b12d427da17341406ea9b0812e21 100644
+--- a/src/private-to-private/initiate-connection.ts
++++ b/src/private-to-private/initiate-connection.ts
+@@ -179,22 +179,24 @@ export async function initiateConnection ({ rtcConfiguration, dataChannel, maxEa
+ 
+     log.trace('initiator connected')
+ 
+-    if (channel.readyState !== 'open') {
+-      log.trace('wait for init channel to open')
+-      await pEvent(channel, 'open', {
++    // the init channel can close before it opens
++    if (channel.readyState === 'connecting') {
++      log.trace('wait for init channel to open or close')
++      await pEvent(channel, ['open', 'close'], {
++        signal
++      })
++    }
++    // the recipient may already have closed the init channel
++    if (channel.readyState !== 'closed') {
++      log.trace('closing init channel')
++      channel.close()
++      // wait for init channel to close before proceeding, otherwise the channel
++      // id can be reused before both sides have seen the channel close
++      log.trace('waiting for init channel to close')
++      await pEvent(channel, 'close', {
+         signal
+       })
+     }
+-
+-    log.trace('closing init channel')
+-    channel.close()
+-
+-    // wait for init channel to close before proceeding, otherwise the channel
+-    // id can be reused before both sides have seen the channel close
+-    log.trace('waiting for init channel to close')
+-    await pEvent(channel, 'close', {
+-      signal
+-    })
+ 
+     onProgress?.(new CustomProgressEvent('webrtc:close-signaling-stream'))
+ 

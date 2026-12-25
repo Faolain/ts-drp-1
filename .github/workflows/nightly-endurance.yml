@@ -67,6 +67,28 @@ jobs:
           R10_EPOCHS: "64"
         run: pnpm exec vitest run --no-coverage tests/phase-6c-r-64writer-sharded-native.test.ts
 
+  room-lifetime:
+    name: Nightly Room Lifetime (nothing grows per epoch)
+    timeout-minutes: 60
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.24.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          # Chat needs Web Locks, which Node has from version 24 on.
+          node-version: 24
+          cache: "pnpm"
+      - shell: bash
+        run: pnpm install --frozen-lockfile
+      - shell: bash
+        env:
+          ROOM_LIFETIME: "1"
+        run: pnpm exec vitest run --no-coverage tests/room-lifetime.test.ts
+
   active-app-endurance:
     name: Nightly Active App Endurance (30 Epochs)
     timeout-minutes: 90
@@ -96,4 +118,33 @@ jobs:
         with:
           name: active-app-endurance-logs
           path: ${{ runner.temp }}/active-app-endurance
+          if-no-files-found: ignore
+
+  creator-rejoin-sigkill:
+    name: Nightly Rejoin Process Death (member killed while rejoining)
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.24.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
+      - shell: bash
+        run: pnpm install --frozen-lockfile
+      - shell: bash
+        env:
+          RUN_CREATOR_REJOIN_SIGKILL: "1"
+          CREATOR_REJOIN_SIGKILL_OUT: ${{ runner.temp }}/rejoin-sigkill
+        run: pnpm exec vitest run --no-coverage tests/creator-rejoin-sigkill-native.test.ts
+      - name: Upload the killed and reopened rooms
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rejoin-sigkill
+          path: ${{ runner.temp }}/rejoin-sigkill
           if-no-files-found: ignore
