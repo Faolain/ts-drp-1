@@ -143,6 +143,7 @@ import {
 	bindV3IngressPresentation,
 	bindV3MissingDependencyRequest,
 	bindV3PlaneWriteBehindPolicy,
+	bindV3RetainedPrefixClosed,
 	carryV3PendingIngress,
 	consumeV3WriteBehindPublished,
 	deactivateV3LivePlaneJoined,
@@ -3459,7 +3460,15 @@ interface RedirectSourceRecovery {
 	readonly cancelled: Promise<void>;
 	readonly issuanceStore: Awaited<ReturnType<V3RoomStorageHost["openIssuance"]>>;
 	readonly journalStore: Awaited<ReturnType<V3RoomStorageHost["openJournal"]>>;
+	/** What the source's own final state proves moved to the target (undefined: it does not match the decision). */
+	readonly movedState?: MigrationMovedState;
 	onRetainedBootstrapHold(): void;
+}
+
+/** The migrated application state and the operations imported from it, as the activation decision signs them. */
+interface MigrationMovedState {
+	readonly importOperations: readonly Readonly<Record<string, unknown>>[];
+	readonly stateBytes: Uint8Array;
 }
 
 function authenticatedMigrationActivation(
@@ -6855,6 +6864,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		}
 	};
 	let retainedBootstrapReady = !retainedBootstrapHeld;
+	// The hold ended because the creator closed the target's first epoch, not because its prefix arrived.
+	let retainedPrefixClosed = false;
 	let resolveRetainedBootstrap: (() => void) | undefined;
 	let rejectRetainedBootstrap: ((reason: unknown) => void) | undefined;
 	const retainedBootstrapBarrier = retainedBootstrapHeld
@@ -6887,6 +6898,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	let unbindMissingDependencyRequest: (() => void) | undefined;
 	let unbindIngressPresentation: (() => void) | undefined;
 	let unbindCreatorSupersession: (() => void) | undefined;
+	let unbindRetainedPrefixClosed: (() => void) | undefined;
 	let unbindPeerIngressGuard: (() => void) | undefined;
 	// Track X (decision row 51): a gossip republication of retained history waits for
 	// a subscriber inside the plane's FIFO. On a settlement creator it runs after the startup
@@ -6923,6 +6935,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		unbindIngressPresentation = undefined;
 		unbindCreatorSupersession?.();
 		unbindCreatorSupersession = undefined;
+		unbindRetainedPrefixClosed?.();
+		unbindRetainedPrefixClosed = undefined;
 		unbindPeerIngressGuard?.();
 		unbindPeerIngressGuard = undefined;
 		try {
@@ -7003,6 +7017,23 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			if (failures.length > 1) throw new AggregateError(failures, "v3 room shutdown failed");
 		})();
 		return closePromise;
+	};
+	// The target's first epoch holds the moved state, and a session joining after that epoch closed never
+	// receives it. The source's own final state is the same one, proven by the decision's digests.
+	const movedState = (decision: Readonly<Record<string, unknown>>): MigrationMovedState | undefined => {
+		const migration = input.application.migration;
+		if (migration === undefined) return undefined;
+		try {
+			const stateBytes = normalizeApplicationStateBytes(migration.canonicalStateBytes(projection), "migration");
+			const prepared = migration.prepare(acceptedOperationSnapshot(), new INTRINSIC_UINT8_ARRAY(stateBytes));
+			return digest("ts-drp/v3-room-migration-state/v1", stateBytes) === decision.applicationStateDigest &&
+				digest("ts-drp/v3-room-migration-import/v1", encodeCanonical(prepared.importOperations)) ===
+					decision.targetImportOperationsDigest
+				? Object.freeze({ importOperations: prepared.importOperations, stateBytes })
+				: undefined;
+		} catch {
+			return undefined;
+		}
 	};
 	const createRedirectSession = async (
 		activation: AuthenticatedMigrationActivation
@@ -7133,6 +7164,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					issuanceStore,
 					journalStore,
 					roomHeadAuthority: input.roomHeadAuthority,
+					movedState: movedState(activation.decision),
 					onRetainedBootstrapHold: reportRedirectBootstrapHold,
 				}),
 				false,
@@ -7608,6 +7640,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	 * field: none, so a write that drops the last entry writes no entry). Omitted: the current plan's
 	 * unconsumed records and entries (prospective sizing).
 	 * @returns Completer for original fence fields, after the original source validation/read ordering.
+	 * @param movedSources - Source-room rows whose moves the migration carried over: expired, never replaced.
 	 */
 	const mergedSettlementPlan = (
 		sources: readonly Pick<DisplacedSource, "authorSequence" | "intents" | "sourceObjectId" | "vertexDigest">[],
@@ -7621,7 +7654,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		}> = {
 			handBacks: current?.handBacks?.filter((record) => record.reissueSequence === null),
 			reissueOrigins: current?.reissueOrigins,
-		}
+		},
+		movedSources: ReadonlySet<number> = new Set()
 	): ((priorFenceEpoch: unknown, activeEpoch: number | undefined) => RoomSettlementPlan) => {
 		const { handBacks, reissueOrigins } = records;
 		const selectedHandBacks = handBacks === undefined || handBacks.length === 0 ? undefined : handBacks;
@@ -7644,7 +7678,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				(source.sourceObjectId === undefined ? undefined : inheritances.get(source.authorSequence)) ??
 				prior?.inheritance;
 			// The settlement window resolves an unreplaced displaced move as expired (settlementWindowExpired).
-			const expired = source.sourceObjectId === undefined && windowExpired.has(source.authorSequence);
+			const expired =
+				source.sourceObjectId === undefined
+					? windowExpired.has(source.authorSequence)
+					: movedSources.has(source.authorSequence);
 			// A refused replay's hand-back is terminal: the source keeps its `expire` (it is never replaced).
 			// So is any `expire` the plan holds. The window's expiry gave the move back in its own write and
 			// `expire` is never replayed, while the evidence the window read (the chain's older links) is
@@ -8050,6 +8087,19 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (input.creatorFinalitySigner !== undefined)
 			unbindCreatorSupersession = bindV3CreatorSupersession(openedTransport.networkNode, activeHandle.topic, (vertex) =>
 				onSupersededVertex(vertex)
+			);
+		// A migration target whose first epoch the creator already closed never receives that epoch's
+		// prefix (the imported state): nobody serves it. The session opens without it, and the creator's
+		// successor, certified from the same genesis, brings the state.
+		if (retainedBootstrapHeld && !retainedBootstrapReady && settlementProfile === "v1")
+			unbindRetainedPrefixClosed = bindV3RetainedPrefixClosed(
+				openedTransport.networkNode,
+				activeHandle.topic,
+				(): void => {
+					retainedPrefixClosed = true;
+					retainedBootstrapReady = true;
+					resolveRetainedBootstrap?.();
+				}
 			);
 		const republishRetainedHistory = async (
 			targetPeerId: string | undefined,
@@ -9560,12 +9610,45 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			return Object.freeze({ kind: "declined" as const, handBack });
 		}
 	};
+	/**
+	 * This author's source-room rows whose every move the migration already carried into the target, for a
+	 * session that opened after the target's first epoch closed. The record naming them as inherited was in
+	 * that epoch, so nothing is inherited and nothing is sent again: they expire.
+	 * @param sources - The current rebase scan.
+	 * @returns The source sequences.
+	 */
+	const movedSettlementSources = (sources: readonly DisplacedSource[]): ReadonlySet<number> => {
+		const moved = redirectSource?.movedState;
+		const migration = input.application.migration;
+		if (!retainedPrefixClosed || !sources.some((source) => source.sourceObjectId !== undefined)) return new Set();
+		if (moved === undefined || redirectSource === undefined || migration === undefined)
+			throw new TypeError("v3 room migrated state is unavailable");
+		const { sourceBlueprintDigest, targetBlueprintDigest } = redirectSource.activation.decision;
+		const codec = sourceBlueprintDigest === targetBlueprintDigest ? migration : migration.upgradeSource;
+		const imports = new Set(moved.importOperations.map((operation) => hex(encodeCanonical(operation))));
+		return new Set(
+			sources
+				.filter(
+					(source) =>
+						source.sourceObjectId !== undefined &&
+						source.intents.length !== 0 &&
+						source.intents.every(
+							({ operation }) =>
+								imports.has(hex(encodeCanonical(operation))) ||
+								codec?.containsInheritedOperation?.(operation, moved.stateBytes, { sourceAuthor: source.author }) ===
+									true
+						)
+				)
+				.map((source) => source.authorSequence)
+		);
+	};
 	const authenticatedSettlementInheritance = (
 		sources: readonly DisplacedSource[]
 	): Promise<ReadonlyMap<number, NonNullable<RoomSettlementPlanEntry["inheritance"]>>> => {
 		const result = new Map<number, NonNullable<RoomSettlementPlanEntry["inheritance"]>>();
 		if (
 			redirectSource === undefined ||
+			retainedPrefixClosed ||
 			input.application.migration?.inheritAuthenticatedState !== true ||
 			!sources.some((source) => source.intents.length !== 0)
 		)
@@ -9848,7 +9931,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			await authenticatedSettlementInheritance(sources),
 			await completedSettlementSourcesPruned(current, sources),
 			expired,
-			{ handBacks: windowRecords.handBacks, reissueOrigins }
+			{ handBacks: windowRecords.handBacks, reissueOrigins },
+			movedSettlementSources(sources)
 		);
 		const priorFence =
 			current?.fenceSequence == null
