@@ -79,4 +79,24 @@ describe("connect() with discovered addresses after a dial to the same peer fail
 
 		expect(caller.getAllPeers()).toContain(remote.peerId);
 	});
+
+	test("dials a peer that left less and less often, and reaches it once it is back", async () => {
+		const dial = vi.spyOn(host(caller), "dial");
+		const left = `/ip4/127.0.0.1/tcp/1/ws/p2p/${remote.peerId}`;
+		// Every lookup still finds the peer.
+		for (let lookup = 0; lookup < 60; lookup++) {
+			await caller.connect([left]);
+			await new Promise((resolve) => setTimeout(resolve, 25));
+		}
+		expect(dial.mock.calls.length).toBeGreaterThan(2);
+		expect(dial.mock.calls.length).toBeLessThan(20);
+
+		await vi.waitFor(
+			async () => {
+				await caller.connect([address]);
+				expect(caller.getAllPeers()).toContain(remote.peerId);
+			},
+			{ interval: 50, timeout: 3_000 }
+		);
+	});
 });

@@ -114,6 +114,7 @@ test("two real members admit one co-signed outcome before journal and recover it
 		const created = await snapshot(alice);
 		await bob.evaluate((invite) => window.__TS_DRP_V3_ZONE__?.join(invite), created.invite);
 		await expect.poll(async () => (await snapshot(bob)).durableVertexCount).toBe(2);
+		await expect.poll(async () => (await snapshot(alice)).durableVertexCount).toBe(2);
 		const baseline = (await snapshot(alice)).durableVertexCount;
 		const accepted = await prepareAndApprove(alice, bob, "trade-e5-01-0001");
 
