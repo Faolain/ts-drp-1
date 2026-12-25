@@ -15,7 +15,8 @@
 		"verifyTimeoutMs": 3600000,
 		"apalacheVersion": "0.56.1",
 		"nightly": {
-			"sampleScale": 10
+			"sampleScale": 10,
+			"seeds": 2
 		}
 	},
 	"external": [
@@ -1844,13 +1845,24 @@
 						},
 						{
 							"kind": "verify",
+							"backend": "tlc",
 							"init": "init",
 							"invariants": [
 								"safety"
 							],
-							"maxSteps": 14,
 							"expect": "hold",
-							"timeoutMs": 3600000
+							"timeoutMs": 1800000,
+							"claim": "TLC: over the whole state space, at every depth (1,988 states)"
+						},
+						{
+							"kind": "verify",
+							"backend": "tlc",
+							"init": "initAdmitBeforeRetry",
+							"invariants": [
+								"recoverable"
+							],
+							"expect": "violation",
+							"timeoutMs": 600000
 						}
 					]
 				}
@@ -2125,13 +2137,24 @@
 						},
 						{
 							"kind": "verify",
+							"backend": "tlc",
 							"init": "init",
 							"invariants": [
 								"safety"
 							],
-							"maxSteps": 12,
 							"expect": "hold",
-							"timeoutMs": 1800000
+							"timeoutMs": 1800000,
+							"claim": "TLC: over the whole state space, at every depth (278,016 states)"
+						},
+						{
+							"kind": "verify",
+							"backend": "tlc",
+							"init": "initNoJoin",
+							"invariants": [
+								"censusFixedInStep"
+							],
+							"expect": "violation",
+							"timeoutMs": 600000
 						}
 					]
 				}
@@ -2463,13 +2486,24 @@
 						},
 						{
 							"kind": "verify",
+							"backend": "tlc",
 							"init": "init",
 							"invariants": [
 								"all_"
 							],
-							"maxSteps": 8,
 							"expect": "hold",
-							"timeoutMs": 1800000
+							"timeoutMs": 1800000,
+							"claim": "TLC: over the whole state space, at every depth"
+						},
+						{
+							"kind": "verify",
+							"backend": "tlc",
+							"init": "initCensusIgnoresPending",
+							"invariants": [
+								"censusCovers"
+							],
+							"expect": "violation",
+							"timeoutMs": 600000
 						}
 					]
 				}
@@ -3111,13 +3145,25 @@
 						},
 						{
 							"kind": "verify",
+							"backend": "tlc",
 							"init": "initCommitted",
 							"invariants": [
-								"safety"
+								"safety",
+								"noWithholdStall"
 							],
-							"maxSteps": 10,
 							"expect": "hold",
-							"timeoutMs": 3600000
+							"timeoutMs": 1800000,
+							"claim": "TLC: over the whole state space, at every depth (593 states)"
+						},
+						{
+							"kind": "verify",
+							"backend": "tlc",
+							"init": "initReplaced",
+							"invariants": [
+								"noLostMove"
+							],
+							"expect": "violation",
+							"timeoutMs": 600000
 						}
 					]
 				},
@@ -3719,30 +3765,34 @@
 						},
 						{
 							"kind": "verify",
+							"backend": "tlc",
 							"init": "init",
 							"invariants": [
 								"safety"
 							],
-							"maxSteps": 10,
-							"expect": "hold"
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "TLC: over the whole state space, at every depth (209,123 states)"
 						},
 						{
 							"kind": "verify",
+							"backend": "tlc",
 							"init": "initPreFix",
 							"invariants": [
 								"noGivenBackAfterNewer"
 							],
-							"maxSteps": 10,
-							"expect": "violation"
+							"expect": "violation",
+							"timeoutMs": 600000
 						},
 						{
 							"kind": "verify",
+							"backend": "tlc",
 							"init": "initF519",
 							"invariants": [
 								"noGivenBackAfterNewer"
 							],
-							"maxSteps": 10,
-							"expect": "violation"
+							"expect": "violation",
+							"timeoutMs": 600000
 						}
 					]
 				}
@@ -4530,13 +4580,26 @@
 						},
 						{
 							"kind": "verify",
+							"backend": "tlc",
 							"init": "init",
 							"invariants": [
 								"allProperties"
 							],
-							"maxSteps": 8,
 							"expect": "hold",
-							"timeoutMs": 3600000
+							"timeoutMs": 1800000,
+							"claim": "TLC: every history of up to 13 steps",
+							"maxSteps": 13
+						},
+						{
+							"kind": "verify",
+							"backend": "tlc",
+							"init": "init",
+							"step": "stepNoHandBackReserve",
+							"invariants": [
+								"forecastOnlyGrowsByAdmission"
+							],
+							"expect": "violation",
+							"timeoutMs": 600000
 						}
 					]
 				}
@@ -9833,15 +9896,25 @@
 						},
 						{
 							"kind": "verify",
+							"backend": "tlc",
 							"init": "init",
 							"invariants": [
 								"safety",
 								"readsBounded"
 							],
-							"maxSteps": 9,
-							"jvmArgs": "-Xmx12g",
-							"exclusive": true,
-							"expect": "hold"
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "TLC: over the whole state space, at every depth (every history of up to MAX_OPS = 9 operations)"
+						},
+						{
+							"kind": "verify",
+							"backend": "tlc",
+							"init": "initFramesOverCeiling",
+							"invariants": [
+								"imageSound"
+							],
+							"expect": "violation",
+							"timeoutMs": 600000
 						}
 					]
 				}
@@ -10544,14 +10617,34 @@
 						},
 						{
 							"kind": "verify",
+							"backend": "tlc",
 							"init": "init",
 							"invariants": [
 								"safety"
 							],
-							"maxSteps": 4,
 							"expect": "hold",
 							"timeoutMs": 1800000,
-							"claim": "Apalache: the same safety to 4 steps; the model's header records the exhaustive TLC run"
+							"claim": "TLC: over the whole state space, at every depth (697,659 states)"
+						},
+						{
+							"kind": "verify",
+							"backend": "tlc",
+							"init": "initUnregistered",
+							"invariants": [
+								"threadNeverSleeps"
+							],
+							"expect": "violation",
+							"timeoutMs": 600000
+						},
+						{
+							"kind": "verify",
+							"backend": "tlc",
+							"init": "initRoomFirst",
+							"invariants": [
+								"noDeadlock"
+							],
+							"expect": "violation",
+							"timeoutMs": 600000
 						}
 					]
 				}
@@ -13605,15 +13698,25 @@
 						},
 						{
 							"kind": "verify",
+							"backend": "tlc",
 							"init": "init",
 							"invariants": [
 								"safety"
 							],
-							"maxSteps": 5,
-							"jvmArgs": "-Xmx12g",
-							"exclusive": true,
 							"expect": "hold",
-							"timeoutMs": 1800000
+							"timeoutMs": 1800000,
+							"claim": "TLC: every history of up to 6 operations (each mints fresh node ids, so the whole space is out of reach)",
+							"maxSteps": 6
+						},
+						{
+							"kind": "verify",
+							"backend": "tlc",
+							"init": "initMissedDelta",
+							"invariants": [
+								"carriedEqualsFull"
+							],
+							"expect": "violation",
+							"timeoutMs": 600000
 						}
 					]
 				}
@@ -14666,15 +14769,15 @@
 						},
 						{
 							"kind": "verify",
+							"backend": "tlc",
 							"init": "initFifoBorrow",
-							"step": "stepBorrow",
 							"invariants": [
-								"interleaveSafety"
+								"interleaveSafety",
+								"borrowNestedSilent"
 							],
-							"maxSteps": 12,
 							"expect": "hold",
 							"timeoutMs": 1800000,
-							"claim": "the fifoBorrow fix keeps interleaveSafety to 12 steps (one small integer status per id for its phase and unhandled reply, the outstanding message implied by the inbox head; fixed-domain maps, consecutive sequence numbers for the inbox, parked queue, arrivals and grants, a carried order flag; no lists, folds or quantifiers; stepBorrow: the step restricted to the disjuncts enabled in fifoBorrow mode, exactness pinned by borrowNestedSilent in the simulator)"
+							"claim": "TLC: over the whole state space, at every depth, on the full step: the fifoBorrow fix keeps interleaveSafety"
 						},
 						{
 							"kind": "verify",
@@ -14697,6 +14800,16 @@
 							"expect": "violation",
 							"timeoutMs": 1800000,
 							"claim": "Apalache pins the one-path-missed mutant's self-wait at the same depth"
+						},
+						{
+							"kind": "verify",
+							"backend": "tlc",
+							"init": "initGrantEarly",
+							"invariants": [
+								"singleHolder"
+							],
+							"expect": "violation",
+							"timeoutMs": 600000
 						}
 					]
 				}

@@ -67,8 +67,7 @@
 //   quint run $F $M --init init --step step --invariant safety --max-samples 20000 --max-steps 14        # [ok]
 //   quint run $F $M --init initPreFix --step step --invariant noGivenBackAfterNewer ...                # violation
 //   quint run $F $M --init initF519 --step step --invariant noGivenBackAfterNewer ...                  # violation
-//   quint verify $F $M --init init --step step --backend apalache --apalache-version=0.56.1 \
-//     --max-steps=10 --invariants safety                                                                # [ok]
+// The whole state space (209,123 states) is checked nightly with TLC: scripts/quint/manifest.json.
 module givenBackInflightSetAside {
   pure val NM = 3          // moves the page asks for
   pure val NI = 2          // declared identities 1..NI; 0 is none declared
