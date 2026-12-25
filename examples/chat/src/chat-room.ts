@@ -397,7 +397,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 				? `This device has no storage left for the chat, so ${rollovers.get(room)?.role === "creator" ? "nobody" : "it"} can send messages now. Free some space: the chat then continues by itself, and nothing sent so far is lost.`
 				: "The chat's saved history has reached its limit on this device, so nobody can send messages now.";
 		if (deliveries.get(room)?.creatorStorage().state === "full")
-			return "The room's creator has no storage left for new messages, so nothing can be sent now. This notice goes away once they have space again.";
+			return "The room's creator has no storage left right now. Messages sent here are kept and delivered once they have space again; this notice then goes away.";
 		return storageLow;
 	};
 	// Warns a creator that keeps everything before the disk is full: nothing is ever deleted for it.
@@ -578,7 +578,6 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 						publishSuccessor: publishSuccessor ?? ((offer, epoch): Promise<void> => successors.publish(offer, epoch)),
 						requestSuccessor: () => successors.request(),
 						creatorReachable: () => successors.creatorReachable(),
-						creatorStorageFull: () => successors.creatorStorage().state === "full",
 						clearedByRollover: shippingChatRefusalClearedByRollover,
 						// A given-back message the room refused again for good (its state limit or admission policy).
 						onDeclined: (declined) =>

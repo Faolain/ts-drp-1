@@ -70,7 +70,7 @@ it("reads a refusal whose cause cannot be made a string", async () => {
 		if (saving === READY) expect(refused).toBe(refusal);
 		else {
 			expect(refused).toBeInstanceOf(V3RoomStorageFull);
-			expect(refused).toMatchObject({ where: "here", operation });
+			expect(refused).toMatchObject({ operation });
 		}
 		policy.close();
 	}

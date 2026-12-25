@@ -375,7 +375,7 @@ export function createChatPage(): ChatPage {
 				// The room's policy keeps the message and sends it once the next checkpoint arrives.
 				if (messageInput.value === text) messageInput.value = "";
 				status(
-					`No new checkpoint has arrived from the creator yet. Your message "${String(error.operation.text ?? "")}" is kept and is sent once it arrives.`,
+					`No new checkpoint has arrived from the creator yet. Your message "${String(error.operation.text ?? "")}" is kept while this page stays open, and is sent once it arrives.`,
 					"error"
 				);
 				return;
@@ -383,11 +383,9 @@ export function createChatPage(): ChatPage {
 			if (error instanceof V3RoomStorageFull) {
 				// Not accepted: the text stays in the message box, and sending it again is the same message.
 				status(
-					error.where === "creator"
-						? "Not sent: the room's creator has no storage left for new messages. Your text is kept here; send it once the notice is gone."
-						: error.reason === "history-limit"
-							? "Not sent: the chat's saved history has reached its limit on this device. Your text is kept here."
-							: "Not sent: this device has no storage left. Free some space and send again; your text is kept here.",
+					error.reason === "history-limit"
+						? "Not sent: the chat's saved history has reached its limit on this device. Your text is kept here."
+						: "Not sent: this device has no storage left. Free some space and send again; your text is kept here.",
 					"error"
 				);
 				return;

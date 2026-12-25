@@ -862,7 +862,7 @@ export function createRichTextRoom(
 				await (rollover ?? selected).issue(operation);
 				return;
 			} catch (error) {
-				if (!(error instanceof V3RoomStorageFull) || error.where !== "here" || signal.aborted) throw error;
+				if (!(error instanceof V3RoomStorageFull) || signal.aborted) throw error;
 				await Promise.all([
 					v3RoomCanSave(selected, signal),
 					new Promise((resolve) => setTimeout(resolve, SAVE_RETRY_PAUSE_MS)),

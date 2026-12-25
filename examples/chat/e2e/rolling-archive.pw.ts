@@ -92,20 +92,34 @@ test("a room far past its archive's budget goes on, and Load older ends at the o
 	await Promise.all([context.close(), late.close()]);
 });
 
-test("a creator whose browser is out of storage says so, keeps the text, and goes on once there is room", async ({
+test("a creator whose browser is out of storage says so, a member sends on, and all goes on once there is room", async ({
 	browser,
 }) => {
 	test.setTimeout(600_000);
 	const contexts = [await browser.newContext(), await browser.newContext()];
 	const [creatorContext, memberContext] = contexts as [BrowserContext, BrowserContext];
 	await installGridRoomHeadAuthority([creatorContext], HEAD_FACTORY);
-	await installGridRoomHeadAuthority([memberContext], HEAD_FACTORY, "create");
+	await installGridRoomHeadAuthority([memberContext], HEAD_FACTORY, "create-then-reopen");
 	const [creator, member] = await Promise.all([openPage(creatorContext), openPage(memberContext)]);
 	const invite = await create(creator);
 	await member.locator("#roomInput").fill(invite);
 	await member.locator("#joinRoom").click();
 	await expect(member.locator("#chatId")).toHaveAttribute("data-full-id", /.+/u, { timeout: 60_000 });
-	for (let sent = 0; (await epochOf(creator)) < 2; sent++) await send(creator, `before ${sent} ${LONG}`);
+	await creator.locator("#memberInput").fill((await member.locator("#authorId").getAttribute("data-author")) ?? "");
+	await creator.locator("#grantWriter").click();
+	await expect(creator.locator("#memberInput")).toHaveValue("", { timeout: 60_000 });
+	// A new Writer sends once its share is in force and it has followed the room through a checkpoint.
+	const memberInput = member.locator("#messageInput");
+	for (let sent = 0, tried = 3; tried === 3 || (await memberInput.inputValue()) !== ""; sent++) {
+		await send(creator, `before ${sent} ${LONG}`);
+		const epoch = await epochOf(member);
+		if (epoch <= tried) continue;
+		tried = epoch;
+		await memberInput.fill("before, from the member");
+		await member.locator("#sendMessage").click();
+		await expect(member.locator("#chatStatus")).toHaveText(/accepted locally|Your text is kept/u, { timeout: 60_000 });
+	}
+	await expect(creator.locator("#chat")).toContainText("before, from the member", { timeout: 60_000 });
 	await expect.poll(() => epochOf(member), { timeout: 60_000 }).toBe(await epochOf(creator));
 
 	const devtools = await creatorContext.newCDPSession(creator);
@@ -125,6 +139,21 @@ test("a creator whose browser is out of storage says so, keeps the text, and goe
 	await expect(member.locator("#storageNotice")).toContainText("The room's creator has no storage left", {
 		timeout: 60_000,
 	});
+	// The member's page takes its messages meanwhile, and keeps them over a reload.
+	const meanwhile = ["sent while the creator is full 1", "sent while the creator is full 2"];
+	for (const text of meanwhile) await send(member, text);
+	await expect(member.locator("#chatStatus")).toContainText("Message accepted locally");
+	await member.reload();
+	await expect(member.locator("#createRoom")).toBeEnabled({ timeout: 60_000 });
+	await member.locator("#roomInput").fill(invite);
+	await member.locator("#joinRoom").click();
+	await expect(member.locator("#storageNotice")).toContainText("The room's creator has no storage left", {
+		timeout: 60_000,
+	});
+	await expect(member.locator("#sendMessage")).toBeEnabled({ timeout: 60_000 });
+	meanwhile.push("sent while the creator is full 3");
+	await send(member, meanwhile[2] as string);
+	for (const text of meanwhile) await expect(creator.locator("#chat").getByText(text)).toHaveCount(0);
 
 	await devtools.send("Storage.overrideQuotaForOrigin", { origin: ORIGIN });
 	await expect(creator.locator("#storageNotice")).toHaveText("", { timeout: 60_000 });
@@ -133,5 +162,8 @@ test("a creator whose browser is out of storage says so, keeps the text, and goe
 	await creator.locator("#sendMessage").click();
 	await expect(creator.locator("#messageInput")).toHaveValue("", { timeout: 60_000 });
 	await expect(member.locator("#chat")).toContainText(refused, { timeout: 60_000 });
+	for (const page of [creator, member])
+		for (const text of meanwhile)
+			await expect(page.locator("#chat").getByText(text)).toHaveCount(1, { timeout: 60_000 });
 	await Promise.all(contexts.map((context) => context.close()));
 });
