@@ -274,9 +274,9 @@ import {
 } from "./internal/creator-closed-rollback-data.js";
 import { pauseCreatorSuccessorRetainedReads } from "./internal/creator-successor-live.js";
 import {
-	createCreatorSuccessorServingRouter,
 	creatorDepartedCloseAdopted,
 	type CreatorSuccessorServingRouter,
+	joinCreatorSuccessorServingRouter,
 } from "./internal/creator-successor-serving.js";
 import { type InterruptedCloseRetry, startInterruptedCloseRetry } from "./internal/interrupted-close-retry.js";
 import { createLullPassScheduler } from "./internal/lull-passes.js";
@@ -6698,7 +6698,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			retainedSuccessorServing = undefined;
 		}
 		for (const serving of evicted) await closeSuccessorServing(serving);
-		const router = (successorServingRouter ??= createCreatorSuccessorServingRouter());
+		const router = (successorServingRouter ??= joinCreatorSuccessorServingRouter(transport.networkNode));
 		await router.attach(createSnapshotChunkProtocolPort(transport.networkNode, CREATOR_SUCCESSOR_PROTOCOL));
 		const serving: SuccessorServing = { manifestDigest, closedEpoch, adopted: false };
 		successorServing = serving;
