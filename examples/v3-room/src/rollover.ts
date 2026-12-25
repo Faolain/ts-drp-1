@@ -383,6 +383,11 @@ export interface V3RoomRolloverPolicy {
 	/** The state the page shows, with the moves a member kept (see V3RoomSuccessorUnavailable). */
 	status(): V3RoomRolloverStatus;
 	/**
+	 * The kept moves the room never signed, in order: for the policy of the room a migration moved to.
+	 * A given-back move is not one of them; its row is in the old room, whose redirect carries it over.
+	 */
+	unsigned(): readonly Readonly<Record<string, unknown>>[];
+	/**
 	 * Creator: publishes the successor its room adopted when this policy published none for it, and
 	 * nothing otherwise. The room adopts outside the policy when its own retry of an interrupted
 	 * close seals and adopts (the policy's failed seal handed the close to that retry), and a creator
@@ -1474,6 +1479,7 @@ export function createV3RoomRolloverPolicy(
 		publishCurrent,
 		waiting: (): number => waiting,
 		status,
+		unsigned: () => listedKept().filter((operation) => !handBackOf.has(operation)),
 		settled: async (): Promise<void> => {
 			while (rolling !== undefined || scheduled) {
 				await (rolling ?? new Promise((resolve) => setTimeout(resolve, 10)));
