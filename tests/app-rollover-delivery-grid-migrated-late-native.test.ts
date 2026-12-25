@@ -9,3 +9,5 @@ it(
 	() => playMigratedGrid({ sourceRollovers: 3 }),
 	600_000
 );
+
+it("a Grid zone moves while a Writer keeps placing", () => playMigratedGrid({ writerPauseMs: 60 }), 600_000);

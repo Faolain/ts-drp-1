@@ -7725,7 +7725,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	 * field: none, so a write that drops the last entry writes no entry). Omitted: the current plan's
 	 * unconsumed records and entries (prospective sizing).
 	 * @returns Completer for original fence fields, after the original source validation/read ordering.
-	 * @param movedSources - Source-room rows whose moves the migration carried over: expired, never replaced.
+	 * @param movedSources - Source-room rows whose moves the migration, or a later source-room row, carries:
+	 * expired, never replaced.
 	 */
 	const mergedSettlementPlan = (
 		sources: readonly Pick<DisplacedSource, "authorSequence" | "intents" | "sourceObjectId" | "vertexDigest">[],
@@ -9732,6 +9733,46 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				.map((source) => source.authorSequence)
 		);
 	};
+	/**
+	 * This author's source-room rows whose move went on in a later row of the source room: replaced there, or
+	 * given back there and offered again. The later row is a source row too and carries the move; the older one
+	 * sent as well would place it twice, the second time over whatever was placed since. They expire.
+	 * @param sources - The current rebase scan.
+	 * @param current - This room's durable plan: a row it already replaced stays as it is.
+	 * @returns The source sequences.
+	 */
+	const supersededInSourceRoom = async (
+		sources: readonly DisplacedSource[],
+		current: RoomSettlementPlan | null
+	): Promise<ReadonlySet<number>> => {
+		const external = new Set(
+			sources.filter((source) => source.sourceObjectId !== undefined).map((source) => source.authorSequence)
+		);
+		if (redirectSource === undefined || external.size === 0) return new Set();
+		for (const entry of current?.entries ?? [])
+			if (
+				settlementEntrySourceRoom(entry) !== undefined &&
+				(entry.replacementSequence !== null || entry.replacementProgress !== undefined)
+			)
+				external.delete(entry.sourceSequence);
+		const plan = await redirectSource.issuanceStore.readSettlementPlan(
+			Object.freeze({ author: input.author, objectId: redirectSource.activation.decision.sourceObjectId as string })
+		);
+		const givenBack = new Set(
+			(plan?.handBacks ?? []).filter((record) => record.reissueSequence === null).map((record) => record.sourceSequence)
+		);
+		return new Set(
+			(plan?.entries ?? [])
+				.filter(
+					(entry) =>
+						settlementEntrySourceRoom(entry) === undefined &&
+						external.has(entry.sourceSequence) &&
+						(entry.replacementSequence !== null ||
+							(entry.disposition === "expire" && !givenBack.has(entry.sourceSequence)))
+				)
+				.map((entry) => entry.sourceSequence)
+		);
+	};
 	const authenticatedSettlementInheritance = (
 		sources: readonly DisplacedSource[]
 	): Promise<ReadonlyMap<number, NonNullable<RoomSettlementPlanEntry["inheritance"]>>> => {
@@ -10023,7 +10064,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			await completedSettlementSourcesPruned(current, sources),
 			expired,
 			{ handBacks: windowRecords.handBacks, reissueOrigins },
-			movedSettlementSources(sources)
+			new Set([...movedSettlementSources(sources), ...(await supersededInSourceRoom(sources, current))])
 		);
 		const priorFence =
 			current?.fenceSequence == null
