@@ -969,48 +969,52 @@ export function createV3ZoneApi(
 				});
 			delivery = openDelivery(selectedZoneId);
 			// Only the creator, which holds the finality signer, seals.
-			const policy = createV3RoomRolloverPolicy({
-				role: creatorFinalitySigner === undefined ? "member" : "creator",
-				budget: GRID_ROLLOVER_BUDGET,
-				// A later placement of a block supersedes an earlier one (the zone's displacement identity):
-				// a kept or given-back placement never lands after a newer accepted one of the same block.
-				identity: (operation) => {
-					const action = operation.action;
-					return typeof action === "string" && application.displacementPolicies[action] === "rebase"
-						? `${action}\u0000${application.displacedOperationIdentity(operation)}`
-						: undefined;
-				},
-				writerCapacity: { maxDependencies: PARAMETERS.maxDependencies, profileId: GRID_GENESIS_PROFILE.profileId },
-				hooks: {
-					publishSuccessor:
-						publishSuccessor ?? ((offer, epoch): Promise<void> => delivery?.publish(offer, epoch) ?? Promise.resolve()),
-					requestSuccessor: () => delivery?.request(),
-					// Between zones (no delivery yet) the creator is not judged unreachable.
-					creatorReachable: () => hostMigration?.epochsClosable() ?? delivery?.creatorReachable() ?? true,
-					onStatus: (status) => {
-						if (status.state === "successor-unavailable")
-							console.warn("v3 zone is waiting for the creator's next epoch; kept placements", status.kept);
-						if (status.state === "not-reaching-host")
-							console.warn(
-								`v3 zone: your moves are not reaching the host (${status.unsettledEpochs} epochs); kept placements`,
-								status.kept
-							);
-						if (status.state === "read-only")
-							console.warn(
-								"v3 zone: the host is unreachable; read-only until it is back; kept placements",
-								status.kept
-							);
+			// One policy per room: it counts that room's moves and epochs.
+			const openPolicy = (): V3RoomRolloverPolicy =>
+				createV3RoomRolloverPolicy({
+					role: creatorFinalitySigner === undefined ? "member" : "creator",
+					budget: GRID_ROLLOVER_BUDGET,
+					// A later placement of a block supersedes an earlier one (the zone's displacement identity):
+					// a kept or given-back placement never lands after a newer accepted one of the same block.
+					identity: (operation) => {
+						const action = operation.action;
+						return typeof action === "string" && application.displacementPolicies[action] === "rebase"
+							? `${action}\u0000${application.displacedOperationIdentity(operation)}`
+							: undefined;
 					},
-					// A given-back placement the room refused again for good (its state limit or admission policy).
-					onDeclined: (declined) =>
-						console.warn(
-							`v3 zone: a placement that did not reach the host was dropped: ${declined.message}`,
-							declined.operation
-						),
-					onError: (error) => console.warn("v3 zone rollover failed; it is retried", error),
-				},
-			});
-			rollover = policy;
+					writerCapacity: { maxDependencies: PARAMETERS.maxDependencies, profileId: GRID_GENESIS_PROFILE.profileId },
+					hooks: {
+						publishSuccessor:
+							publishSuccessor ??
+							((offer, epoch): Promise<void> => delivery?.publish(offer, epoch) ?? Promise.resolve()),
+						requestSuccessor: () => delivery?.request(),
+						// Between zones (no delivery yet) the creator is not judged unreachable.
+						creatorReachable: () => hostMigration?.epochsClosable() ?? delivery?.creatorReachable() ?? true,
+						onStatus: (status) => {
+							if (status.state === "successor-unavailable")
+								console.warn("v3 zone is waiting for the creator's next epoch; kept placements", status.kept);
+							if (status.state === "not-reaching-host")
+								console.warn(
+									`v3 zone: your moves are not reaching the host (${status.unsettledEpochs} epochs); kept placements`,
+									status.kept
+								);
+							if (status.state === "read-only")
+								console.warn(
+									"v3 zone: the host is unreachable; read-only until it is back; kept placements",
+									status.kept
+								);
+						},
+						// A given-back placement the room refused again for good (its state limit or admission policy).
+						onDeclined: (declined) =>
+							console.warn(
+								`v3 zone: a placement that did not reach the host was dropped: ${declined.message}`,
+								declined.operation
+							),
+						onError: (error) => console.warn("v3 zone rollover failed; it is retried", error),
+					},
+				});
+			rollover = openPolicy();
+			let policyBound = false;
 			// Decision A: this player's own room database; the shared (zoneId-only) one migrates once.
 			const { databaseName } = await prepareV3RoomPlayerDatabase({
 				application: "zone",
@@ -1048,9 +1052,9 @@ export function createV3ZoneApi(
 				issuanceDatabaseName: databaseName,
 				migrationDatabaseNamespace: `${localAuthor}:${zoneId}`,
 				objectId: zoneId,
-				onAcceptedVertex: (vertex) => policy.observe(vertex),
+				onAcceptedVertex: (vertex) => rollover?.observe(vertex),
 				// A hot Writer's move refused at the creator's capacity: seal now, it lands in the successor.
-				onIngressCapacityRefusal: (reason) => policy.refused(reason),
+				onIngressCapacityRefusal: (reason) => rollover?.refused(reason),
 				onMigrationTarget: (target, targetObjectId): void => {
 					redirectedDuringOpen = target;
 					if (sourceRoom !== undefined) retainedSourceBridges.add(sourceRoom);
@@ -1060,6 +1064,18 @@ export function createV3ZoneApi(
 					const followed = openDelivery(targetObjectId);
 					delivery = followed;
 					followed.bind(target);
+					// The source takes no more moves and its epochs say nothing about the target's.
+					const kept = rollover?.unsigned() ?? [];
+					rollover?.close();
+					const policy = openPolicy();
+					rollover = policy;
+					// A creator reopening a migrated zone seals through the source session, whose restore
+					// check holds its finality key; only a reopened source forwards moves too.
+					if (creatorFinalitySigner === undefined || sourceRoom !== undefined) {
+						policy.bind(target);
+						policyBound = true;
+					}
+					for (const operation of kept) void policy.issue(operation).catch(() => undefined);
 					tradeIntent = undefined;
 					recoveredTradeIntent = false;
 					ephemeral?.close();
@@ -1114,9 +1130,8 @@ export function createV3ZoneApi(
 				signRegisteredVertexDigest: (registeredDigest) => node.keychain.signWithLocalAuthor(registeredDigest),
 			});
 			sourceRoom = opened;
-			// A migrated source forwards issue and seal to its target, so the policy stays bound to it.
-			// Delivery is bound to the target by the redirect instead.
-			policy.bind(opened);
+			// A redirect during the open bound these to the target instead.
+			if (!policyBound) rollover.bind(opened);
 			if (redirectedDuringOpen === undefined) delivery?.bind(opened);
 			if (redirectedDuringOpen !== undefined) retainedSourceBridges.add(opened);
 			if (closeRequested) throw new Error("v3 zone closed during open");

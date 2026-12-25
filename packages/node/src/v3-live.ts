@@ -3963,6 +3963,9 @@ const v3CreatorSupersessionSinks = new WeakMap<
 	DRPNetworkNode,
 	Map<string, (vertex: V3CreatorSupersededVertex) => void>
 >();
+// A migration target waiting for its retained first epoch: the room session's sink for proof that the
+// creator has closed that epoch, per network node and stable room topic.
+const v3RetainedPrefixClosedSinks = new WeakMap<DRPNetworkNode, Map<string, () => void>>();
 const v3HandleRegistrations = new WeakMap<V3PlaneHandle, V3PlaneRegistration>();
 const preparedMigrationTargetFloors = new WeakMap<V3PlaneRegistration, Readonly<{ read(): Promise<Uint8Array> }>>();
 
@@ -9817,6 +9820,89 @@ export function bindV3CreatorSupersession(
 }
 
 /**
+ * Binds a migration target session's sink for the end of its retained bootstrap hold without the
+ * retained prefix: the creator has closed the target's first epoch, so nobody serves that prefix any
+ * more, and the room is reached by installing the creator's successor instead.
+ * @param networkNode - The room's network node.
+ * @param topic - The room's stable live topic.
+ * @param sink - The session's sink; it must not throw into ingress.
+ * @returns Unbind.
+ */
+export function bindV3RetainedPrefixClosed(networkNode: DRPNetworkNode, topic: string, sink: () => void): () => void {
+	if (typeof topic !== "string" || topic.length === 0 || typeof sink !== "function")
+		throw new TypeError("v3 retained prefix binding is invalid");
+	let byTopic = v3RetainedPrefixClosedSinks.get(networkNode);
+	if (byTopic === undefined) {
+		byTopic = new IntrinsicMap<string, () => void>();
+		v3RetainedPrefixClosedSinks.set(networkNode, byTopic);
+	}
+	const bound = byTopic;
+	ReflectApply(MapPrototypeSet, bound, [topic, sink]);
+	return (): void => {
+		if (ReflectApply(MapPrototypeGet, bound, [topic]) === sink) ReflectApply(MapPrototypeDelete, bound, [topic]);
+	};
+}
+
+/**
+ * Whether a vertex this held plane refused proves that the creator closed the plane's epoch: the
+ * creator's own signed vertex of this room in a later epoch.
+ * @param registration - The held plane.
+ * @param receivedCanonicalPreimageBytes - The refused vertex's exact preimage.
+ * @param signature - Its signature.
+ * @returns True when it does.
+ */
+function provesEpochClosed(
+	registration: V3PlaneRegistration,
+	receivedCanonicalPreimageBytes: Uint8Array,
+	signature: Uint8Array
+): boolean {
+	const creator = resolveCreatorSettlementAuthor(registration.payload.trust.trust);
+	if (creator === undefined || typeof V3_VERTEX_SUITE_ID !== "string") return false;
+	try {
+		const vertex = decodeCanonical(receivedCanonicalPreimageBytes);
+		if (!isObject(vertex)) return false;
+		const anchor = Reflect.get(vertex, "anchor");
+		const epoch = Reflect.get(vertex, "epoch");
+		return (
+			Reflect.get(vertex, "objectId") === registration.payload.provenance.objectId &&
+			Reflect.get(vertex, "author") === creator &&
+			typeof epoch === "number" &&
+			epoch > registration.payload.provenance.epoch &&
+			typeof anchor === "string" &&
+			verifyReceivedVertex({
+				domain: V3_VERTEX_DOMAIN,
+				expectedAnchor: anchor,
+				receivedCanonicalPreimageBytes,
+				resolveAuthorPublicKey: (author) => resolveV3AuthorizedAuthor(registration.authorization, author),
+				signature,
+				suiteId: V3_VERTEX_SUITE_ID,
+			}).accepted
+		);
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Ends a plane's retained bootstrap hold because its epoch is closed (see `bindV3RetainedPrefixClosed`).
+ * @param registration - The held plane.
+ */
+function releaseClosedRetainedPrefix(registration: V3PlaneRegistration): void {
+	const byTopic = v3RetainedPrefixClosedSinks.get(registration.networkNode);
+	const sink =
+		byTopic === undefined
+			? undefined
+			: (ReflectApply(MapPrototypeGet, byTopic, [registration.topic]) as (() => void) | undefined);
+	if (sink === undefined) return;
+	registration.retainedBootstrapHold = false;
+	try {
+		sink();
+	} catch {
+		// The sink must not throw into ingress.
+	}
+}
+
+/**
  * R1's synchronous screen, so the ingress hot path does not await for an ordinary member vertex: only
  * a vertex under the creator's own key, or one depending on a recorded other-incarnation vertex, can
  * be refused.
@@ -11410,6 +11496,11 @@ async function authenticateV3Ingress(
 				extractReason: extracted.reason,
 				isAuthorizedAuthor: (author) => resolveV3AuthorizedAuthor(registration.authorization, author) !== undefined,
 			});
+			if (
+				registration.retainedBootstrapHold &&
+				provesEpochClosed(registration, receivedCanonicalPreimageBytes, signature)
+			)
+				releaseClosedRetainedPrefix(registration);
 			rememberFinalIngressVerdict(registration, verdictKey, extracted.reason, strikeReason);
 			if (strikeReason !== undefined) notePeerIngressStrike(registration, captured.sender, strikeReason);
 			ingressFailureLog(extracted.reason);
@@ -28416,9 +28507,8 @@ async function readRebaseOutbox(
 			? ObjectFreeze({
 					...commonSource,
 					requiresCreatorSelection:
-						selected.row.scope.objectId !== registration.payload.provenance.objectId ||
-						(!isV3ApplicationAuthorAuthorized(registration.authorization, commonSource.author) &&
-							resolveCreatorSettlementAuthor(registration.payload.trust.trust) !== commonSource.author),
+						!isV3ApplicationAuthorAuthorized(registration.authorization, commonSource.author) &&
+						resolveCreatorSettlementAuthor(registration.payload.trust.trust) !== commonSource.author,
 					withDependencies,
 					issueReplacement,
 					issueReplacements,
@@ -28429,9 +28519,8 @@ async function readRebaseOutbox(
 			: ObjectFreeze({
 					...commonSource,
 					requiresCreatorSelection:
-						selected.row.scope.objectId !== registration.payload.provenance.objectId ||
-						(!isV3ApplicationAuthorAuthorized(registration.authorization, commonSource.author) &&
-							resolveCreatorSettlementAuthor(registration.payload.trust.trust) !== commonSource.author),
+						!isV3ApplicationAuthorAuthorized(registration.authorization, commonSource.author) &&
+						resolveCreatorSettlementAuthor(registration.payload.trust.trust) !== commonSource.author,
 					publishState: selected.row.publishState,
 					withDependencies,
 					issueReplacement,
