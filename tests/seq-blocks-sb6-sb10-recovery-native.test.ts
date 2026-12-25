@@ -5,6 +5,7 @@ import type { DurableIssueCommit, DurableIssueScope } from "@ts-drp/issuance-sto
 import { durableIssuanceSequenceBlocksForStore } from "@ts-drp/issuance-store/maintenance";
 import { AUTHOR_GAP_ACTION } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 import { Message, MessageType, V3Envelope } from "@ts-drp/types";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -811,11 +812,15 @@ describe.skipIf(INNER)("SB9: epoch-boundary rollover activation & mixed-version 
 				}) as typeof zone,
 		});
 
+		// The hook sees every database of the process. The member's recovery work goes on in the background
+		// after it installs a successor; its commits are not the creator's moves' own.
+		const memberWork = new AsyncLocalStorage<true>();
+		const asMember = <Result>(run: () => Promise<Result>): Promise<Result> => memberWork.run(true, run);
 		let activeCommits = 0;
 		let tracking = false;
 		const origExec = DatabaseSync.prototype.exec;
 		DatabaseSync.prototype.exec = function (sql: string): void {
-			if (tracking && /^\s*COMMIT\b/iu.test(sql)) activeCommits += 1;
+			if (tracking && memberWork.getStore() === undefined && /^\s*COMMIT\b/iu.test(sql)) activeCommits += 1;
 			return origExec.call(this, sql);
 		};
 
@@ -824,7 +829,7 @@ describe.skipIf(INNER)("SB9: epoch-boundary rollover activation & mixed-version 
 				authorSequenceBlocksRollout: true,
 				memberSequenceBlocksSupport: () => advertised,
 			});
-			const writer = await fixture.open(1);
+			const writer = await asMember(() => fixture.open(1));
 			linkSuccessorProtocol(creator, writer);
 			const creatorPeerId = required(fixture.roster[0]).peerId;
 
@@ -843,7 +848,7 @@ describe.skipIf(INNER)("SB9: epoch-boundary rollover activation & mixed-version 
 			const offer1 = await creator.room.exportCreatorSuccessor();
 			const cut0 = decodeCanonical(offer1.exactCanonicalCutValueBytes) as Record<string, unknown>;
 			expect(Object.hasOwn(cut0, "authorSequenceBlocks")).toBe(false);
-			await writer.room.installCreatorSuccessor({ offer: offer1, peers: [creatorPeerId] });
+			await asMember(() => writer.room.installCreatorSuccessor({ offer: offer1, peers: [creatorPeerId] }));
 
 			// Epoch 1 still stays save-then-send because old member was present at boundary!
 			activeCommits = 0;
@@ -879,9 +884,7 @@ describe.skipIf(INNER)("SB9: epoch-boundary rollover activation & mixed-version 
 			expect(oldReaderAcceptsCut(cut1)).toBe(false);
 
 			// New Writer installs Epoch 2 successor cleanly -> activates write-behind on Epoch 2!
-			await writer.room.installCreatorSuccessor({ offer: offer2, peers: [creatorPeerId] });
-			// Let writer's post-install background fence/checkpoint settle before hooking global SQLite commits.
-			await new Promise((r) => setTimeout(r, 100));
+			await asMember(() => writer.room.installCreatorSuccessor({ offer: offer2, peers: [creatorPeerId] }));
 
 			// Issue 6 normal moves on Creator in Epoch 2: move 0 reserves block, moves 1..5 make ZERO pre-send commits!
 			// The save timer does not expire within the window: a COMMIT during a move is the move's own.
