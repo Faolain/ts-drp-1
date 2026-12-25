@@ -34,6 +34,8 @@ export const env: EnvConfig = {
 	renderInfoInterval: getNumberFromEnv("VITE_RENDER_INFO_INTERVAL"),
 	discoveryInterval: getNumberFromEnv("VITE_DISCOVERY_INTERVAL"),
 	enablePrometheusMetrics: getBooleanFromEnv("VITE_ENABLE_PROMETHEUS_METRICS"),
+	iceServers: import.meta.env.VITE_ICE_SERVERS,
+	iceTransportPolicy: import.meta.env.VITE_ICE_TRANSPORT_POLICY,
 	membershipInvite: import.meta.env.VITE_MEMBERSHIP_INVITE,
 	mode: import.meta.env.MODE,
 	networkMode: import.meta.env.VITE_NETWORK_MODE,

@@ -13,6 +13,8 @@ export function readBrowserNetworkEnv(runtime: RuntimeEnvironment): BrowserNetwo
 		bootstrapPeers: readString(runtime, "VITE_BOOTSTRAP_PEERS") ?? "",
 		discoveryInterval: readNumber(runtime, "VITE_DISCOVERY_INTERVAL"),
 		enablePrometheusMetrics: readBoolean(runtime, "VITE_ENABLE_PROMETHEUS_METRICS"),
+		iceServers: readString(runtime, "VITE_ICE_SERVERS"),
+		iceTransportPolicy: readString(runtime, "VITE_ICE_TRANSPORT_POLICY"),
 		membershipInvite: readString(runtime, "VITE_MEMBERSHIP_INVITE"),
 		networkMode: readString(runtime, "VITE_NETWORK_MODE"),
 		nostrRelays: readList(runtime, "VITE_NOSTR_RELAYS"),

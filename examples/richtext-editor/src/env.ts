@@ -34,6 +34,8 @@ export const env: RichTextEnvConfig = {
 	bootstrapPeers: import.meta.env.VITE_BOOTSTRAP_PEERS ?? "",
 	discoveryInterval: getNumberFromEnv(import.meta.env.VITE_DISCOVERY_INTERVAL, 0),
 	enablePrometheusMetrics: false,
+	iceServers: import.meta.env.VITE_ICE_SERVERS,
+	iceTransportPolicy: import.meta.env.VITE_ICE_TRANSPORT_POLICY,
 	membershipInvite: import.meta.env.VITE_MEMBERSHIP_INVITE,
 	mode: import.meta.env.MODE,
 	networkMode: import.meta.env.VITE_NETWORK_MODE,
