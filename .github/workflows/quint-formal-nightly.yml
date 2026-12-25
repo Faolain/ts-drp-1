@@ -94,7 +94,9 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: main
+          # Every shard packs the same check list only from the same commit. Shards start up to an hour apart, so a
+          # branch name here would let a merge during the run leave checks that no shard runs.
+          ref: ${{ github.sha }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: "22"
@@ -113,6 +115,10 @@ jobs:
         with:
           path: ~/.quint
           key: quint-nightly-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Ensure Quint Rust evaluator binary
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/quint/ensure-evaluator.sh
       - name: Run the Quint nightly tier
         env:
           APALACHE_VERSION: "0.56.1"
