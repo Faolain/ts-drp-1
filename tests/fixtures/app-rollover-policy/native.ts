@@ -25,6 +25,9 @@ import {
 	type WireRow,
 } from "../track-m-apps/long-room-driver.js";
 
+/** A block in the Grid zone's state. */
+type BlockRow = [id: string, kind: string, x: number, y: number];
+
 // App rollover policy: each shipped application rolls its own room over. Measured on native
 // SQLite (app-rollover-ceiling-native.test.ts), one epoch admits at most 40 of the creator's own
 // moves in Canvas and Grid (the creator's issuance image), and 14 of one author's short messages
@@ -337,7 +340,7 @@ export async function playPastCeiling(
 	const stateBytes = Uint8Array.from(Buffer.from(left, "hex"));
 	const state = decodeCanonical(stateBytes) as {
 		counters?: number[][];
-		blockChunks?: { id: string; x: number }[][];
+		blockChunks?: BlockRow[][];
 	};
 	// A move the app was told was accepted and then declined at the state limit (and only such a move) leaves
 	// the accepted moves: the app was told it did not happen. Grid only (the hot writer).
@@ -364,7 +367,7 @@ export async function playPastCeiling(
 		expect(
 			state.blockChunks
 				?.flat()
-				.map((block) => block.id)
+				.map(([id]) => id)
 				.sort()
 		).toEqual(accepted.map((row) => `block-${row.role}-${row.ordinal}`).sort());
 	else {
@@ -387,16 +390,16 @@ export async function playPastCeiling(
 export function gridStateBytesWith(stateHex: string): (operation: Readonly<Record<string, unknown>>) => number {
 	const bytes = Uint8Array.from(Buffer.from(stateHex, "hex"));
 	const state = decodeCanonical(bytes) as Record<string, unknown> & {
-		blockChunks: { id: string; x: number; y: number }[][];
+		blockChunks: BlockRow[][];
 	};
 	if (encodeCanonical(state).byteLength !== bytes.byteLength) throw new TypeError("grid state does not round-trip");
 	return (operation) => {
-		const { action: _action, ...block } = operation as { action: unknown; id: string; x: number; y: number };
-		const blocks = new Map(state.blockChunks.flat().map((value) => [value.id, value]));
-		blocks.set(block.id, block);
-		const tiles = new Map<string, (typeof block)[]>();
+		const { id, kind, x, y } = operation as { id: string; kind: string; x: number; y: number };
+		const blocks = new Map(state.blockChunks.flat().map((value) => [value[0], value]));
+		blocks.set(id, [id, kind, x, y]);
+		const tiles = new Map<string, BlockRow[]>();
 		for (const value of blocks.values()) {
-			const key = Math.floor(value.x / 16) + "," + Math.floor(value.y / 16);
+			const key = Math.floor(value[2] / 16) + "," + Math.floor(value[3] / 16);
 			const chunk = tiles.get(key) ?? [];
 			chunk.push(value);
 			tiles.set(key, chunk);

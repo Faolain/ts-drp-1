@@ -25,6 +25,7 @@ import {
 	encodeZoneStateV3Canonical,
 	materializeZoneBlocks,
 	ZONE_STATE_V3_CHUNK_MAX,
+	type ZoneBlock,
 	type ZoneState,
 	zoneStateV2ToV3,
 	type ZoneStateV3,
@@ -91,7 +92,7 @@ describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
 	const WRITER_AUTHOR = "b".repeat(64);
 	const WRITER_PEER = "12D3KooWwriterGridV3";
 
-	function assertChunkInvariants(state: ZoneStateV3): void {
+	function assertChunkInvariants(state: ZoneStateV3<ZoneBlock>): void {
 		let prevMaxId: string | undefined;
 		for (const chunk of state.blockChunks) {
 			expect(chunk.length).toBeGreaterThanOrEqual(1);
@@ -112,7 +113,7 @@ describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
 		expect(v3Kernel.blueprint.runtimeProfile).toBe("ecmascript-2024-sync-shared-state-v1");
 
 		let s2: ZoneState = emptyZoneState(CREATOR_AUTHOR, CREATOR_PEER);
-		let s3: ZoneStateV3 = emptyZoneStateV3(CREATOR_AUTHOR, CREATOR_PEER);
+		let s3: ZoneStateV3<ZoneBlock> = emptyZoneStateV3(CREATOR_AUTHOR, CREATOR_PEER);
 		expect(encodeZoneStateV3Canonical(s3)).toEqual(encodeCanonical(s3));
 
 		const installRosterOp = {
@@ -243,14 +244,14 @@ describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
 		// Initial adoption under shared-state runtime profile
 		const initialAdopted = adoptSharedState(state);
 		expect(initialAdopted).toBeDefined();
-		const adoptedState = required(initialAdopted, "initial state adoption").state as ZoneStateV3;
+		const adoptedState = required(initialAdopted, "initial state adoption").state as ZoneStateV3<ZoneBlock>;
 
 		// Apply 1 single block update on the adopted 576-block state through the pure blueprint reducer
 		const nextResult = v3Kernel.blueprint.reducers.placeBlock({
 			state: adoptedState,
 			operation: { action: "placeBlock", id: "cell:12:12", kind: "gold", x: 12, y: 12 },
 			executionContext: { author: CREATOR_AUTHOR },
-		}) as { state: ZoneStateV3 };
+		}) as { state: ZoneStateV3<ZoneBlock> };
 
 		const incrementalAdopted = adoptSharedState(nextResult.state);
 		expect(incrementalAdopted).toBeDefined();
@@ -391,7 +392,9 @@ describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
 			const applied = live.apply(live.emptyState(), operation, CREATOR_AUTHOR);
 			expect(applied.state).toEqual(res.state);
 			expect(applied.output).toEqual(res.output);
-			expect(materializeZoneBlocks(res.state as ZoneStateV3)).toEqual([{ id: "cell:01:02", kind: "gold", x: 1, y: 2 }]);
+			expect(materializeZoneBlocks(res.state as ZoneStateV3<ZoneBlock>)).toEqual([
+				{ id: "cell:01:02", kind: "gold", x: 1, y: 2 },
+			]);
 		} finally {
 			rmSync(dir, { force: true, recursive: true });
 		}
