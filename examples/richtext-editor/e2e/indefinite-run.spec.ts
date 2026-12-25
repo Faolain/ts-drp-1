@@ -139,6 +139,8 @@ test("2-peer indefinite writing: >= 120 edits across >= 8 auto-rollovers on opfs
 		const creatorIssueMs: number[] = [];
 		const memberIssueMs: number[] = [];
 		let maxCanonicalBytes = 0;
+		// Characters written minus characters deleted: what both pages show once every accepted edit reached them.
+		let expectedLength = 0;
 
 		for (let round = 0; round < 52; round += 1) {
 			const c1 = await creatorPage.evaluate((r) => {
@@ -148,18 +150,22 @@ test("2-peer indefinite writing: >= 120 edits across >= 8 auto-rollovers on opfs
 				return api.applyEdit({ kind: "insert", offset: text.length, text: `C${r} ` });
 			}, round);
 			creatorIssueMs.push(c1.issueMs);
+			expectedLength += `C${round} `.length;
 
 			// Delete a small prefix periodically so tombstones are created and compacted across epochs!
-			const c2 = await creatorPage.evaluate((r) => {
+			const c2 = await creatorPage.evaluate(async (r) => {
 				const api = window.__richtextDebug;
 				if (api === undefined) throw new Error("creator API missing");
 				const text = api.snapshot().visibleText;
 				if (text.length > 80) {
-					return api.applyEdit({ kind: "delete", start: 0, end: 3 });
+					return { ...(await api.applyEdit({ kind: "delete", start: 0, end: 3 })), lengthChange: -3 };
 				}
-				return api.applyEdit({ kind: "insert", offset: text.length, text: `c${r}.` });
+				const added = `c${r}.`;
+				const issued = await api.applyEdit({ kind: "insert", offset: text.length, text: added });
+				return { ...issued, lengthChange: added.length };
 			}, round);
 			creatorIssueMs.push(c2.issueMs);
+			expectedLength += c2.lengthChange;
 
 			if (round < 30) {
 				const m1 = await memberPage.evaluate((r) => {
@@ -169,17 +175,24 @@ test("2-peer indefinite writing: >= 120 edits across >= 8 auto-rollovers on opfs
 					return api.applyEdit({ kind: "insert", offset: text.length, text: `M${r} ` });
 				}, round);
 				memberIssueMs.push(m1.issueMs);
+				expectedLength += `M${round} `.length;
 
-				const m2 = await memberPage.evaluate((r) => {
+				const m2 = await memberPage.evaluate(async (r) => {
 					const api = window.__richtextDebug;
 					if (api === undefined) throw new Error("member API missing");
 					const text = api.snapshot().visibleText;
 					if (r % 5 === 0 && text.length >= 6) {
-						return api.applyEdit({ kind: "addMark", start: 0, end: 4, markType: "bold" });
+						return {
+							...(await api.applyEdit({ kind: "addMark", start: 0, end: 4, markType: "bold" })),
+							lengthChange: 0,
+						};
 					}
-					return api.applyEdit({ kind: "insert", offset: text.length, text: `m${r}.` });
+					const added = `m${r}.`;
+					const issued = await api.applyEdit({ kind: "insert", offset: text.length, text: added });
+					return { ...issued, lengthChange: added.length };
 				}, round);
 				memberIssueMs.push(m2.issueMs);
+				expectedLength += m2.lengthChange;
 			}
 
 			if (round % 8 === 7) {
@@ -215,15 +228,27 @@ test("2-peer indefinite writing: >= 120 edits across >= 8 auto-rollovers on opfs
 		const finalRoll = await creatorPage.evaluate(() => window.__richtextDebug?.triggerRollover());
 		expect(finalRoll?.tombstonesAfter).toBe(0);
 
-		const [finalCreator, finalMember] = await Promise.all([
-			readSnapshot(creatorPage, true),
-			readSnapshot(memberPage, true),
-		]);
+		// Equal texts do not show yet that every edit arrived: one that met a closing epoch is on neither page until its
+		// writer issues it again in the next epoch, and if that one closes too, in the one after the 30 s idle rollover.
+		const readBoth = (): Promise<[RichTextRoomSnapshot, RichTextRoomSnapshot]> =>
+			Promise.all([readSnapshot(creatorPage, true), readSnapshot(memberPage, true)]);
+		await expect
+			.poll(
+				async () => {
+					const [cSnap, mSnap] = await readBoth();
+					return {
+						textLength: cSnap.visibleText.length,
+						textMatch: cSnap.visibleText === mSnap.visibleText,
+						marksMatch: JSON.stringify(cSnap.marks) === JSON.stringify(mSnap.marks),
+					};
+				},
+				{ timeout: 90_000 }
+			)
+			.toEqual({ textLength: expectedLength, textMatch: true, marksMatch: true });
+		const [finalCreator, finalMember] = await readBoth();
 		expect(finalCreator.epoch).toBeGreaterThanOrEqual(8);
 		expect(finalCreator.tombstones).toBe(0);
 		expect(finalCreator.canonicalStateBytes).toBeLessThan(16_384);
-		expect(finalMember.visibleText).toBe(finalCreator.visibleText);
-		expect(finalMember.marks).toEqual(finalCreator.marks);
 
 		const median = (arr: readonly number[]): number => {
 			const sorted = [...arr].sort((a, b) => a - b);
