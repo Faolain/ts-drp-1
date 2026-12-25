@@ -1493,6 +1493,7 @@ const creatorTerminalMigrationSourceHandoffs = new WeakMap<
 		readonly historicalIssuance?: HistoricalIssuanceContext;
 		readonly bootstrapOperationBytes?: Uint8Array;
 		readonly migrationTarget: Readonly<{ objectId: string; epoch: 0; anchorDigest: string; blueprintDigest: string }>;
+		readonly olderAuthorities: ReadonlyMap<string, V3LiveAuthorization>;
 	}>
 >();
 const creatorSuccessorRecoveredDeliveries = new WeakMap<
@@ -13001,6 +13002,11 @@ interface V3DisplacedSourceAuthority {
 	readonly issuanceScope?: DurableIssueScope;
 	readonly issuanceStore?: DurableIssuanceStore;
 	readonly liveJournalStore?: DurableLiveJournalStore;
+	/**
+	 * A migration source that had rolled over: the authority of each earlier source epoch its plane held,
+	 * by source epoch and anchor. An own row signed there and still owed moves with the author.
+	 */
+	readonly olderAuthorities?: ReadonlyMap<string, V3LiveAuthorization>;
 	readonly pinnedGenesisAnchorDigest: string;
 	readonly prepared: PreparedV3LivePayload;
 }
@@ -16057,11 +16063,23 @@ export async function prepareV3TerminalMigrationSource(
 	const capability = ObjectFreeze({}) as PreparedV3Live;
 	preparedV3LiveAuthority.set(capability, registration.payload);
 	const history = registration.historicalIssuance;
+	const olderAuthorities = new Map<string, V3LiveAuthorization>();
+	for (const [key, record] of registration.settlementSourceAuthorities ?? [])
+		olderAuthorities.set(key, record.authorization);
+	for (const older of [registration.displacedSource, ...(registration.olderDisplacedSources ?? [])]) {
+		if (older === undefined || older.prepared.provenance.objectId !== registration.payload.provenance.objectId)
+			continue;
+		olderAuthorities.set(
+			`${older.prepared.provenance.epoch}\n${older.prepared.provenance.anchorDigest}`,
+			older.authorization
+		);
+	}
 	if (migrationTarget === undefined) throw new TypeError("migration source authenticated target is unavailable");
 	creatorTerminalMigrationSourceHandoffs.set(
 		capability,
 		ObjectFreeze({
 			migrationTarget,
+			olderAuthorities,
 			...(history === undefined
 				? {}
 				: {
@@ -21394,7 +21412,12 @@ async function recoverV3LiveReplica(
 					return recoveryFailure("authorization-rejected", "v3 displaced source authority does not match");
 				}
 				displacedSource = ObjectFreeze({
-					...(migrationHandoff === undefined ? {} : { migrationTarget: migrationHandoff.migrationTarget }),
+					...(migrationHandoff === undefined
+						? {}
+						: {
+								migrationTarget: migrationHandoff.migrationTarget,
+								olderAuthorities: migrationHandoff.olderAuthorities,
+							}),
 					...(sourceHistory === undefined ? {} : { historicalIssuance: sourceHistory }),
 					activationVertexDigest: crossSource.activationVertexDigest,
 					authorization: sourceAuthorization,
@@ -27470,8 +27493,15 @@ function deriveOwnedReplacement(
 		displaced !== undefined &&
 		displaced.prepared.provenance.epoch === admitted.epoch &&
 		displaced.prepared.provenance.anchorDigest === admitted.anchor;
+	// A row of a migration source is looked up in what that source's own plane held, never in this room's
+	// records: the two rooms' epochs are unrelated.
+	const external = selected.row.scope.objectId !== registration.payload.provenance.objectId;
 	const recorded =
-		selected.kind === "current" || displacedMatches ? undefined : settlementSourceAuthorityFor(registration, admitted);
+		selected.kind === "current" || displacedMatches
+			? undefined
+			: external
+				? displaced?.olderAuthorities?.get(`${admitted.epoch}\n${admitted.anchor}`)
+				: settlementSourceAuthorityFor(registration, admitted);
 	const source =
 		selected.kind === "current" || recorded !== undefined ? undefined : displacedSourceFor(registration, admitted);
 	let original = selected.kind === "current" || recorded !== undefined ? registration.payload : source?.prepared;
@@ -27482,7 +27512,7 @@ function deriveOwnedReplacement(
 			(selected.authenticated.admitted.epoch !== original.provenance.epoch ||
 				selected.authenticated.admitted.anchor !== original.provenance.anchorDigest))
 	) {
-		const historical = registration.historicalIssuance;
+		const historical = external ? displaced?.historicalIssuance : registration.historicalIssuance;
 		const acl =
 			historical === undefined
 				? undefined
