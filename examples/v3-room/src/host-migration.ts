@@ -613,9 +613,7 @@ export function createV3RoomHostMigrationChannel(
 		},
 		onPeerConnected: (listener: (peerId: string) => void): (() => void) =>
 			node.networkNode.subscribeToPeerConnections?.((peerId) => {
-				if (bootstrapPeers.has(peerId)) return;
-				if (roomPeers !== undefined && !roomPeers().includes(peerId)) return;
-				listener(peerId);
+				if (!bootstrapPeers.has(peerId)) listener(peerId);
 			}) ?? ((): void => undefined),
 		onPeerDisconnected: (listener: (peerId: string) => void): (() => void) =>
 			node.networkNode.subscribeToPeerDisconnects?.((peerId) => {
@@ -1664,6 +1662,8 @@ export function createV3RoomHostMigrationController(
 	const handlePeerConnected = (peerId: string): void => {
 		epochsClosable();
 		if (closed || peerId === localPeerId || isInfrastructure(peerId)) return;
+		// Not known as a peer of this room yet: its room subscription follows the connection, and a heartbeat greets it.
+		if (!input.channel.peers().includes(peerId)) return;
 		const existing = knownPeers.get(peerId);
 		if (existing !== undefined) {
 			existing.connected = true;
