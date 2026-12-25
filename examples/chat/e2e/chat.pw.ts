@@ -11,9 +11,13 @@ test.beforeEach(async ({ request, context }) => {
 });
 
 test("two modular peers join a room and exchange a message", async ({ browser }) => {
+	// Four page starts, and on a cold start the servers' first compile, take most of the default 45 s.
+	test.setTimeout(90_000);
 	const creatorContext = await browser.newContext();
 	const joinerContext = await browser.newContext();
-	await installGridRoomHeadAuthority([creatorContext, joinerContext], HEAD_FACTORY);
+	// Two people, two accounts: the creator's rollover must not move the joiner's own record of the room.
+	await installGridRoomHeadAuthority([creatorContext], HEAD_FACTORY);
+	await installGridRoomHeadAuthority([joinerContext], HEAD_FACTORY, "create-then-reopen");
 	const creator = await creatorContext.newPage();
 	const joiner = await joinerContext.newPage();
 	const pageErrors: string[] = [];
@@ -86,6 +90,20 @@ test("two modular peers join a room and exchange a message", async ({ browser })
 		await expect(joiner.locator(".message-content")).toHaveText([
 			"hello from the creator",
 			"continued after recipient reopen",
+		]);
+
+		// The creator reloads too: it is still the creator, so its messages go out.
+		await creator.reload();
+		await waitForChatControls(creator);
+		await creator.locator("#roomInput").fill(invite);
+		await creator.locator("#joinRoom").click();
+		await expect(creator.locator(".message")).toHaveCount(2);
+		await creator.locator("#messageInput").fill("continued after creator reopen");
+		await creator.locator("#sendMessage").click();
+		await expect(joiner.locator(".message-content")).toHaveText([
+			"hello from the creator",
+			"continued after recipient reopen",
+			"continued after creator reopen",
 		]);
 		expect(pageErrors).toEqual([]);
 	} finally {

@@ -14,6 +14,8 @@ import {
 } from "@ts-drp/types";
 
 const RESERVATION_LIFETIME_MS = 60_000;
+/** The longest wait between dials to a peer that lookups still find but no dial reaches. Below the lifetime above. */
+const FAILED_DIAL_RETRY_MAX_MS = 30_000;
 
 const ROLE_PROFILES = Object.freeze({
 	browser: Object.freeze({ maxConnections: 48, maxParallelDials: 6 }),
@@ -80,7 +82,11 @@ interface Reservation {
 interface Authorization {
 	readonly key: string;
 	charged: boolean;
+	/** Dials in progress that were charged to this authorization. */
+	dials: number;
 	discoveryPermit: boolean;
+	/** When the first and the last dial failed; a connection ends the authorization. */
+	failed?: Readonly<{ firstMs: number; lastMs: number }>;
 	kind: "explicit" | "selected";
 	reusable: boolean;
 	readonly tickets: Set<symbol>;
@@ -104,6 +110,7 @@ interface ExplicitDialClaim {
 }
 
 interface PrequeueAdmission {
+	readonly charged?: readonly Authorization[];
 	readonly claim?: ExplicitDialClaim;
 	readonly nestedKey?: string;
 }
@@ -342,7 +349,7 @@ export function createConnectionAdmissionController(
 		kind: Authorization["kind"],
 		discoveryPermit = false,
 		reusable = false
-	): Authorization => ({ charged: false, discoveryPermit, key, kind, reusable, tickets: new Set() });
+	): Authorization => ({ charged: false, dials: 0, discoveryPermit, key, kind, reusable, tickets: new Set() });
 
 	const findAuthorization = (keys: readonly string[]): Authorization | undefined => {
 		for (const key of keys) {
@@ -403,7 +410,7 @@ export function createConnectionAdmissionController(
 				authorization.tickets.delete(token);
 				chargeAuthorization(authorization);
 			}
-			return { claim };
+			return { charged: claim.issued.map(({ authorization }) => authorization), claim };
 		}
 		if (!claim.outerUsed || keys.length !== 1) return undefined;
 		const [key] = keys;
@@ -466,9 +473,11 @@ export function createConnectionAdmissionController(
 				chargeAuthorization(authorization);
 			}
 		}
+		const charged = pending.map(({ authorization }) => authorization);
 		return nestedRouteKeys.length === 0
-			? {}
+			? { charged }
 			: {
+					charged,
 					claim: {
 						issued: [],
 						nestedKeys: new Set(nestedRouteKeys),
@@ -668,7 +677,26 @@ export function createConnectionAdmissionController(
 		addReconnectLease(`peer:${connection.remotePeer}`);
 	};
 
-	const admitDiscoveredPeers = (peerIds: readonly PeerId[], addresses: readonly Multiaddr[]): boolean => {
+	// Whether the authorization is only the unit that a failed dial holds until its deadline.
+	const isFailedDial = (authorization: Authorization | undefined): authorization is Authorization =>
+		authorization !== undefined &&
+		authorization.charged &&
+		authorization.dials === 0 &&
+		authorization.tickets.size === 0 &&
+		!authorization.reusable &&
+		!priorityAuthorizations.has(authorization);
+
+	// A peer that left stays discoverable for a while, and each lookup would dial it again. The longer it has been
+	// unreachable, the longer the wait: a peer that only reloaded is reached within half the time it was away.
+	const isRetryDue = ({ failed }: Authorization): boolean =>
+		failed === undefined ||
+		performance.now() - failed.lastMs >= Math.min((failed.lastMs - failed.firstMs) / 2, FAILED_DIAL_RETRY_MAX_MS);
+
+	const admitDiscoveredPeers = (
+		peerIds: readonly PeerId[],
+		addresses: readonly Multiaddr[],
+		retryFailed: boolean
+	): boolean => {
 		if (stopped || addresses.length === 0 || peerIds.length === 0) {
 			denied++;
 			return false;
@@ -676,24 +704,37 @@ export function createConnectionAdmissionController(
 		const keys = [...new Set(peerIds.map((peerId) => `peer:${peerId}`))];
 		if (keys.some((key) => attachedHost?.peerId.toString() === key.slice(5))) return false;
 		const missing = keys.filter((key) => !hasLivePeer([key]) && !authorizations.has(key));
-		if (missing.length === 0) {
+		// Addresses that a lookup found for a peer replace what the failed dial went by. The new dial takes over its unit.
+		const failed = retryFailed
+			? keys.flatMap((key) => {
+					const authorization = authorizations.get(key);
+					return !hasLivePeer([key]) && isFailedDial(authorization) && isRetryDue(authorization) ? [authorization] : [];
+				})
+			: [];
+		if (missing.length === 0 && failed.length === 0) {
 			return keys.some((key) => {
 				const authorization = authorizations.get(key);
 				return (
 					!hasLivePeer([key]) &&
-					authorization?.kind === "selected" &&
-					authorization.discoveryPermit &&
-					!authorization.charged
+					(authorization?.reusable === true ||
+						(authorization?.kind === "selected" && authorization.discoveryPermit && !authorization.charged))
 				);
 			});
 		}
 		const discoveryCeiling = budget.maxConnections - budget.maxParallelDials;
 		if (
-			selectionOccupancy() + missing.length > discoveryCeiling ||
+			selectionOccupancy() + missing.length + failed.filter(({ kind }) => kind !== "selected").length >
+				discoveryCeiling ||
 			occupancy() + missing.length > budget.maxConnections
 		) {
 			denied++;
 			return false;
+		}
+		for (const authorization of failed) {
+			authorization.charged = false;
+			authorization.discoveryPermit = true;
+			authorization.kind = "selected";
+			scheduleAuthorizationExpiry(authorization);
 		}
 		for (const key of missing) {
 			const authorization = createAuthorization(key, "selected", true);
@@ -797,8 +838,8 @@ export function createConnectionAdmissionController(
 		addLifecycleTarget: (target): void => {
 			for (const key of targetKeys(target)) lifecycleTargets.add(key);
 		},
-		admitDiscoveredPeers,
-		admitDiscoveredPeer: (peerId, addresses): boolean => admitDiscoveredPeers([peerId], addresses),
+		admitDiscoveredPeers: (peerIds, addresses): boolean => admitDiscoveredPeers(peerIds, addresses, true),
+		admitDiscoveredPeer: (peerId, addresses): boolean => admitDiscoveredPeers([peerId], addresses, false),
 		attach: (host): void => {
 			if (stopped) throw new Error("connection admission controller is stopped");
 			if (attachedHost !== undefined) throw new Error("connection admission controller is already attached");
@@ -1030,11 +1071,17 @@ export function createConnectionAdmissionController(
 					};
 					arguments_[1] = bindTransportPermit(arguments_[1], permit);
 					if (admission.nestedKey !== undefined) incrementNestedPermit(admission.nestedKey);
+					for (const authorization of admission.charged ?? []) authorization.dials++;
 					try {
 						return (await Reflect.apply(original, target, arguments_)) as unknown;
 					} finally {
 						if (admission.nestedKey !== undefined) decrementNestedPermit(admission.nestedKey);
 						clearTransportPermit(permit);
+						const lastMs = performance.now();
+						for (const authorization of admission.charged ?? []) {
+							authorization.dials--;
+							authorization.failed = { firstMs: authorization.failed?.firstMs ?? lastMs, lastMs };
+						}
 					}
 				},
 				writable: true,

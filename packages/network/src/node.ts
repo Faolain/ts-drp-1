@@ -1004,10 +1004,11 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 				}
 				let connection: Connection | undefined;
 				try {
+					// The newest one: after a page reload the earlier connection stays open, but nobody answers on it.
 					connection = this._node
 						.getConnections(peerIdFromString(peerId))
 						.filter(({ status, limits }) => status === "open" && limits === undefined)
-						.sort((left, right) => left.id.localeCompare(right.id))[0];
+						.at(-1);
 				} catch {
 					connection = undefined;
 				}
@@ -2858,7 +2859,11 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 					try {
 						await this._node?.dial(group.addresses.length === 1 ? group.addresses[0] : [...group.addresses]);
 					} catch (error) {
-						log.error("::connect:group:", error);
+						if (this._isReachedDespite(error, group.peerId)) {
+							log.debug("::connect:group: peer already reached by another connection", error);
+						} else {
+							log.error("::connect:group:", error);
+						}
 					}
 				})
 			);
@@ -2866,6 +2871,23 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 		} catch (e) {
 			log.error("::connect:", e);
 		}
+	}
+
+	/**
+	 * Whether a failed dial left the peer connected anyway. Two cases:
+	 * - the peer's own dial to us won, so a direct connection is open although ours failed;
+	 * - our dial got through, but libp2p closed the new connection as a duplicate of an open one. It hands that open
+	 *   connection only to the first caller sharing the dial; the others get a ConnectionClosedError.
+	 * A relayed connection alone doesn't count in the first case: failing to get a direct one leaves the peer worse off.
+	 * @param error - The dial failure.
+	 * @param peerId - The dialed peer.
+	 * @returns True when the failure needs no report.
+	 */
+	private _isReachedDespite(error: unknown, peerId: PeerId): boolean {
+		const discardedAfterOpening = error instanceof Error && error.name === "ConnectionClosedError";
+		return (this._node?.getConnections(peerId) ?? []).some(
+			({ limits, status }) => status === "open" && (limits === undefined || discardedAfterOpening)
+		);
 	}
 
 	/**

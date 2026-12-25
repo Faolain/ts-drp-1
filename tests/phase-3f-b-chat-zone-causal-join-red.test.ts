@@ -567,7 +567,7 @@ describe("Phase 3f-b real chat and zone causalJoin composition RED", () => {
 				expect(entrySession.openOptions.at(-1)).toEqual({
 					maxMessageBytes: 65_536,
 					maxSequencedKeys: 9,
-					maxSequencedSenders: 2,
+					maxSequencedSenders: 8,
 					wireVersion: 4,
 				});
 				expect(entrySession.openCommittedProjection.at(-1)).toBe(true);

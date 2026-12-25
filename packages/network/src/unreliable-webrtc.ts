@@ -698,7 +698,10 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 	readonly #maxLinks: number;
 	readonly #links = new Map<string, ActiveLink>();
 	readonly #pendingReplacementLinks = new Map<string, ActiveLink>();
-	readonly #pendingLinkAborts = new Map<string, AbortController>();
+	readonly #pendingLinkAborts = new Map<
+		string,
+		Readonly<{ connection: AuthenticatedWebRtcConnection; controller: AbortController }>
+	>();
 	readonly #pendingLinks = new Map<string, Promise<ActiveLink | undefined>>();
 	readonly #pendingPeerConnections = new Map<RTCPeerConnection, PendingPeerConnection>();
 	readonly #readiness = new Map<ActiveLink, LinkReadiness>();
@@ -935,7 +938,15 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 			}
 		}
 		const pending = this.#pendingLinks.get(peerId);
-		if (pending !== undefined) return staleOpen ? existing : pending;
+		if (pending !== undefined) {
+			const asked = this.#pendingLinkAborts.get(peerId)?.connection;
+			if (asked !== undefined && connection !== undefined && !this.#sameConnection(asked, connection)) {
+				// The peer connected again since this setup asked it: a reloaded page leaves its earlier connection
+				// open but silent for many seconds. Stop waiting for that one; the retry asks over the new one.
+				this.#abortPendingLink(peerId, new Error("unreliable WebRTC peer connected again"));
+			}
+			return staleOpen ? existing : pending;
+		}
 		if (staleOpen && this.#retiringLinks.has(peerId)) return existing;
 		this.#pruneReplacementAdmissions();
 		if (
@@ -950,7 +961,7 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 		if (staleOpen && this.#retryLinks.has(peerId)) return existing;
 		const deadlineAt = Date.now() + SETUP_TIMEOUT_MS;
 		const setupAbort = new AbortController();
-		this.#pendingLinkAborts.set(peerId, setupAbort);
+		this.#pendingLinkAborts.set(peerId, { connection, controller: setupAbort });
 		const setup = withDeadline(
 			(signal) => this.#initiate(connection, AbortSignal.any([signal, setupAbort.signal]), deadlineAt),
 			deadlineAt - Date.now()
@@ -962,7 +973,7 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 				return undefined;
 			})
 			.finally(() => {
-				if (this.#pendingLinkAborts.get(peerId) === setupAbort) this.#pendingLinkAborts.delete(peerId);
+				if (this.#pendingLinkAborts.get(peerId)?.controller === setupAbort) this.#pendingLinkAborts.delete(peerId);
 			});
 		this.#pendingLinks.set(peerId, setup);
 		if (staleOpen) {
@@ -978,11 +989,16 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 		}
 	}
 
+	/**
+	 * The peer's newest connection: after a page reload the earlier one stays open, but nobody answers on it.
+	 * @param peerId - The remote peer.
+	 * @returns The connection to ask over, if there is one.
+	 */
 	#connectionFor(peerId: string): AuthenticatedWebRtcConnection | undefined {
 		return this.#signaling
 			.connections()
 			.filter((connection) => connection.remotePeerId === peerId && connection.transport === "webrtc")
-			.sort((left, right) => left.id.localeCompare(right.id))[0];
+			.sort((left, right) => right.generation - left.generation)[0];
 	}
 
 	#createPeerConnection(): RTCPeerConnection {
@@ -1893,7 +1909,7 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 	}
 
 	#abortPendingLink(peerId: string, error: Error): void {
-		const controller = this.#pendingLinkAborts.get(peerId);
+		const controller = this.#pendingLinkAborts.get(peerId)?.controller;
 		if (controller === undefined || controller.signal.aborted) return;
 		controller.abort(error);
 	}
@@ -1962,6 +1978,10 @@ export function createDRPUnreliableWebRtcOwner(input: UnreliableOwnerOptions): D
 
 /**
  * Extract bounded, address-free RTC evidence for diagnostics and browser acceptance.
+ *
+ * Several candidate pairs can be nominated and succeeded at once, and each browser picks its own sending
+ * pair, so one connection may send on one pair and receive on another. The path is read from the pair the
+ * browser says it selected; the byte counts cover every pair of that same kind (relayed or not).
  * @param pc Exact peer connection whose statistics are sampled.
  * @returns Sanitized selected-pair and data-channel evidence.
  */
@@ -1973,27 +1993,35 @@ export async function extractSanitizedRtcEvidence(pc: RTCPeerConnection): Promis
 	readonly selectedPairId: string;
 }> {
 	const stats = await pc.getStats();
-	const pair = [...stats.values()].find(
-		(value) =>
-			value.type === "candidate-pair" &&
-			((value as RTCIceCandidatePairStats).nominated === true ||
-				(value as RTCIceCandidatePairStats).state === "succeeded")
-	) as (RTCIceCandidatePairStats & { localCandidateId?: string; remoteCandidateId?: string }) | undefined;
+	const values = [...stats.values()] as (RTCStats & Record<string, unknown>)[];
+	const selectedId = values.find(
+		({ selectedCandidatePairId, type }) => type === "transport" && selectedCandidatePairId
+	)?.selectedCandidatePairId;
+	const pairs = values.filter(({ type }) => type === "candidate-pair") as unknown as (RTCIceCandidatePairStats & {
+		readonly selected?: boolean;
+	})[];
+	// Firefox reports `selected` on the pair instead of naming it on the transport.
+	const pair =
+		pairs.find(({ id }) => id === selectedId) ??
+		pairs.find(({ selected }) => selected === true) ??
+		pairs.find(({ nominated, state }) => nominated === true || state === "succeeded");
 	if (pair === undefined) throw new Error("selected RTC candidate pair missing");
-	const candidateTypes = [pair.localCandidateId, pair.remoteCandidateId].map((id) => {
-		if (id === undefined) throw new Error("selected RTC pair omitted a candidate ID");
-		const type = stats.get(id)?.candidateType;
+	const typesOf = ({ localCandidateId, remoteCandidateId }: RTCIceCandidatePairStats): readonly unknown[] =>
+		[localCandidateId, remoteCandidateId].map((id) => stats.get(id)?.candidateType);
+	const candidateTypes = typesOf(pair).map((type) => {
 		if (type !== "host" && type !== "prflx" && type !== "relay" && type !== "srflx") {
 			throw new Error(`selected RTC pair reported unsupported candidate type ${String(type)}`);
 		}
 		return type;
 	});
+	const relayed = candidateTypes.includes("relay");
+	const carrying = pairs.filter((candidate) => typesOf(candidate).includes("relay") === relayed);
 	const dataChannelOpen = [...stats.values()].some(
 		(value) => value.type === "data-channel" && (value as { state?: string }).state === "open"
 	);
 	return Object.freeze({
-		bytesReceived: pair.bytesReceived ?? 0,
-		bytesSent: pair.bytesSent ?? 0,
+		bytesReceived: carrying.reduce((total, { bytesReceived }) => total + (bytesReceived ?? 0), 0),
+		bytesSent: carrying.reduce((total, { bytesSent }) => total + (bytesSent ?? 0), 0),
 		candidateTypes,
 		dataChannelOpen: dataChannelOpen || pc.sctp?.transport.state === "connected",
 		selectedPairId: pair.id,

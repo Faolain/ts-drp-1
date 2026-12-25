@@ -1,4 +1,4 @@
-import type { BrowserContext } from "@playwright/test";
+import type { BrowserContext, Page } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -83,11 +83,11 @@ async function installNativeRoomHeadAuthority(
 	const genesisByObject = new Map<string, string>();
 	const capabilities = new Map<
 		number,
-		{ context: BrowserContext; scope: V3RoomHeadScope; native: NodeRoomHeadAuthority }
+		{ context: BrowserContext; page: Page; scope: V3RoomHeadScope; native: NodeRoomHeadAuthority }
 	>();
 	const handles = new Map<
 		number,
-		{ context: BrowserContext; value: NativeReadReservation | RoomHeadRetirementObservation }
+		{ capability: number; context: BrowserContext; value: NativeReadReservation | RoomHeadRetirementObservation }
 	>();
 	const liveContexts = new Set(contexts);
 	let nextId = 0;
@@ -126,6 +126,17 @@ async function installNativeRoomHeadAuthority(
 					() => admitted.delete(task)
 				);
 				return task;
+			};
+			// A page that is reloaded takes its locks with it, as a browser's own account store does. Kept here, a
+			// reservation the old document held would refuse every later write of the new one.
+			const leaveDocument = async (page: Page): Promise<void> => {
+				const stale = [...capabilities].filter(([, c]) => c.page === page);
+				for (const [id] of stale) capabilities.delete(id);
+				const ids = new Set(stale.map(([id]) => id));
+				const held = [...handles].filter(([, h]) => ids.has(h.capability));
+				for (const [id] of held) handles.delete(id);
+				await Promise.allSettled(held.map(([, h]) => h.value.release()));
+				await Promise.all(stale.map(([, c]) => c.native.close()));
 			};
 			const cleanup = (): Promise<void> => {
 				accepting = false; // Revoke new binding admissions before joining old work.
@@ -184,7 +195,10 @@ async function installNativeRoomHeadAuthority(
 			context.on("close", () => {
 				void cleanup().catch(() => undefined);
 			});
-			await context.exposeBinding("__gridTestOpenAuthority", (_source, open: V3ZoneRoomHeadOpenContext) =>
+			await context.exposeBinding("__gridTestDocumentStarted", ({ frame, page }) =>
+				frame === page.mainFrame() ? admittedCall(() => leaveDocument(page)) : undefined
+			);
+			await context.exposeBinding("__gridTestOpenAuthority", ({ page }, open: V3ZoneRoomHeadOpenContext) =>
 				admittedCall(() => {
 					const invite: unknown =
 						typeof open.creatorInvite === "string"
@@ -221,10 +235,18 @@ async function installNativeRoomHeadAuthority(
 					// Reopen is native mode=rw, not existence-based permission to create.
 					const native = createNodeRoomHeadAuthority({ filename, initialization });
 					const capability = ++nextId;
-					capabilities.set(capability, { context, scope, native });
+					capabilities.set(capability, { context, page, scope, native });
 					return { capability, initialization };
 				})
 			);
+			const keep = async (
+				handle: number,
+				capability: number,
+				value: NativeReadReservation | RoomHeadRetirementObservation
+			): Promise<void> => {
+				if (capabilities.has(capability)) handles.set(handle, { capability, context, value });
+				else await value.release(); // Its document left while the lock was being taken.
+			};
 			await context.exposeBinding("__gridTestAuthorityCall", (_source, request: Call) =>
 				admittedCall(async () => {
 					const c = capabilities.get(request.capability);
@@ -254,13 +276,13 @@ async function installNativeRoomHeadAuthority(
 						case "acquireNativeReadReservation": {
 							const value = await c.native.acquireNativeReadReservation(request.input),
 								handle = ++nextId;
-							handles.set(handle, { context, value });
+							await keep(handle, request.capability, value);
 							return { handle };
 						}
 						case "acquireRetirementControl": {
 							const value = await c.native.acquireRetirementControl(request.input),
 								handle = ++nextId;
-							handles.set(handle, { context, value });
+							await keep(handle, request.capability, value);
 							return { handle, ...wirePoint(value) };
 						}
 					}
@@ -316,7 +338,9 @@ async function installNativeRoomHeadAuthority(
 						): Promise<{ capability: number; initialization: V3RoomHeadAuthority["initialization"] }>;
 						__gridTestAuthorityCall(request: unknown): Promise<unknown>;
 						__gridTestNativeHandleCall(request: unknown): Promise<unknown>;
+						__gridTestDocumentStarted(): Promise<void>;
 					};
+					void host.__gridTestDocumentStarted();
 					const capturePoint = (wire: WirePoint): Point => {
 						if (
 							!Array.isArray(wire.exactCanonicalImageBytes) ||

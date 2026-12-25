@@ -518,6 +518,9 @@ export function createV3RoomSuccessorDelivery(
 	let latest: Readonly<{ successorEpoch: number; bytes: Uint8Array }> | undefined;
 	const known = new Set<string>();
 	const answeredAt = new Map<string, number>();
+	// Creator: the requests that arrived while this page was still opening its room. A member asks as soon as
+	// a reloaded creator connects, which is before the room is open, and asks again only after a poll.
+	const early = new Map<string, Uint8Array>();
 	// Member: when it last answered each peer's member-view request (creator restore currency).
 	const viewAnsweredAt = new Map<string, number>();
 	// Member: a request inside the rate limit is answered when the limit passes, never dropped.
@@ -775,6 +778,10 @@ export function createV3RoomSuccessorDelivery(
 		}
 		if (frame.kind === "request") {
 			if (role !== "creator") return;
+			if (room === undefined) {
+				if (early.size < KNOWN_PEERS_MAX || early.has(sender)) early.set(sender, bytes);
+				return;
+			}
 			remember(sender);
 			if (frame.full !== ownStorage()) tellStorage(sender);
 			if (frame.epoch < epoch() && (latest?.successorEpoch ?? 0) < epoch()) {
@@ -944,6 +951,8 @@ export function createV3RoomSuccessorDelivery(
 			}),
 	});
 
+	if (role === "creator") unsubscribe.push(channel.listen(receive));
+
 	return Object.freeze({
 		role,
 		creatorMemberView,
@@ -952,8 +961,17 @@ export function createV3RoomSuccessorDelivery(
 			if (closed) return;
 			room = selected;
 			observeV3DeliveryBind(role, selected, () => ({ ...stats }));
-			unsubscribe.push(channel.listen(receive));
-			if (role === "member") {
+			if (role === "creator") {
+				for (const [peerId, bytes] of early) receive(peerId, bytes);
+				early.clear();
+				const stop = selected.onHistoryStorage?.(() => {
+					for (const peerId of selected.connectedPeers()) remember(peerId);
+					const connected = new Set(channel.peers());
+					for (const peerId of known) if (connected.has(peerId)) tellStorage(peerId);
+				});
+				if (stop !== undefined) unsubscribe.push(stop);
+			} else {
+				unsubscribe.push(channel.listen(receive));
 				unsubscribe.push(
 					channel.onPeerConnected((peerId) => {
 						// A new connection (a reopened creator) is answered at once.
@@ -967,13 +985,6 @@ export function createV3RoomSuccessorDelivery(
 				);
 				request();
 				poll();
-			} else {
-				const stop = selected.onHistoryStorage?.(() => {
-					for (const peerId of selected.connectedPeers()) remember(peerId);
-					const connected = new Set(channel.peers());
-					for (const peerId of known) if (connected.has(peerId)) tellStorage(peerId);
-				});
-				if (stop !== undefined) unsubscribe.push(stop);
 			}
 		},
 		async publish(offer: V3RoomSuccessorOffer, successorEpoch: number): Promise<void> {
