@@ -11,3 +11,9 @@ it(
 );
 
 it("a Grid zone moves while a Writer keeps placing", () => playMigratedGrid({ writerPauseMs: 60 }), 600_000);
+
+it(
+	"the move reaches a Writer while it still installs the old zone's last epoch",
+	() => playMigratedGrid({ sourceRollovers: 1, slowReturn: true }),
+	600_000
+);

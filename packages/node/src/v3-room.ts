@@ -5063,7 +5063,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	) {
 		throw new TypeError("v3 room redirect authority is invalid");
 	}
-	const classifyTerminalVertex =
+	const terminalVertexClassifier: RoomTerminalVertexClassifier | undefined =
 		migrationActivationAuthority === undefined
 			? undefined
 			: sourceMigrationActivationAuthority === undefined
@@ -5081,6 +5081,17 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						if (authority === undefined) return "reject";
 						return migrationActivationClassifier(authority)(classificationInput);
 					}) satisfies RoomTerminalVertexClassifier);
+	// The epoch in which this room moved to another one: once that row is in, its plane signs nothing more.
+	let movedInAnchor: string | undefined;
+	const classifyTerminalVertex: RoomTerminalVertexClassifier | undefined =
+		terminalVertexClassifier === undefined
+			? undefined
+			: (classificationInput): ReturnType<RoomTerminalVertexClassifier> => {
+					const classification = terminalVertexClassifier(classificationInput);
+					if (classification === "terminal-authorized" && classificationInput.vertex.objectId === input.objectId)
+						movedInAnchor = classificationInput.vertex.anchor;
+					return classification;
+				};
 	const redirectHistoryComplete =
 		redirectSource === undefined || migrationActivationAuthority === undefined
 			? undefined
@@ -5481,6 +5492,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		throw new TypeError("v3 room migration activation history is invalid");
 	}
 	let recoveredActivation = recoveredActivations[0];
+	// Whether that move was received by this session, while it opened or installed an epoch: no earlier
+	// session can have created the target's floor then.
+	let activationReceivedHere = false;
 	const acceptedVertices = new Map<string, V3RoomAcceptedVertex>();
 	const acceptedOperationRows = new Map<string, readonly V3RoomAcceptedOperation[] | null>();
 	let projection!: Projection;
@@ -7114,8 +7128,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		const preparedTargetFloor =
 			preparingMigrationTargetFloorScope?.objectId === targetObjectId &&
 			preparingMigrationTargetFloorScope.pinnedGenesisAnchorDigest === targetMaterial.pinnedGenesisAnchorDigest;
+		const targetFloorExpected = (recoveredActivation !== undefined && !activationReceivedHere) || preparedTargetFloor;
 		const targetFloor = await input.storageHost.openRoomHead(`${scratchDatabaseName}--room-head`, {
-			kind: recoveredActivation !== undefined || preparedTargetFloor ? "reopen" : "create",
+			kind: targetFloorExpected ? "reopen" : "create",
 		});
 		const acquireTargetFloorReservation = targetFloor.acquireNativeReadReservation;
 		const targetFloorOwner =
@@ -7150,8 +7165,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			if (existingTargetFloor === null) {
 				// recoveredActivation is original authenticated journal/replay state,
 				// not a wire flag. Recovery cannot recreate a lost protected floor.
-				if (recoveredActivation !== undefined || preparedTargetFloor)
-					return roomHeadFailure("D110C_FLOOR_MIGRATION_REQUIRED");
+				if (targetFloorExpected) return roomHeadFailure("D110C_FLOOR_MIGRATION_REQUIRED");
 				await initializeRoomHeadAuthority(targetFloor, targetScope, {
 					objectId: targetObjectId,
 					currentAnchorDigest: targetMaterial.pinnedGenesisAnchorDigest,
@@ -7394,6 +7408,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		presentationHook((overlay) => overlay.durableChanged());
 	};
 	const admittedSink = async ({
+		transportSender,
 		vertex,
 	}: Parameters<V3AdmittedVertexSink>[0]): Promise<
 		Readonly<{
@@ -7403,6 +7418,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		localOwner?.assertCurrent();
 		if (startupReplay !== undefined) {
 			startupReplay.push(vertex);
+			// A replayed row carries this node as its sender; a received one is delivered once, when first accepted.
+			if (
+				transportSender !== transport?.networkNode.peerId &&
+				Reflect.get(Object(detachedRoomOperation(vertex.operation)), "action") === "migrationActivation"
+			)
+				activationReceivedHere = true;
 			return Object.freeze({ kind: "continue" as const });
 		}
 		try {
@@ -11517,7 +11538,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (settlementProfile === "v1") {
 			settlementDrainPublication = publication;
 			try {
-				await timedStage("drain.settlement", () => drainSettlementOutbox(sources));
+				await timedStage("drain.settlement", () => drainSettlementOutbox(sources)).catch((error: unknown) => {
+					// The room moved while this drain ran, and its plane refuses the rest. Every step up to here is
+					// durable, and the target reads the same rows and plan: what is still owed goes on there.
+					if (movedInAnchor !== (successorProjectionAuthority?.anchorDigest ?? material.pinnedGenesisAnchorDigest))
+						throw error;
+				});
 				// The drain's replacements are in the plan now: their moves are pending (settlementBacklogOf).
 				recordSettlementBacklog(await issuanceStore.readSettlementPlan(settlementScope));
 			} finally {
@@ -13433,6 +13459,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		const shared: Promise<void> = attempt.finally(() => {
 			if (creatorSuccessorAdoptionTask === shared) creatorSuccessorAdoptionTask = undefined;
 			if (recipientInstallTask === shared) recipientInstallTask = undefined;
+			// The move to another room can arrive while this epoch installs. It is then part of the projection
+			// the install committed, and no later row leads this session to the target.
+			if (recoveredActivation !== undefined && terminalFailure === undefined && !closed)
+				void ensureRedirect(recoveredActivation).catch((error: unknown) => {
+					if (!closed) terminalFailure = error;
+				});
 			// Moves held for this install were made while current; moves held until current are older
 			// still, so they are released last and go out first. An install that advanced while its
 			// caller already queued a newer offer reached a closed epoch: its moves wait for that one.
