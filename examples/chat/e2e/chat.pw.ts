@@ -11,6 +11,8 @@ test.beforeEach(async ({ request, context }) => {
 });
 
 test("two modular peers join a room and exchange a message", async ({ browser }) => {
+	// Four page starts, and on a cold start the servers' first compile, take most of the default 45 s.
+	test.setTimeout(90_000);
 	const creatorContext = await browser.newContext();
 	const joinerContext = await browser.newContext();
 	// Two people, two accounts: the creator's rollover must not move the joiner's own record of the room.
