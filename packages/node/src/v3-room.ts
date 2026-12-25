@@ -13686,7 +13686,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				return asHostForeground(serveSuccessor);
 			}, true),
 		authority(): V3RoomSuccessorAuthority | null {
-			return redirectedSession?.authority() ?? successorProjectionAuthority;
+			// A target still in its first epoch has none: never the source's instead.
+			return redirectedSession === undefined ? successorProjectionAuthority : redirectedSession.authority();
 		},
 		localIssueCurrency(): "current" | "not-yet-current" {
 			return redirectedSession?.localIssueCurrency?.() ?? (localIssueCurrent ? "current" : "not-yet-current");
