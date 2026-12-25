@@ -20290,12 +20290,22 @@ function authenticateOwnFenceRow(
 	scope: DurableIssueScope
 ): void {
 	v3SettlementWorkCounts.ownFenceAuthentications += 1;
+	const failure = ownRowAuthenticationFailure(row, preimage, scope);
+	if (failure !== undefined) throw new V3OwnFenceUnauthenticated(scope.author, row.authorSequence, failure);
+}
+
+/** What keeps a stored own row from authenticating (V3OwnFenceUnauthenticated's reasons), or undefined. */
+function ownRowAuthenticationFailure(
+	row: SnapshottedOutboxRow,
+	preimage: Readonly<Record<string, unknown>>,
+	scope: DurableIssueScope
+): V3OwnFenceUnauthenticated["reason"] | undefined {
 	if (
 		preimage.objectId !== scope.objectId ||
 		preimage.author !== scope.author ||
 		preimage.authorSequence !== row.authorSequence
 	)
-		throw new V3OwnFenceUnauthenticated(scope.author, row.authorSequence, "identity");
+		return "identity";
 	const anchor = preimage.anchor;
 	const key = publicKeyBytes(scope.author);
 	const verified =
@@ -20310,10 +20320,8 @@ function authenticateOwnFenceRow(
 					resolveAuthorPublicKey: (candidate) =>
 						candidate === scope.author ? ObjectFreeze({ bytes: key, format: "raw" as const }) : undefined,
 				});
-	if (verified?.accepted !== true || verified.digest === undefined)
-		throw new V3OwnFenceUnauthenticated(scope.author, row.authorSequence, "signature");
-	if (!sameBytes(verified.digest, row.digest))
-		throw new V3OwnFenceUnauthenticated(scope.author, row.authorSequence, "digest");
+	if (verified?.accepted !== true || verified.digest === undefined) return "signature";
+	return sameBytes(verified.digest, row.digest) ? undefined : "digest";
 }
 
 /**
@@ -20327,7 +20335,13 @@ export async function scanOwnFences(
 	store: DurableIssuanceStore,
 	scope: DurableIssueScope
 ): Promise<
-	Readonly<{ lowest: ReadonlyMap<number, number>; highest: number | undefined; highestEpoch: number | undefined }>
+	Readonly<{
+		lowest: ReadonlyMap<number, number>;
+		highest: number | undefined;
+		highestEpoch: number | undefined;
+		/** firstUnsettledOwnRun, walked at most once for this scan. */
+		unsettledRun(terminalThrough: number | null): Promise<OwnUnsettledRun | undefined>;
+	}>
 > {
 	v3SettlementWorkCounts.ownFenceScans += 1;
 	const fences = new Map<number, number>();
@@ -20340,7 +20354,19 @@ export async function scanOwnFences(
 			64
 		);
 		if (page === undefined) throw new TypeError("own fence scan page is invalid");
-		if (page.length === 0) return ObjectFreeze({ lowest: fences, highest, highestEpoch });
+		if (page.length === 0) {
+			let walked: Readonly<{ after: number | null; run: Promise<OwnUnsettledRun | undefined> }> | undefined;
+			return ObjectFreeze({
+				lowest: fences,
+				highest,
+				highestEpoch,
+				unsettledRun: (terminalThrough: number | null) => {
+					if (walked === undefined || walked.after !== terminalThrough)
+						walked = { after: terminalThrough, run: firstUnsettledOwnRun(store, scope, terminalThrough) };
+					return walked.run;
+				},
+			});
+		}
 		if (ed25519NeedsAsyncWebCryptoPrewarm()) {
 			const authorKey = publicKeyBytes(scope.author);
 			if (authorKey !== undefined) {
@@ -20407,13 +20433,54 @@ function settlementOwnRowFenceGuarded(
 	return sequence === (terminalThrough ?? -1) + 1 || (fence !== undefined && fence <= sequence);
 }
 
+interface OwnUnsettledRun {
+	readonly epoch: number;
+	readonly through: number;
+}
+
+/**
+ * The author's first unsettled run: its own rows from terminalThrough + 1 on, none missing, all of the
+ * first one's epoch and anchor. An epoch's own rows are causally closed (ownEpochFences), so a row of the
+ * run was admitted only with every row of the run before it, and then the creator's contiguous frontier
+ * would have reached it. With that epoch closed, no row of the run was admitted, fence or not.
+ * The run ends at the first row of another epoch: a row of an earlier epoch may be lost while a later
+ * epoch's row above it was admitted, so nothing is known about rows behind such a gap.
+ * @param store - The author's original issuance store.
+ * @param scope - The author's own scope.
+ * @param terminalThrough - The frontier's terminalThrough.
+ * @returns The run's epoch and last sequence, or undefined when its first row is not retained.
+ */
+async function firstUnsettledOwnRun(
+	store: DurableIssuanceStore,
+	scope: DurableIssueScope,
+	terminalThrough: number | null
+): Promise<OwnUnsettledRun | undefined> {
+	const from = (terminalThrough ?? -1) + 1;
+	let run: (OwnUnsettledRun & Readonly<{ anchor: unknown }>) | undefined;
+	for (let sequence = from; ; sequence++) {
+		const commit = await store.readIssued(scope, sequence);
+		const row = commit === null ? undefined : outboxRowSnapshot({ commit, publishState: "pending" }, scope);
+		if (row === undefined || row.authorSequence !== sequence) return run;
+		const preimage = decodeCanonical(row.canonicalPreimageBytes) as Record<string, unknown>;
+		const { anchor, epoch } = preimage;
+		if (
+			typeof epoch !== "number" ||
+			(run !== undefined && (run.epoch !== epoch || run.anchor !== anchor)) ||
+			ownRowAuthenticationFailure(row, preimage, scope) !== undefined
+		)
+			return run;
+		run = ObjectFreeze({ anchor, epoch, through: sequence });
+	}
+}
+
 /**
  * What the creator's signed settlement frontier (in the installed checkpoint) proves about one own
  * row retained as unknown accepted work by an install more than one epoch ahead. The row's epoch must
  * be closed in that frontier.
- * - "never-admitted": displaced and fence-guarded (see ownEpochFences): it is in no closed Cut and
- *   ingress admits only the current anchor, so it can never enter history; its move may be offered
- *   again exactly once.
+ * - "never-admitted": displaced, and fence-guarded (see ownEpochFences) or in the author's first
+ *   unsettled run (firstUnsettledOwnRun: a Writer has no fence in the epoch of its first moves): it is
+ *   in no closed Cut and ingress admits only the current anchor, so it can never enter history; its
+ *   move may be offered again exactly once.
  * - "committed": within terminalThrough while no own fence follows it: the frontier reached it only
  *   through contiguous admitted slots (a fence is the only other way to the boundary), so it is in a
  *   closed Cut. Or within terminalThrough and followed, in its own epoch, by the author's highest
@@ -20459,6 +20526,12 @@ async function frontierRetainedResolution(
 		settlementOwnRowFenceGuarded(fences.lowest, sourceEpoch, sourceSequence, frontier.terminalThrough)
 	)
 		return "never-admitted";
+	if (rowClass === "displaced") {
+		const run = await fences.unsettledRun(frontier.terminalThrough);
+		return run !== undefined && run.epoch === sourceEpoch && sourceSequence <= run.through
+			? "never-admitted"
+			: undefined;
+	}
 	if (
 		rowClass === "terminal" &&
 		frontier.terminalThrough !== null &&
@@ -20481,7 +20554,7 @@ async function frontierRetainedResolution(
  * - "never": no frontier can ever prove it. An earlier incarnation's row (its epoch is before the
  *   author's admission epoch, which only grows); a row within terminalThrough that an own fence of a
  *   later epoch follows (terminalThrough and the author's fences only grow); or a displaced row no own
- *   fence of its epoch precedes and that is not the lowest unsettled sequence (its epoch is closed, so
+ *   fence of its epoch precedes and that is not in the first unsettled run (its epoch is closed, so
  *   no fence of it can be signed now, and terminalThrough reaches it only through a later own fence).
  *   A fence cannot make such a row less provable, so it does not withhold the author fence: it stays
  *   manual-review for the user either way.
