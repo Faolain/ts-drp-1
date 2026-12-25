@@ -140,18 +140,24 @@ interface HeldReservation {
 	release(): Promise<void>;
 }
 
-/** The native read reservations a worker-hosted room holds through the page's room-head authority. */
+/** The authority's methods whose result holds a native lock until its `release()`. */
+const LOCKING_METHODS: ReadonlySet<PropertyKey> = new Set(["acquireNativeReadReservation", "acquireRetirementControl"]);
+
+/** The native locks a worker-hosted room holds through the page's room-head authority. */
 export interface V3RoomWorkerReservations {
 	/**
 	 * Wraps the page's room-head authority factory (the room worker hook): every native read
-	 * reservation the worker acquires through it is tracked until the worker releases it.
+	 * reservation and retirement control the worker acquires through it is tracked until the worker
+	 * releases it.
 	 */
 	wrap<Context, Authority>(
 		factory: (context: Context) => Authority | Promise<Authority>
 	): (context: Context) => Promise<Authority>;
 	/**
 	 * Releases every reservation a stopped worker still holds. A stopped worker is a dead process: its
-	 * native locks go with it, or the external authority stays locked for every other writer.
+	 * native locks go with it, or the external authority stays locked for every other writer. Resolves
+	 * once none is left, including one the authority was still granting when the worker stopped (nobody
+	 * else receives it) and one whose release had already begun.
 	 */
 	releaseAll(): Promise<void>;
 	/** Reservations acquired and not yet released. */
@@ -159,40 +165,58 @@ export interface V3RoomWorkerReservations {
 }
 
 /**
- * Track the native read reservations a worker-hosted room holds, so the page releases them when the
- * worker stops (crash, terminate) before it opens the room again.
+ * A proxy that reads `target` through `get`. It stands on an unfrozen copy: a proxy of a frozen object,
+ * as the stores' own authorities and reservations are, may not return anything but the original values.
+ * @param target - The object to read.
+ * @param get - Returns a property's replacement, given the original value.
+ * @returns The proxy.
+ */
+function readThrough<T extends object>(target: T, get: (key: PropertyKey, value: unknown) => unknown): T {
+	const shape = Object.assign(Object.create(Object.getPrototypeOf(target) as object | null) as T, target);
+	return new Proxy(shape, { get: (_shape, key): unknown => get(key, Reflect.get(target, key, target)) });
+}
+
+/**
+ * Track the native locks a worker-hosted room holds, so the page releases them when the worker stops
+ * (crash, terminate) before it opens the room again.
  * @returns The tracker; pass `wrap(factory)` as the room-head authority hook.
  */
 export function createV3RoomWorkerReservations(): V3RoomWorkerReservations {
-	const held = new Map<HeldReservation, () => Promise<void>>();
+	const held = new Set<HeldReservation>();
+	const acquiring = new Set<Promise<HeldReservation>>();
 	const track = (reservation: HeldReservation): HeldReservation => {
-		let released = false;
-		const release = async (): Promise<void> => {
-			held.delete(reservation);
-			if (released) return;
-			released = true;
-			await reservation.release();
-		};
-		held.set(reservation, release);
-		return new Proxy(reservation, {
-			get(target, key): unknown {
-				if (key === "release") return release;
-				const value: unknown = Reflect.get(target, key, target);
-				return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
-			},
+		let released: Promise<void> | undefined;
+		const release = (): Promise<void> =>
+			(released ??= (async (): Promise<void> => {
+				try {
+					await reservation.release();
+				} finally {
+					held.delete(tracked);
+				}
+			})());
+		const tracked = readThrough(reservation, (key, value) => {
+			if (key === "release") return release;
+			return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(reservation) : value;
 		});
+		held.add(tracked);
+		return tracked;
+	};
+	const acquire = async (call: () => unknown): Promise<HeldReservation> => {
+		const task = (async (): Promise<HeldReservation> => track((await call()) as HeldReservation))();
+		acquiring.add(task);
+		try {
+			return await task;
+		} finally {
+			acquiring.delete(task);
+		}
 	};
 	const wrapAuthority = <Authority>(authority: Authority): Authority => {
 		if (typeof authority !== "object" || authority === null) return authority;
-		return new Proxy(authority, {
-			get(target, key): unknown {
-				const value: unknown = Reflect.get(target, key, target);
-				if (typeof value !== "function") return value;
-				const method = value as (...args: unknown[]) => unknown;
-				if (key !== "acquireNativeReadReservation") return method.bind(target);
-				return async (...args: unknown[]): Promise<HeldReservation> =>
-					track((await method.apply(target, args)) as HeldReservation);
-			},
+		return readThrough(authority, (key, value) => {
+			if (typeof value !== "function") return value;
+			const method = value as (...args: unknown[]) => unknown;
+			if (!LOCKING_METHODS.has(key)) return method.bind(authority);
+			return (...args: unknown[]): Promise<HeldReservation> => acquire(() => method.apply(authority, args));
 		});
 	};
 	return {
@@ -201,8 +225,16 @@ export function createV3RoomWorkerReservations(): V3RoomWorkerReservations {
 			async (context: Context): Promise<Authority> =>
 				wrapAuthority(await factory(context)),
 		async releaseAll(): Promise<void> {
-			const releases = [...held.values()];
-			const results = await Promise.allSettled(releases.map((release) => release()));
+			const results = await Promise.allSettled([
+				...[...held].map((reservation) => reservation.release()),
+				// A refused acquisition holds nothing.
+				...[...acquiring].map((task) =>
+					task.then(
+						(reservation) => reservation.release(),
+						() => undefined
+					)
+				),
+			]);
 			for (const result of results)
 				if (result.status === "rejected")
 					console.error("Failed to release a stopped room worker's reservation", result.reason);

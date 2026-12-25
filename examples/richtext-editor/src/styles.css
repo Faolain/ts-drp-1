@@ -445,12 +445,6 @@ button:disabled {
 	gap: 6px;
 }
 
-.hm-buttons {
-	display: grid;
-	grid-template-columns: 1fr 1fr;
-	gap: 6px;
-}
-
 .archive-root {
 	font-family: var(--font-mono);
 	font-size: 11px;

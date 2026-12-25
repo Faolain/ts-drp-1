@@ -10,6 +10,7 @@ const hostPolicy = { bootstrapDiscovery: false, coldStartPubsubDiscovery: false,
 
 const running: DRPNetworkNode[] = [];
 let consoleError: ReturnType<typeof vi.spyOn>;
+let consoleWarn: ReturnType<typeof vi.spyOn>;
 
 async function start(config: Partial<DRPNetworkNodeConfig>): Promise<DRPNetworkNode> {
 	const node = new DRPNetworkNode(
@@ -19,7 +20,7 @@ async function start(config: Partial<DRPNetworkNodeConfig>): Promise<DRPNetworkN
 				address_policy: { allowInsecureWebSocket: true, allowLoopback: true, allowPrivate: true, target: "node" },
 			},
 			listen_addresses: [],
-			log_config: { level: "error" },
+			log_config: { level: "warn" },
 			...config,
 		} as DRPNetworkNodeConfig,
 		{ hostPolicy }
@@ -35,13 +36,14 @@ function host(node: DRPNetworkNode): Libp2p {
 	return value;
 }
 
-function reportedFailures(): unknown[] {
-	return consoleError.mock.calls.filter((args: unknown[]) => args.join(" ").includes("::connect:group:"));
+function reportedFailures(level = consoleWarn): unknown[] {
+	return level.mock.calls.filter((args: unknown[]) => args.join(" ").includes("::connect:group:"));
 }
 
 describe("connect() when the dial fails", () => {
 	beforeEach(() => {
-		// The logger takes hold of console.error when a node is constructed.
+		// The logger takes hold of the console's methods when a node is constructed.
+		consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
 		consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
 	});
 
@@ -93,5 +95,7 @@ describe("connect() when the dial fails", () => {
 		await caller.connect(multiaddr(`/ip4/127.0.0.1/tcp/34060/p2p/${REMOTE}`));
 
 		expect(reportedFailures()).toHaveLength(reports);
+		// The peer may simply have left: a warning, not an error.
+		expect(reportedFailures(consoleError)).toEqual([]);
 	});
 });

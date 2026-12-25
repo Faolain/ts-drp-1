@@ -11,12 +11,15 @@
 // Tiers
 //   pr       typecheck every .qnt; `quint test` (one sample, explicit --match of every `run`);
 //            every pr-tier `hold`, `violate` and `witness` check (simulation, fixed seed).
-//   nightly  the pr tier with each simulation's samples multiplied by `nightly.sampleScale`,
+//   nightly  the pr tier with each hold's and witness's samples multiplied by `nightly.sampleScale` and shared out
+//            over `nightly.seeds` seeds (one job each: the same number of traces, each job far from its time limit),
 //            plus every check marked tier "nightly" (deeper `violate`s that need more samples,
 //            Apalache `verify` at the model's recorded depth), plus the `external` runners.
 //            A `verify` that names an `inductiveInvariant` also passes it as --inductive-invariant:
 //            Apalache then checks that it holds initially, that every step preserves it, and that it
 //            implies the `invariants`, i.e. at every depth rather than up to `maxSteps`.
+//            A `verify` with `backend: "tlc"` enumerates states instead of solving for them: without `maxSteps` it covers
+//            every reachable state, so it holds at every depth. Prefer it for a model with a finite state space.
 //            A `verify` that names `jvmArgs` (e.g. "-Xmx12g") runs with JVM_ARGS set to it, on its own Apalache
 //            endpoint, so the server quint starts for it gets that heap; every other check keeps the default.
 //            Any check or external runner with `exclusive: true` (or `jvmArgs` requesting a heap > 4096 MiB,

@@ -32,7 +32,7 @@ export function stateBytesWith(projection: Projection, added: readonly Block[]):
 		version: 3,
 		creatorAuthor: projection.creatorAuthor,
 		creatorPeerId: projection.creatorPeerId,
-		blockChunks: tile.length === 0 ? [] : [tile],
+		blockChunks: tile.length === 0 ? [] : [tile.map(({ id, kind, x, y }) => [id, kind, x, y])],
 		outcomes: projection.outcomes,
 		roster: projection.roster,
 	}).byteLength;

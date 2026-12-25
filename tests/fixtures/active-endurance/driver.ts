@@ -14,7 +14,7 @@ import {
 
 interface AppState {
 	counters?: number[][];
-	blockChunks?: { id: string; x: number }[][];
+	blockChunks?: [id: string, kind: string, x: number, y: number][][];
 	messages?: { clientOperationId: string }[];
 	lanes?: readonly (readonly [
 		string,
@@ -537,7 +537,7 @@ export async function driveActiveAppEndurance(
 				assert.deepEqual(
 					required(state.blockChunks)
 						.flat()
-						.map((block) => [block.id, block.x])
+						.map(([id, , x]) => [id, x])
 						.sort(),
 					[...expected].sort(),
 					"last value of every bounded grid slot"
