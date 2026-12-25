@@ -208,6 +208,7 @@
 						},
 						{
 							"kind": "verify",
+							"backend": "tlc",
 							"init": "init",
 							"invariants": [
 								"safety"
@@ -2076,6 +2077,7 @@
 						},
 						{
 							"kind": "verify",
+							"backend": "tlc",
 							"init": "init",
 							"invariants": [
 								"safety"
@@ -4422,6 +4424,7 @@
 						},
 						{
 							"kind": "verify",
+							"backend": "tlc",
 							"init": "init",
 							"invariants": [
 								"safety"
@@ -9470,14 +9473,15 @@
 						},
 						{
 							"kind": "verify",
+							"backend": "tlc",
 							"init": "init",
 							"invariants": [
 								"safety"
 							],
-							"maxSteps": 7,
+							"maxSteps": 8,
 							"expect": "hold",
 							"timeoutMs": 1800000,
-							"claim": "CI depth 7 steps (374 s on a boat large box); the recorded proof is 8 steps (36 min, formal/README.md); reduced to fit the 1800 s nightly budget"
+							"claim": "TLC: every history of up to 8 steps, the depth of the recorded Apalache proof (36 min, formal/README.md)"
 						}
 					]
 				}
@@ -11565,6 +11569,7 @@
 						},
 						{
 							"kind": "verify",
+							"backend": "tlc",
 							"init": "init",
 							"invariants": [
 								"safety"
@@ -13077,6 +13082,7 @@
 						},
 						{
 							"kind": "verify",
+							"backend": "tlc",
 							"init": "init",
 							"invariants": [
 								"safety"
@@ -14117,6 +14123,7 @@
 						},
 						{
 							"kind": "verify",
+							"backend": "tlc",
 							"init": "init",
 							"invariants": [
 								"safety"
@@ -14147,6 +14154,7 @@
 						},
 						{
 							"kind": "verify",
+							"backend": "tlc",
 							"init": "initStaleMemo",
 							"invariants": [
 								"joinedEqualsFull"
@@ -17511,6 +17519,7 @@
 					"checks": [
 						{
 							"kind": "verify",
+							"backend": "tlc",
 							"init": "init",
 							"invariants": [
 								"safetyCore"
