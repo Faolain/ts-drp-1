@@ -33,8 +33,14 @@ body,
 	user-select: none;
 }
 
+#app {
+	position: relative;
+}
+
 #arenaCanvas {
 	display: block;
+	position: fixed;
+	inset: 0;
 	width: 100vw;
 	height: 100vh;
 	outline: none;
@@ -353,13 +359,20 @@ input[type="text"]:focus {
 	background: rgba(142, 169, 201, 0.22);
 }
 
-.read-only-notice {
-	position: fixed;
+.page-notices {
+	position: absolute;
 	top: 16px;
 	left: 50%;
 	transform: translateX(-50%);
 	z-index: 20;
+	display: grid;
+	gap: 8px;
+	width: max-content;
 	max-width: min(420px, calc(100vw - 32px));
+	pointer-events: none;
+}
+
+.page-notice {
 	padding: 10px 14px;
 	border: 1px solid rgba(255, 171, 0, 0.72);
 	border-radius: 8px;
@@ -367,16 +380,11 @@ input[type="text"]:focus {
 	color: #fff3b0;
 	font-size: 13px;
 	line-height: 1.4;
-	pointer-events: none;
 }
 
-.read-only-notice[hidden] {
+.page-notice[hidden],
+.page-notice:empty {
 	display: none;
-}
-
-.storage-notice {
-	font-size: 12px;
-	color: #fbbf24;
 }
 
 .status-line {

@@ -36,6 +36,7 @@ export function showV3RoomNoDirectConnectionNotice(notice: string | null): void 
 	let element = document.getElementById(NOTICE_ID);
 	if (notice === null) {
 		element?.remove();
+		document.body.style.paddingTop = "";
 		return;
 	}
 	if (element === null) {
@@ -49,4 +50,6 @@ export function showV3RoomNoDirectConnectionNotice(notice: string | null): void 
 		document.body.prepend(element);
 	}
 	if (element.textContent !== notice) element.textContent = notice;
+	// The page starts below it, so that no other notice (changes cannot be saved, the host has left) is covered.
+	document.body.style.paddingTop = `${element.offsetHeight}px`;
 }
