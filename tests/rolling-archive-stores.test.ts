@@ -236,11 +236,65 @@ describe.each(HOSTS)("the %s archive store", (_name, createHost) => {
 		const [oldest] = await read.readIndexPage({ afterLeafIndex: null, limit: 1 });
 		expect(oldest?.leafIndex).toBe(kept.firstLeafIndex);
 		await read.release();
-		// The Node store waits for its reader; the browser store says it is busy and is asked again.
-		expect(["ok", "ARCHIVE_BUSY"]).toContain(await trimming);
-		await store.trim();
+		expect(await trimming).toBe("ok");
 		expect((await verifyKept(store)).kept.firstLeafIndex).toBeGreaterThan(kept.firstLeafIndex);
 	}, 240_000);
+
+	it("a write and the next reader wait for the open reader, whose operations overtake them, in the order they came", async () => {
+		const store = await createHost().open(rollingArchivePolicy(SMALL, MINIMUM));
+		const creator = new Creator();
+		await creator.reserve(store, EPOCH, EPOCH);
+		await creator.close(store, EPOCH);
+		const { position } = await store.inspect();
+		const first = await store.acquireRead(position);
+		const order: string[] = [];
+		const note = async (name: string, work: Promise<unknown>): Promise<void> => {
+			order.push(`${name} ${await refusal(work)}`);
+		};
+		const queuedBefore = note("read queued before", first.readIndexFrontier());
+		const write = note("write", store.reserveCapacity(creator.declaration(position, EPOCH, EPOCH)));
+		const later = note("later", store.inspect());
+		const second = store.acquireRead(position);
+		const last = note("last", store.inspect());
+		await queuedBefore;
+		await note("read during", first.readIndexPage({ afterLeafIndex: null, limit: 1 }));
+		// Longer than a machine under load needs for a page.
+		await new Promise((resolve) => setTimeout(resolve, 1_500));
+		await note("read later", first.readIndexFrontier());
+		await first.release();
+		const next = await second;
+		await note("next reader", next.readIndexFrontier());
+		await next.release();
+		await Promise.all([write, later, last]);
+		expect(order.filter((name) => name !== "last ok")).toEqual([
+			"read queued before ok",
+			"read during ok",
+			"read later ok",
+			"write ok",
+			"later ok",
+			"next reader ok",
+		]);
+	}, 60_000);
+
+	it("closing refuses a write that waits for a reader at once; a reader never released does not hold it for ever", async () => {
+		const host = createHost();
+		const policy = rollingArchivePolicy(SMALL, MINIMUM);
+		let store = await host.open(policy);
+		const creator = new Creator();
+		const reader = await store.acquireRead((await store.inspect()).position);
+		expect(await refusal(creator.reserve(store, EPOCH, EPOCH))).toBe("ARCHIVE_BUSY");
+		const waiting = refusal(creator.reserve(store, EPOCH, EPOCH));
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		const started = performance.now();
+		await store.close();
+		expect(await waiting).toBe("ARCHIVE_CLOSED");
+		expect(performance.now() - started).toBeLessThan(5_000);
+		await reader.release();
+		store = await host.open(policy);
+		await creator.reserve(store, EPOCH, EPOCH);
+		await creator.close(store, EPOCH);
+		await verify(host, store, policy);
+	}, 60_000);
 
 	it("keeps its books right through any history (property)", async () => {
 		const epoch = fc.record({

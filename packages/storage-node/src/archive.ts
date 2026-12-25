@@ -58,6 +58,11 @@ const TRIM_SEGMENTS = 16;
 const SHRINK_SEGMENTS = 256;
 /** While the disk stays full, at most this share of the kept segments is given up for one more try. */
 const DISK_FULL_SHARE = 8;
+/**
+ * The longest a call waits for this store's open reader. A page is read in a few short steps, so only a reader that
+ * was never released, or a machine that stands still, lasts longer: the call is then refused as ARCHIVE_BUSY.
+ */
+const READER_WAIT_MS = 10_000;
 const DIGEST = /^[0-9a-f]{64}$/u;
 const SCHEMA = [
 	"CREATE TABLE archive_control (id INTEGER PRIMARY KEY CHECK(id=1), bytes BLOB NOT NULL) STRICT",
@@ -239,9 +244,10 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 	const jobs = new Set<Promise<unknown>>(),
 		reads = new Set<ArchiveStorageRead>();
 	let tail: Promise<void> = Promise.resolve();
-	// A write waits in its turn for a read reservation (admitWrite). An open reader's operations then start at once,
-	// in their own order: it could never release behind that write, and nothing commits while it holds the file.
-	let endWriteWait: (() => void) | undefined;
+	// A write, or the next reader, waits in its turn for a read reservation (readerEnd). The open reader's operations then
+	// start at once, in their own order: it could never release behind the waiting call, and nothing commits while it
+	// holds the file.
+	let endReaderWait: (() => void) | undefined;
 	let readerTail: Promise<void> = Promise.resolve();
 	const overtaking = new Set<() => void>();
 	const readerTurn = (): Promise<void> => {
@@ -251,7 +257,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 				resolve();
 			};
 			overtaking.add(start);
-			if (endWriteWait !== undefined) start();
+			if (endReaderWait !== undefined) start();
 			else void tail.then(start);
 		});
 		return Promise.all([mayStart, readerTail]).then(() => undefined);
@@ -507,6 +513,36 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 		return task;
 	};
 	/**
+	 * Waits, in the caller's own turn, until no reader of this thread holds the file: this handle's own reader, joined to
+	 * its release, or another handle's. Only the open reader's operations overtake the caller meanwhile.
+	 */
+	const readerEnd = async (): Promise<void> => {
+		try {
+			while (reads.size > 0) {
+				let timer: ReturnType<typeof setTimeout> | undefined;
+				const expired = await new Promise<boolean>((resolve) => {
+					endReaderWait = (): void => resolve(false); // by the last release, and by close
+					timer = setTimeout(() => resolve(true), READER_WAIT_MS);
+					for (const start of [...overtaking]) start();
+				});
+				clearTimeout(timer);
+				open();
+				if (expired && reads.size > 0) throw failure("ARCHIVE_BUSY");
+			}
+			for (const wait of nativeWriterWaits(filename, READER_WAIT_MS, () => failure("ARCHIVE_BUSY"))) {
+				const ended = new Promise<void>((resolve) => {
+					endReaderWait = resolve;
+					void wait.then(resolve);
+				});
+				for (const start of [...overtaking]) start();
+				await ended;
+				open();
+			}
+		} finally {
+			endReaderWait = undefined;
+		}
+	};
+	/**
 	 * Admits one write transaction. A read reservation of this thread on the file would make BEGIN sleep the only
 	 * thread that can release it, so the write waits for it, in its own turn and directly before it begins. Only the
 	 * open reader's operations overtake it meanwhile; every other call keeps its place behind the write.
@@ -518,19 +554,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 	const admitWrite = <T>(operation: () => T, capture?: () => void, validate?: () => void): Promise<T> =>
 		admit(async () => {
 			validate?.();
-			try {
-				for (const wait of nativeWriterWaits(filename, 1000)) {
-					const ended = new Promise<void>((resolve) => {
-						endWriteWait = resolve; // by close, too
-						void wait.then(resolve);
-					});
-					for (const start of [...overtaking]) start();
-					await ended;
-					open();
-				}
-			} finally {
-				endWriteWait = undefined;
-			}
+			await readerEnd();
 			return whileDiskFull(operation);
 		}, capture);
 	const readArtifact = (reference: ArchiveArtifactRef): Uint8Array => {
@@ -1506,7 +1530,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 			let captured!: ArchiveIndexPosition;
 			return admit(
 				async () => {
-					if (reads.size >= c.maxReadHandles) throw failure("ARCHIVE_CAPACITY");
+					await readerEnd();
 					const held = await reservations.acquire();
 					let kept = COMPLETE_ARCHIVE;
 					let released = false,
@@ -1625,6 +1649,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 								await Promise.allSettled([...readJobs]);
 								await held.release();
 								reads.delete(handle);
+								if (reads.size === 0) endReaderWait?.();
 							})());
 						},
 					};
@@ -1656,7 +1681,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 			}),
 		close: (): Promise<void> => {
 			closed = true;
-			endWriteWait?.();
+			endReaderWait?.();
 			reservations.revoke();
 			return (closing ??= (async (): Promise<void> => {
 				await Promise.allSettled([...jobs]);

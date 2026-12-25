@@ -501,6 +501,7 @@ export function createChatPage(): ChatPage {
 			older.onclick = async (): Promise<void> => {
 				older.disabled = true;
 				const label = document.getElementById("archiveStatus") as HTMLElement;
+				label.textContent = "Loading older messages…";
 				try {
 					label.textContent = await selected.loadOlderArchivePage();
 				} catch (error) {

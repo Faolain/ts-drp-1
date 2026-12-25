@@ -194,6 +194,42 @@ export interface ChatArchiveHistoryClient<
 	inspect(): ChatArchiveHistoryStats;
 }
 
+/** A close is archived a moment before the room adopts it; a slow device needs seconds for that. */
+const ROLLOVER_WAIT_MS = 10_000;
+const ROLLOVER_POLL_MS = 250;
+
+/**
+ * Loads the next older page, also while the room moves to its next checkpoint: until the room has adopted it, the
+ * archive is one checkpoint ahead of the root the page must be verified against, and answers "unavailable".
+ * @param history - The history client.
+ * @param session - The open room.
+ * @param options - The mirror, and whether an unavailable page may still come: someone could still serve it.
+ * @returns The page, or why there is none.
+ */
+export async function loadOlderChatPage<TPage extends VerifiedArchivePage | VerifiedArchiveContentPage>(
+	history: ChatArchiveHistoryClient<TPage>,
+	session: Pick<V3RoomSession, "objectId" | "archiveRootDigest" | "readArchiveManifest">,
+	options: Readonly<{ mirror?: ArchiveSegmentTransport; mayStillCome(): boolean }>
+): Promise<ChatArchivePageLoadResult<TPage> | Exclude<ColdJoinPinResult, { ok: true }>> {
+	const { mirror } = options;
+	const deadline = Date.now() + ROLLOVER_WAIT_MS;
+	const attempt = async (): Promise<Awaited<ReturnType<typeof loadOlderChatPage<TPage>>>> => {
+		const { bootstrapped, pin } = history.inspect();
+		const root = session.archiveRootDigest?.();
+		if (!bootstrapped || (root !== undefined && pin?.archiveIndexRoot !== root)) {
+			const pinned = await history.bootstrapFromSession(session, mirror === undefined ? {} : { mirror });
+			if (!pinned.ok) return pinned;
+		}
+		return history.loadOlderPage();
+	};
+	for (;;) {
+		const result = await attempt();
+		if (result.ok || (result.code !== "CERTIFIED_UNAVAILABLE" && result.code !== "ARCHIVE_PIN_INVALID")) return result;
+		if (Date.now() >= deadline || !options.mayStillCome()) return result;
+		await new Promise((resolve) => setTimeout(resolve, ROLLOVER_POLL_MS));
+	}
+}
+
 export { chatArchiveMessageKey } from "./v3-chat-message.js";
 /**
  * Deterministically extracts a Chat message or non-message control record from a Merkle-verified

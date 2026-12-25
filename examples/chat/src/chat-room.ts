@@ -37,6 +37,7 @@ import {
 	chatArchiveMessageKey,
 	type ChatHistoryPolicy,
 	createChatArchiveHistoryClient,
+	loadOlderChatPage,
 	mergeChatArchiveWithLiveWindow,
 	openChatCreatorArchive,
 } from "./archive-history";
@@ -928,15 +929,11 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 			return "Archive unavailable";
 		}
 		const mirror = host.archiveMirror?.();
-		const currentRoot = selected.archiveRootDigest?.();
-		const stats = history.inspect();
-		if (!stats.bootstrapped || (currentRoot !== undefined && stats.pin?.archiveIndexRoot !== currentRoot)) {
-			const boot = await history.bootstrapFromSession(selected, mirror === undefined ? {} : { mirror });
-			if (!boot.ok) {
-				return boot.detail;
-			}
-		}
-		const loaded = await history.loadOlderPage();
+		const loaded = await loadOlderChatPage(history, selected, {
+			...(mirror === undefined ? {} : { mirror }),
+			mayStillCome: () =>
+				room === selected && !closing && (isAdmin() || mirror !== undefined || selected.connectedPeers().length > 0),
+		});
 		if (!loaded.ok)
 			return loaded.code === "ARCHIVE_NO_OLDER_PAGES"
 				? "No older pages"

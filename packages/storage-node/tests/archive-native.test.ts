@@ -690,12 +690,12 @@ test("native archive FIFO includes real asynchronous reservation acquisition and
 		const read = await acquisition;
 		await inspection;
 		expect(order).toEqual(["acquisition", "inspection"]);
-		const refused = owner.acquireRead(finished.committed),
-			afterFailure = owner.inspect();
-		pendingCalls.push(refused, afterFailure);
-		await expect(refused).rejects.toThrow(/CAPACITY|BUSY/);
-		expect((await afterFailure).position).toEqual(finished.committed); // Failure does not poison the FIFO.
+		const next = owner.acquireRead(finished.committed),
+			afterNext = owner.inspect();
+		pendingCalls.push(next, afterNext);
 		await read.release();
+		await (await next).release(); // The next reader waited for its turn, and the call after it for its own.
+		expect((await afterNext).position).toEqual(finished.committed);
 		expect(independentWriter(file)).toBe(0);
 
 		closingGate = pauseNextActualAcquisition();
@@ -733,7 +733,6 @@ test("native archive read reservations exclude independent writers and revoke de
 		finished = await complete(owner, plan);
 	const read = await owner.acquireRead(finished.committed);
 	expect(independentWriter(file)).toBe(5);
-	await expect(owner.acquireRead(finished.committed)).rejects.toThrow(/CAPACITY|BUSY/);
 	const pending = read.readArtifact(plan.artifacts[0].ref),
 		releasing = read.release();
 	await expect(pending).rejects.toThrow(/REVOKED/);

@@ -25,6 +25,8 @@ export const MAX_ARCHIVE_WIRE_REQUEST_BYTES = 1024;
 export const MAX_ARCHIVE_WIRE_RESPONSE_BYTES = 2 * 1024 * 1024;
 export const MAX_ARCHIVE_WIRE_AUDIT_PATH = 64;
 export const MAX_ARCHIVE_WIRE_CHUNKS = 256;
+/** Requests that may wait for one local archive; more are answered "unavailable" at once. */
+const MAX_WAITING_REQUESTS = 64;
 
 const WIRE_REQUEST_LIMITS = Object.freeze({ maxBytes: MAX_ARCHIVE_WIRE_REQUEST_BYTES, maxDepth: 4, maxItems: 32 });
 const WIRE_RESPONSE_LIMITS = Object.freeze({
@@ -493,6 +495,21 @@ export function createArchiveStorageSegmentProvider(
 	}>
 ): ArchiveSegmentTransport {
 	if (!isObjectId(options.objectId)) throw new TypeError("archive storage provider objectId is invalid");
+	// One request at a time: the archive serves one reader at a time anyway, and its short queue of calls must stay free
+	// for the room's own messages and closes, however many members ask for old pages at once.
+	let lastRequest: Promise<unknown> = Promise.resolve();
+	let requests = 0;
+	const inTurn = async <Result>(work: () => Promise<Result>): Promise<Result> => {
+		if (requests >= MAX_WAITING_REQUESTS) throw new Error("the archive serves too many requests; ask again later");
+		requests++;
+		const result = lastRequest.then(work);
+		lastRequest = result.catch(() => undefined);
+		try {
+			return await result;
+		} finally {
+			requests--;
+		}
+	};
 	const readSegmentOnce = async (request: ArchiveSegmentFetchRequest): Promise<ArchiveSegmentFetchResult> => {
 		request.signal?.throwIfAborted();
 		if (request.objectId !== options.objectId) {
@@ -606,7 +623,7 @@ export function createArchiveStorageSegmentProvider(
 			input.signal?.throwIfAborted();
 			if (input.objectId !== options.objectId) return null;
 			try {
-				const status = await options.store.inspect();
+				const status = await inTurn(() => options.store.inspect());
 				const epoch = options.readEpoch();
 				return validateManifest({
 					objectId: options.objectId,
@@ -623,12 +640,12 @@ export function createArchiveStorageSegmentProvider(
 		},
 		async getSegment(request: ArchiveSegmentFetchRequest): Promise<ArchiveSegmentFetchResult> {
 			try {
-				return await readSegmentOnce(request);
+				return await inTurn(() => readSegmentOnce(request));
 			} catch (cause) {
 				const code = cause instanceof Error ? Reflect.get(cause, "code") : undefined;
 				if (code === "ARCHIVE_STALE_POSITION") {
 					try {
-						return await readSegmentOnce(request);
+						return await inTurn(() => readSegmentOnce(request));
 					} catch {
 						return Object.freeze({ status: "unavailable", reason: "archive position advanced during read" });
 					}

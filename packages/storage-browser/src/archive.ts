@@ -61,6 +61,11 @@ const TRIM_SEGMENTS = 16;
 const SHRINK_SEGMENTS = 256;
 /** While the disk stays full, at most this share of the kept segments is given up for one more try. */
 const DISK_FULL_SHARE = 8;
+/**
+ * The longest a call waits for this store's open reader. A page is read in a few short steps, so only a reader that
+ * was never released, or a machine that stands still, lasts longer: the call is then refused as ARCHIVE_BUSY.
+ */
+const READER_WAIT_MS = 10_000;
 const ARCHIVE_DB_VERSION = 1;
 const STORE_CONTROL = "archive_control";
 const STORE_ARTIFACTS = "archive_artifacts";
@@ -378,6 +383,23 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 	const jobs = new Set<Promise<unknown>>();
 	const reads = new Set<ArchiveStorageRead>();
 	let tail: Promise<void> = Promise.resolve();
+	// A write, or the next reader, waits in its turn for the open reader (readerEnd). That one's operations then start at
+	// once, in their own order: it could never release behind the waiting call, and nothing is written while it is open.
+	let endReaderWait: (() => void) | undefined;
+	let readerTail: Promise<void> = Promise.resolve();
+	const overtaking = new Set<() => void>();
+	const readerTurn = (): Promise<void> => {
+		const mayStart = new Promise<void>((resolve) => {
+			const start = (): void => {
+				overtaking.delete(start);
+				resolve();
+			};
+			overtaking.add(start);
+			if (endReaderWait !== undefined) start();
+			else void tail.then(start);
+		});
+		return Promise.all([mayStart, readerTail]).then(() => undefined);
+	};
 
 	const open = (): void => {
 		if (closed) throw failure("ARCHIVE_CLOSED");
@@ -385,6 +407,7 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 
 	const closeDatabase = (): Promise<void> => {
 		closed = true;
+		endReaderWait?.();
 		return (closing ??= (async (): Promise<void> => {
 			await Promise.allSettled([...jobs]);
 			await Promise.all([...reads].map((read) => read.release()));
@@ -400,10 +423,31 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 		void closeDatabase().catch(() => undefined);
 	});
 
+	/**
+	 * Waits until no reader is open; nobody can become one meanwhile, because that takes a turn behind this one. The
+	 * native reservation admits one reader at a time, so the next one waits as a write does.
+	 */
+	const readerEnd = async (): Promise<void> => {
+		if (reads.size === 0) return;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			await new Promise<void>((resolve) => {
+				endReaderWait = resolve; // by the last release, and by close
+				timer = setTimeout(resolve, READER_WAIT_MS);
+				for (const start of [...overtaking]) start();
+			});
+		} finally {
+			endReaderWait = undefined;
+			clearTimeout(timer);
+		}
+		open();
+		if (reads.size > 0) throw failure("ARCHIVE_BUSY");
+	};
+
 	const transactOnce = async <T>(write: boolean, operation: (tx: IDBTransaction) => Promise<T>): Promise<T> => {
 		open();
 		if (write) {
-			if (reads.size > 0) throw failure("ARCHIVE_BUSY");
+			await readerEnd();
 			const tx = database.transaction([...ALL_STORES], "readwrite", { durability: "strict" });
 			if (tx.durability !== "strict") {
 				try {
@@ -816,11 +860,16 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 		throw cause;
 	}
 
-	const admit = <T>(operation: () => T | Promise<T>, capture?: () => void, delivery?: () => void): Promise<T> => {
+	const admit = <T>(
+		operation: () => T | Promise<T>,
+		capture?: () => void,
+		delivery?: () => void,
+		reader = false
+	): Promise<T> => {
 		if (closed) return Promise.reject(failure("ARCHIVE_CLOSED"));
 		if (jobs.size >= c.maxQueuedCalls) return Promise.reject(failure("ARCHIVE_CAPACITY"));
 		let captureFailure: unknown;
-		const task = tail
+		const task = (reader ? readerTurn() : Promise.all([tail, readerTail]))
 			.then(() => {
 				open();
 				if (captureFailure !== undefined) throw captureFailure;
@@ -832,10 +881,13 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 				return result;
 			});
 		jobs.add(task);
-		tail = task.then(
+		const settled = task.then(
 			() => undefined,
 			() => undefined
 		);
+		// Two tails: a reader's operation that overtook a waiting write does not let later calls overtake it too.
+		if (reader) readerTail = settled;
+		else tail = settled;
 		try {
 			capture?.();
 		} catch (cause) {
@@ -1710,7 +1762,7 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 			let captured!: ArchiveIndexPosition;
 			return admit(
 				async () => {
-					if (reads.size >= c.maxReadHandles) throw failure("ARCHIVE_CAPACITY");
+					await readerEnd();
 					const held = await reservations.acquire({ objectId });
 					let kept = COMPLETE_ARCHIVE;
 					let released = false;
@@ -1736,7 +1788,8 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 							capture,
 							() => {
 								if (closed || released) throw failure("ARCHIVE_READ_REVOKED");
-							}
+							},
+							true
 						);
 						if (jobs.has(job)) {
 							readJobs.add(job);
@@ -1830,6 +1883,7 @@ export async function createBrowserArchiveStorage(options: BrowserArchiveStorage
 								await Promise.allSettled([...readJobs]);
 								await held.release();
 								reads.delete(handle);
+								if (reads.size === 0) endReaderWait?.();
 							})());
 						},
 					};

@@ -607,8 +607,9 @@ describe("Phase 7a.1 Browser IndexedDB ArchiveStorage", () => {
 
 		const read = await browser.acquireRead(committed);
 		expect(await read.readArtifact(firstArtifact.ref)).toEqual(firstArtifact.bytes);
-		await expect(browser.acquireRead(committed)).rejects.toThrow(/CAPACITY|BUSY/);
+		const next = browser.acquireRead(committed);
 		await read.release();
+		await (await next).release(); // The next reader waited for its turn.
 		await expect(read.check()).rejects.toThrow(/REVOKED/);
 		await browser.close();
 		await expect(browser.inspect()).rejects.toThrow(/CLOSED/);
