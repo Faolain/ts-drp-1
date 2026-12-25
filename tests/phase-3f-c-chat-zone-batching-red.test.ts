@@ -278,7 +278,7 @@ describe("Phase 3f-c real chat and zone batching composition RED", () => {
 			version: 3,
 			creatorAuthor: author,
 			creatorPeerId: "peer:creator",
-			blockChunks: [[{ id: "a", kind: "dirt", x: -1, y: -2 }], [{ id: "retained", kind: "stone", x: 7, y: 8 }]],
+			blockChunks: [[["a", "dirt", -1, -2]], [["retained", "stone", 7, 8]]],
 			outcomes: [],
 			roster: [{ author, order: 0, peerId: "peer:creator" }],
 		});
@@ -301,9 +301,9 @@ describe("Phase 3f-c real chat and zone batching composition RED", () => {
 				...initialState,
 				blockChunks: [
 					[
-						{ id: "a", kind: "stone", x: 1, y: 2 },
-						{ id: "b", kind: "dirt", x: 3, y: 4 },
-						{ id: "retained", kind: "stone", x: 7, y: 8 },
+						["a", "stone", 1, 2],
+						["b", "dirt", 3, 4],
+						["retained", "stone", 7, 8],
 					],
 				],
 			},
@@ -316,11 +316,11 @@ describe("Phase 3f-c real chat and zone batching composition RED", () => {
 				initialState.blockChunks[0],
 				maximalEntries("zone")
 					.slice(1)
-					.map(({ operation: { id, kind, x, y } }) => ({ id, kind, x, y }))
-					.sort((left, right) => (String(left.id) < String(right.id) ? -1 : 1)),
+					.map(({ operation: { id, kind, x, y } }) => [id, kind, x, y])
+					.sort((left, right) => (String(left[0]) < String(right[0]) ? -1 : 1)),
 				[
-					{ id: "block-0", kind: "stone", x: 0, y: 0 },
-					{ id: "retained", kind: "stone", x: 7, y: 8 },
+					["block-0", "stone", 0, 0],
+					["retained", "stone", 7, 8],
 				],
 			],
 		});

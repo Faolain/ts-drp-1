@@ -238,6 +238,9 @@ it("the state bound's per-move cost and refold rate, per admission path and stat
 			for (let count = 0; count < MEASURE_EPOCHS; count++) await runEpoch(false, mode === "concurrent");
 		}
 	}
+	// The last size may end an epoch just below the limit: grow on until the room refuses a block.
+	phase = "grow";
+	while (refusal === undefined) await runEpoch(true, false);
 	const summary: Record<string, unknown>[] = [];
 	const groups = new Map<string, Sample[]>();
 	for (const sample of samples) {

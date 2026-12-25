@@ -103,10 +103,10 @@ export const movesOf = (operation: unknown): string[] => {
  * @param role
  */
 export const creatorBlocks = async (role: RoleEndpoint): Promise<string[]> => {
-	const state = decodeCanonical(Buffer.from(await role.state(), "hex")) as { blockChunks: { id?: unknown }[][] };
+	const state = decodeCanonical(Buffer.from(await role.state(), "hex")) as { blockChunks: unknown[][][] };
 	return state.blockChunks
 		.flat()
-		.map((block) => String(block.id))
+		.map(([id]) => String(id))
 		.sort();
 };
 // The creator's native files (tests/fixtures/track-m-apps/app-long-room.ts sqliteFile; the AHE owner

@@ -3314,9 +3314,7 @@ it("native Grid refuses forged transfer context, changed proofs/state and duplic
 		[
 			"changed state",
 			rewritten((value) => {
-				(value.applicationState as { blockChunks: unknown[][] }).blockChunks.push([
-					{ id: "injected", kind: "stone", x: 9, y: 9 },
-				]);
+				(value.applicationState as { blockChunks: unknown[][] }).blockChunks.push([["injected", "stone", 9, 9]]);
 			}),
 		],
 		[
@@ -3718,8 +3716,7 @@ it("native Grid refuses digest-consistent transfer state differing from the auth
 		for (const member of ["blocks", "roster"] as const) {
 			const record = structuredClone(original),
 				state = record.applicationState as { blockChunks: unknown[][]; roster: { peerId: string }[] };
-			if (member === "blocks")
-				state.blockChunks.push([{ id: "absent-authenticated-import", kind: "stone", x: 9, y: 9 }]);
+			if (member === "blocks") state.blockChunks.push([["absent-authenticated-import", "stone", 9, 9]]);
 			else required(state.roster[0]).peerId = "altered-authenticated-roster";
 			record.applicationStateDigest = hex(hashDomain("ts-drp/v3-room-migration-state/v1", encodeCanonical(state)));
 			await expect(target.room.issue({ action: "migrationRecord", record }), member).rejects.toThrow();
@@ -4008,6 +4005,6 @@ it("signed spatial upgrade preserves the v2 source through activation and redire
 	await reopened.room.issue({ ...place, x: 32 });
 	expect(decodeCanonical(required(target.migration).canonicalStateBytes(reopened.room.projection()))).toMatchObject({
 		version: 3,
-		blockChunks: [[{ id: "moved", x: 32 }]],
+		blockChunks: [[["moved", expect.any(String), 32, expect.any(Number)]]],
 	});
 });
