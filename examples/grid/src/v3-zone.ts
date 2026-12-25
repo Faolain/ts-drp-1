@@ -329,7 +329,8 @@ interface TradeIntentView extends OutcomeContext {
 	readonly counterparties: readonly string[];
 	readonly intentDigest: string;
 	readonly outcomeKind: string;
-	readonly status: "absent" | "accepted" | "approved" | "pending" | "ready" | "recovered";
+	/** `expired`: accepted here, but the creator closed the epoch without it; the trade was not made. */
+	readonly status: "absent" | "accepted" | "approved" | "expired" | "pending" | "ready" | "recovered";
 }
 
 export interface PreparedTradeIntent {
@@ -743,7 +744,7 @@ export function createV3ZoneApi(
 						(contextualTradeIntent.status === "accepted" || contextualTradeIntent.status === "recovered"))
 					? contextualTradeIntent
 					: tradeIntentView(committedPrepared, "accepted", committedApprovalCount)
-				: absentTradeIntent();
+				: (expiredTradeIntent(tradeIntent, outcomeContext, projection) ?? absentTradeIntent());
 		return Object.freeze({
 			acceptedOperationDigest,
 			aclMembers: aclView.aclMembers,
@@ -1989,13 +1990,19 @@ export function createV3ZoneApplication(
 		snapshotReadPolicy: "authenticated-public" as const,
 		readOrdinaryApplicationResourceBound: resourceBoundReader,
 		displacedOperationIdentity: (operation: Readonly<Record<string, unknown>>) => {
-			const identity = Reflect.get(operation, "id");
+			const proof = Reflect.get(operation, "proof");
+			const identity =
+				Reflect.get(operation, "action") === "commit-outcome-v1" && proof !== null && typeof proof === "object"
+					? Reflect.get(proof, "clientOperationId")
+					: Reflect.get(operation, "id");
 			if (typeof identity !== "string" || identity.length === 0) {
 				throw new TypeError("v3 zone block identity is invalid");
 			}
 			return identity;
 		},
 		displacementPolicies: Object.freeze({ placeBlock: "rebase" as const }),
+		// A trade's proof is signed for one epoch: displaced, it can only expire (tradeIntent says so).
+		expiringOperationActions: Object.freeze(["commit-outcome-v1"]),
 		migration: Object.freeze({
 			...(material.artifactVersion === "current"
 				? { upgradeTarget: createV3ZoneApplication(members, creatorPeerId, creatorAuthor) }
@@ -2734,6 +2741,28 @@ function tradeIntentView(
 		outcomeKind: prepared.intent.outcomeKind,
 		status,
 	});
+}
+
+/**
+ * A trade accepted on this device whose epoch closed without it. Its proof is bound to that epoch, so the
+ * room never offers it again; the page must say that the trade was not made.
+ * @param intent - The last trade this page followed.
+ * @param context - The zone's current context.
+ * @param projection - The zone's current projection.
+ * @returns The expired view, or undefined when the trade stands or was never accepted.
+ */
+function expiredTradeIntent(
+	intent: TradeIntentView | undefined,
+	context: OutcomeContext | null,
+	projection: ZoneProjection
+): TradeIntentView | undefined {
+	return intent?.status === "accepted" &&
+		context !== null &&
+		context.objectId === intent.objectId &&
+		context.anchorDigest !== intent.anchorDigest &&
+		!projection.outcomes.some((outcome) => outcome.proof.clientOperationId === intent.clientOperationId)
+		? Object.freeze({ ...intent, status: "expired" as const })
+		: undefined;
 }
 
 function absentTradeIntent(): TradeIntentView {
