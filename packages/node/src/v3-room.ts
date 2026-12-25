@@ -14005,10 +14005,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				};
 				const sep = input.objectId.lastIndexOf(":");
 				if (sep > 0) add(input.objectId.slice(0, sep));
+				// Only the room's own peers: a relay the node is connected to knows no room and never answers.
 				for (const peer of session.connectedPeers()) add(peer);
-				if (transport !== undefined) {
-					for (const peer of transport.networkNode.getAllPeers()) add(peer);
-				}
 				return peers;
 			};
 			const peerSource: ArchiveSegmentTransport | undefined =

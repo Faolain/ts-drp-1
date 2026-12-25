@@ -743,6 +743,32 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 		expect(pagedIds).toContain("e1-m0");
 		expect(pagedIds).toContain("e1-m1");
 
+		// Asked for a root the creator has already moved on from, it says so. The relay both are connected to is not asked:
+		// it knows no room, and waiting for its answer used up the time in which the reader would have asked again.
+		const relay = "phase7a-relay";
+		let relayAsked = false;
+		const sendToRoomPeer = linked.netB.sendMessage.bind(linked.netB);
+		Reflect.set(linked.netB, "getAllPeers", () => [creatorPeerId, relay]);
+		Reflect.set(linked.netB, "sendMessage", (peerId: string, message: Message) => {
+			if (peerId !== relay) return sendToRoomPeer(peerId, message);
+			relayAsked = true;
+			return Promise.resolve();
+		});
+		const moved = await required(coldPeer.createArchiveSegmentTransport?.(), "room archive transport").getSegment({
+			objectId,
+			archiveRootDigest: rootAfterEpoch0,
+			archiveIndexSize: 1,
+			leafIndex: 0,
+		});
+		expect({ moved, relayAsked }).toEqual({
+			moved: {
+				status: "unavailable",
+				reason: "local archive store position does not match pinned archiveRootDigest",
+			},
+			relayAsked: false,
+		});
+		Reflect.set(linked.netB, "sendMessage", sendToRoomPeer);
+
 		// Merge with live epoch 2 window
 		const liveMessages: ShippingChatMessage[] = [
 			{
