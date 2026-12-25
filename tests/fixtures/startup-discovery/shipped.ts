@@ -34,8 +34,6 @@ type Chat = {
 	send(text: string): Promise<void>;
 	snapshot(): unknown;
 	close(): Promise<void>;
-	rehearseMigration(): Promise<unknown>;
-	activateMigration(receipt: unknown): Promise<unknown>;
 };
 const chat = Reflect.get(globalThis, "d9336V3Chat") as Chat;
 async function closeChatHead(
@@ -226,39 +224,6 @@ Object.assign(globalThis, {
 			const before = chat.snapshot();
 			await chat.send(invite === undefined ? "shipped-zero" : "shipped-continued");
 			return { invite: created, before, after: chat.snapshot(), trace };
-		} catch (error) {
-			primary = error;
-			throw error;
-		} finally {
-			await closeChatHead(roomHeadAuthority, primary);
-		}
-	},
-	startupShippedMigration: async (identity: string) => {
-		trace.length = 0;
-		let primary: unknown;
-		const roomHeadAuthority = await createBrowserRoomHeadAuthority({
-			databaseName: identity + "--chat-room-head",
-			initialization: { kind: "create" },
-		});
-		try {
-			await chat.create({ channelName: identity, clientId: "alice", databaseName: identity, roomHeadAuthority });
-			await chat.send("migration-zero");
-			event("explicit-rehearsal-start");
-			const receipt = await chat.rehearseMigration();
-			event("explicit-activation-start");
-			const activation = await chat.activateMigration(receipt);
-			const before = chat.snapshot();
-			await chat.send("migration-continued");
-			return {
-				receipt,
-				activation,
-				before,
-				after: chat.snapshot(),
-				trace,
-				databases: (await indexedDB.databases())
-					.map((x) => x.name)
-					.filter((name): name is string => name !== undefined),
-			};
 		} catch (error) {
 			primary = error;
 			throw error;

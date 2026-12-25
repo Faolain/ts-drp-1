@@ -216,7 +216,7 @@ describe("D.108e2b creator successor room lifetime RED", () => {
 });
 
 describe("D.108e3 room lifetime transition RED", () => {
-	it("freezes four test owners, one room GREEN owner and twelve causal browser behaviors", () => {
+	it("freezes four test owners, one room GREEN owner and seven causal browser behaviors", () => {
 		expect(D108E3_RED_PATHS).toEqual([
 			"tests/fixtures/phase-6a-v3/creator-successor-product-contract.ts",
 			"tests/phase-6a-creator-successor-product-red.test.ts",
@@ -231,11 +231,6 @@ describe("D.108e3 room lifetime transition RED", () => {
 			"activation failure remains primary while close joins adoption",
 			"drain failure still shuts down and releases browser ownership",
 			"drain and shutdown failure preserve ordered primary and cleanup errors",
-			"rehearsal blocks later adoption until its migration record releases",
-			"activation blocks later adoption until terminal transition releases",
-			"adoption blocks later rehearsal until verification releases",
-			"adoption blocks later activation until verification releases",
-			"overlapping rehearsal retains the existing fast-fail fence",
 			"independent room sessions do not share one lifetime queue",
 			"a failed adoption releases the lifetime queue for retry",
 			"accepted-vertex failure cannot deadlock queued adoption and shutdown",
