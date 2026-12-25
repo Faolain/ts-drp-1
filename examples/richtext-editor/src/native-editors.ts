@@ -170,7 +170,9 @@ export function codeMirrorSurface(host: Host): RichTextSurfaceController {
 		parent: host.editorEl,
 		extensions: [layer, cmHistory(), cmKeys.of(historyKeymap)],
 		dispatchTransactions(transactions, editor): void {
-			if (!host.ready() && transactions.some((tr) => tr.docChanged)) return;
+			// Read-only holds back this user's own edits only: the binding counts a remote change as shown, so one
+			// dropped here would never be shown.
+			if (!host.ready() && transactions.some((tr) => tr.docChanged && !tr.annotation(remote))) return;
 			editor.update(transactions);
 			let changed = false;
 			for (const tr of transactions) {
