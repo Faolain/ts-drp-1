@@ -710,6 +710,14 @@ export function createOutcomeCommitAdmissionOperation(
 	return Object.freeze({ action: "commit-outcome-v1" as const, proof });
 }
 
+function proofByteLength(proof: OutcomeCommitOperation): number {
+	return (
+		proof.exactCanonicalIntentBytes.byteLength +
+		proof.exactCanonicalPayloadBytes.byteLength +
+		proof.approvals.length * 96
+	);
+}
+
 function rejected(
 	reason: Exclude<OutcomeCommitVerificationResult, { readonly ok: true }>["reason"]
 ): OutcomeCommitVerificationResult {
@@ -884,11 +892,7 @@ function verifyAuthenticatedHistoricalRefereeOutcome(
 ): VerifiedOutcomeCommit | undefined {
 	const proof = admissionProof(operation);
 	if (proof === undefined || proof.approvals.length !== 1) return undefined;
-	const proofBytes =
-		proof.exactCanonicalIntentBytes.byteLength +
-		proof.exactCanonicalPayloadBytes.byteLength +
-		proof.approvals.length * 96;
-	if (proofBytes > OUTCOME_COMMIT_MAX_PROOF_BYTES) return undefined;
+	if (proofByteLength(proof) > OUTCOME_COMMIT_MAX_PROOF_BYTES) return undefined;
 	const opened = openIntent(proof.exactCanonicalIntentBytes);
 	const payload = canonicalPayload(proof.exactCanonicalPayloadBytes);
 	if (
@@ -917,17 +921,28 @@ export function createOutcomeCommitAdmissionPolicy(
 		readonly exactCanonicalLatchedAclBytes?: Uint8Array;
 		/** The room's application state limit (canonical bytes); 32,768 when the room declares none. */
 		readonly maxApplicationStateBytes?: number;
+		/** The largest proof (intent, payload, and 96 bytes per approval) this room admits; 32,768 when absent. */
+		readonly maxProofBytes?: number;
 	}>
 ): OutcomeCommitAdmissionPolicy {
 	const optionalKeys = (
-		["authenticatedApplicationStateBytes", "exactCanonicalLatchedAclBytes", "maxApplicationStateBytes"] as const
+		[
+			"authenticatedApplicationStateBytes",
+			"exactCanonicalLatchedAclBytes",
+			"maxApplicationStateBytes",
+			"maxProofBytes",
+		] as const
 	).filter((key) => typeof input === "object" && input !== null && Object.hasOwn(input, key));
 	const record = exactRecord(input, [...ADMISSION_POLICY_KEYS, ...optionalKeys]);
 	const maxApplicationStateBytes = record?.maxApplicationStateBytes ?? OUTCOME_ROOM_STATE_DEFAULT_BYTES;
+	const maxProofBytes = record?.maxProofBytes ?? OUTCOME_COMMIT_MAX_PROOF_BYTES;
 	if (
 		record === undefined ||
 		!Number.isSafeInteger(maxApplicationStateBytes) ||
 		(maxApplicationStateBytes as number) < 1 ||
+		!Number.isSafeInteger(maxProofBytes) ||
+		(maxProofBytes as number) < 1 ||
+		(maxProofBytes as number) > OUTCOME_COMMIT_MAX_PROOF_BYTES ||
 		typeof record.aclDigest !== "string" ||
 		!DIGEST.test(record.aclDigest) ||
 		typeof record.anchorDigest !== "string" ||
@@ -1059,7 +1074,8 @@ export function createOutcomeCommitAdmissionPolicy(
 				expectedObjectId: record.objectId as string,
 				operation,
 			});
-			if (!verified.ok) return Object.freeze({ kind: "rejected" as const });
+			if (!verified.ok || proofByteLength(verified.verified.operation) > (maxProofBytes as number))
+				return Object.freeze({ kind: "rejected" as const });
 			const classification = registry.classify(verified.verified);
 			if (classification === "duplicate" || classification === "conflict") {
 				return Object.freeze({ kind: classification });

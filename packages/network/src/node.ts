@@ -1006,10 +1006,11 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 				}
 				let connection: Connection | undefined;
 				try {
+					// The newest one: after a page reload the earlier connection stays open, but nobody answers on it.
 					connection = this._node
 						.getConnections(peerIdFromString(peerId))
 						.filter(({ status, limits }) => status === "open" && limits === undefined)
-						.sort((left, right) => left.id.localeCompare(right.id))[0];
+						.at(-1);
 				} catch {
 					connection = undefined;
 				}

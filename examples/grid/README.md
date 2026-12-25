@@ -127,9 +127,12 @@ for interpreting repeated-run failures.
 Grid and Three.js Arena select the zone package by the signed genesis blueprint digest.
 New rooms use `v3-zone.v3`. Each nonempty 16 × 16 tile appears once in
 `blockChunks`, sorted by floor(y / 16), then floor(x / 16). The first block
-determines the key. Entries within a tile are ordered by ID. Moving an ID
+determines the key. Each block is a row `[id, kind, x, y]`, and entries within
+a tile are ordered by ID. Moving an ID
 between tiles replaces both affected chunks and drops any empty tile.
 The public projection still exposes one globally ID-sorted block list.
+
+A zone keeps the proofs of its latest 16 trades only; one more drops the oldest.
 
 The encoder caches canonical chunks by deeply immutable identity. Chunk hashes
 use the `ts-drp/zone-chunk/v3` domain. The room continues to sign the digest
