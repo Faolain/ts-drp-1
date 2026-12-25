@@ -289,7 +289,21 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 		await waitFor(() => backup.controller.state().failoverActive, 12_000, "failover");
 		expect(backup.controller.isLocalHostAuthority()).toBe(true);
 	}, 20_000);
-	it("does not flip to read-only and back for changes shorter than the disconnect debounce", async () => {
+	it("lets a member that joined before it reached the creator write as soon as the creator is there", async () => {
+		let present = false;
+		const { controller } = await spawnPeer(createTestMesh(), {
+			epochCloserPresent: () => present,
+			isCreator: false,
+			objectId: crypto.randomUUID(),
+			peerId: "peer",
+			seed: "early-peer",
+		});
+		expect(controller.epochsClosable()).toBe(false);
+		present = true;
+		expect(controller.epochsClosable()).toBe(true);
+		await waitFor(() => controller.state().readOnlyNotice === null, 2_000, "the notice gone");
+	});
+	it("does not turn read-only for an absence shorter than the disconnect debounce", async () => {
 		let present = true;
 		const { controller } = await spawnPeer(createTestMesh(), {
 			epochCloserPresent: () => present,
@@ -316,11 +330,9 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 
 		present = false;
 		await waitFor(() => !controller.epochsClosable(), 2_000, "read-only");
-		await flap();
-		await new Promise((resolve) => setTimeout(resolve, 150));
-		expect(controller.epochsClosable()).toBe(false);
 		present = true;
-		await waitFor(() => controller.epochsClosable(), 2_000, "writable");
+		expect(controller.epochsClosable(), "at once").toBe(true);
+		await waitFor(() => controller.state().readOnlyNotice === null, 2_000, "the notice gone");
 		expect(seen.filter((notice, index) => index > 0 || notice !== null)).toEqual([V3_ROOM_HOST_GONE_NOTICE, null]);
 	});
 	it("Mode 1: Add Backup Co-Host (1-of-2, delegated-trusted-v1) -> Creator drops abruptly -> automatic pacemaker failover -> Backup promotes to leader and seals Epoch 1->2 & 2->3", async () => {

@@ -210,7 +210,7 @@ export interface V3RoomHostMigrationController {
 	coordinatorStatus(): MultiSignerCloseCoordinatorStatus | null;
 	currentTrust(): CertifiedAnchorTrust | null;
 	/**
-	 * Whether the room's epochs can be closed: `epochCloserPresent`, following a change only once it
+	 * Whether the room's epochs can be closed: `epochCloserPresent`, but an absence counts only once it
 	 * has lasted the disconnect debounce. The rollover policy's `creatorReachable`.
 	 */
 	epochsClosable(): boolean;
@@ -770,17 +770,25 @@ export function createV3RoomHostMigrationController(
 	const epochCloserPresent = (): boolean => input.epochCloserPresent?.() ?? true;
 	let closable = epochCloserPresent();
 	let closableTimer: ReturnType<typeof setTimeout> | undefined;
-	// Either change, leaving or returning, counts only once it has lasted the disconnect debounce, so a
-	// flapping connection does not flip the room between read-only and writable.
+	// Leaving counts only once it has lasted the disconnect debounce, so a short drop does not make the room
+	// read-only. Presence counts at once: a member that has just reached the creator must not be refused.
 	const epochsClosable = (): boolean => {
-		if (epochCloserPresent() === closable) {
+		const present = epochCloserPresent();
+		if (present || closed) {
 			if (closableTimer !== undefined) clearTimeout(closableTimer);
 			closableTimer = undefined;
-		} else if (!closed) {
+			if (present && !closable) {
+				closable = true;
+				// Not from inside the caller's read: it can be the rollover policy deciding about a move.
+				queueMicrotask(() => {
+					if (!closed) emitState();
+				});
+			}
+		} else if (closable) {
 			closableTimer ??= setTimeout(() => {
 				closableTimer = undefined;
-				if (closed || epochCloserPresent() === closable) return;
-				closable = !closable;
+				if (closed || epochCloserPresent()) return;
+				closable = false;
 				emitState();
 			}, disconnectDebounceMs);
 		}
