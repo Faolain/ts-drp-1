@@ -223,9 +223,11 @@ describe("every member keeps the same trades", () => {
 		places: fc.nat(4).map((value) => value === 0),
 	});
 
-	it("whatever order concurrent trades arrive in, at every step and after a rollover", () => {
-		fc.assert(
-			fc.property(fc.array(step, { maxLength: 44, minLength: 24, size: "max" }), fc.nat(), (steps, cut) => {
+	it("whatever order concurrent trades arrive in, at every step and after a rollover", async () => {
+		await fc.assert(
+			fc.asyncProperty(fc.array(step, { maxLength: 44, minLength: 24, size: "max" }), fc.nat(), async (steps, cut) => {
+				// The ten histories take over a minute on CI; vitest gives up on a worker that is silent that long.
+				await new Promise((resolve) => setImmediate(resolve));
 				// Two epochs of one random history: each move names earlier moves of its epoch, or its anchor.
 				const split = cut % (steps.length + 1);
 				const checkpoint = (
