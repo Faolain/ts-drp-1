@@ -21,6 +21,7 @@ import {
 	createNodeDurableLiveJournalStoreWithHooks,
 } from "../../live-journal.js";
 import { linkHoldView, provenHoldWatch } from "../native-read-reservation.js";
+import { waitForAnswer } from "./answer-wait.js";
 import { decodeImage, encodeImage, type Image, type ImageFunction, isImageFunction } from "./codec.js";
 import {
 	DURABLE_HOST_PROTOCOL,
@@ -585,7 +586,7 @@ function start(): void {
 			const sequence = ++commits;
 			Atomics.store(state, 0, sequence);
 			port.postMessage({ t: "commit", s: session } satisfies WorkerMessage);
-			while (Atomics.load(state, 1) !== sequence) Atomics.wait(state, 1, Atomics.load(state, 1));
+			waitForAnswer(state, 1, sequence);
 		};
 		DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string): void {
 			const statement = typeof sql === "string" ? sql.trimStart().toUpperCase() : "";
@@ -634,7 +635,7 @@ function start(): void {
 			const sequence = ++runs;
 			Atomics.store(state, 0, sequence);
 			port.postMessage({ t: "run", s: session } satisfies WorkerMessage);
-			while (Atomics.load(state, 1) !== sequence) Atomics.wait(state, 1, Atomics.load(state, 1));
+			waitForAnswer(state, 1, sequence);
 			if (Atomics.load(state, 3) === 1)
 				throw new Error(new TextDecoder().decode(new Uint8Array(gateShared, 32, Atomics.load(state, 4)).slice()));
 		};

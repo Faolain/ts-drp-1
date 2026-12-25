@@ -188,6 +188,10 @@ export async function readinessHoldRoom(
 			/** Optional SB9 rollout options passed straight to createV3RoomSession. */
 			authorSequenceBlocksRollout?: boolean;
 			memberSequenceBlocksSupport?(): ReadonlySet<string>;
+			/** How a reopened creator asks the room's members for their view (creator restore currency). */
+			creatorMemberView?: CreateV3RoomSessionInput["creatorMemberView"];
+			/** How long such a creator holds everything it signs for an answer; unset keeps the SDK defaults. */
+			creatorAnswerHoldMs?: number;
 			/**
 			 * The test's own wrapper of this peer's vertex signer (for example, to fail one signature);
 			 * it may change results. `sign` is the peer's genuine Ed25519 signer.
@@ -302,6 +306,14 @@ export async function readinessHoldRoom(
 			...(openOptions.memberSequenceBlocksSupport === undefined
 				? {}
 				: { memberSequenceBlocksSupport: openOptions.memberSequenceBlocksSupport }),
+			...(openOptions.creatorMemberView === undefined ? {} : { creatorMemberView: openOptions.creatorMemberView }),
+			...(openOptions.creatorAnswerHoldMs === undefined
+				? {}
+				: {
+						creatorRestoreCurrencyAnswerBoundMs: openOptions.creatorAnswerHoldMs,
+						creatorRestoreCurrencyBoundMs: openOptions.creatorAnswerHoldMs,
+						creatorRestoreCurrencyHoldMs: openOptions.creatorAnswerHoldMs,
+					}),
 			...(openOptions.presentation === undefined
 				? {}
 				: { presentation: { onPresentationEvent: (event: unknown) => openOptions.presentation?.(event) } }),

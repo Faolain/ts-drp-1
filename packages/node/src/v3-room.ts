@@ -984,6 +984,12 @@ export interface V3RoomApplication<Projection extends V3RoomProjectionAuthority 
 	): Uint8Array;
 	displacedOperationIdentity(operation: Readonly<Record<string, unknown>>): string;
 	readonly displacementPolicies: Readonly<Record<string, "expire" | "manual-review" | "rebase" | "transform">>;
+	/**
+	 * Actions the application issues but does not batch, and that are lost when the epoch closes without
+	 * them (Grid: a trade, whose proof is signed for one epoch). Without its name here or a policy above, a
+	 * displaced operation refuses every later install of the author's room.
+	 */
+	readonly expiringOperationActions?: readonly string[];
 	readonly migration?: V3RoomMigrationCapability<Projection>;
 	/** Throw a direct TypeError only when authenticated product fields are invalid. */
 	projectAcceptedOperations(input: V3RoomProjectionInput): Projection;
@@ -4117,6 +4123,16 @@ function validateDisplacementPolicy(application: V3RoomApplication): void {
 	if (typeof application.displacedOperationIdentity !== "function") {
 		throw new TypeError("v3 room displacement authority is invalid");
 	}
+	const expiring = application.expiringOperationActions;
+	if (
+		expiring !== undefined &&
+		(!Array.isArray(expiring) ||
+			!Object.isFrozen(expiring) ||
+			new Set(expiring).size !== expiring.length ||
+			expiring.some((action) => typeof action !== "string" || action.length === 0 || Object.hasOwn(policies, action)))
+	) {
+		throw new TypeError("v3 room expiring operation actions are invalid");
+	}
 	if (application.writeBehindOperationActions !== undefined) {
 		const wb = application.writeBehindOperationActions;
 		if (!Array.isArray(wb) || !Object.isFrozen(wb)) {
@@ -4141,6 +4157,16 @@ function validateDisplacementPolicy(application: V3RoomApplication): void {
 	}
 }
 
+function displacementPolicyOf(
+	application: Pick<V3RoomApplication, "displacementPolicies" | "expiringOperationActions">,
+	action: string
+): V3RoomApplication["displacementPolicies"][string] | undefined {
+	return (
+		application.displacementPolicies[action] ??
+		(application.expiringOperationActions?.includes(action) === true ? "expire" : undefined)
+	);
+}
+
 /**
  * Captures the trusted local room policy once; signatures do not verify this premise.
  * @param application
@@ -4150,7 +4176,10 @@ function localSettlementPolicy(
 	invite: V3RoomCreatorInviteMaterial
 ): V3LocalSettlementPolicy {
 	validateDisplacementPolicy(application);
-	const policies = Object.freeze({ ...application.displacementPolicies });
+	const policies = Object.freeze({
+		...application.displacementPolicies,
+		...Object.fromEntries((application.expiringOperationActions ?? []).map((action) => [action, "expire" as const])),
+	});
 	const identityFor = application.displacedOperationIdentity;
 	const transform = application.transformDisplacedOperation;
 	const blueprintDigest = hex(hashDomain("ts-drp/blueprint-admission/v3", application.canonicalBlueprintPackageBytes));
@@ -8441,9 +8470,18 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (!input.receiveOnly && activeHandle !== undefined && v3PlaneAuthorSequenceBlocksEnabled(activeHandle)) {
 			const gapLogicalTime = logicalTime;
 			logicalTime += 1;
-			void recoverV3PlaneSequenceBlockGap(activeHandle, {
-				logicalTime: gapLogicalTime,
-				signRegisteredVertexDigest: input.signRegisteredVertexDigest,
+			// A connected member can make a reopened creator current while its startup readiness still
+			// reads the issuance store: a gap row written then refuses the readiness and ends the session.
+			// The repair starts inside its transition, so it is in the plane's own queue before the next
+			// transition starts: a gap row written into a running close makes its adoption fail. It is not
+			// awaited there: a plane being closed may hold it until a later transition.
+			void enqueueLifetimeTransition(() => {
+				if (activeHandle !== undefined)
+					void recoverV3PlaneSequenceBlockGap(activeHandle, {
+						logicalTime: gapLogicalTime,
+						signRegisteredVertexDigest: input.signRegisteredVertexDigest,
+					}).catch(() => undefined);
+				return Promise.resolve();
 			}).catch(() => undefined);
 		}
 		const released = [...heldUntilCurrent.keys()].sort((left, right) => left.logicalTime - right.logicalTime);
@@ -11369,7 +11407,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			if (operation === undefined || typeof action !== "string") {
 				throw new TypeError("v3 room displaced operation is invalid");
 			}
-			const policy = input.application.displacementPolicies[action];
+			const policy = displacementPolicyOf(input.application, action);
 			if (policy === undefined) throw new TypeError("v3 room displacement policy is unavailable");
 			const identity = input.application.displacedOperationIdentity(operation);
 			if (

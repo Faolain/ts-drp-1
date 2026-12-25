@@ -237,6 +237,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	const hmBft34Btn = requiredEl<HTMLButtonElement>("hmBft34Btn");
 	const hmHandoffBtn = requiredEl<HTMLButtonElement>("hmHandoffBtn");
 
+	const readOnlyNotice = requiredEl<HTMLDivElement>("readOnlyNotice");
 	const archiveRootValue = requiredEl<HTMLSpanElement>("archiveRootValue");
 	const archiveListEl = requiredEl<HTMLDivElement>("archiveList");
 	const archivePreviewEl = requiredEl<HTMLDivElement>("archivePreview");
@@ -244,6 +245,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	const markButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-mark-type]"));
 
 	let currentSnap = bridge.snapshot();
+	const writable = (): boolean => currentSnap.ready && currentSnap.hostMigration.readOnlyNotice === null;
 	let latestNetwork: RichTextWorkerNetwork = { peerId: currentSnap.localPeerId, peers: [], dialable: false };
 	let cursorFramesSent = 0;
 	let cursorFramesReceived = 0;
@@ -383,7 +385,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 		displayedState: RichTextState | null = null
 	): RichTextState | undefined => {
 		if (steps.length === 0) return;
-		if (!currentSnap.ready) {
+		if (!writable()) {
 			renderEditorView();
 			return;
 		}
@@ -435,7 +437,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 		? native({
 				editorEl,
 				author: currentSnap.localAuthor,
-				ready: () => currentSnap.ready,
+				ready: writable,
 				onSelectionChange: publishSelectionCursor,
 				commit(ops, state, nextSeq) {
 					optimisticState = state;
@@ -565,7 +567,11 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 		hmTopologyPill.textContent = topologyLabel(hm);
 		hmEpochValue.textContent = `Ep ${hm.epoch} · ${hm.signerIds.length} signer${hm.signerIds.length === 1 ? "" : "s"}`;
 		hmRolePill.textContent = roleLabel(hm.localRole);
-		hmFailoverBadge.hidden = !hm.failoverActive;
+		// With nobody present who can close the room's epochs there is no host, whatever the local role.
+		const viewOnly = hm.readOnlyNotice !== null;
+		readOnlyNotice.hidden = !viewOnly;
+		readOnlyNotice.textContent = hm.readOnlyNotice ?? "";
+		hmFailoverBadge.hidden = !hm.failoverActive || viewOnly;
 
 		const connectedTargets = hm.availablePeers.filter((p) => p.connected);
 		const prevSelected = hmPeerSelect.value;
@@ -587,7 +593,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 			}
 		}
 
-		const canMutate = currentSnap.ready && hm.ready && hm.localRole === "leader" && hm.pendingAction === null;
+		const canMutate = writable() && hm.ready && hm.localRole === "leader" && hm.pendingAction === null;
 		hmBackupBtn.disabled = !canMutate || connectedTargets.length < 1;
 		hmHandoffBtn.disabled = !canMutate || connectedTargets.length < 1;
 		hmQuorum23Btn.disabled = !canMutate || hm.quorumPeerIds.length < 2;
@@ -619,9 +625,9 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 		inviteText.value = currentSnap.invite;
 
 		const isActiveHost = currentSnap.role === "creator" || currentSnap.hostMigration.localRole === "leader";
-		rolloverBtn.disabled = !currentSnap.ready || !isActiveHost;
-		editorEl.contentEditable = !native && currentSnap.ready ? "true" : "false";
-		editorEl.classList.toggle("disabled", !currentSnap.ready);
+		rolloverBtn.disabled = !writable() || !isActiveHost;
+		editorEl.contentEditable = !native && writable() ? "true" : "false";
+		editorEl.classList.toggle("disabled", !writable());
 
 		renderHostMigration();
 		renderArchivePanel();
@@ -637,7 +643,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	// Formatting toolbar for all 7 Peritext mark types.
 	for (const button of markButtons) {
 		button.addEventListener("click", () => {
-			if (!currentSnap.ready) return;
+			if (!writable()) return;
 			const markType = button.dataset.markType as RichTextMarkType | undefined;
 			if (markType === undefined) return;
 			const sel = surface.getSelection();

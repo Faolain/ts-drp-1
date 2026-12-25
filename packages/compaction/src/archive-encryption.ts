@@ -12,6 +12,9 @@ const IV_BYTES = 12;
 const ENVELOPE_LIMITS = Object.freeze({ maxBytes: 16 * 1024 * 1024, maxDepth: 8, maxItems: 64 });
 const ENTRY_LIMITS = Object.freeze({ maxBytes: 4096, maxDepth: 4, maxItems: 64 });
 const KEYRING_EXPORT_LIMITS = Object.freeze({ maxBytes: 4 * 1024 * 1024, maxDepth: 8, maxItems: 100_000 });
+// Encoding counts the items of each list, decoding every item of the whole ring. An item takes at least a byte,
+// so every ring that can be written can be read back.
+const KEYRING_IMPORT_LIMITS = Object.freeze({ ...KEYRING_EXPORT_LIMITS, maxItems: KEYRING_EXPORT_LIMITS.maxBytes });
 
 export const ARCHIVE_SEGMENT_ENVELOPE_DOMAIN = "ts-drp/archive-segment-envelope/v1" as const;
 export const ARCHIVE_SEGMENT_CIPHERTEXT_DOMAIN = "ts-drp/archive-segment-ciphertext/v1" as const;
@@ -807,7 +810,7 @@ export class ArchiveKeyRing {
 	 */
 	static deserialize(bytes: Uint8Array): ArchiveKeyRing {
 		const copied = copyExactByteCarrier(bytes, "serialized key ring", { maxBytes: KEYRING_EXPORT_LIMITS.maxBytes });
-		const decoded = decodeCanonical(copied, KEYRING_EXPORT_LIMITS);
+		const decoded = decodeCanonical(copied, KEYRING_IMPORT_LIMITS);
 		if (
 			!isPlainRecord(decoded) ||
 			compareBytes(encodeCanonical(decoded, KEYRING_EXPORT_LIMITS), copied) !== 0 ||

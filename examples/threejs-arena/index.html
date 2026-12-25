@@ -106,7 +106,7 @@
 						class="btn btn-cyan btn-compact"
 						data-testid="btn-backup-1of2"
 						disabled
-						title="Promote target peer to 1-of-2 Backup Co-Host (auto-failover if Creator drops)"
+						title="Promote target peer to 1-of-2 Backup Co-Host (the room is view-only while the Creator is away)"
 					>
 						+ Backup (1/2)
 					</button>
@@ -195,6 +195,8 @@
 					Ready to create a solo Arena (bootstrapping modular P2P network in background…)
 				</div>
 			</aside>
+
+			<div id="readOnlyNotice" class="read-only-notice" data-testid="read-only-notice" role="status" hidden></div>
 
 			<!-- Bottom-center: Block Palette & Controls Hint -->
 			<footer id="hudBottom" class="hud-panel hud-bar">

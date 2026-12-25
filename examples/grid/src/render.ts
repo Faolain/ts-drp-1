@@ -239,9 +239,11 @@ function renderTradeIntent(snapshot: ZoneSnapshot): void {
 	status.textContent =
 		intent.status === "absent"
 			? "No trade intent prepared."
-			: isRefereeDecision
-				? `${intent.status}: referee signed decision (${String(intent.approvalCount)} / 1) for ${intent.clientOperationId}`
-				: `${intent.status}: ${String(intent.approvalCount)} / 2 approvals for ${intent.clientOperationId}`;
+			: intent.status === "expired"
+				? `expired: ${intent.clientOperationId} did not reach the host before the zone moved on, so it was not made. Prepare it again.`
+				: isRefereeDecision
+					? `${intent.status}: referee signed decision (${String(intent.approvalCount)} / 1) for ${intent.clientOperationId}`
+					: `${intent.status}: ${String(intent.approvalCount)} / 2 approvals for ${intent.clientOperationId}`;
 	const context = document.createElement("p");
 	context.textContent =
 		intent.status === "absent"
@@ -362,12 +364,20 @@ function renderHostMigration(snapshot: ZoneSnapshot): void {
 		failoverActive: hm.failoverActive,
 		failoverCount: hm.failoverCount,
 		pendingAction: hm.pendingAction,
+		readOnlyNotice: hm.readOnlyNotice,
 		quorumPeerIds: hm.quorumPeerIds,
 		peers: hm.availablePeers.filter((peer) => peer.connected).map((peer) => peer.peerId),
 	});
 	if (lastRenderedHostMigration.get(panel) === signature) return;
 	lastRenderedHostMigration.set(panel, signature);
 
+	// With nobody present who can close the room's epochs there is no host, whatever the local role.
+	const viewOnly = hm.readOnlyNotice !== null;
+	const notice = document.getElementById("readOnlyNotice");
+	if (notice instanceof HTMLElement) {
+		notice.hidden = !viewOnly;
+		notice.textContent = hm.readOnlyNotice ?? "";
+	}
 	setText("gridHmTopology", hm.topologyLabel);
 	setText(
 		"gridHmEpoch",
@@ -378,7 +388,7 @@ function renderHostMigration(snapshot: ZoneSnapshot): void {
 
 	const failoverBadge = document.getElementById("gridHmFailoverBadge");
 	if (failoverBadge instanceof HTMLElement) {
-		failoverBadge.hidden = !hm.failoverActive;
+		failoverBadge.hidden = !hm.failoverActive || viewOnly;
 		if (hm.failoverActive) {
 			failoverBadge.textContent = hm.failoverCount > 1 ? `FAILOVER ACTIVE (×${hm.failoverCount})` : "FAILOVER ACTIVE";
 		}
@@ -413,7 +423,7 @@ function renderHostMigration(snapshot: ZoneSnapshot): void {
 		peerSelect.disabled = connectedPeers.length === 0;
 	}
 
-	const canManage = snapshot.ready && hm.ready && hm.localRole === "leader" && hm.pendingAction === null;
+	const canManage = snapshot.ready && hm.ready && hm.localRole === "leader" && hm.pendingAction === null && !viewOnly;
 	const setBtn = (id: string, enabled: boolean, tip: string): void => {
 		const btn = document.getElementById(id);
 		if (btn instanceof HTMLButtonElement) {

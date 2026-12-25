@@ -23825,8 +23825,17 @@ async function issueOneVertex(
 			sequenceBlocksCap !== undefined && typeof resolveLiveNodeRoomSingleCommitCoordinator === "function"
 				? resolveLiveNodeRoomSingleCommitCoordinator(registration.issuanceStore, registration.liveJournalStore)
 				: undefined;
+		// A row above the block's bound (a large rich-text paste) takes the ordinary transaction below, which
+		// first saves the unsaved prefix. The block refuses such a row only after it is signed.
+		const fitsSequenceBlock =
+			sequenceBlocksCap !== undefined &&
+			(typeof canonicalWidth === "function" ? canonicalWidth(operation) : encodeCanonical(operation).byteLength) +
+				dependencies.length * 72 +
+				512 <=
+				WRITE_BEHIND_MAX_ROW_BYTES;
 		const isWriteBehindNormal =
 			sequenceBlocks !== undefined &&
+			fitsSequenceBlock &&
 			!controlOperation &&
 			!requireTerminalAuthorization &&
 			planEffect === undefined &&
@@ -23837,6 +23846,7 @@ async function issueOneVertex(
 			});
 		const isWriteBehindImportantInBlock =
 			sequenceBlocks !== undefined &&
+			fitsSequenceBlock &&
 			!isWriteBehindNormal &&
 			!controlOperation &&
 			!requireTerminalAuthorization &&
@@ -23857,10 +23867,7 @@ async function issueOneVertex(
 			!requireTerminalAuthorization &&
 			planEffect === undefined &&
 			input.settlementSource === undefined &&
-			(typeof canonicalWidth === "function" ? canonicalWidth(operation) : encodeCanonical(operation).byteLength) +
-				dependencies.length * 72 +
-				512 <=
-				WRITE_BEHIND_MAX_ROW_BYTES;
+			fitsSequenceBlock;
 		if (isWriteBehindNormal || isWriteBehindImportantInBlock) {
 			let fallbackToOrdinaryTransact = false;
 			let finishing: ReturnType<typeof finishCommittedLocalVertex> | undefined;
@@ -23902,7 +23909,12 @@ async function issueOneVertex(
 							if (admittedFrontier !== null && authorSequence <= admittedFrontier) {
 								throw new V3LocalLineageBehindFrontier(selectedScope.author, authorSequence, admittedFrontier);
 							}
-							const builtCommit = await buildAndSign(authorSequence, undefined);
+							const builtCommit = await buildAndSign(authorSequence, (bytes, sign) => {
+								// Refused before anything is signed: a refusal after signing halts the room's admission.
+								if (bytes.byteLength > WRITE_BEHIND_MAX_ROW_BYTES)
+									throw new TypeError("v3 write-behind vertex exceeds sequence block maxRowBytes");
+								return sign();
+							});
 							const candidateRow = outboxRowSnapshot(
 								ObjectFreeze({ commit: builtCommit, publishState: "pending" as const }),
 								selectedScope

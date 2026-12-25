@@ -134,6 +134,7 @@ type _ApplicationKeys = Assert<
 		| "catalog"
 		| "displacedOperationIdentity"
 		| "displacementPolicies"
+		| "expiringOperationActions"
 		| "createGenesisApplicationStateBytes"
 		| "foldAcceptedOperations"
 		| "ordinaryFinishingWindow"
@@ -168,6 +169,9 @@ type _DisplacementPolicies = Assert<
 		V3RoomApplication<ExpectedProjection>["displacementPolicies"],
 		Readonly<Record<string, "expire" | "manual-review" | "rebase" | "transform">>
 	>
+>;
+type _ExpiringActions = Assert<
+	Equal<V3RoomApplication<ExpectedProjection>["expiringOperationActions"], readonly string[] | undefined>
 >;
 type _Projector = Assert<Equal<V3RoomApplication<ExpectedProjection>["projectAcceptedOperations"], ExpectedProjector>>;
 type _ProjectionInput = Assert<Equal<V3RoomProjectionInput, ExpectedProjectionInput>>;

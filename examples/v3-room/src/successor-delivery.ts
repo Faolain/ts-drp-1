@@ -96,8 +96,10 @@ const VIEW_RESEND_MS = 1_000;
 const VIEW_RETRY_MS = 100;
 /** A connected peer that never answers (not a room member) is asked at most this many times per connection. */
 const VIEW_ASKS_PER_PEER = 3;
-// Depth 3: a currency frame's frontiers are [author, sequence] pairs.
-const FRAME_LIMITS = { maxBytes: V3_ROOM_SUCCESSOR_OFFER_MAX_BYTES, maxDepth: 3, maxItems: 64 };
+// Depth 3: a currency frame's frontiers are [author, sequence] pairs, one per author that wrote in the
+// epoch. The decoder counts every item of the frame, not the longest list, so 64 items stopped at six
+// authors and the member dropped the frame unread. Room for 1,024 authors (AUTHOR_SV_V2_MAX_AUTHORS).
+const FRAME_LIMITS = { maxBytes: V3_ROOM_SUCCESSOR_OFFER_MAX_BYTES, maxDepth: 3, maxItems: 16_384 };
 const OFFER_KEYS = ["cut", "kind", "manifest", "qc", "successorEpoch", "trust", "version"];
 const REQUEST_KEYS = ["epoch", "full", "kind", "version"];
 /** What is full at the creator, or "" when nothing is. */
