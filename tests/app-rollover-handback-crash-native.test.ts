@@ -30,7 +30,8 @@ import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-h
 //   resolution: the commit that first resolves a displaced move as window-expired (the hand-back).
 //   pruned:     the commit that retires the expired row of a move the application holds in memory
 //               (taken back, not yet offered again because its moves do not reach the creator).
-//   reissue:    after reconnecting, the commit that issues the application's new row for that move.
+//   reissue:    the commit that issues the application's new row for that move. The application offers a
+//               given-back move again by itself about a second after it takes it back, reconnected or not.
 //   rehandback: the commit that hands the move back a second time: its reissued row (or a replacement of
 //               it) never reaches the creator either, and the window expires it. That commit writes the
 //               new hand-back record, which must carry the move's origin (the row the author first made
@@ -278,12 +279,14 @@ it.runIf(INNER)(
 			armed: false,
 			// Window-expired sources seen so far and the move ids their rows carried.
 			expired: new Map<number, Set<string>>(),
-			// The author sequences issued before reconnecting (a reissue is a later row).
+			// The last author sequence issued when TARGET was given back (its reissue is a later row).
 			before: -1,
 			// The row the author first made TARGET in (its origin).
 			first: -1,
+			// The move ids in the Writer's issued rows at the last commit seen.
+			made: [] as string[],
 			inside: false,
-			// "pruned": the durable hand-back record of the target move that armed the edge.
+			// The durable hand-back record of the target move that armed the edge (not "resolution").
 			arm: undefined as { sourceSequence: number; intent: number } | undefined,
 		};
 		// Synchronous mirror of the creator's durably accepted vertices (admission identity = digest).
@@ -295,7 +298,10 @@ it.runIf(INNER)(
 		};
 		const die = (detail: Record<string, unknown>) => {
 			persistAdmitted();
-			writeFileSync(deathFile, JSON.stringify({ edge, pid: process.pid, signal: "SIGKILL", ...detail }));
+			writeFileSync(
+				deathFile,
+				JSON.stringify({ edge, pid: process.pid, signal: "SIGKILL", made: watch.made, ...detail })
+			);
 			process.kill(process.pid, "SIGKILL");
 			throw Error("SIGKILL_DID_NOT_TERMINATE");
 		};
@@ -310,6 +316,7 @@ it.runIf(INNER)(
 				watch.inside = true;
 				try {
 					const { entries, handBacks, reissueOrigins, issued } = writerIssuance(file, watch.author);
+					watch.made = [...new Set([...issued.values()].flatMap((ids) => [...ids]))];
 					if (watch.first < 0)
 						for (const [sequence, ids] of issued)
 							if (ids.has(TARGET) && (watch.first < 0 || sequence < watch.first)) watch.first = sequence;
@@ -319,13 +326,14 @@ it.runIf(INNER)(
 					for (const entry of windowExpired)
 						if (!watch.expired.has(entry.sourceSequence))
 							watch.expired.set(entry.sourceSequence, issued.get(entry.sourceSequence) ?? new Set());
-					// "pruned" arms on the durable record, not on a status poll: the move is given back (its
+					// The other edges arm on the durable record, not on a status poll: the move is given back (its
 					// unconsumed hand-back record, written in the expiry's own plan write) and not yet offered
-					// again. The application offers a given-back move within about an epoch, so a per-epoch poll
-					// of its kept moves may never see it.
+					// again. The application keeps a given-back move for about a second only, then offers it
+					// again in the same epoch, so a poll of its kept moves may never see it.
 					const target = handBacks.find((record) => record.reissueSequence === null && record.ids.has(TARGET));
-					if (edge === "pruned" && !watch.armed && target !== undefined) {
+					if (!watch.armed && target !== undefined) {
 						watch.armed = true;
+						watch.before = Math.max(...issued.keys());
 						watch.arm = { sourceSequence: target.sourceSequence, intent: target.intent };
 						process.stdout.write(`HANDBACK_CRASH_ARMED ${JSON.stringify({ edge, record: watch.arm })}\n`);
 					}
@@ -346,7 +354,7 @@ it.runIf(INNER)(
 						if (edge === "reissue")
 							for (const [sequence, ids] of issued)
 								if (sequence > watch.before && ids.has(TARGET)) die({ reissued: sequence });
-						// A window expiry of a row of TARGET's reissue chain (issued after reconnecting).
+						// A window expiry of a row of TARGET's reissue chain (issued after it was given back).
 						if (edge === "rehandback")
 							for (const entry of windowExpired)
 								if (entry.sourceSequence > watch.before && issued.get(entry.sourceSequence)?.has(TARGET) === true)
@@ -376,8 +384,8 @@ it.runIf(INNER)(
 				creatorAdmitted.push({ digest: vertex.digest, author: vertex.author, operation: vertex.operation });
 			});
 			const wire = successorWire(() => [creator, writer] as const);
-			// rehandback: the wire loses every row carrying TARGET after reconnecting (its reissue and any
-			// replacement of it), so the window gives the move back a second time.
+			// rehandback: the wire loses every row carrying TARGET after it was given back (its reissue and
+			// any replacement of it), so the window gives the move back a second time.
 			const wireRows = rowWire(
 				creator,
 				writer,
@@ -407,7 +415,7 @@ it.runIf(INNER)(
 					JSON.stringify({ writerAuthor: watch.author, ids, epoch, ordinal: ordinal.next, reconnected } satisfies Setup)
 				);
 			watch.armed = edge === "resolution";
-			// "pruned" arms itself in the commit hook, on the target move's durable hand-back record.
+			// The other edges arm in the commit hook, on the target move's durable hand-back record.
 			// Silent: the creator's rows reach the Writer; the Writer's rows reach no one.
 			while (epoch < SILENT[edge]) {
 				epoch = await rollCreator(creator, rows.toWriter, ordinal);
@@ -423,15 +431,15 @@ it.runIf(INNER)(
 				);
 			}
 			if (edge === "reissue" || edge === "rehandback") {
+				// The room gave the move back. That the application took it back is shown by its new row (the
+				// "reissue" edge itself; the row whose expiry is the "rehandback" edge).
 				await waitFor(
-					"the application takes the move back",
-					async () => ((await writer.rolloverStatus?.()) as Status).kept.map((operation) => operation.id),
-					(kept) => kept.includes(TARGET)
+					"the room gives the move back",
+					() => Promise.resolve(watch.armed),
+					(given) => given
 				);
-				watch.before = Math.max(...(await writer.published(null)).map((row) => row.authorSequence));
-				watch.armed = true;
 				save(true);
-				// Reconnect: the Writer's rows reach the creator, its settlement lands, the move is offered again.
+				// Reconnect: the Writer's rows reach the creator and its settlement lands.
 				await rows.toCreator();
 				// rehandback: the reissue, then the window (4) on it, and a margin.
 				for (let round = 0; round < (edge === "rehandback" ? 14 : 4); round++) {
@@ -479,6 +487,8 @@ it.skipIf(INNER).each(EDGES)(
 		if (!existsSync(deathFile)) throw new Error(`the Writer did not die at ${edge}:\n${output.slice(-6000)}`);
 		const death = JSON.parse(readFileSync(deathFile, "utf8")) as Record<string, unknown>;
 		const setup = JSON.parse(readFileSync(join(directory, "setup.json"), "utf8")) as Setup;
+		// The kill may land before the Writer's last move is listed in setup.json: its durable row counts.
+		setup.ids = [...new Set([...setup.ids, ...(death.made as string[])])];
 		// What the creator admitted before the death (its in-memory observation does not survive reopen).
 		const admittedFile = join(directory, "admitted.json");
 		const beforeVertices = existsSync(admittedFile)
