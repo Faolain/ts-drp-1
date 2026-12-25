@@ -4897,7 +4897,7 @@ export async function stageCombinedGeneration(
 				throw new TypeError("archive same-intent close recovery source is stale or exhausted");
 		}
 	}
-	const selectedGenerationId = existingCompleteGeneration?.generationId ?? generationId();
+	let selectedGenerationId = existingCompleteGeneration?.generationId ?? generationId();
 	const native = store as AheBoundedRecoveryRoleStore;
 	const commitArchiveBeforePublish = async (): Promise<void> => {
 		if (archive === undefined) return;
@@ -4981,15 +4981,36 @@ export async function stageCombinedGeneration(
 			return verifyCombinedGenerationHead(store, current.head, selectedGenerationId, closureDigest.value);
 		}
 	}
-	if (existingCompleteGeneration === undefined) {
-		const begun = await store.beginGeneration({
-			baseExpectedHead: current.head,
-			closure: proposed,
-			generationId: selectedGenerationId,
-			objectId: current.head.objectId,
-		});
-		if (successfulValue<Readonly<{ readonly closureDigest: string }>>(begun)?.closureDigest !== closureDigest.value)
-			throw new TypeError("creator close generation staging failed", { cause: begun });
+	// What an earlier attempt of this same close staged before it stopped (a full disk, a crash) is taken up again:
+	// left behind it would belong to no lineage, and the clean-up of closed epochs refuses such a store.
+	const page =
+		existingCompleteGeneration === undefined
+			? await store.readGenerationPage({
+					objectId: current.head.objectId,
+					limit: AHE_BOUNDED_READ_LIMITS.maxObjectGenerations,
+				})
+			: undefined;
+	const unfinished = page?.ok
+		? page.value.generations.find(
+				(row) =>
+					(row.state === "Staged" || row.state === "Complete") &&
+					row.baseExpectedHead.kind === "present" &&
+					sameHead(row.baseExpectedHead, current.head) &&
+					canonicalValuesEqual(row.closure, proposed)
+			)
+		: undefined;
+	if (unfinished !== undefined) selectedGenerationId = unfinished.generationId;
+	if (existingCompleteGeneration === undefined && unfinished?.state !== "Complete") {
+		if (unfinished === undefined) {
+			const begun = await store.beginGeneration({
+				baseExpectedHead: current.head,
+				closure: proposed,
+				generationId: selectedGenerationId,
+				objectId: current.head.objectId,
+			});
+			if (successfulValue<Readonly<{ readonly closureDigest: string }>>(begun)?.closureDigest !== closureDigest.value)
+				throw new TypeError("creator close generation staging failed", { cause: begun });
+		}
 		for (const blob of newBlobs) {
 			const cached = await store.putCachedBlob({
 				bytes: blob.bytes,

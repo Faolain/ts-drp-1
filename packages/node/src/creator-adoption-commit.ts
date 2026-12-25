@@ -705,8 +705,25 @@ async function stageCandidate(
 	}
 	const native = await nominatedFuture(facts, material, "stage");
 	if (native) return native;
-	const scope = Object.freeze({ generationId: material.generationId, objectId: facts.objectId });
 	let existing: GenerationRecord | undefined;
+	if (facts.origin === "local-close") {
+		// An earlier attempt may have stopped half way (a full disk, a crash). Its generation is taken up again: one
+		// left behind belongs to no lineage, and the clean-up of closed epochs refuses such a store.
+		existing = (await readLineage(facts.store, facts.objectId, false, facts.proofAccounting))?.find(
+			({ baseExpectedHead, closure, state }) =>
+				(state === "Staged" || state === "Complete") &&
+				baseExpectedHead.kind === "present" &&
+				sameHead(baseExpectedHead, material.pendingHead) &&
+				sameClosure(closure, material.candidateReferences)
+		);
+		if (existing !== undefined) {
+			const rebound = rebindCreatorAdoptionNativeNominee(material, facts.store, existing.generationId);
+			if (rebound === undefined) throw new TypeError("creator successor retry custody refused");
+			material = rebound;
+			if (existing.state === "Complete") return material;
+		}
+	}
+	const scope = Object.freeze({ generationId: material.generationId, objectId: facts.objectId });
 	if (facts.origin === "received") {
 		const lineage = await readLineage(facts.store, facts.objectId, true, facts.proofAccounting);
 		if (lineage === undefined) throw new TypeError("creator successor bounded retry census failed");
