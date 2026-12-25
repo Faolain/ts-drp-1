@@ -338,6 +338,7 @@ import {
 	type VerifiedCreatorMemberFrontier,
 } from "./internal/creator-transition-advance.js";
 import { createDeferredSeedRunner } from "./internal/deferred-seed.js";
+import { enterMigrationSourceCustody, enterSourcePlaneTurn } from "./internal/migration-source-turns.js";
 import {
 	activeMoveTrace,
 	localMoveKey,
@@ -15785,6 +15786,9 @@ async function acquireCreatorDisplacedSourceDependencies(
 	let reader: AheBoundedActiveRead | undefined,
 		released = false;
 	let releaseTask: Promise<void> | undefined;
+	// Only a migration source has a plane of its own beside this one, reading the same stores.
+	const endTurn =
+		source.activationVertexDigest === undefined ? undefined : await enterMigrationSourceCustody(liveJournalStore);
 	const release = (): Promise<void> => {
 		if (releaseTask !== undefined) return releaseTask;
 		released = true;
@@ -15793,6 +15797,7 @@ async function acquireCreatorDisplacedSourceDependencies(
 			...reservations.map((value) => Promise.resolve().then(() => value.release())),
 			...(heldReader === undefined ? [] : [Promise.resolve().then(() => heldReader.release())]),
 		]).then((outcomes) => {
+			endTurn?.();
 			const errors = outcomes.flatMap((value) => (value.status === "rejected" ? [value.reason] : []));
 			if (errors.length) throw new AggregateError(errors, "migration source custody joined release");
 		}));
@@ -22443,6 +22448,8 @@ async function acquireLocalReplacementCustody(
 	let externalFloorBytes: Uint8Array | undefined;
 	let externalFloorImage: unknown;
 	let hasExternalFloorImage = false;
+	let endSourceTurn: (() => void) | undefined;
+	let endOwnTurn: (() => void) | undefined;
 	const release = async (): Promise<void> => {
 		if (released) return;
 		released = true;
@@ -22452,6 +22459,8 @@ async function acquireLocalReplacementCustody(
 			...reservations.map((value) => Promise.resolve().then(() => value.release())),
 			...(heldJournal === undefined ? [] : [Promise.resolve().then(() => heldJournal.release())]),
 		]);
+		endOwnTurn?.();
+		endSourceTurn?.();
 		const faults = [...borrowJoins, ...joined].flatMap((value) => (value.status === "rejected" ? [value.reason] : []));
 		if (faults.length) throw new AggregateError(faults, "replacement native custody joined release");
 	};
@@ -22468,6 +22477,8 @@ async function acquireLocalReplacementCustody(
 				if (typeof acquire !== "function") throw new TypeError("replacement external native custody is unsupported");
 				return owner;
 			});
+			if (externalSource.liveJournalStore !== undefined)
+				endSourceTurn = await enterMigrationSourceCustody(externalSource.liveJournalStore);
 			const coalescedExt =
 				typeof acquireCoalescedNativeReadReservations === "function"
 					? await acquireCoalescedNativeReadReservations(
@@ -22503,6 +22514,8 @@ async function acquireLocalReplacementCustody(
 				externalFloorBytes = encodeCanonical(initialExternalFloor);
 			}
 		}
+		// This plane may itself be the source of a migration, whose target takes custody of the same stores.
+		endOwnTurn = await enterSourcePlaneTurn(registration.liveJournalStore);
 		for (const owner of [registration.payload.input.store, registration.liveJournalStore]) {
 			const acquire: unknown = Reflect.get(owner, "acquireNativeReadReservation");
 			if (typeof acquire !== "function") throw new TypeError("replacement native custody is unsupported");
@@ -38295,6 +38308,7 @@ async function withCurrentRetainedRead<T>(
 		pinnedGenesisAnchorDigest: registration.payload.input.pinnedGenesisAnchorDigest,
 	});
 	const reservations: NativeReadReservation[] = [];
+	const endTurn = await enterSourcePlaneTurn(registration.liveJournalStore);
 	let outcome: Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; error: unknown }>;
 	try {
 		const queryOwners = [
@@ -38378,6 +38392,7 @@ async function withCurrentRetainedRead<T>(
 		outcome = { ok: false, error };
 	}
 	const outcomes = await Promise.allSettled(reservations.map((value) => Promise.resolve().then(() => value.release())));
+	endTurn();
 	const errors = outcomes.flatMap((value) => (value.status === "rejected" ? [value.reason] : []));
 	if (errors.length)
 		throw new AggregateError(
