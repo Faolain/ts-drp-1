@@ -391,7 +391,13 @@ export class Changes {
 			return [
 				change(name).then(
 					() => answer(() => this.accepted.add(id)),
-					(error: unknown) => answer(() => this.refused.set(id, error))
+					(error: unknown) =>
+						answer(() =>
+							// The room keeps this one and sends it once its moves reach the host again.
+							error instanceof Error && error.name === "V3RoomNotReachingHost"
+								? this.accepted.add(id)
+								: this.refused.set(id, error)
+						)
 				),
 			];
 		});
@@ -416,9 +422,11 @@ export class Changes {
 	/** Every change was answered, and both devices show each accepted one once and no refused one. */
 	async expectExact(): Promise<void> {
 		await vi.waitFor(() => expect([...this.pending], "unanswered changes").toEqual([]), 90_000);
-		await vi.waitFor(
-			() => {
-				const shown = (role: Role): string[] => [...this.rooms[role].shown()].sort();
+		const shown = (role: Role): string[] => [...this.rooms[role].shown()].sort();
+		// The app sends a change it kept in a later epoch, so all of them may take long: only a standstill fails.
+		let [shownSoFar, movedAt] = [-1, Date.now()];
+		for (;;) {
+			try {
 				for (const role of ["creator", "member"] as const) {
 					const all = shown(role);
 					expect(new Set(all).size, `the ${role} shows nothing twice`).toBe(all.length);
@@ -428,9 +436,14 @@ export class Changes {
 					).toEqual([...this.accepted].sort());
 				}
 				expect(shown("creator")).toEqual(shown("member"));
-			},
-			{ timeout: 90_000, interval: 200 }
-		);
+				return;
+			} catch (error) {
+				const count = shown("creator").length + shown("member").length;
+				if (count > shownSoFar) [shownSoFar, movedAt] = [count, Date.now()];
+				if (Date.now() - movedAt > 90_000) throw error;
+			}
+			await sleep(200);
+		}
 	}
 }
 

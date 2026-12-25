@@ -114,7 +114,18 @@ describe("the room's save recovery", () => {
 		expect(recover).toHaveBeenCalledTimes(1);
 		expect(recovery.status()).toEqual({ state: "ready" });
 		expect(recovery.refusal()).toBeUndefined();
+		recovery.stepFailed(full());
+		expect(recovery.status()).toEqual({ state: "ready" });
 		recovery.close();
+	});
+
+	it("a room that is closed no longer says that it goes on", () => {
+		const recovery = createSaveRecovery(() => Promise.resolve());
+		const said: V3RoomHistoryStorageStatus[] = [];
+		recovery.subscribe((status) => said.push(status));
+		recovery.planeFailed(full());
+		recovery.close();
+		expect(said.map(({ state }) => state)).toEqual(["full", "ready"]);
 	});
 
 	it("tries again when saving failed during the attempt, whatever the attempt then ended with", async () => {

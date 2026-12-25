@@ -13137,7 +13137,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	// The same discharge for a plane an install's recovery just reopened, inside that
 	// install's lifecycle transition. It must leave the plane admitted for the install:
 	// a halt it could not discharge is the session's explicit terminal failure, never
-	// a refusal every later install repeats.
+	// a refusal every later install repeats; one it could not save is tried again.
 	const resumeRecoveredRecipientRetirement = async (): Promise<void> => {
 		if (!recipientRetirementResumeRequested()) return;
 		let open!: () => void;
@@ -13150,6 +13150,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			if (recipientRetirementResumeRequested())
 				throw new TypeError("v3 room recipient retirement resume did not discharge the recovered plane's halt");
 		} catch (error) {
+			if (oweRebuild(error)) throw error;
 			terminalFailure = error;
 			try {
 				await shutdown();

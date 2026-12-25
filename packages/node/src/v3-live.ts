@@ -12941,6 +12941,28 @@ async function holdV3IngressForReadiness(registration: V3PlaneRegistration): Pro
 }
 
 /**
+ * A plane that reopened with a retirement to finish admits no row before that, and the boundary that
+ * finishes it opens on a plane without waiting rows only. The rows that reached the plane before the
+ * readiness hold wait behind it as well, like any arrival after it.
+ * @param registration - The plane, its readiness hold just taken.
+ */
+function requeueIngressBeforeReconstruction(registration: V3PlaneRegistration): void {
+	if (!registration.operationAdmissionHalted || !creatorRetirementResumeRequested(registration)) return;
+	for (const [digest, { evidence }] of [...registration.pendingIngress]) {
+		const exactWireBytes = V3Envelope.encode({
+			canonicalPreimage: new Uint8ArrayConstructor(evidence.exactCanonicalPreimageBytes),
+			signature: new Uint8ArrayConstructor(evidence.signature),
+		}).finish();
+		const sender = evidence.transportSender;
+		releasePendingIngress(registration, digest);
+		void enqueueCapturedV3Ingress(registration, "retained", sender, (custody) => {
+			custody.chargeBytes(exactWireBytes.byteLength);
+			return ObjectFreeze({ exactWireBytes, sender, transport: "retained" as const });
+		}).catch(() => ingressFailureLog("admission-rejected"));
+	}
+}
+
+/**
  * Decision row 117 (lag loop T3, option A): the creator's adoption holds its successor plane's
  * ingress from activation through the adoption tail (publication, the settlement drain and its
  * fence, readiness), so the successor can be served at activation while no received row reaches
@@ -35494,7 +35516,7 @@ async function runCreatorReceivedRecoveryMaintenance(
 			recipientBoundaryIngressWakes.set(registration, waitPendingIngressSettled(registration));
 		else recipientBoundaryIngressWakes.delete(registration);
 	};
-	if (!available()) {
+	if (completedResume === undefined ? !available() : !availableBesideIngress()) {
 		noteBoundaryDeferral();
 		if (deferrable) return "deferred";
 		throw new TypeError("creator recipient maintenance boundary is unavailable");
@@ -35526,6 +35548,10 @@ async function runCreatorReceivedRecoveryMaintenance(
 		let primary: unknown,
 			failed = false;
 		try {
+			// A halted plane admits no row before this reconstruction, which needs a plane without waiting rows. They
+			// are released, as at an install: the resume asks for the retained history once the plane admits again.
+			if (completedResume !== undefined)
+				for (const digest of [...registration.pendingIngress.keys()]) releasePendingIngress(registration, digest);
 			if (!available()) throw new TypeError("creator recipient maintenance boundary changed before entry");
 			enteredGraph = { version: registration.graphVersion, index: registration.index };
 			registration.blueprintClosing = true;
@@ -35943,7 +35969,11 @@ function creatorCloseRegistration(
 		// queue and full admission path once that job joins; never a grant.
 		resumePendingIngress: (): void => resumePendingIngress(registration),
 		ingressSettled: (): boolean => !ingressJobsInFlight.has(registration) && !registration.drainingPendingIngress,
-		holdIngressForReadiness: (): Promise<(successful: boolean) => void> => holdV3IngressForReadiness(registration),
+		holdIngressForReadiness: async (): Promise<(successful: boolean) => void> => {
+			const release = await holdV3IngressForReadiness(registration);
+			requeueIngressBeforeReconstruction(registration);
+			return release;
+		},
 		runOrdinaryReadinessMaintenance: (
 			snapshots: Parameters<V3CreatorCloseRegistration["runOrdinaryReadinessMaintenance"]>[0],
 			consume: Parameters<V3CreatorCloseRegistration["runOrdinaryReadinessMaintenance"]>[1],

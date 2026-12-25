@@ -72,6 +72,37 @@ it.each(
 	300_000
 );
 
+const STEPS = {
+	// Decided and noted, but not yet done in the store of accepted changes.
+	"clearing old epochs away": /^\s*INSERT INTO (?:journal_)?retirement_controls\(object_id,record,plan_record\)/iu,
+} as const;
+
+it.each([
+	{ name: "grid", victim: "creator", step: "clearing old epochs away" },
+	{ name: "grid", victim: "member", step: "clearing old epochs away" },
+	{ name: "chat", victim: "creator", step: "clearing old epochs away" },
+	{ name: "chat", victim: "member", step: "clearing old epochs away" },
+] as const)(
+	"$name: goes on by itself when the $victim's disk was full at $step, while both write",
+	async ({ name, victim, step }) => {
+		vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		const app = APPS[name]();
+		const pair = await openPair(wiring, app, `${name}-${victim}-${step}`);
+		const { directory } = pair.devices[victim];
+		await pair.changes.make();
+		refuseWrites(directory, /./u, STEPS[step]);
+		await useUntilUnsaved(pair, victim);
+		// The recovery meets the full disk as well, and the other device's changes.
+		for (let made = 0; made < 12; made += 1) {
+			void pair.changes.make();
+			await sleep(250);
+		}
+		freeDisk(directory);
+		for (let epoch = 0; epoch < 4; epoch += 1) await expectWorking(wiring, app, pair);
+	},
+	300_000
+);
+
 it.each(
 	(["grid", "rich text"] as const).flatMap((name) =>
 		(["creator", "member"] as const).flatMap((victim) =>

@@ -12,13 +12,14 @@ interface Fault {
 	readonly directory: string;
 	readonly files: RegExp;
 	readonly kind: "full" | "refusing" | "corrupt";
+	/** What a "refusing" and a "corrupt" fault fail at. */
+	readonly writes: RegExp;
 }
 
 const UNBOUNDED_PAGES = 1_073_741_823;
 const databases = new Map<DatabaseSync, string>();
 const statements = new WeakMap<StatementSync, DatabaseSync>();
 let faults: readonly Fault[] = [];
-/** What a "refusing" and a "corrupt" fault fail at. */
 const WRITES = /^\s*(?:INSERT|UPDATE|REPLACE)/iu;
 const FAILURES = {
 	refusing: { errcode: 13, message: "database or disk is full" },
@@ -47,9 +48,9 @@ function observe(database: DatabaseSync, sql: string): void {
 		databases.set(database, path);
 		if (faultOf(path)?.kind === "full") bound(database, true);
 	}
-	const kind = faultOf(path)?.kind;
-	if (kind === undefined || kind === "full" || !WRITES.test(sql)) return;
-	const { errcode, message } = FAILURES[kind];
+	const fault = faultOf(path);
+	if (fault === undefined || fault.kind === "full" || !fault.writes.test(sql)) return;
+	const { errcode, message } = FAILURES[fault.kind];
 	throw Object.assign(new Error(message), { code: "ERR_SQLITE_ERROR", errcode, errstr: message });
 }
 
@@ -62,8 +63,9 @@ function gateWorker(): void {
 	gateDurableWorkerRuns(
 		applies
 			? ({ location, sql }): void => {
-					const kind = faultOf(location ?? "")?.kind;
-					if ((kind === "full" || kind === "refusing") && WRITES.test(sql)) throw new Error(FAILURES.refusing.message);
+					const fault = faultOf(location ?? "");
+					if (fault !== undefined && fault.kind !== "corrupt" && fault.writes.test(sql))
+						throw new Error(FAILURES.refusing.message);
 				}
 			: undefined
 	);
@@ -104,7 +106,7 @@ function apply(directory: string): void {
  * @param directory - The device's directory.
  */
 export function fillDisk(directory: string): void {
-	faults = [...faults, { directory, files: /./u, kind: "full" }];
+	faults = [...faults, { directory, files: /./u, kind: "full", writes: WRITES }];
 	apply(directory);
 	gateWorker();
 }
@@ -113,9 +115,10 @@ export function fillDisk(directory: string): void {
  * One store finds the disk full at its next write, whatever room its file has left inside.
  * @param directory - The device's directory.
  * @param files - The store's files.
+ * @param writes - Only these statements.
  */
-export function refuseWrites(directory: string, files: RegExp): void {
-	faults = [...faults, { directory, files, kind: "refusing" }];
+export function refuseWrites(directory: string, files: RegExp, writes = WRITES): void {
+	faults = [...faults, { directory, files, kind: "refusing", writes }];
 	gateWorker();
 }
 
@@ -124,7 +127,7 @@ export function refuseWrites(directory: string, files: RegExp): void {
  * @param directory - The device's directory.
  */
 export function damageDisk(directory: string): void {
-	faults = [...faults, { directory, files: /./u, kind: "corrupt" }];
+	faults = [...faults, { directory, files: /./u, kind: "corrupt", writes: WRITES }];
 }
 
 /**

@@ -132,6 +132,7 @@ export function createSaveRecovery(recover: () => Promise<void>): SaveRecovery {
 			// Any other failure is not one of saving: the room stays stopped, and does not say that it goes on.
 			stopped = true;
 			fault = undefined;
+			stepUnsaved = false;
 			report();
 		}
 	};
@@ -161,7 +162,7 @@ export function createSaveRecovery(recover: () => Promise<void>): SaveRecovery {
 		stepFailed: (error: unknown): void => {
 			// A step that then fails for any other reason is no longer one that saving alone would finish.
 			// One the archive already says is full is the archive's: it knows first when its append went through.
-			stepUnsaved = archive.state !== "full" && isPassingSaveFailure(error);
+			stepUnsaved = !stopped && archive.state !== "full" && isPassingSaveFailure(error);
 			report();
 		},
 		stepSucceeded: (): void => {
@@ -177,6 +178,10 @@ export function createSaveRecovery(recover: () => Promise<void>): SaveRecovery {
 			report();
 		},
 		close: (): void => {
+			// A closed room does not go on: it no longer says so.
+			fault = undefined;
+			stepUnsaved = false;
+			report();
 			closed = true;
 			listeners.clear();
 			if (timer !== undefined) clearTimeout(timer);
