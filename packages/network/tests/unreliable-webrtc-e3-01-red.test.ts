@@ -2327,6 +2327,41 @@ describe.skipIf(!ownerExists)("E3-01 authenticated unreliable WebRTC", () => {
 		}
 	});
 
+	it("links over a reloaded peer's new connection while its earlier one is open but silent", async () => {
+		const module = await loadOwnerModule();
+		for (const [name, earlierIds, newIds] of [
+			["new sorts first", { left: "z-left", right: "z-right" }, { left: "a-left", right: "a-right" }],
+			["earlier sorts first", { left: "a-left", right: "a-right" }, { left: "z-left", right: "z-right" }],
+		] as const) {
+			const bus = new FakeSignalingBus();
+			const stayer = owner(module, bus, "peer-a");
+			const reloaded = owner(module, bus, "peer-b");
+			try {
+				const earlier = bus.connect("peer-a", "peer-b", "webrtc", earlierIds);
+				const asked = vi.spyOn(earlier.left, "exchange").mockImplementation(
+					(_request, signal) =>
+						new Promise<Uint8Array>((_resolve, reject) => {
+							signal.addEventListener("abort", () => reject(signal.reason as Error), { once: true });
+						})
+				);
+				const route = stayer.owner.openUnreliableWebRtcRoute("zone:alpha");
+				reloaded.owner.openUnreliableWebRtcRoute("zone:alpha");
+				void route.reconcile(["peer-b"]);
+				await vi.waitFor(() => expect(asked, name).toHaveBeenCalledTimes(1));
+
+				const latest = bus.connect("peer-a", "peer-b", "webrtc", newIds);
+				void route.reconcile(["peer-b"]);
+				await vi.waitFor(() => expect(route.snapshot().links, name).toMatchObject([{ connectionId: latest.left.id }]), {
+					timeout: 2_000,
+				});
+				expect(asked, name).toHaveBeenCalledTimes(1);
+			} finally {
+				stayer.owner.close();
+				reloaded.owner.close();
+			}
+		}
+	});
+
 	it("D.108e4au separates pending controls from routed application ingress", async () => {
 		const module = await loadOwnerModule();
 		const bus = new FakeSignalingBus();
