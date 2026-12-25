@@ -182,9 +182,13 @@ test("A control: a placement lost to a crash before the worker admitted it is of
 	try {
 		const block: Block = { id: "crash-before-admission", kind: "glass", x: 6, y: 2 };
 		const before = (await zone(creator)).durableVertexCount;
-		// The call is posted and the worker stopped in the same page task: the worker never runs it.
+		// The worker stops before the call reaches it. Posting the call and stopping the worker in one page task
+		// is not enough: a stopped worker often still runs a message it was already sent.
 		const name = await member.evaluate(async (placed) => {
+			const post = Worker.prototype.postMessage;
+			Worker.prototype.postMessage = (): void => undefined;
 			const pending = window.__TS_DRP_V3_ZONE__?.placeBlock(placed);
+			Worker.prototype.postMessage = post;
 			window.__TS_DRP_GRID_ROOM_WORKER__?.terminate("test: crash before admission");
 			try {
 				await pending;
