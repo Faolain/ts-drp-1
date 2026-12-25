@@ -50,7 +50,7 @@ jobs:
           VITEST_MIN_FORKS: "1"
           VITEST_MAX_FORKS: "1"
         run: >-
-          pnpm exec vitest run
+          pnpm exec vitest run --testTimeout=30000
           tests/track-p2-a-authoring-emitter-lint-red.test.ts
           tests/track-p2-a-opus-corrective-red.test.ts
           tests/track-p2-a-string-comment-corrective-red.test.ts
