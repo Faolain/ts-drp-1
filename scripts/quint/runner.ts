@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { cpus, tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +19,7 @@ interface Check extends Resources {
 	invariants: string[];
 	witnesses?: string[];
 	inductiveInvariant?: string;
+	backend?: "apalache" | "tlc";
 	expect?: string;
 	residual?: boolean;
 }
@@ -32,7 +33,7 @@ interface Manifest {
 	defaults: {
 		seed: string;
 		apalacheVersion: string;
-		nightly: { sampleScale: number };
+		nightly: { sampleScale: number; seeds: number };
 		timeoutMs: number;
 		verifyTimeoutMs: number;
 		samples: number;
@@ -53,7 +54,7 @@ interface ExecutionResult {
 	timedOut: boolean;
 }
 type Job = Resources &
-	ExecutionOptions & { file: string; argv: string[]; main?: string } & (
+	ExecutionOptions & { file: string; argv: string[]; main?: string; wrapper?: string; seedPart?: number } & (
 		| { kind: "typecheck" | "test" | "external"; expectTests?: number; check?: never }
 		| { kind: Check["kind"]; check: Check }
 	);
@@ -245,7 +246,7 @@ function createCliContext(argv: string[]): CliContext {
 	// concurrent run elsewhere would otherwise answer (or drop) this run's checks.
 	const apalachePort = Number(process.env.QUINT_APALACHE_PORT ?? 20000 + (process.pid % 10000));
 	let verifyCwd: string | undefined;
-	const verifyDir = (): string => (verifyCwd ??= mkdtempSync(join(tmpdir(), "quint-verify-")));
+	const verifyDir = (): string => (verifyCwd ??= realpathSync(mkdtempSync(join(tmpdir(), "quint-verify-"))));
 	return {
 		args,
 		command,
@@ -359,8 +360,15 @@ function inTier(check: Check): boolean {
 	return t === "pr" || tier === "nightly";
 }
 
-function simArgv(file: string, mod: Model, c: Check): string[] {
-	const samples = Math.round((c.samples ?? manifest.defaults.samples) * (c.kind === "violate" ? 1 : scale));
+// The nightly `hold` and `witness` samples are shared out over this many seeds, one job each: the same number of
+// traces, without one single-threaded simulation running into the time limit that the PR tier's samples were given.
+const seedsOf = (c: Check): number =>
+	tier === "nightly" && c.kind !== "violate" ? manifest.defaults.nightly.seeds : 1;
+
+function simArgv(file: string, mod: Model, c: Check, part: number): string[] {
+	const samples = Math.round(
+		((c.samples ?? manifest.defaults.samples) * (c.kind === "violate" ? 1 : scale)) / seedsOf(c)
+	);
 	const argv = [
 		quint,
 		"run",
@@ -373,10 +381,34 @@ function simArgv(file: string, mod: Model, c: Check): string[] {
 		c.step ?? mod.step ?? "step",
 	];
 	argv.push("--max-samples", String(samples), "--max-steps", String(c.maxSteps ?? manifest.defaults.maxSteps));
-	argv.push("--seed", seed, "--n-threads", "1", "--verbosity", "1");
+	argv.push("--seed", String(Number(seed) + part), "--n-threads", "1", "--verbosity", "1");
 	if (c.invariants?.length) argv.push("--invariants", ...c.invariants);
 	if (c.witnesses?.length) argv.push("--witnesses", ...c.witnesses);
 	return argv;
+}
+
+// TLC takes its workers and heap from a file. 4 GiB fits a 16 GB runner beside the simulator pool.
+function tlcConfig(jvmArgs = "-Xmx4g"): string {
+	const path = join(verifyDir(), `tlc${jvmArgs.replace(/\W/g, "_")}.json`);
+	writeFileSync(path, JSON.stringify({ workers: 4, maxHeap: jvmArgs }));
+	return path;
+}
+
+// quint refuses to translate for TLC an action that one init and a `run` or another init share (QNT409), as the
+// parameterized `initWith` of most models is. A module that imports the model and names only what is checked
+// leaves the rest out, so the model itself is checked unchanged. TLC has no depth limit of its own: a check with
+// `maxSteps` counts its steps, one without covers every reachable state.
+function tlcWrapper(file: string, main: string, init: string, step: string, c: Check): string {
+	// quint resolves an import against the importing file's folder, also one that starts with "/".
+	const model = relative(verifyDir(), join(repo, file)).replace(/\.qnt$/, "");
+	const bounded = c.maxSteps !== undefined;
+	return `module tlcCheck {
+  import ${main}.* from "${model}"
+${bounded ? "  var tlcDepth: int\n" : ""}  action tlcInit = ${bounded ? `all { ${init}, tlcDepth' = 0 }` : init}
+  action tlcStep = ${bounded ? `all { tlcDepth < ${c.maxSteps}, ${step}, tlcDepth' = tlcDepth + 1 }` : step}
+  val tlcInvariant = ${c.invariants.join(" and ")}
+}
+`;
 }
 
 function buildJobs(): Job[] {
@@ -414,26 +446,27 @@ function buildJobs(): Job[] {
 				if (c.kind === "verify") {
 					// Apalache writes _apalache-out/ into its working directory: keep it out of the checkout.
 					const exclusive = isExclusiveEntry(c);
+					const init = c.init ?? "init";
+					const step = c.step ?? mod.step ?? "step";
+					const tlc = c.backend === "tlc";
+					const wrapper = tlc ? tlcWrapper(e.file, mod.main, init, step, c) : undefined;
+					const wrapperPath = join(verifyDir(), `tlc-${list.length}.qnt`);
+					if (wrapper) writeFileSync(wrapperPath, wrapper);
 					const argv = [
 						quint,
 						"verify",
-						join(repo, e.file),
-						"--main",
-						mod.main,
-						"--init",
-						c.init ?? "init",
-						"--step",
-						c.step ?? mod.step ?? "step",
-						"--max-steps",
-						String(c.maxSteps),
-						"--invariant",
-						c.invariants.join(","),
+						...(tlc
+							? [wrapperPath, "--main", "tlcCheck", "--init", "tlcInit", "--step", "tlcStep"]
+							: [join(repo, e.file), "--main", mod.main, "--init", init, "--step", step]),
+						...(tlc
+							? ["--invariant", "tlcInvariant", "--backend", "tlc", "--tlc-config", tlcConfig(c.jvmArgs)]
+							: ["--max-steps", String(c.maxSteps), "--invariant", c.invariants.join(",")]),
 						...(c.inductiveInvariant ? ["--inductive-invariant", c.inductiveInvariant] : []),
 						"--apalache-version",
 						apalacheVersion,
 						// A check with its own JVM options never reuses the shared endpoint's server (started with the default heap).
 						"--server-endpoint",
-						`localhost:${c.jvmArgs ? apalachePort + 1 : apalachePort}`,
+						`localhost:${c.jvmArgs && !tlc ? apalachePort + 1 : apalachePort}`,
 					];
 					list.push({
 						kind: "verify",
@@ -441,22 +474,25 @@ function buildJobs(): Job[] {
 						main: mod.main,
 						check: c,
 						argv,
+						...(wrapper ? { wrapper } : {}),
 						cwd: verifyDir(),
 						timeout: c.timeoutMs ?? manifest.defaults.verifyTimeoutMs,
 						...(exclusive ? { exclusive: true } : {}),
-						...(c.jvmArgs ? { env: { JVM_ARGS: c.jvmArgs } } : {}),
+						...(c.jvmArgs && !tlc ? { env: { JVM_ARGS: c.jvmArgs } } : {}),
 					});
 				} else {
 					const exclusive = isExclusiveEntry(c);
-					list.push({
-						kind: c.kind,
-						file: e.file,
-						main: mod.main,
-						check: c,
-						argv: simArgv(e.file, mod, c),
-						timeout: c.timeoutMs ?? timeout,
-						...(exclusive ? { exclusive: true } : {}),
-					});
+					for (let part = 0; part < seedsOf(c); part++)
+						list.push({
+							kind: c.kind,
+							file: e.file,
+							main: mod.main,
+							check: c,
+							argv: simArgv(e.file, mod, c, part),
+							timeout: c.timeoutMs ?? timeout,
+							...(part ? { seedPart: part } : {}),
+							...(exclusive ? { exclusive: true } : {}),
+						});
 				}
 			}
 		}
@@ -758,9 +794,11 @@ const label = (j: Job): string =>
 		j.file,
 		j.check?.step ? `step=${j.check.step}` : "",
 		j.check?.init && j.check.init !== "init" ? j.check.init : "",
+		j.check?.backend === "tlc" ? `tlc${j.check.maxSteps === undefined ? "" : ` steps=${j.check.maxSteps}`}` : "",
 		j.check?.inductiveInvariant ? `inductive=${j.check.inductiveInvariant}` : "",
 		j.check?.jvmArgs ? `jvm=${j.check.jvmArgs}` : "",
 		j.exclusive ? "exclusive" : "",
+		j.seedPart ? `seed+${j.seedPart}` : "",
 		j.check?.invariants && j.kind !== "hold" ? `[${j.check.invariants.join(",")}]` : "",
 	]
 		.filter(Boolean)
@@ -785,7 +823,7 @@ async function run(): Promise<void> {
 					.join("")}${j.argv
 					.map((a) => (/[\s|()^$]/.test(a) ? `'${a}'` : a))
 					.join(" ")
-					.replaceAll(repo + "/", "")}\n${r.out
+					.replaceAll(repo + "/", "")}\n${(j.wrapper ?? "").replace(/^(?=.)/gm, "     > ")}${r.out
 					.trim()
 					.split("\n")
 					.slice(-12)
