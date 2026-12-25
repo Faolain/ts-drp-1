@@ -690,6 +690,8 @@ export function createV3ZoneApi(
 		return Object.freeze({ context, prepared });
 	};
 
+	// Opening ends by setting the invite: a zone without one is not ready to be shared.
+	const isReady = (): boolean => room !== undefined && invite !== "";
 	const snapshot = (): ZoneSnapshot => {
 		const aoiEntries = [...aoiPopulations.entries()].sort(([left], [right]) => compareText(left, right));
 		const aoiBandwidthEntries = [...aoiSenders.entries()]
@@ -767,7 +769,7 @@ export function createV3ZoneApi(
 			localRoles: aclView.localRoles,
 			outcomeCount: projection.outcomes.length,
 			outcomeContext,
-			ready: room !== undefined,
+			ready: isReady(),
 			rawTransport: Object.freeze({
 				authenticatedConnectionLosses: raw?.authenticatedConnectionLosses ?? 0,
 				backpressuredDrops: raw?.backpressuredDrops ?? 0,
@@ -799,7 +801,7 @@ export function createV3ZoneApi(
 		// capture; a subscriber cannot mutate the owner's next visual frame.
 		onTransient(
 			Object.freeze({
-				ready: room !== undefined,
+				ready: isReady(),
 				zoneId,
 				transientPositions: Object.freeze(
 					Object.fromEntries([...transientPositions.entries()].sort(([left], [right]) => compareText(left, right)))
