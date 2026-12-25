@@ -7,11 +7,18 @@ import { call, defineRoomWorkerContract, latest } from "@ts-drp/room-worker";
 import type { RoomWorkerRtcStats } from "@ts-drp/room-worker/worker";
 
 import type { PrivacyAction } from "./chat-keys";
-import type { ChatNetworkView, ChatOpenRole, ChatSendOutcome, ChatStatusState, ChatView } from "./chat-room";
+import type {
+	ChatNetworkView,
+	ChatOpenOptions,
+	ChatOpenRole,
+	ChatSendOutcome,
+	ChatStatusState,
+	ChatView,
+} from "./chat-room";
 
 export const CHAT_WORKER_CONTRACT = defineRoomWorkerContract({
 	name: "ts-drp/chat-room",
-	version: 2,
+	version: 3,
 	commands: {
 		open: call(),
 		privacy: call(),
@@ -76,7 +83,11 @@ export interface ChatWorkerReady {
 /** The contract's commands, typed as the worker implements them. */
 export interface ChatWorkerCommands {
 	[name: string]: (...args: never[]) => unknown;
-	open(operation: "create" | "join", invite: string): Promise<Readonly<{ view: ChatView; role: ChatOpenRole }>>;
+	open(
+		operation: "create" | "join",
+		invite: string,
+		options?: ChatOpenOptions
+	): Promise<Readonly<{ view: ChatView; role: ChatOpenRole }>>;
 	loadOlderArchivePage(): Promise<string>;
 	privacy(action: PrivacyAction): Promise<string>;
 	send(text: string, encrypted?: boolean): Promise<ChatSendOutcome>;

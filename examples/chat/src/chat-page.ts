@@ -9,6 +9,7 @@ import {
 	V3RoomBusy,
 	V3RoomNotReachingHost,
 	V3RoomReadOnly,
+	V3RoomStorageFull,
 	V3RoomSuccessorUnavailable,
 } from "@ts-drp/example-v3-room";
 
@@ -17,6 +18,7 @@ import type { PrivacyAction } from "./chat-keys";
 import type {
 	ChatHeadFactory,
 	ChatNetworkView,
+	ChatOpenOptions,
 	ChatOpenRole,
 	ChatSendOutcome,
 	ChatSettlementApproval,
@@ -57,7 +59,11 @@ declare global {
 /** The room as the page's controls reach it. */
 export interface ChatPageRoom {
 	readonly presence: PresencePort;
-	open(operation: "create" | "join", invite: string): Promise<Readonly<{ view: ChatView; role: ChatOpenRole }>>;
+	open(
+		operation: "create" | "join",
+		invite: string,
+		options?: ChatOpenOptions
+	): Promise<Readonly<{ view: ChatView; role: ChatOpenRole }>>;
 	loadOlderArchivePage(): Promise<string>;
 	privacy(action: PrivacyAction): Promise<string>;
 	send(text: string, encrypted?: boolean): Promise<ChatSendOutcome>;
@@ -269,17 +275,24 @@ export function createChatPage(): ChatPage {
 		const admin = current?.admin === true;
 		membershipPanel.hidden = !admin;
 		renderShareHints(document, current);
+		(document.getElementById("storageNotice") as HTMLElement).textContent = current?.storageNotice ?? "";
 		grantButton.disabled = revokeButton.disabled = closing || memberTask !== undefined || !admin;
 		// A joiner's reopen as a Writer runs inside its Send, with no room open for a moment.
 		createButton.disabled =
 			closing || room === undefined || openTask !== undefined || issueTask !== undefined || roomId !== undefined;
 		joinButton.disabled = createButton.disabled;
+		// Chosen once, by whoever creates the room: the history is kept on that device.
+		(document.getElementById("keepEverythingRow") as HTMLElement).hidden = roomId !== undefined;
 	};
 
 	const openChat = async (selected: ChatPageRoom, operation: "create" | "join"): Promise<void> => {
 		status(operation === "create" ? "Creating chat…" : "Joining chat…", "joining");
 		try {
-			const opened = await selected.open(operation, roomInput.value.trim());
+			const opened = await selected.open(
+				operation,
+				roomInput.value.trim(),
+				operation === "create" && input("keepEverything").checked ? { history: { keep: "everything" } } : undefined
+			);
 			current = opened.view;
 			status(
 				opened.role === "observer"
@@ -362,6 +375,18 @@ export function createChatPage(): ChatPage {
 				if (messageInput.value === text) messageInput.value = "";
 				status(
 					`No new checkpoint has arrived from the creator yet. Your message "${String(error.operation.text ?? "")}" is kept and is sent once it arrives.`,
+					"error"
+				);
+				return;
+			}
+			if (error instanceof V3RoomStorageFull) {
+				// Not accepted: the text stays in the message box, and sending it again is the same message.
+				status(
+					error.where === "creator"
+						? "Not sent: the room's creator has no storage left for new messages. Your text is kept here; send it once the notice is gone."
+						: error.reason === "history-limit"
+							? "Not sent: the chat's saved history has reached its limit on this device. Your text is kept here."
+							: "Not sent: this device has no storage left. Free some space and send again; your text is kept here.",
 					"error"
 				);
 				return;
@@ -476,6 +501,7 @@ export function createChatPage(): ChatPage {
 			older.onclick = async (): Promise<void> => {
 				older.disabled = true;
 				const label = document.getElementById("archiveStatus") as HTMLElement;
+				label.textContent = "Loading older messages…";
 				try {
 					label.textContent = await selected.loadOlderArchivePage();
 				} catch (error) {

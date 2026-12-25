@@ -304,6 +304,7 @@ const DEFAULT_OWNER_METHODS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
 			"close",
 			"contains",
 			"createObjectStore",
+			"delete",
 			"get",
 			"getAll",
 			"objectStore",

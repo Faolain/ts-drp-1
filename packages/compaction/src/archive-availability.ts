@@ -484,6 +484,8 @@ export interface ArchiveAvailabilityReceiptPayload {
 	readonly archiveRootDigest: string;
 	readonly fromEpoch: number;
 	readonly toEpoch: number;
+	/** The newest segments under the root that the mirror holds, without a gap: fewer than the index size when the
+	 * archive had deleted older ones on purpose. */
 	readonly segmentCount: number;
 	readonly totalBytes: number;
 	readonly mirrorPeerId: string;

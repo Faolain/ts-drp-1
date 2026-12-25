@@ -57,12 +57,6 @@ vi.mock("@ts-drp/example-v3-room", async (original) => {
 const KNOWN_GROWTH: readonly Readonly<{ app: ShippedApp; table: RegExp; limit: string }>[] = [
 	{
 		app: "chat",
-		table: /\/idb\/ts-drp-v3-chat--.*-archive\/archive_/u,
-		limit:
-			"STOPS THE ROOM: 65,536 artifacts at four per epoch, about 16,383 epochs. Take this entry out when the archive rolls.",
-	},
-	{
-		app: "chat",
 		table: /\/idb\/ts-drp-chat-archive-v1--.*\/messages$/u,
 		limit: "the device's own copy of the conversation, kept on purpose; only the browser's disk quota ends it",
 	},

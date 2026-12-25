@@ -1,6 +1,6 @@
 {
 	"whole": {
-		"packages/storage/src/index.ts": "36fb6e602fcf07752d02713ad2ba01628917e2c3efee6c3ec4c5776176881ab1",
+		"packages/storage/src/index.ts": "7adffaaf8bc3d1339bcbc1fc1af6925789212678c5d7f34000994e84563bc62b",
 		"packages/storage/src/types.ts": "fba9149689ba9c748ef34a38e4d9ff6e20a0ef43e2cc65184f017d84789bc805",
 		"packages/storage/package.json": "9df46fd6ad332575667cb6ea599d6a809a688ec14c8ec2616350f90254ef4bc1",
 		"packages/storage-browser/src/index.ts": "fb78d479d1c0e71db7d105955c5fd24700dad1f1287927c4a29daaba777ab2e7",

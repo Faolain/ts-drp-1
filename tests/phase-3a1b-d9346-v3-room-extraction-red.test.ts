@@ -152,6 +152,7 @@ describe("D.93.46a shared v3-room extraction", () => {
 			"V3RoomPlayerDatabaseMigrationUnavailable",
 			"V3RoomReadOnly",
 			"V3RoomStateLimitRefused",
+			"V3RoomStorageFull",
 			"V3RoomSuccessorUnavailable",
 			"V3_ROOM_CREATOR_RESTORE_ANSWER_BOUND_MS",
 			"V3_ROOM_CREATOR_RESTORE_CURRENCY_BOUND_MS",

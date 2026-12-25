@@ -114,7 +114,7 @@ export async function releaseRollbackGeneration(
 	const keys = new Set<string>();
 	const sources: ArchiveSegmentTransport[] = [];
 	let expiry = Infinity;
-	let total: number | undefined;
+	const covered: { segmentCount: number; totalBytes: number }[] = [];
 	try {
 		for (const receipt of [...receipts]) {
 			const check = await verifyArchiveAvailabilityReceipt({
@@ -123,7 +123,6 @@ export async function releaseRollbackGeneration(
 				expectedArchiveRootDigest: archiveRootDigest,
 				expectedFromEpoch: fromEpoch,
 				expectedToEpoch: toEpoch,
-				expectedSegmentCount: archiveIndexSize,
 				authorizedMirrors,
 				nowMs: Date.now(),
 				maxReceiptTtlMs: receiptTtlMs,
@@ -132,10 +131,11 @@ export async function releaseRollbackGeneration(
 			const { payload, mirrorPublicKey } = check.receipt;
 			const key = mirrorPublicKey.join(",");
 			const mirror = observed.mirrors.get(payload.mirrorPeerId);
-			if (!mirror || keys.has(key) || (total !== undefined && total !== payload.totalBytes)) return "RECEIPT_INVALID";
+			// A receipt covers the newest `segmentCount` segments; a mirror may keep more of them than this archive.
+			if (!mirror || keys.has(key) || payload.segmentCount > archiveIndexSize) return "RECEIPT_INVALID";
 			keys.add(key);
 			sources.push(mirror.transport);
-			total = payload.totalBytes;
+			covered.push(payload);
 			expiry = Math.min(expiry, payload.expiresAtMs);
 		}
 	} catch {
@@ -195,15 +195,17 @@ export async function releaseRollbackGeneration(
 			availabilityPolicyDigest === rollbackPolicyDigest(minMirrorReceipts) &&
 			sources.length >= minMirrorReceipts &&
 			Number.isSafeInteger(archiveIndexSize) &&
-			archiveIndexSize > 0 &&
-			archiveIndexSize <= context.limits.maxSegments
+			archiveIndexSize > 0
 		);
 	};
 	if (!safe(observed)) return "ROLLBACK_PINNED";
+	// What this archive deleted on purpose is asked of no one: the release needs a verified copy of all it keeps.
+	const local = await context.local.getManifest({ objectId }).catch(() => null);
+	const firstKept = local?.archiveRootDigest === archiveRootDigest ? (local.firstKeptLeafIndex ?? 0) : 0;
 	const challenge = async (source: ArchiveSegmentTransport): Promise<number> => {
 		let sum = 0;
 		try {
-			for (let leafIndex = 0; leafIndex < archiveIndexSize; leafIndex++) {
+			for (let leafIndex = firstKept; leafIndex < archiveIndexSize; leafIndex++) {
 				const bytes = verifiedSegmentBytes(
 					manifest,
 					leafIndex,
@@ -220,7 +222,13 @@ export async function releaseRollbackGeneration(
 	};
 	const localBytes = await challenge(context.local);
 	if (!localBytes) return "ROLLBACK_PINNED";
-	if (total !== undefined && total !== localBytes) return "RECEIPT_INVALID";
+	const kept = archiveIndexSize - firstKept;
+	if (
+		covered.some(({ segmentCount, totalBytes }) =>
+			segmentCount === kept ? totalBytes !== localBytes : segmentCount < kept || totalBytes <= localBytes
+		)
+	)
+		return "RECEIPT_INVALID";
 	let live = 0;
 	for (const source of sources) {
 		if (live >= minMirrorReceipts) break;

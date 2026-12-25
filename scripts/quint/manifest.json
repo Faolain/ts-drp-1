@@ -1737,6 +1737,87 @@
 			]
 		},
 		{
+			"file": "packages/storage/formal/rolling-archive.qnt",
+			"modules": [
+				{
+					"main": "rollingArchive",
+					"step": "step",
+					"tests": [
+						"abandonedPromiseTest",
+						"crashInsideACloseTest",
+						"goesOnPastItsBudgetTest",
+						"messageDeletesWhatItNeedsTest",
+						"readerHoldsDeletionTest",
+						"splitDeletionLeavesAGapTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initDeletesNewest",
+							"invariants": [
+								"newestKept"
+							],
+							"samples": 2000,
+							"maxSteps": 40
+						},
+						{
+							"kind": "violate",
+							"init": "initSplitDeletion",
+							"invariants": [
+								"noGap"
+							],
+							"samples": 2000,
+							"maxSteps": 40
+						},
+						{
+							"kind": "violate",
+							"init": "initUnderReader",
+							"invariants": [
+								"readerServed"
+							],
+							"samples": 2000,
+							"maxSteps": 40
+						},
+						{
+							"kind": "violate",
+							"init": "initBreaksPromise",
+							"invariants": [
+								"withinBudget"
+							],
+							"samples": 2000,
+							"maxSteps": 40
+						},
+						{
+							"kind": "violate",
+							"init": "initTooSmall",
+							"invariants": [
+								"neverStops"
+							],
+							"samples": 2000,
+							"maxSteps": 40
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 3600000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/creator-adoption-fence-admission.qnt",
 			"modules": [
 				{

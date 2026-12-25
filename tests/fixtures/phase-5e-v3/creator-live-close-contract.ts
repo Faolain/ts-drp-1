@@ -27,6 +27,7 @@ export const REQUIRED_GREEN_PATHS = Object.freeze([
 export const CREATOR_LIVE_CLOSE_EXPORTS = Object.freeze({
 	controlPlane: Object.freeze(["inspectCreatorTrustAdvance"]),
 	node: Object.freeze([
+		"CREATOR_ARCHIVE_PREDECESSOR_DIFFERS",
 		"ISSUANCE_CAPACITY_FORECAST_EXCEEDED",
 		"bindCreatorLiveClose",
 		"captureCreatorArchiveSnapshotTarget",

@@ -21,7 +21,13 @@ import {
 	type VerifiedArchivePager,
 	type VerifiedArchivePagerStats,
 } from "@ts-drp/node/v3-room";
-import { createBrowserArchiveStorage } from "@ts-drp/storage-browser/archive";
+import {
+	type ArchiveOperationLimits,
+	type ArchiveRetentionPolicy,
+	createBrowserArchiveStorage,
+	keepEverythingArchivePolicy,
+	rollingArchivePolicy,
+} from "@ts-drp/storage-browser/archive";
 
 import { shippingChatDisplayOrder, type ShippingChatHistoryMessage } from "./v3-chat-archive.js";
 import { chatArchiveMessageKey, type ShippingChatMessage } from "./v3-chat-message.js";
@@ -35,9 +41,49 @@ export const CHAT_ARCHIVE_DEFAULT_LIMITS: ArchiveLimits = Object.freeze({
 	maxSegments: 64,
 });
 
-/** Open the creator's independent, genesis-bound IndexedDB archive. */
+/** Limits of one archive operation; how much the archive keeps in all is the policy's. */
+export const CHAT_ARCHIVE_OPERATION_LIMITS: ArchiveOperationLimits = Object.freeze({
+	maxArtifactBytes: 1048576,
+	maxAppendArtifacts: 1024,
+	maxAppendEncodedBytes: 16777216,
+	// Creator maintenance reserves 10x maxControlBytes inside AHE_BOUNDED_READ_LIMITS.maxUnionBytes (768 KiB).
+	maxControlBytes: 16384,
+	maxReadPageEntries: 64,
+	maxReadPageBytes: 4194304,
+	maxReadHandles: 4,
+	maxQueuedCalls: 16,
+});
+
+/**
+ * The most storage a room's archive uses on its creator's device by default: 128 MiB. It holds tens of thousands
+ * of ordinary checkpoints, and stays far from what browsers allow one site (Safari starts to ask at 1 GiB), so
+ * that several rooms fit next to each other.
+ */
+export const CHAT_ARCHIVE_DEFAULT_BUDGET_BYTES = 134_217_728;
+
+/** What a new room does with its history: keep the newest that fits a budget, or keep everything. */
+export type ChatHistoryPolicy = Readonly<{ keep: "everything" } | { keep: "newest"; budgetBytes?: number }>;
+
+/**
+ * The archive policy of a room.
+ * @param policy - The creator's choice; by default the newest history within CHAT_ARCHIVE_DEFAULT_BUDGET_BYTES.
+ * @returns The archive's limits and what it does when they are reached.
+ */
+export function chatArchiveRetention(policy: ChatHistoryPolicy = { keep: "newest" }): ArchiveRetentionPolicy {
+	return policy.keep === "everything"
+		? keepEverythingArchivePolicy(CHAT_ARCHIVE_OPERATION_LIMITS)
+		: rollingArchivePolicy(CHAT_ARCHIVE_OPERATION_LIMITS, policy.budgetBytes ?? CHAT_ARCHIVE_DEFAULT_BUDGET_BYTES);
+}
+
+/**
+ * Open the creator's independent, genesis-bound IndexedDB archive.
+ * @param scope - The room and its database.
+ * @param policy - How much history it keeps. It may differ from the last time.
+ * @returns The archive and the segment limits it was built with.
+ */
 export async function openChatCreatorArchive(
-	scope: Readonly<{ databaseName: string; objectId: string; pinnedGenesisAnchorDigest: string }>
+	scope: Readonly<{ databaseName: string; objectId: string; pinnedGenesisAnchorDigest: string }>,
+	policy?: ChatHistoryPolicy
 ): Promise<{
 	store: Awaited<ReturnType<typeof createBrowserArchiveStorage>>;
 	limits: ArchiveLimits;
@@ -49,19 +95,7 @@ export async function openChatCreatorArchive(
 		...scope,
 		databaseName,
 		initialization: exists ? "reopen" : "create",
-		capacity: {
-			maxArtifactBytes: 1048576,
-			maxTotalEncodedBytes: 134217728,
-			maxArtifacts: 65536,
-			maxAppendArtifacts: 1024,
-			maxAppendEncodedBytes: 16777216,
-			// Creator maintenance reserves 10x maxControlBytes inside AHE_BOUNDED_READ_LIMITS.maxUnionBytes (768 KiB).
-			maxControlBytes: 16384,
-			maxReadPageEntries: 64,
-			maxReadPageBytes: 4194304,
-			maxReadHandles: 4,
-			maxQueuedCalls: 16,
-		},
+		...chatArchiveRetention(policy),
 	});
 	return { store, limits: CHAT_ARCHIVE_DEFAULT_LIMITS, schemaVersion: 2 as const };
 }
@@ -158,6 +192,42 @@ export interface ChatArchiveHistoryClient<
 	loadedMessages(): readonly ArchivedChatHistoryMessage[];
 	mergeWithLiveWindow(liveMessages: readonly ShippingChatMessage[]): readonly ShippingChatHistoryMessage[];
 	inspect(): ChatArchiveHistoryStats;
+}
+
+/** A close is archived a moment before the room adopts it; a slow device needs seconds for that. */
+const ROLLOVER_WAIT_MS = 10_000;
+const ROLLOVER_POLL_MS = 250;
+
+/**
+ * Loads the next older page, also while the room moves to its next checkpoint: until the room has adopted it, the
+ * archive is one checkpoint ahead of the root the page must be verified against, and answers "unavailable".
+ * @param history - The history client.
+ * @param session - The open room.
+ * @param options - The mirror, and whether an unavailable page may still come: someone could still serve it.
+ * @returns The page, or why there is none.
+ */
+export async function loadOlderChatPage<TPage extends VerifiedArchivePage | VerifiedArchiveContentPage>(
+	history: ChatArchiveHistoryClient<TPage>,
+	session: Pick<V3RoomSession, "objectId" | "archiveRootDigest" | "readArchiveManifest">,
+	options: Readonly<{ mirror?: ArchiveSegmentTransport; mayStillCome(): boolean }>
+): Promise<ChatArchivePageLoadResult<TPage> | Exclude<ColdJoinPinResult, { ok: true }>> {
+	const { mirror } = options;
+	const deadline = Date.now() + ROLLOVER_WAIT_MS;
+	const attempt = async (): Promise<Awaited<ReturnType<typeof loadOlderChatPage<TPage>>>> => {
+		const { bootstrapped, pin } = history.inspect();
+		const root = session.archiveRootDigest?.();
+		if (!bootstrapped || (root !== undefined && pin?.archiveIndexRoot !== root)) {
+			const pinned = await history.bootstrapFromSession(session, mirror === undefined ? {} : { mirror });
+			if (!pinned.ok) return pinned;
+		}
+		return history.loadOlderPage();
+	};
+	for (;;) {
+		const result = await attempt();
+		if (result.ok || (result.code !== "CERTIFIED_UNAVAILABLE" && result.code !== "ARCHIVE_PIN_INVALID")) return result;
+		if (Date.now() >= deadline || !options.mayStillCome()) return result;
+		await new Promise((resolve) => setTimeout(resolve, ROLLOVER_POLL_MS));
+	}
 }
 
 export { chatArchiveMessageKey } from "./v3-chat-message.js";
@@ -490,6 +560,7 @@ export function createChatArchiveHistoryClient(
 			if (loaded.ok) {
 				nextOlderLeafIndex = leafIndex > 0 ? leafIndex - 1 : null;
 			}
+			// A page that is no longer kept is the end of what can be loaded; asking again gives the same answer.
 			return loaded;
 		},
 
@@ -514,6 +585,8 @@ export function createChatArchiveHistoryClient(
 			}
 			let low = 0;
 			let high = pin.archiveIndexSize - 1;
+			// Pages below `low` that are no longer kept: the target may have been in one of them.
+			let dropped: ChatArchivePageLoadResult<VerifiedArchivePage | VerifiedArchiveContentPage> | undefined;
 			if (
 				opts.hintLeafIndex !== undefined &&
 				Number.isSafeInteger(opts.hintLeafIndex) &&
@@ -521,23 +594,32 @@ export function createChatArchiveHistoryClient(
 				opts.hintLeafIndex <= high
 			) {
 				const probed = await loadPage(opts.hintLeafIndex);
-				if (!probed.ok) return probed;
-				if (targetOrdinal >= probed.page.startOrdinal && targetOrdinal <= probed.page.endOrdinal) {
+				if (!probed.ok) {
+					if (probed.code !== "ARCHIVE_NO_LONGER_KEPT") return probed;
+					dropped = probed;
+					low = opts.hintLeafIndex + 1;
+				} else if (targetOrdinal >= probed.page.startOrdinal && targetOrdinal <= probed.page.endOrdinal) {
 					return probed;
-				}
-				if (targetOrdinal < probed.page.startOrdinal) high = opts.hintLeafIndex - 1;
+				} else if (targetOrdinal < probed.page.startOrdinal) high = opts.hintLeafIndex - 1;
 				else low = opts.hintLeafIndex + 1;
 			}
 			while (low <= high) {
 				const mid = low + Math.floor((high - low) / 2);
 				const probed = await loadPage(mid);
-				if (!probed.ok) return probed;
+				if (!probed.ok) {
+					// Only the oldest pages are ever deleted, so the search goes on in the newer half.
+					if (probed.code !== "ARCHIVE_NO_LONGER_KEPT") return probed;
+					dropped = probed;
+					low = mid + 1;
+					continue;
+				}
 				if (targetOrdinal >= probed.page.startOrdinal && targetOrdinal <= probed.page.endOrdinal) {
 					return probed;
 				}
 				if (targetOrdinal < probed.page.startOrdinal) high = mid - 1;
 				else low = mid + 1;
 			}
+			if (dropped !== undefined) return dropped;
 			return Object.freeze({
 				ok: false as const,
 				code: "CERTIFIED_UNAVAILABLE" as const,

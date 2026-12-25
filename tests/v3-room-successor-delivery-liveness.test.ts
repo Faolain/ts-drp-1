@@ -177,3 +177,33 @@ it("a member that keeps failing retries at a bounded pace: no more than one pull
 	expect(link.memberSends).toBeGreaterThanOrEqual(2);
 	expect(link.memberSends).toBeLessThanOrEqual(4);
 }, 30_000);
+
+// A member asks when a reloaded creator connects. The creator is then still opening its room, and dropped the
+// request: the member followed the room again only after its slow poll, 15 s later.
+it("a creator answers the request that arrived while it was still opening its room", async () => {
+	const link: Link = { failMemberSends: 0, failCreatorSends: 0, memberSeesCreator: true, memberSends: 0 };
+	const [creatorChannel, memberChannel] = channelPair(link);
+	const shared = { objectId: "creator:liveness", creatorPeer: "creator-peer" };
+	const creator = createV3RoomSuccessorDelivery({
+		...shared,
+		role: "creator",
+		channel: creatorChannel,
+		hooks: { onMemberBehind: () => void creator.publish(OFFER, 1) },
+	});
+	const member = createV3RoomSuccessorDelivery({ ...shared, role: "member", channel: memberChannel });
+	deliveries.push(creator, member);
+	let epoch = 0;
+	member.bind({
+		authority: () => ({ epoch }),
+		connectedPeers: () => ["creator-peer"],
+		installCreatorSuccessor: () => {
+			epoch = 1;
+			return Promise.resolve();
+		},
+	} as never);
+	await sleep(50);
+	expect(link.memberSends).toBe(1);
+	creator.bind({ authority: () => ({ epoch: 1 }), connectedPeers: () => ["member-peer"] } as never);
+	await expect.poll(() => epoch, { timeout: 2_000 }).toBe(1);
+	expect(link.memberSends).toBe(1);
+});
