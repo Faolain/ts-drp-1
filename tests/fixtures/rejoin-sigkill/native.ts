@@ -151,6 +151,14 @@ export function readNativeState(directory: string, objectId: string) {
 					fenceSequence: row.fence_sequence,
 					exactStorageJson: String(row.entries_json),
 					entries: decoded.entries,
+					// Moves given back to the application and not reissued yet, oldest first.
+					handBacks: ((decoded.handBacks ?? []) as readonly unknown[])
+						.map(record)
+						.filter((handBack) => handBack.reissueSequence === null)
+						.map((handBack) => ({
+							sourceSequence: handBack.sourceSequence,
+							operation: decodeCanonical(bytes(handBack.exactCanonicalOperationBytes)),
+						})),
 					sourceContexts: contexts.map((value) => {
 						const context = record(value),
 							exact = bytes(context.exactCanonicalContextBytes);
