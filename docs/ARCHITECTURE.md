@@ -281,9 +281,9 @@ How a peer **connects** when it cannot dial directly. Browsers have no public
 listening socket, so browser↔browser always needs a broker for first contact:
 **Circuit Relay v2** for the initial relayed connection, then **DCUtR** over
 that relayed link to coordinate a hole-punch and upgrade to **direct WebRTC**.
-The relay is a *matchmaker and fallback, not a downgrade* — after the upgrade
-it leaves the data path; where NAT is hostile, staying relayed beats
-disconnection (see DEPLOYING.md "How browser-to-browser WebRTC actually
+The relay is a *matchmaker*: after the upgrade it leaves the data path. Where
+NAT is hostile the peers stay relayed, and a room does not work without a TURN
+server (see DEPLOYING.md "How browser-to-browser WebRTC actually
 works").
 
 > **Relayed connections are "limited" — DRP sync waits for the WebRTC upgrade.**
@@ -549,7 +549,7 @@ sequenceDiagram
     alt hole-punch succeeds
         App-->>B: direct WebRTC connection, relay leaves data path
     else hostile NAT
-        App-->>B: stay relayed (correct fallback)
+        App-->>B: stay relayed (rooms need a TURN server)
     end
     App->>B: GossipSub graft + DRP object sync (data plane unchanged)
     Note over App: health aggregator now sees authenticated peer,<br/>live reservations, fresh rendezvous [Inv 3 bounds every step]

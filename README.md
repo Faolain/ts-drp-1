@@ -104,5 +104,5 @@ pnpm test:public-convergence   # two Nodes converge over public Nostr + public r
 
 # Known Issues
 
-- Peers behind strict VPNs or symmetric NATs without operator-configured TURN (`network_config.webrtc.ice_servers`) cannot establish direct WebRTC data channels and fall back to relayed connectivity.
+- Peers behind strict VPNs or symmetric NATs without operator-configured TURN (`network_config.webrtc.ice_servers`, or `VITE_ICE_SERVERS` in the example apps) cannot connect directly, and rooms do not work over a relayed connection: the example apps then say so. See [When a TURN server is needed](docs/DEPLOYING.md#when-a-turn-server-is-needed).
 - Firefox `opfs-sqlite-strict` `member-install` I/O fsync spikes can still cause occasional >5 s rollover windows on heavy Grid workloads while preserving 100% conservation and zero errors (see [benchmarks-c21](docs/production-hardening/benchmarks-c21/README.md)).
