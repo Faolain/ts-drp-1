@@ -13,7 +13,9 @@ test.beforeEach(async ({ request, context }) => {
 test("two modular peers join a room and exchange a message", async ({ browser }) => {
 	const creatorContext = await browser.newContext();
 	const joinerContext = await browser.newContext();
-	await installGridRoomHeadAuthority([creatorContext, joinerContext], HEAD_FACTORY);
+	// Two people, two accounts: the creator's rollover must not move the joiner's own record of the room.
+	await installGridRoomHeadAuthority([creatorContext], HEAD_FACTORY);
+	await installGridRoomHeadAuthority([joinerContext], HEAD_FACTORY, "create-then-reopen");
 	const creator = await creatorContext.newPage();
 	const joiner = await joinerContext.newPage();
 	const pageErrors: string[] = [];
