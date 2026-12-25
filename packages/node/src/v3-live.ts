@@ -28505,9 +28505,8 @@ async function readRebaseOutbox(
 			? ObjectFreeze({
 					...commonSource,
 					requiresCreatorSelection:
-						selected.row.scope.objectId !== registration.payload.provenance.objectId ||
-						(!isV3ApplicationAuthorAuthorized(registration.authorization, commonSource.author) &&
-							resolveCreatorSettlementAuthor(registration.payload.trust.trust) !== commonSource.author),
+						!isV3ApplicationAuthorAuthorized(registration.authorization, commonSource.author) &&
+						resolveCreatorSettlementAuthor(registration.payload.trust.trust) !== commonSource.author,
 					withDependencies,
 					issueReplacement,
 					issueReplacements,
@@ -28518,9 +28517,8 @@ async function readRebaseOutbox(
 			: ObjectFreeze({
 					...commonSource,
 					requiresCreatorSelection:
-						selected.row.scope.objectId !== registration.payload.provenance.objectId ||
-						(!isV3ApplicationAuthorAuthorized(registration.authorization, commonSource.author) &&
-							resolveCreatorSettlementAuthor(registration.payload.trust.trust) !== commonSource.author),
+						!isV3ApplicationAuthorAuthorized(registration.authorization, commonSource.author) &&
+						resolveCreatorSettlementAuthor(registration.payload.trust.trust) !== commonSource.author,
 					publishState: selected.row.publishState,
 					withDependencies,
 					issueReplacement,

@@ -6312,9 +6312,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		);
 		return true;
 	};
-	const acceptedOperationSnapshot = (): readonly V3RoomAcceptedOperation[] =>
+	const acceptedOperationSnapshot = (
+		selected: ReadonlyMap<string, V3RoomAcceptedVertex> = acceptedVertices
+	): readonly V3RoomAcceptedOperation[] =>
 		Object.freeze(
-			orderedProjectionVertices(acceptedVertices)
+			orderedProjectionVertices(selected)
 				.flatMap((vertex) => expand(vertex) ?? [])
 				.map((row) => {
 					const operation = detachedRoomOperation(row.operation);
@@ -7019,13 +7021,37 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		return closePromise;
 	};
 	// The target's first epoch holds the moved state, and a session joining after that epoch closed never
-	// receives it. The source's own final state is the same one, proven by the decision's digests.
+	// receives it. The source's own final state is the same one, proven by the decision's digests, once the
+	// rows that never reached the creator (this Writer's unsent moves) are left out.
 	const movedState = (decision: Readonly<Record<string, unknown>>): MigrationMovedState | undefined => {
 		const migration = input.application.migration;
 		if (migration === undefined) return undefined;
 		try {
-			const stateBytes = normalizeApplicationStateBytes(migration.canonicalStateBytes(projection), "migration");
-			const prepared = migration.prepare(acceptedOperationSnapshot(), new INTRINSIC_UINT8_ARRAY(stateBytes));
+			const reached =
+				input.author === roomCreatorAuthor
+					? acceptedVertices
+					: new Map([...acceptedVertices].filter(([identity]) => creatorReachedRows.has(identity)));
+			const rows = acceptedOperationSnapshot(reached);
+			const base = authenticatedProjectionBase;
+			const final =
+				reached.size === acceptedVertices.size
+					? projection
+					: input.application.projectAcceptedOperations(
+							Object.freeze({
+								authenticatedBase:
+									base === undefined
+										? undefined
+										: Object.freeze({
+												...base,
+												exactCanonicalApplicationStateBytes: new INTRINSIC_UINT8_ARRAY(
+													base.exactCanonicalApplicationStateBytes
+												),
+											}),
+								currentEpochOperations: rows,
+							})
+						);
+			const stateBytes = normalizeApplicationStateBytes(migration.canonicalStateBytes(final), "migration");
+			const prepared = migration.prepare(rows, new INTRINSIC_UINT8_ARRAY(stateBytes));
 			return digest("ts-drp/v3-room-migration-state/v1", stateBytes) === decision.applicationStateDigest &&
 				digest("ts-drp/v3-room-migration-import/v1", encodeCanonical(prepared.importOperations)) ===
 					decision.targetImportOperationsDigest
@@ -9650,7 +9676,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			redirectSource === undefined ||
 			retainedPrefixClosed ||
 			input.application.migration?.inheritAuthenticatedState !== true ||
-			!sources.some((source) => source.intents.length !== 0)
+			// An own row never inherits; the record is gone once the target's first epoch closed.
+			!sources.some((source) => source.sourceObjectId !== undefined && source.intents.length !== 0)
 		)
 			return Promise.resolve(result);
 		const decision = redirectSource.activation.decision;
