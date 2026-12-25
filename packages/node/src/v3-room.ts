@@ -8421,16 +8421,17 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			logicalTime += 1;
 			// A connected member can make a reopened creator current while its startup readiness still
 			// reads the issuance store: a gap row written then refuses the readiness and ends the session.
-			void enqueueLifetimeTransition(() => Promise.resolve())
-				.then(() =>
-					activeHandle === undefined
-						? undefined
-						: recoverV3PlaneSequenceBlockGap(activeHandle, {
-								logicalTime: gapLogicalTime,
-								signRegisteredVertexDigest: input.signRegisteredVertexDigest,
-							})
-				)
-				.catch(() => undefined);
+			// The repair starts inside its transition, so it is in the plane's own queue before the next
+			// transition starts: a gap row written into a running close makes its adoption fail. It is not
+			// awaited there: a plane being closed may hold it until a later transition.
+			void enqueueLifetimeTransition(() => {
+				if (activeHandle !== undefined)
+					void recoverV3PlaneSequenceBlockGap(activeHandle, {
+						logicalTime: gapLogicalTime,
+						signRegisteredVertexDigest: input.signRegisteredVertexDigest,
+					}).catch(() => undefined);
+				return Promise.resolve();
+			}).catch(() => undefined);
 		}
 		const released = [...heldUntilCurrent.keys()].sort((left, right) => left.logicalTime - right.logicalTime);
 		for (const request of released) {
