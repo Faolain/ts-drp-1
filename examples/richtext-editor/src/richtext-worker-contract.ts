@@ -43,6 +43,8 @@ export interface RichTextWorkerNetwork {
 	readonly peerId: string;
 	readonly peers: readonly string[];
 	readonly dialable: boolean;
+	/** What to say while no direct connection to the other players can be made. */
+	readonly directNotice: string | null;
 }
 
 export type RichTextWorkerSessionSnapshot = Readonly<{ readonly peerId: string }> & Readonly<Record<string, unknown>>;

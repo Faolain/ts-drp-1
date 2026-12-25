@@ -108,7 +108,7 @@ export interface ZoneWorkerNetwork extends NetworkInfo {
  * @returns The stream value.
  */
 export function zoneWorkerNetwork(info: NetworkInfo, dialable: boolean): ZoneWorkerNetwork {
-	return { peerId: info.peerId, peers: info.peers, topics: info.topics, dialable };
+	return { peerId: info.peerId, peers: info.peers, topics: info.topics, directNotice: info.directNotice, dialable };
 }
 
 /** The contract's commands, typed as the worker implements them. */

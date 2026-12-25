@@ -7,7 +7,7 @@
  * - Exposes live Phase 7a/7c Version History & Cryptographic Key Erasure panel
  * - Publishes clean `window.__richtextDebug` test hook for real-browser Playwright E2E
  */
-import type { HostMigrationState } from "@ts-drp/example-v3-room";
+import { type HostMigrationState, showV3RoomNoDirectConnectionNotice } from "@ts-drp/example-v3-room";
 import type { RoomWorkerEphemeralFrame, RoomWorkerEphemeralPublishInput } from "@ts-drp/room-worker";
 
 import { codeMirrorSurface, prosemirrorSurface } from "./native-editors";
@@ -246,7 +246,12 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 
 	let currentSnap = bridge.snapshot();
 	const writable = (): boolean => currentSnap.ready && currentSnap.hostMigration.readOnlyNotice === null;
-	let latestNetwork: RichTextWorkerNetwork = { peerId: currentSnap.localPeerId, peers: [], dialable: false };
+	let latestNetwork: RichTextWorkerNetwork = {
+		peerId: currentSnap.localPeerId,
+		peers: [],
+		dialable: false,
+		directNotice: null,
+	};
 	let cursorFramesSent = 0;
 	let cursorFramesReceived = 0;
 	let lastSentCursorPayloadBytes: number | null = null;
@@ -800,6 +805,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	const stopNetwork = bridge.onNetwork((net) => {
 		if (disposed) return;
 		latestNetwork = net;
+		showV3RoomNoDirectConnectionNotice(net.directNotice);
 		renderHud();
 	});
 

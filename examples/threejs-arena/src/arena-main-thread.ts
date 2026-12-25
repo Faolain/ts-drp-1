@@ -4,6 +4,7 @@
  */
 import { acquireBrowserIdentity } from "@ts-drp/example-browser-network";
 import { createModularBrowserNetwork } from "@ts-drp/example-browser-network/session";
+import { v3RoomNoDirectConnectionNotice } from "@ts-drp/example-v3-room";
 import { DRPNode } from "@ts-drp/node";
 
 import { type ArenaTransportBridge, mountArenaPage } from "./arena-page";
@@ -40,6 +41,7 @@ export async function mainOnMainThread(): Promise<void> {
 			peerId: node.networkNode.peerId,
 			peers: node.networkNode.getAllPeers(),
 			dialable,
+			directNotice: v3RoomNoDirectConnectionNotice(node.networkNode),
 		};
 		for (const listener of networkListeners) listener(info);
 	};

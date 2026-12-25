@@ -63,6 +63,7 @@ export default defineRoomWorkerApp<ChatWorkerInit>({
 			peers: [],
 			discoveryPeers: [],
 			objectPeers: [],
+			directNotice: null,
 			dialable,
 		});
 		const pushNetwork = (): void => {
