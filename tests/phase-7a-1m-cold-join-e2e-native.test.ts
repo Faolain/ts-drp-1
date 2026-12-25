@@ -362,6 +362,25 @@ async function commitArchiveEpoch(input: {
 }
 
 describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-Join E2E Gate", () => {
+	it("answers for a room member that keeps no archive, instead of leaving the reader to its deadline", async () => {
+		const linked = createLinkedRoomNetworkPair("reader", "member");
+		const [reader] = [linked.adapterA, linked.adapterB].map((adapter) =>
+			adapter.open(
+				"creator:room-without-archive",
+				"creator",
+				() => Promise.resolve(),
+				() => undefined
+			)
+		);
+		const segment = await reader?.requestArchiveSegment?.("member", {
+			archiveRootDigest: EMPTY_ROOT_HEX,
+			archiveIndexSize: 1,
+			leafIndex: 0,
+		});
+		// The member's own answer: a reader that gave up at its deadline gives a reason.
+		expect(segment).toEqual({ status: "unavailable" });
+	});
+
 	it("produces live multi-epoch v3-room archives, serves cold-joining peers over room-network + mirror failover, and overlays hot edits/tombstones", async () => {
 		const directory = mkdtempSync(join(tmpdir(), "phase7a-live-v3-room-"));
 		directories.add(directory);
