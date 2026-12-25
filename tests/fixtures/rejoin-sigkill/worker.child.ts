@@ -26,6 +26,8 @@ const message = (clientOperationId: string) => ({
 	text: clientOperationId,
 });
 const originalId = "accepted-before-process-death";
+const freshAtAId = "fresh-after-kill-at-A";
+const freshAtBId = "fresh-after-second-reopen-at-B";
 
 it("rejoin process-death worker", async () => {
 	const directory = required(process.env.REJOIN_KILL_DIRECTORY),
@@ -231,45 +233,82 @@ it("rejoin process-death worker", async () => {
 		);
 		for (const context of death.native.plans.flatMap((plan) => plan.sourceContexts))
 			expect(recoveredA.plans.flatMap((plan) => plan.sourceContexts)).toContainEqual(context);
-		const unresolvedA = await member.room.unresolvedAcceptedWork();
-		expect(unresolvedA).toMatchObject([
-			{
-				sourceSequence: death.expected.original.sequence,
-				sourceEpoch: 0,
-				commitment: "unknown",
-				operations: [message(originalId)],
-			},
+		// The creator closed epoch 0 without the member's row. Checkpoint A's creator-signed frontier proves
+		// that, so recovery settles the row with the member's own signed expiry (1803f9755) and gives the
+		// move back to the application instead of leaving it for manual review. The record is durable.
+		const undelivered = () => required(member.room.settlementStatus?.()).undelivered;
+		const creatorIds = () => creator.room.projection().messages.map((row) => row.clientOperationId);
+		const originalSequence = death.expected.original.sequence;
+		expect(creatorIds()).not.toContain(originalId);
+		expect(await member.room.unresolvedAcceptedWork()).toEqual([]);
+		const undeliveredA = undelivered();
+		expect(undeliveredA).toMatchObject([
+			{ operations: [message(originalId)], handBack: { sourceSequence: originalSequence } },
 		]);
+		const settledA = readNativeState(directory, fixture.objectId).plans;
+		expect(settledA.flatMap((plan) => plan.handBacks)).toEqual([
+			{ sourceSequence: originalSequence, operation: message(originalId) },
+		]);
+		const settledEntry = required(
+			settledA
+				.flatMap((plan) => plan.entries as readonly unknown[])
+				.map(record)
+				.find((entry) => entry.sourceSequence === originalSequence)
+		);
+		expect(settledEntry).toMatchObject({ disposition: "expire", sourceResolutionKind: "frontier" });
+		expect(bytes(settledEntry.sourceResolutionDigest).byteLength).toBe(32);
 		expect(member.room.projection().messages.map((row) => row.clientOperationId)).not.toContain(originalId);
-		await member.room.issue(message("fresh-after-kill-at-A"));
-		const issuedAtA = readNativeState(directory, fixture.objectId);
-		expect(
-			issuedAtA.issued.find((row) => record(row.operation).clientOperationId === "fresh-after-kill-at-A")?.sourceEpoch
-		).toBe(2);
-		// B is adopted only through this explicit, later public operation.
+		// Sync before sending (6aef49205): the room is at B, so nobody can confirm A as current. A move made
+		// at A is held, not signed into the epoch the creator already closed.
+		const freshAtA = member.room.issue(message(freshAtAId));
+		let freshAtASettled = false;
+		const settled = () => void (freshAtASettled = true);
+		freshAtA.then(settled, settled);
+		await new Promise((resolve) => setTimeout(resolve, 1_000));
+		expect(freshAtASettled, "a move made behind the room waits").toBe(false);
+		const issuedOf = (id: string) =>
+			readNativeState(directory, fixture.objectId).issued.filter(
+				(row) => record(row.operation).clientOperationId === id
+			);
+		expect(issuedOf(freshAtAId)).toEqual([]);
+		const lastBeforeB = required(readNativeState(directory, fixture.objectId).issued.at(-1)).sequence;
+		// B is adopted only through this explicit, later public operation. It releases the held move.
 		await fixture.install(member);
 		expect(member.room.authority()).toMatchObject(death.expected.targetB);
-		const unresolvedB = await member.room.unresolvedAcceptedWork();
-		expect(unresolvedB.find((row) => row.sourceSequence === death.expected.original.sequence)).toMatchObject({
-			sourceEpoch: 0,
-			commitment: "unknown",
-			operations: [message(originalId)],
-		});
+		await freshAtA;
+		expect(issuedOf(freshAtAId)).toMatchObject([{ sourceEpoch: 4 }]);
+		expect(await member.room.unresolvedAcceptedWork()).toEqual([]);
+		expect(undelivered(), "the given-back move waits for the application").toEqual(undeliveredA);
 		await fixture.stop(member);
 		member = await fixture.open(1, { reopen: true, promote: true });
 		expect(member.room.authority()).toMatchObject(death.expected.targetB);
-		expect(await member.room.unresolvedAcceptedWork()).toEqual(unresolvedB);
-		await member.room.issue(message("fresh-after-second-reopen-at-B"));
-		const recoveredB = readNativeState(directory, fixture.objectId);
-		expect(recoveredB.issued.find((row) => row.sequence === death.expected.original.sequence)).toEqual(
-			death.expected.original
-		);
+		expect(await member.room.unresolvedAcceptedWork()).toEqual([]);
+		expect(undelivered(), "the given-back move survives a second reopen").toEqual(undeliveredA);
+		const reopenedB = readNativeState(directory, fixture.objectId);
+		expect(reopenedB.issued.find((row) => row.sequence === originalSequence)).toEqual(death.expected.original);
 		for (const context of death.native.plans.flatMap((plan) => plan.sourceContexts))
-			expect(recoveredB.plans.flatMap((plan) => plan.sourceContexts)).toContainEqual(context);
-		expect(
-			recoveredB.issued.find((row) => record(row.operation).clientOperationId === "fresh-after-second-reopen-at-B")
-				?.sourceEpoch
-		).toBe(4);
+			expect(reopenedB.plans.flatMap((plan) => plan.sourceContexts)).toContainEqual(context);
+		await member.room.issue(message(freshAtBId));
+		// The application offers the given-back move again; that consumes its record.
+		const given = required(undeliveredA[0]);
+		await member.room.issue(required(given.operations[0]), { handBack: given.handBack });
+		expect(undelivered()).toEqual([]);
+		const recoveredB = readNativeState(directory, fixture.objectId);
+		expect(recoveredB.plans.flatMap((plan) => plan.handBacks)).toEqual([]);
+		expect(issuedOf(freshAtBId)).toMatchObject([{ sourceEpoch: 4 }]);
+		expect(issuedOf(freshAtAId), "signed once, never again").toMatchObject([{ sourceEpoch: 4 }]);
+		// Nothing is lost and nothing is doubled: the creator admits every move exactly once, the late
+		// original is refused (its epoch is closed), and both rooms show the same messages.
+		expect(await creator.receive(await fixture.issuedAfter(1, lastBeforeB), 1, 30_000)).toBe(true);
+		const late = await fixture.issuedAfter(1, null);
+		await creator
+			.receive([required(late.find((row) => row.commit.authorSequence === originalSequence))], 1, 2_000)
+			.catch(() => false);
+		const finalIds = creatorIds();
+		expect([...finalIds].sort()).toEqual([originalId, freshAtAId, freshAtBId].sort());
+		expect([...member.room.projection().messages.map((row) => row.clientOperationId)].sort()).toEqual(
+			[...finalIds].sort()
+		);
 		writeFileSync(
 			join(directory, "recovered.json"),
 			json({
@@ -280,8 +319,8 @@ it("rejoin process-death worker", async () => {
 				targetB: death.expected.targetB,
 				recoveredA,
 				recoveredB,
-				unresolvedA,
-				unresolvedB,
+				undeliveredA,
+				finalIds,
 				continued: true,
 				productionInterceptorsInstalled: false,
 				modules: loadedModules(),
