@@ -9,6 +9,7 @@ import {
 	emptyHostMigrationState,
 	type HostMigrationState,
 	openV3RoomHostMigration,
+	openV3RoomMigrationSourceDelivery,
 	openV3RoomSuccessorDelivery,
 	prepareV3RoomPlayerDatabase,
 	type V3RoomAcceptedOperation,
@@ -561,6 +562,12 @@ export function createV3ZoneApi(
 	let closing: Promise<void> | undefined;
 	let opening: Promise<void> | undefined;
 	const retainedSourceBridges = new Set<Awaited<ReturnType<typeof createV3RoomSession<ZoneProjection>>>>();
+	// The creator's deliveries of the zones it moved on from.
+	const sourceDeliveries = new Set<V3RoomSuccessorDelivery>();
+	const closeSourceDeliveries = (): void => {
+		for (const served of sourceDeliveries) served.close();
+		sourceDeliveries.clear();
+	};
 	const clearAoiProjection = (): void => {
 		for (const state of aoiReceivers.values()) clearTimeout(state.expiryTimer);
 		aoiPopulations.clear();
@@ -1040,12 +1047,19 @@ export function createV3ZoneApi(
 				onAcceptedVertex: (vertex) => rollover?.observe(vertex),
 				// A hot Writer's move refused at the creator's capacity: seal now, it lands in the successor.
 				onIngressCapacityRefusal: (reason) => rollover?.refused(reason),
-				onMigrationTarget: (target, targetObjectId): void => {
+				onMigrationTarget: (target, targetObjectId, source): void => {
 					redirectedDuringOpen = target;
 					if (sourceRoom !== undefined) retainedSourceBridges.add(sourceRoom);
 					room = target;
 					zoneId = targetObjectId;
 					delivery?.close();
+					// Members still behind the source's last epoch are led to its end, where the move is.
+					if (creatorFinalitySigner !== undefined) {
+						const served = openV3RoomMigrationSourceDelivery(node, source, (error) =>
+							console.warn("v3 zone could not serve the moved zone's last epoch; it is retried", error)
+						);
+						if (served !== undefined) sourceDeliveries.add(served);
+					}
 					const followed = openDelivery(targetObjectId);
 					delivery = followed;
 					followed.bind(target);
@@ -1143,6 +1157,7 @@ export function createV3ZoneApi(
 			rollover = undefined;
 			delivery?.close();
 			delivery = undefined;
+			closeSourceDeliveries();
 			await Promise.allSettled([opened?.close(), redirectedDuringOpen?.close()]);
 			resetZoneState();
 			throw error;
@@ -1381,6 +1396,7 @@ export function createV3ZoneApi(
 				rollover = undefined;
 				delivery?.close();
 				delivery = undefined;
+				closeSourceDeliveries();
 				room = undefined;
 				ephemeral = undefined;
 				resetZoneState();

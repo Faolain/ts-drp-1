@@ -818,6 +818,14 @@ export interface V3RoomMigrationActivationReceipt {
 	readonly targetAnchorDigest: string;
 }
 
+/**
+ * A migrated room's own last epoch, which its session no longer shows (it forwards to the target).
+ * The creator keeps offering that epoch's successor: a member still behind it finds the move only there.
+ */
+export type V3RoomMigrationSource = Readonly<{ objectId: string }> &
+	Pick<V3RoomSession, "authority" | "connectedPeers" | "exportCreatorSuccessor"> &
+	Required<Pick<V3RoomSession, "currencyStatement">>;
+
 export interface V3RoomEphemeralAuthorizationProvider {
 	authorForPeer(peerId: string): string | undefined;
 	currentAuthority():
@@ -1097,7 +1105,7 @@ export interface CreateV3RoomSessionInput<Projection extends V3RoomProjectionAut
 	 * Writer offers it again; a rollover policy may seal sooner (examples/v3-room rollover `refused`).
 	 */
 	onIngressCapacityRefusal?(reason: string): void;
-	onMigrationTarget?(session: V3RoomSession<Projection>, objectId: string): void;
+	onMigrationTarget?(session: V3RoomSession<Projection>, objectId: string, source: V3RoomMigrationSource): void;
 	/**
 	 * Observation only: typed diagnostics of paths the room is not expected to reach
 	 * (V3RoomDiagnosticEvent). Never alters the room's behaviour; a throwing hook is ignored.
@@ -4722,9 +4730,13 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 					...(migrate === undefined
 						? {}
 						: {
-								onMigrationTarget: (target: V3RoomSession<Projection>, objectId: string): void => {
+								onMigrationTarget: (
+									target: V3RoomSession<Projection>,
+									objectId: string,
+									source: V3RoomMigrationSource
+								): void => {
 									owner.assertCurrent();
-									migrate(target, objectId);
+									migrate(target, objectId, source);
 									owner.assertCurrent();
 								},
 							}),
@@ -7165,10 +7177,14 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						if (callbacksReady) return input.onAcceptedVertex(vertex);
 						acceptedVertices.push(vertex);
 					},
-					onMigrationTarget: (_target: V3RoomSession<Projection>, nestedTargetObjectId: string): void => {
+					onMigrationTarget: (
+						_target: V3RoomSession<Projection>,
+						nestedTargetObjectId: string,
+						nestedSource: V3RoomMigrationSource
+					): void => {
 						selectedTargetObjectId = nestedTargetObjectId;
 						if (migrationTargetCallbacksReady && selectedSession !== undefined) {
-							input.onMigrationTarget?.(selectedSession, nestedTargetObjectId);
+							input.onMigrationTarget?.(selectedSession, nestedTargetObjectId, nestedSource);
 						}
 					},
 					onProjection: (targetProjection: Projection): void => {
@@ -7228,6 +7244,49 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			throw error;
 		}
 	};
+	const ownCurrencyStatement = (): V3RoomCurrencyStatement => {
+		if (input.creatorFinalitySigner === undefined) throw new TypeError("v3 room currency statement is the creator's");
+		const epoch = currentEpoch();
+		const frontiers = new Map<string, number>();
+		for (const vertex of acceptedVertices.values())
+			if (vertex.epoch === epoch && vertex.authorSequence > (frontiers.get(vertex.author) ?? -1))
+				frontiers.set(vertex.author, vertex.authorSequence);
+		return Object.freeze({
+			objectId: input.objectId,
+			epoch,
+			anchorDigest: successorProjectionAuthority?.anchorDigest ?? material.pinnedGenesisAnchorDigest,
+			frontiers: Object.freeze(
+				[...frontiers].sort(([left], [right]) => compareText(left, right)).map((entry) => Object.freeze(entry))
+			),
+		});
+	};
+	const ownConnectedPeers = (): readonly string[] =>
+		Object.freeze(
+			closed || terminalFailure !== undefined || activeHandle === undefined || transport === undefined
+				? []
+				: [...transport.networkNode.getGroupPeers(activeHandle.topic)]
+		);
+	// The creator's rollover window (close, serve, adoption, export) is the host's foreground,
+	// registered only while its transition runs (never while it waits in the FIFO behind a lull):
+	// co-located background walks defer their host turns behind it, as they do behind an issue drain.
+	const asHostForeground = async <Result>(work: () => Promise<Result>): Promise<Result> => {
+		const releaseForeground = beginForegroundWork();
+		try {
+			return await work();
+		} finally {
+			releaseForeground();
+		}
+	};
+	// Replaced once the lifecycle FIFO exists: a move can arrive while the session still opens.
+	let exportOwnSuccessor = (): Promise<CreatorSuccessorOffer> =>
+		Promise.reject(new TypeError("v3 room session is still opening"));
+	const migrationSource: V3RoomMigrationSource = Object.freeze({
+		objectId: input.objectId,
+		authority: () => successorProjectionAuthority,
+		connectedPeers: ownConnectedPeers,
+		currencyStatement: ownCurrencyStatement,
+		exportCreatorSuccessor: () => exportOwnSuccessor(),
+	});
 	const ensureRedirect = (activation: AuthenticatedMigrationActivation): Promise<V3RoomSession<Projection>> => {
 		if (redirectedSession !== undefined) return Promise.resolve(redirectedSession);
 		if (redirectPromise !== undefined) return redirectPromise;
@@ -7241,7 +7300,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				redirectPromise = undefined;
 				redirectedSession = session;
 				try {
-					input.onMigrationTarget?.(session, migrationTargetObjectId());
+					input.onMigrationTarget?.(session, migrationTargetObjectId(), migrationSource);
 					activateMigrationTargetCallbacks();
 					await releaseCallbacks();
 				} catch (error) {
@@ -8782,6 +8841,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			if (aheadOfScheduledLull) heldLulls.flush();
 		}
 	};
+	exportOwnSuccessor = (): Promise<CreatorSuccessorOffer> =>
+		enqueueLifetimeTransition(async () => {
+			if (closed) throw new TypeError("v3 room session is closed");
+			return asHostForeground(serveSuccessor);
+		}, true);
 	const boundedMigrationCreatorInvite = (value: unknown): string => {
 		if (typeof value === "string") {
 			if (value.length > 131_072) throw new TypeError("v3 room migration target invite is unbounded");
@@ -12702,17 +12766,6 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			: creatorRestoreGate === undefined || creatorRestoreGate.state() === "current"
 				? transition()
 				: creatorRestoreGate.admitFinality().then(transition);
-	// The creator's rollover window (close, serve, adoption, export) is the host's foreground,
-	// registered only while its transition runs (never while it waits in the FIFO behind a lull):
-	// co-located background walks defer their host turns behind it, as they do behind an issue drain.
-	const asHostForeground = async <Result>(work: () => Promise<Result>): Promise<Result> => {
-		const releaseForeground = beginForegroundWork();
-		try {
-			return await work();
-		} finally {
-			releaseForeground();
-		}
-	};
 	const adoptCreatorSuccessor = (options?: V3RoomAdoptionOptions): Promise<void> => {
 		if (creatorSuccessorAdoptionTask !== undefined) return creatorSuccessorAdoptionTask;
 		const onServing = options?.onServing;
@@ -13990,21 +14043,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			});
 		},
 		currencyStatement(): V3RoomCurrencyStatement {
-			if (redirectedSession?.currencyStatement !== undefined) return redirectedSession.currencyStatement();
-			if (input.creatorFinalitySigner === undefined) throw new TypeError("v3 room currency statement is the creator's");
-			const epoch = currentEpoch();
-			const frontiers = new Map<string, number>();
-			for (const vertex of acceptedVertices.values())
-				if (vertex.epoch === epoch && vertex.authorSequence > (frontiers.get(vertex.author) ?? -1))
-					frontiers.set(vertex.author, vertex.authorSequence);
-			return Object.freeze({
-				objectId: input.objectId,
-				epoch,
-				anchorDigest: successorProjectionAuthority?.anchorDigest ?? material.pinnedGenesisAnchorDigest,
-				frontiers: Object.freeze(
-					[...frontiers].sort(([left], [right]) => compareText(left, right)).map((entry) => Object.freeze(entry))
-				),
-			});
+			return redirectedSession?.currencyStatement?.() ?? ownCurrencyStatement();
 		},
 		async confirmCurrent(statement: V3RoomCurrencyStatement): Promise<V3RoomCurrencyResult> {
 			if (redirectedSession?.confirmCurrent !== undefined) return redirectedSession.confirmCurrent(statement);
@@ -14053,12 +14092,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		},
 		connectedPeers(): readonly string[] {
 			if (closed || terminalFailure !== undefined) return Object.freeze([]);
-			if (redirectedSession !== undefined) return redirectedSession.connectedPeers();
-			return Object.freeze(
-				activeHandle === undefined || transport === undefined
-					? []
-					: [...transport.networkNode.getGroupPeers(activeHandle.topic)]
-			);
+			return redirectedSession?.connectedPeers() ?? ownConnectedPeers();
 		},
 		async releaseRollbackGeneration(request: Omit<RollbackReleaseRequest, "maintenance">): Promise<ReleaseResult> {
 			assertSessionOpen();

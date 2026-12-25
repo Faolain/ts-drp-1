@@ -188,6 +188,7 @@ describe("D.93.46a shared v3-room extraction", () => {
 			"migrateV3RoomPlayerDatabase",
 			"openEphemeralChannel",
 			"openV3RoomHostMigration",
+			"openV3RoomMigrationSourceDelivery",
 			"openV3RoomSuccessorDelivery",
 			"prepareV3RoomPlayerDatabase",
 			"publishEphemeral",
