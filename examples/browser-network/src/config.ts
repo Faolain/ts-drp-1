@@ -1,10 +1,14 @@
-import type { DRPNodeConfig } from "@ts-drp/types";
+import type { DRPNetworkNodeConfig, DRPNodeConfig } from "@ts-drp/types";
 
 export interface BrowserNetworkEnv {
 	readonly allowInsecureFixture?: string;
 	readonly bootstrapPeers: string;
 	readonly discoveryInterval: number;
 	readonly enablePrometheusMetrics: boolean;
+	/** VITE_ICE_SERVERS: a JSON array of STUN/TURN servers. Whatever is built into a web page is public. */
+	readonly iceServers?: string;
+	/** VITE_ICE_TRANSPORT_POLICY: "all" (the default) or "relay" (only through a TURN server). */
+	readonly iceTransportPolicy?: string;
 	readonly membershipInvite?: string;
 	readonly networkMode?: string;
 	readonly nostrRelays?: readonly string[];
@@ -61,6 +65,7 @@ export function buildModularNetworkConfig(environment: BrowserNetworkEnv): DRPNo
 		network_config: {
 			bootstrap_peers: [],
 			browser_metrics: true,
+			...iceConfigFromEnv(environment),
 			control_plane: {
 				address_policy: {
 					target: "browser",
@@ -164,6 +169,7 @@ export function getNetworkConfigFromEnv(environment: BrowserNetworkEnv, metricsO
 	const config: DRPNodeConfig = {
 		network_config: {
 			browser_metrics: true,
+			...iceConfigFromEnv(environment),
 			control_plane: { peer_selection: { expected_replicas: 50 } },
 		},
 	};
@@ -199,6 +205,82 @@ export function getNetworkConfigFromEnv(environment: BrowserNetworkEnv, metricsO
 	}
 
 	return config;
+}
+
+const ICE_SERVERS_FORMAT =
+	'VITE_ICE_SERVERS must be a JSON array such as [{"urls":"turn:turn.example:3478","username":"u","credential":"c"}]';
+
+/**
+ * Reads the STUN/TURN servers of every example app. Without the variables nothing is set, and the
+ * network keeps its own default. The network checks the URLs again when the node starts.
+ * @param environment - Parsed browser-example environment.
+ * @returns The network config's `webrtc` part, or an empty object.
+ */
+export function iceConfigFromEnv(environment: BrowserNetworkEnv): Pick<DRPNetworkNodeConfig, "webrtc"> {
+	const text = environment.iceServers?.trim() ?? "";
+	const policy = environment.iceTransportPolicy?.trim() ?? "";
+	if (policy !== "" && policy !== "all" && policy !== "relay") {
+		throw new Error('VITE_ICE_TRANSPORT_POLICY must be "all" or "relay"');
+	}
+	const servers = text === "" ? undefined : parseIceServers(text);
+	if (policy === "relay" && servers?.some(isTurnServer) !== true) {
+		throw new Error('VITE_ICE_TRANSPORT_POLICY "relay" needs a TURN server in VITE_ICE_SERVERS');
+	}
+	if (servers === undefined && policy === "") return {};
+	return {
+		webrtc: {
+			...(servers === undefined ? {} : { ice_servers: servers }),
+			...(policy === "" ? {} : { ice_transport_policy: policy }),
+		},
+	};
+}
+
+interface IceServer {
+	readonly urls: string | readonly string[];
+	readonly username?: string;
+	readonly credential?: string;
+}
+
+// No error repeats the value: it holds credentials.
+function parseIceServers(text: string): readonly IceServer[] {
+	let value: unknown;
+	try {
+		value = JSON.parse(text);
+	} catch {
+		throw new Error(ICE_SERVERS_FORMAT);
+	}
+	if (!Array.isArray(value) || value.length === 0) throw new Error(ICE_SERVERS_FORMAT);
+	if (value.length > 8) throw new Error("VITE_ICE_SERVERS may list at most 8 servers");
+	return value.map((entry: unknown, index): IceServer => {
+		const where = `VITE_ICE_SERVERS entry ${index + 1}`;
+		if (typeof entry !== "object" || entry === null || Array.isArray(entry)) throw new Error(ICE_SERVERS_FORMAT);
+		const { urls, username, credential, ...unknown } = entry as Record<string, unknown>;
+		if (Object.keys(unknown).length > 0) throw new Error(`${where} may only have urls, username and credential`);
+		const list: unknown[] = Array.isArray(urls) ? urls : [urls];
+		if (list.length === 0 || list.length > 8 || !list.every(isIceUrl)) {
+			throw new Error(`${where} needs 1 to 8 urls that start with stun:, stuns:, turn: or turns:`);
+		}
+		for (const secret of [username, credential]) {
+			if (secret !== undefined && (typeof secret !== "string" || secret === "")) {
+				throw new Error(`${where} has a username or credential that is not a non-empty string`);
+			}
+		}
+		const server = entry as IceServer;
+		if (isTurnServer(server) && (username === undefined || credential === undefined)) {
+			throw new Error(`${where} is a TURN server and needs a username and a credential`);
+		}
+		return server;
+	});
+}
+
+function isIceUrl(value: unknown): boolean {
+	return (
+		typeof value === "string" && /^(?:stuns?:[^/?#\s]+|turns?:[^/?#\s]+(?:\?transport=(?:udp|tcp))?)$/u.test(value)
+	);
+}
+
+function isTurnServer({ urls }: IceServer): boolean {
+	return (typeof urls === "string" ? [urls] : urls).some((url) => /^turns?:/u.test(url));
 }
 
 /**

@@ -2,6 +2,7 @@ import {
 	allowsInsecureNetworkFixture,
 	type BrowserNetworkEnv,
 	buildModularNetworkConfig,
+	iceConfigFromEnv,
 	isModularNetworkEnv,
 	parseRelayOperatorGroups,
 } from "@ts-drp/example-browser-network/config";
@@ -25,6 +26,7 @@ export function getArenaNetworkConfigFromEnv(environment: ArenaNetworkEnv): DRPN
 	const config: DRPNodeConfig = {
 		network_config: {
 			browser_metrics: false,
+			...iceConfigFromEnv(environment),
 			control_plane: { peer_selection: { expected_replicas: 50 } },
 		},
 	};

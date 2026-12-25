@@ -48,14 +48,16 @@ Upgrade through Relay):
 2. They reach each other **through** the relay first.
 3. DCUtR runs over that relayed link to coordinate a **hole‑punch**.
 4. If it succeeds → they hold a **direct WebRTC** connection and the relay leaves
-   the data path. If the NAT/firewall is hostile → they stay relayed (the
-   correct fallback — relayed beats disconnected).
+   the data path. If the NAT/firewall is hostile → they stay relayed, and a
+   **room does not work**: rooms do not run over a relayed connection, which the
+   relay cuts after 2 minutes or 128 KB. Then you need a
+   [TURN server](#when-a-turn-server-is-needed).
 
-So the relay is a **matchmaker and fallback, not a downgrade**: after the
-upgrade your game traffic is direct WebRTC. "A relay is involved" is not the
+So the relay is a **matchmaker, not a replacement for the direct connection**:
+your game traffic is direct WebRTC. "A relay is involved" is not the
 same as "not WebRTC." The grid's E2E asserts exactly this
 (`hasDirectWebRtc || hasRelayedPath`); in a permissive network it is direct
-WebRTC, and it correctly stays relayed where hole‑punching cannot work
+WebRTC, and it stays relayed, without a working room, where hole‑punching cannot work
 (including some headless CI environments).
 
 > **What does NOT give you WebRTC:** the legacy _single fixed seed_ setup. Phase 7
@@ -346,7 +348,7 @@ seam is where one could be added later.
 
 Circuit Relay v2 and TURN solve **different** layers of internet connectivity:
 
-- **Circuit Relay v2** (`relay_service.enabled: true`) brokers libp2p signaling, runs DCUtR hole‑punching, and serves as a reliable fallback when direct dialing fails. Run **≥ 2 relays on distinct hosts/operators/ASNs** behind valid **WSS/TLS** certificates (`443/tcp`) and map each relay's Peer ID to a distinct operator group (`VITE_RELAY_OPERATOR_GROUPS="<peerA>=op-a,<peerB>=op-b"`).
+- **Circuit Relay v2** (`relay_service.enabled: true`) brokers libp2p signaling and runs DCUtR hole‑punching. It is **not** a fallback for rooms: they need a direct connection, and the relay cuts a relayed one after 2 minutes or 128 KB. Run **≥ 2 relays on distinct hosts/operators/ASNs** behind valid **WSS/TLS** certificates (`443/tcp`) and map each relay's Peer ID to a distinct operator group (`VITE_RELAY_OPERATOR_GROUPS="<peerA>=op-a,<peerB>=op-b"`).
 - **STUN/TURN** (`network_config.webrtc`) is required for **direct WebRTC data channels** (including the unreliable ephemeral channel) whenever players sit behind symmetric NATs or strict corporate/mobile firewalls. Circuit Relay v2 is **not** a TURN server; deploy operator-run TURN (e.g. `coturn` over UDP `3478` and TLS `443` with short-lived credentials) and pass it into `DRPNode`:
 
 ```ts
@@ -372,6 +374,22 @@ const node = new DRPNode({
 	},
 });
 ```
+
+#### When a TURN server is needed
+
+Two browsers connect directly on most home and mobile networks. Behind a strict company or school firewall, some VPNs, or symmetric NATs on both sides they cannot, and the page says "No direct connection to the other players is possible". A TURN server that both can reach (best: `turns:` on port 443 over TCP) fixes that: WebRTC then runs through it.
+
+Every example app (Chat, Canvas, Grid, Arena, rich text) reads the servers at build time:
+
+```bash
+VITE_ICE_SERVERS='[{"urls":"stun:stun.example:3478"},{"urls":["turn:turn.example:3478","turns:turn.example:443?transport=tcp"],"username":"<user>","credential":"<password>"}]'
+# Optional. "all" (the default) tries a direct path first; "relay" uses only the TURN server.
+VITE_ICE_TRANSPORT_POLICY=all
+```
+
+The list replaces the default STUN servers. Without it no TURN server is used. A malformed value stops the app at start with an error that names the problem.
+
+**Everything built into a web page is public**, these credentials included. Use short-lived credentials (for example coturn's `use-auth-secret`) or an account with tight quotas and bandwidth limits. The apps have no service that hands out credentials.
 
 On the relay hosts themselves, enable Circuit Relay v2 explicitly with bounded reservations and separate failure domains:
 
