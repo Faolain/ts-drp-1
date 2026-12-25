@@ -89,6 +89,20 @@ test("two modular peers join a room and exchange a message", async ({ browser })
 			"hello from the creator",
 			"continued after recipient reopen",
 		]);
+
+		// The creator reloads too: it is still the creator, so its messages go out.
+		await creator.reload();
+		await waitForChatControls(creator);
+		await creator.locator("#roomInput").fill(invite);
+		await creator.locator("#joinRoom").click();
+		await expect(creator.locator(".message")).toHaveCount(2);
+		await creator.locator("#messageInput").fill("continued after creator reopen");
+		await creator.locator("#sendMessage").click();
+		await expect(joiner.locator(".message-content")).toHaveText([
+			"hello from the creator",
+			"continued after recipient reopen",
+			"continued after creator reopen",
+		]);
 		expect(pageErrors).toEqual([]);
 	} finally {
 		await Promise.allSettled([creatorContext.close(), joinerContext.close()]);
