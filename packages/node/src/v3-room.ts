@@ -15147,8 +15147,12 @@ async function prepareDurableRoomState<Projection extends V3RoomProjectionAuthor
 			sourceAclBytes = current.exactCanonicalLatchedAclBytes;
 		};
 		if (redirectSource?.currentSource !== undefined) {
-			sourcePrepared = redirectSource.currentSource;
-			sourceAclBytes = redirectSource.currentSource.exactCanonicalLatchedAclBytes;
+			// The first opening consumed that one-use capability: a recovery derives its own.
+			if (ownedStores !== undefined) await prepareCurrentSource();
+			else {
+				sourcePrepared = redirectSource.currentSource;
+				sourceAclBytes = redirectSource.currentSource.exactCanonicalLatchedAclBytes;
+			}
 		} else if (sourceMaterial !== undefined) {
 			sourceAheStore =
 				ownedStores?.aheStores[1] ??
