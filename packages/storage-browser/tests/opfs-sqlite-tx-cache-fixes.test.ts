@@ -5,6 +5,16 @@ import {
 	durableIssuanceSequenceBlocksForStore,
 } from "@ts-drp/issuance-store/maintenance";
 import {
+	type AheRetirementControlRead,
+	aheRetirementGenerationIdentity,
+	type AheRetirementPreparation,
+	digestBlob,
+	encodeGenerationRecordV1,
+	parseGenerationId,
+	parseStorageObjectId,
+	type StoreResult,
+} from "@ts-drp/storage";
+import {
 	createRoomRetentionProofBook,
 	RoomRetentionRefusal,
 	type RoomRetentionSelection,
@@ -15,6 +25,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createCreatorAuthenticatedNativeFuture } from "../../node/src/internal/creator-adoption-intent.js";
+import { createOpfsBrowserRoomAheDurableStore } from "../src/opfs-sqlite/ahe-store.js";
 import {
 	OpfsSqliteError,
 	setOpfsSqliteTestEngineForTests,
@@ -569,4 +581,116 @@ describe("OPFS SQLite transaction cache bypass, external tx commit callbacks, an
 			await store2.close();
 		}
 	});
+
+	// A creator's page can stop between nominating the next checkpoint and publishing it. Its next open nominates the
+	// same generation again: refused with GENERATION_EXISTS, the creator could never open its room again.
+	it.each(["new", "already complete"] as const)(
+		"publishes a generation (%s) that was nominated before the store was reopened",
+		async (candidate) => {
+			const rootDir = mkdtempSync(join(tmpdir(), "opfs-nominee-"));
+			tempDirs.push(rootDir);
+			setOpfsSqliteTestEngineForTests(createTestOpfsSqliteEngine(rootDir).engine);
+			const databaseName = "opfs-nominee-room";
+			await prepareOpfsBrowserRoomDatabase({ databaseName });
+			let store = await createOpfsBrowserRoomAheDurableStore({ databaseName });
+			try {
+				const objectId = must(parseStorageObjectId(`nominee:${"a".repeat(32)}`));
+				const currentId = must(parseGenerationId("a".repeat(64)));
+				const nextId = must(parseGenerationId("b".repeat(64)));
+				const bytes = Uint8Array.of(17);
+				const ref = { digest: must(digestBlob(bytes)), byteLength: bytes.length };
+				const control = async (): Promise<AheRetirementControlRead> => {
+					if (store.acquireRetirementControl === undefined) throw new Error("retirement control is unavailable");
+					return must(await store.acquireRetirementControl(objectId));
+				};
+				const absent = { kind: "none" as const, objectId };
+				must(
+					await store.beginGeneration({ objectId, generationId: currentId, baseExpectedHead: absent, closure: [ref] })
+				);
+				must(await store.putCachedBlob({ objectId, generationId: currentId, digest: ref.digest, bytes }));
+				must(await store.promoteReference({ objectId, generationId: currentId, digest: ref.digest }));
+				must(await store.completeGeneration({ objectId, generationId: currentId }));
+				const head = must(await store.swapHead({ objectId, generationId: currentId, expectedHead: absent })).head;
+				if (candidate === "already complete") {
+					must(await store.beginGeneration({ objectId, generationId: nextId, baseExpectedHead: head, closure: [ref] }));
+					must(await store.promoteReference({ objectId, generationId: nextId, digest: ref.digest }));
+					must(await store.completeGeneration({ objectId, generationId: nextId }));
+				}
+				const rows = must(await store.readGenerationPage({ objectId, limit: 7 })).generations;
+				const recordDigests = rows.map((row) => must(digestBlob(encodeGenerationRecordV1(row))));
+				const preparation: AheRetirementPreparation = {
+					head,
+					floorEpoch: 0,
+					floorAnchor: "c".repeat(64),
+					decisionDigest: "d".repeat(64),
+					sourceProofDigest: "e".repeat(64),
+					generationRecordDigests: recordDigests,
+					snapshotScopes: [],
+					protectedIndices: [],
+					retireIndices: [],
+					domains: [[255, new Uint8Array(32), new Uint8Array(32), 0, new Uint8Array(32), new Uint8Array(32), 0]],
+				};
+				must(
+					await (
+						await control()
+					).prepareBound({
+						preparation,
+						generations: {
+							recordDigests,
+							identities: rows.map((row) => ({
+								generationId: row.generationId,
+								identityDigest: aheRetirementGenerationIdentity(row),
+							})),
+							protectedIndices: rows.map((_, index) => index),
+							retireIndices: [],
+						},
+					})
+				);
+				must(
+					await (
+						await control()
+					).commitPrepared({
+						decisionDigest: preparation.decisionDigest,
+						sourceProofDigest: preparation.sourceProofDigest,
+					})
+				);
+				const existing = rows.find((row) => row.generationId === nextId);
+				const nominate = (): ReturnType<typeof createCreatorAuthenticatedNativeFuture> =>
+					createCreatorAuthenticatedNativeFuture({
+						owner: Object.freeze({}),
+						store,
+						successorTrust: {
+							objectId,
+							profileId: "creator-trusted-settlement-v1",
+							currentEpoch: 1,
+							currentAnchorDigest: "f".repeat(64),
+							genesisAnchorDigest: "c".repeat(64),
+						},
+						currentHead: head,
+						generationId: nextId,
+						acceptedClosure: [ref],
+						newBlobs: [],
+						...(existing === undefined ? {} : { existingCompleteGeneration: existing }),
+					});
+				must(await (await control()).stageNominatedFutureGeneration(nominate()));
+
+				await store.close();
+				store = await createOpfsBrowserRoomAheDurableStore({ databaseName });
+				const again = nominate();
+				expect(await (await control()).stageNominatedFutureGeneration(again)).toMatchObject({ ok: true });
+				expect(must(await (await control()).publishNominatedFutureGeneration(again)).nominee).toBeNull();
+				expect(must(await store.readHead(objectId))).toMatchObject({
+					generationId: nextId,
+					revision: head.revision + 1,
+				});
+			} finally {
+				await store.close();
+			}
+		}
+	);
 });
+
+function must<T>(result: StoreResult<T>): T {
+	if (!result.ok) throw new Error(result.reason);
+	return result.value;
+}
