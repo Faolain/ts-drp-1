@@ -5,6 +5,9 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
+  '@libp2p/webrtc@8.0.2':
+    hash: b259038a1857e2b69f61e7e2bf49faf75e8935791da49aeb7c082f592fd80df9
+    path: patches/@libp2p__webrtc@8.0.2.patch
   fake-indexeddb@6.2.5:
     hash: 3dfda3e8700e39fa865b23a1d54d22608bb7ffcd11370c38386119897d6b63e7
     path: patches/fake-indexeddb@6.2.5.patch
@@ -1018,7 +1021,7 @@ importers:
         version: 7.4.7
       '@libp2p/webrtc':
         specifier: ^8.0.2
-        version: 8.0.2
+        version: 8.0.2(patch_hash=b259038a1857e2b69f61e7e2bf49faf75e8935791da49aeb7c082f592fd80df9)
       '@libp2p/websockets':
         specifier: ^10.1.29
         version: 10.1.29
@@ -8194,7 +8197,7 @@ snapshots:
       uint8arraylist: 3.0.2
       uint8arrays: 6.1.1
 
-  '@libp2p/webrtc@8.0.2':
+  '@libp2p/webrtc@8.0.2(patch_hash=b259038a1857e2b69f61e7e2bf49faf75e8935791da49aeb7c082f592fd80df9)':
     dependencies:
       '@chainsafe/is-ip': 2.1.0
       '@libp2p/crypto': 5.2.1
