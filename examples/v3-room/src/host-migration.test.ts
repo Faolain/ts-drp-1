@@ -187,6 +187,31 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 			vi.unstubAllGlobals();
 		}
 	});
+	it("re-admits a peer whose hello arrived long before its room subscription", async () => {
+		const mesh = createTestMesh(),
+			objectId = crypto.randomUUID();
+		let subscribed = false;
+		const hostMesh: TestMesh = {
+			...mesh,
+			connect: (peerId) => {
+				const channel = mesh.connect(peerId);
+				return { ...channel, peers: () => (subscribed ? channel.peers() : []) };
+			},
+		};
+		const { controller } = await spawnPeer(hostMesh, { isCreator: true, objectId, peerId: "host", seed: "late-host" });
+		const { controller: peer } = await spawnPeer(mesh, {
+			isCreator: false,
+			objectId,
+			peerId: "peer",
+			seed: "late-peer",
+		});
+		await waitFor(() => peer.state().ready && controller.state().availablePeers.length === 1);
+		// Longer than the disconnect debounce plus a heartbeat: the host has now marked the peer disconnected.
+		await new Promise((resolve) => setTimeout(resolve, 600));
+		subscribed = true;
+		await waitFor(() => controller.state().availablePeers[0]?.connected === true, 3_000, "peer re-admission");
+		expect((await controller.addBackupHost()).signerPeers).toContain("peer");
+	});
 	it("skips a connected peer without a quorum key when selecting two backups", async () => {
 		const mesh = createTestMesh(),
 			objectId = crypto.randomUUID();

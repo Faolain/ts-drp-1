@@ -1643,11 +1643,15 @@ export function createV3RoomHostMigrationController(
 		if (closed || !started) return;
 		const connectedPeers = new Set(input.channel.peers());
 
-		// Announce hello to any connected peers we haven't discovered yet.
+		// Announce hello to any connected peers we haven't discovered yet, and re-admit known peers that are back.
+		// `onPeerConnected` cannot do the latter alone: it fires before the peer's room subscription arrives.
 		for (const peerId of connectedPeers) {
 			if (peerId === localPeerId || isInfrastructure(peerId)) continue;
-			if (!knownPeers.has(peerId)) {
+			const known = knownPeers.get(peerId);
+			if (known === undefined) {
 				void sendEnvelopeToPeer(peerId, makeHello());
+			} else if (!known.connected) {
+				handlePeerConnected(peerId);
 			}
 		}
 
