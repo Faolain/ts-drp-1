@@ -63,6 +63,89 @@ describe("room worker: a stopped worker's native read reservations", () => {
 		expect(released).toEqual(["r0", "r1"]);
 	});
 
+	it("releases a reservation the authority was still granting when the worker stopped", async () => {
+		const { authority, released } = fakeAuthority();
+		let grant = (): void => undefined;
+		const granted = new Promise<void>((resolve) => (grant = resolve));
+		const slow = {
+			...authority,
+			acquireNativeReadReservation: async (): Promise<unknown> => {
+				await granted;
+				return (authority.acquireNativeReadReservation as () => Promise<unknown>)();
+			},
+		};
+		const reservations = createV3RoomWorkerReservations();
+		const wrapped = (await reservations.wrap((_context: unknown) => slow as never)({})) as unknown as Authority;
+		const reservation = wrapped.acquireNativeReadReservation({ scope: "s" });
+		let stopped = false;
+		const release = reservations.releaseAll().then(() => (stopped = true));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		// The room may not open again yet: the lock is still on its way.
+		expect(stopped).toBe(false);
+		grant();
+		await release;
+		await reservation;
+		expect(released).toEqual(["r0"]);
+		expect(reservations.held).toBe(0);
+	});
+
+	it("waits for a release already in progress", async () => {
+		let finish = (): void => undefined;
+		const finished = new Promise<void>((resolve) => (finish = resolve));
+		let releases = 0;
+		const authority = {
+			acquireNativeReadReservation: (): Promise<unknown> =>
+				Promise.resolve({
+					release: (): Promise<void> => {
+						releases++;
+						return finished;
+					},
+				}),
+		};
+		const reservations = createV3RoomWorkerReservations();
+		const wrapped = (await reservations.wrap((_context: unknown) => authority as never)({})) as unknown as Authority;
+		await wrapped.acquireNativeReadReservation({ scope: "s" });
+		// The page releases when the worker stops and again, awaited, before it opens the room again.
+		void reservations.releaseAll();
+		let reopened = false;
+		const reopen = reservations.releaseAll().then(() => (reopened = true));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(reopened).toBe(false);
+		finish();
+		await reopen;
+		expect(releases).toBe(1);
+	});
+
+	it("releases a retirement control, and works with the frozen objects the stores return", async () => {
+		const released: string[] = [];
+		const lock = (name: string): object =>
+			Object.freeze({
+				imageDigest: name,
+				release: (): Promise<void> => {
+					released.push(name);
+					return Promise.resolve();
+				},
+			});
+		const authority = Object.freeze({
+			initialization: Object.freeze({ kind: "reopen" }),
+			read: (): Promise<string> => Promise.resolve("read"),
+			acquireNativeReadReservation: (): Promise<object> => Promise.resolve(lock("reservation")),
+			acquireRetirementControl: (): Promise<object> => Promise.resolve(lock("control")),
+		});
+		const reservations = createV3RoomWorkerReservations();
+		const wrapped = (await reservations.wrap((_context: unknown) => authority as never)({})) as unknown as Authority & {
+			acquireRetirementControl(input: unknown): Promise<Reservation & { imageDigest: string }>;
+		};
+		expect(wrapped.initialization).toEqual({ kind: "reopen" });
+		expect(Object.keys(wrapped)).toEqual(Object.keys(authority));
+		await expect(wrapped.read()).resolves.toBe("read");
+		await wrapped.acquireNativeReadReservation({ scope: "s" });
+		expect((await wrapped.acquireRetirementControl({ scope: "s" })).imageDigest).toBe("control");
+		expect(reservations.held).toBe(2);
+		await reservations.releaseAll();
+		expect(released.sort()).toEqual(["control", "reservation"]);
+	});
+
 	it("keeps an authority without native reservations unchanged", async () => {
 		const reservations = createV3RoomWorkerReservations();
 		const plain = { initialization: "create", read: (): Promise<string> => Promise.resolve("plain") };
