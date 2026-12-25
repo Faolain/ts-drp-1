@@ -161,11 +161,6 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 	const hmEpochValue = requiredEl<HTMLSpanElement>("hmEpochValue");
 	const hmRolePill = requiredEl<HTMLSpanElement>("hmRolePill");
 	const hmFailoverBadge = requiredEl<HTMLSpanElement>("hmFailoverBadge");
-	const hmPeerSelect = requiredEl<HTMLSelectElement>("hmPeerSelect");
-	const hmBackupBtn = requiredEl<HTMLButtonElement>("hmBackupBtn");
-	const hmQuorum23Btn = requiredEl<HTMLButtonElement>("hmQuorum23Btn");
-	const hmBft34Btn = requiredEl<HTMLButtonElement>("hmBft34Btn");
-	const hmHandoffBtn = requiredEl<HTMLButtonElement>("hmHandoffBtn");
 	const rolloverBtn = requiredEl<HTMLButtonElement>("rolloverBtn");
 	const toggleCameraBtn = requiredEl<HTMLButtonElement>("toggleCameraBtn");
 	const toggleLobbyBtn = requiredEl<HTMLButtonElement>("toggleLobbyBtn");
@@ -331,64 +326,6 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 		if (hm.failoverActive) {
 			hmFailoverBadge.textContent = hm.failoverCount > 1 ? `FAILOVER ACTIVE (×${hm.failoverCount})` : "FAILOVER ACTIVE";
 		}
-
-		const connectedPeers = hm.availablePeers.filter((peer) => peer.connected);
-		const prevSelected = hmPeerSelect.value;
-		const peerSignature = connectedPeers.map((peer) => peer.peerId).join(",");
-		if (hmPeerSelect.dataset.peerSig !== peerSignature) {
-			hmPeerSelect.dataset.peerSig = peerSignature;
-			hmPeerSelect.replaceChildren();
-			if (connectedPeers.length === 0) {
-				const opt = document.createElement("option");
-				opt.value = "";
-				opt.textContent = "Waiting for peers…";
-				hmPeerSelect.appendChild(opt);
-			} else {
-				for (const peer of connectedPeers) {
-					const opt = document.createElement("option");
-					opt.value = peer.peerId;
-					opt.textContent = shortId(peer.peerId);
-					hmPeerSelect.appendChild(opt);
-				}
-				if (connectedPeers.some((peer) => peer.peerId === prevSelected)) {
-					hmPeerSelect.value = prevSelected;
-				} else {
-					hmPeerSelect.value = connectedPeers[0]?.peerId ?? "";
-				}
-			}
-		}
-		hmPeerSelect.disabled = connectedPeers.length === 0;
-
-		const canManageHost =
-			currentSnap.ready && hm.ready && hm.localRole === "leader" && hm.pendingAction === null && !viewOnly;
-		hmBackupBtn.disabled = !(canManageHost && connectedPeers.length >= 1);
-		hmQuorum23Btn.disabled = !(canManageHost && hm.quorumPeerIds.length >= 2);
-		hmBft34Btn.disabled = !(canManageHost && hm.quorumPeerIds.length >= 3);
-		hmHandoffBtn.disabled = !(canManageHost && connectedPeers.length >= 1);
-
-		hmBackupBtn.title = hmBackupBtn.disabled
-			? canManageHost
-				? "Waiting for at least 1 connected peer"
-				: "Active host/leader only"
-			: "Promote target peer to 1-of-2 Backup Co-Host (auto-failover if Creator drops)";
-		hmQuorum23Btn.title = hmQuorum23Btn.disabled
-			? canManageHost
-				? `Requires 2 custody-ready peers (have ${hm.quorumPeerIds.length})`
-				: "Active host/leader only"
-			: "Upgrade room to 2-of-3 delegated Lobby Quorum";
-		hmBft34Btn.title = hmBft34Btn.disabled
-			? canManageHost
-				? `Requires 3 custody-ready peers (have ${hm.quorumPeerIds.length})`
-				: "Active host/leader only"
-			: "Upgrade room to 3-of-4 attested-bft-v1 BFT Quorum";
-		const warning = ". Correlated browser eviction can stall quorum.";
-		hmQuorum23Btn.title += warning;
-		hmBft34Btn.title += warning;
-		hmHandoffBtn.title = hmHandoffBtn.disabled
-			? canManageHost
-				? "Waiting for at least 1 connected peer"
-				: "Active host/leader only"
-			: "Transfer sole 1-of-1 host authority cleanly to target peer";
 
 		rolloverBtn.disabled = !(
 			currentSnap.ready &&
@@ -637,37 +574,6 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 				setStatus(`Join failed: ${error instanceof Error ? error.message : String(error)}`);
 				updateHud(performance.now());
 			});
-	});
-
-	const runHostMigrationAction = (label: string, task: () => Promise<HostMigrationState>): void => {
-		setStatus(`${label}…`);
-		void task()
-			.then((hm) => {
-				setStatus(`${label} complete → ${hm.topologyLabel} (Ep ${hm.epoch}, q=${hm.quorum}/${hm.signerIds.length})`);
-				return bridge.refresh().then(applySnapshot);
-			})
-			.catch((error: unknown) => {
-				setStatus(`${label} failed: ${error instanceof Error ? error.message : String(error)}`);
-				updateHud(performance.now());
-			});
-	};
-
-	hmBackupBtn.addEventListener("click", () => {
-		const target = hmPeerSelect.value || undefined;
-		runHostMigrationAction("Promoting 1-of-2 Backup Co-Host", () => bridge.hostMigrationBackup(target));
-	});
-
-	hmQuorum23Btn.addEventListener("click", () => {
-		runHostMigrationAction("Upgrading to 2-of-3 Quorum", () => bridge.hostMigrationQuorum2of3());
-	});
-
-	hmBft34Btn.addEventListener("click", () => {
-		runHostMigrationAction("Upgrading to 3-of-4 BFT", () => bridge.hostMigrationBft3of4());
-	});
-
-	hmHandoffBtn.addEventListener("click", () => {
-		const target = hmPeerSelect.value || undefined;
-		runHostMigrationAction("Handing off 1-of-1 Host Authority", () => bridge.hostMigrationHandoff(target));
 	});
 
 	rolloverBtn.addEventListener("click", () => {

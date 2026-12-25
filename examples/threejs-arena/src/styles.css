@@ -176,42 +176,6 @@ body,
 	color: var(--text-primary);
 }
 
-.hm-peer-row {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	margin-bottom: 6px;
-}
-
-.hm-peer-label {
-	font-size: 10px;
-	color: var(--text-muted);
-	white-space: nowrap;
-}
-
-.hm-select {
-	flex: 1;
-	min-width: 0;
-	background: rgba(7, 13, 28, 0.86);
-	border: 1px solid rgba(142, 169, 201, 0.28);
-	border-radius: 6px;
-	padding: 4px 6px;
-	color: var(--text-primary);
-	font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-	font-size: 10px;
-	outline: none;
-}
-
-.hm-select:focus {
-	border-color: var(--cyan);
-}
-
-.hm-btn-grid {
-	display: grid;
-	grid-template-columns: 1fr 1fr;
-	gap: 5px;
-}
-
 .btn-compact {
 	padding: 5px 7px;
 	font-size: 10.5px;
