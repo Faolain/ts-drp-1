@@ -576,6 +576,8 @@ test("TipTap ProseMirror and CodeMirror 6 exchange edits, marks, local undo and 
 		await expect(right.locator(".rt-bold.rt-italic, .rt-bold .rt-italic, .rt-italic .rt-bold")).toContainText("éB");
 		await Promise.all([left.focus(), right.focus()]);
 		await Promise.all([select(pm, 0), select(cm, 7)]);
+		// Both editors undo touching edits made within 500 ms as one, and the next undo is to take back "X" alone.
+		await pm.waitForTimeout(600);
 		await Promise.all([pm.keyboard.insertText("X"), cm.keyboard.insertText("Y")]);
 		for (const editor of [left, right]) await expect(editor).toHaveText("XA😀éBCDY");
 		await cm.keyboard.press("ControlOrMeta+z");
