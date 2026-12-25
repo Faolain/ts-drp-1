@@ -2861,7 +2861,8 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 						if (this._isReachedDespite(error, group.peerId)) {
 							log.debug("::connect:group: peer already reached by another connection", error);
 						} else {
-							log.error("::connect:group:", error);
+							// A peer that has left can stay discoverable for a while, so this is expected in normal use.
+							log.warn("::connect:group:", error);
 						}
 					}
 				})
