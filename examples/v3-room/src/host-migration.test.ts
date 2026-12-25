@@ -5,13 +5,16 @@ import { resolveCertifiedSigners } from "@ts-drp/protocol-v3/creator-close";
 import { openSealAuthority, verifySealQC } from "@ts-drp/protocol-v3/seal";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { V3_ROOM_HOST_OUT_OF_REACH_NOTICE } from "./direct-connection.js";
 import {
+	createV3RoomHostMigrationChannel,
 	createV3RoomHostMigrationController,
 	type HostMigrationState,
 	V3_ROOM_HOST_GONE_NOTICE,
 	type V3RoomHostMigrationChannel,
 	type V3RoomHostMigrationController,
 	type V3RoomHostMigrationIdentity,
+	type V3RoomHostMigrationNode,
 } from "./host-migration.js";
 
 interface TestMesh {
@@ -138,6 +141,8 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 		options: Readonly<{
 			readonly withoutCustody?: boolean;
 			epochCloserPresent?(): boolean;
+			readonly heartbeatIntervalMs?: number;
+			hostOutOfReach?(): boolean;
 			readonly initialProfileId?: "attested-bft-v1" | "delegated-trusted-v1";
 			readonly isCreator: boolean;
 			readonly objectId: string;
@@ -164,7 +169,8 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 			channel: mesh.connect(options.peerId),
 			disconnectDebounceMs: 60,
 			...(options.epochCloserPresent === undefined ? {} : { epochCloserPresent: options.epochCloserPresent }),
-			heartbeatIntervalMs: 200,
+			...(options.hostOutOfReach === undefined ? {} : { hostOutOfReach: options.hostOutOfReach }),
+			heartbeatIntervalMs: options.heartbeatIntervalMs ?? 200,
 			identity,
 			...(options.initialProfileId === undefined ? {} : { initialProfileId: options.initialProfileId }),
 			isCreator: options.isCreator,
@@ -302,6 +308,61 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 		present = true;
 		expect(controller.epochsClosable()).toBe(true);
 		await waitFor(() => controller.state().readOnlyNotice === null, 2_000, "the notice gone");
+	});
+	it("ends read-only at the connection to the creator, before its room subscription and any heartbeat", async () => {
+		const connected: string[] = [];
+		const connections = new Set<(peerId: string) => void>();
+		const sendMessage = vi.fn(() => Promise.resolve());
+		const node = {
+			keychain: undefined,
+			messageQueueManager: { close: (): void => undefined, subscribe: (): void => undefined },
+			networkNode: {
+				getAllPeers: () => connected,
+				peerId: "peer",
+				sendMessage,
+				subscribeToPeerConnections: (listener: (peerId: string) => void): (() => void) => {
+					connections.add(listener);
+					return () => connections.delete(listener);
+				},
+			},
+		} as unknown as V3RoomHostMigrationNode;
+		const objectId = crypto.randomUUID();
+		const { controller } = await spawnPeer(
+			{ connect: () => createV3RoomHostMigrationChannel(node, objectId, () => []), disconnect: () => undefined },
+			{
+				epochCloserPresent: () => connected.includes("host"),
+				heartbeatIntervalMs: 60_000,
+				isCreator: false,
+				objectId,
+				peerId: "peer",
+				seed: "late-subscription-peer",
+			}
+		);
+		expect(controller.state().readOnlyNotice).toBe(V3_ROOM_HOST_GONE_NOTICE);
+		connected.push("host");
+		for (const listener of connections) listener("host");
+		await waitFor(() => controller.state().readOnlyNotice === null, 1_000, "the notice gone");
+		// A connected peer that is not in the room is still not written to.
+		expect(sendMessage).not.toHaveBeenCalled();
+	});
+	it("says that the host is out of reach, not gone, while the host still answers", async () => {
+		let answers = false;
+		const { controller } = await spawnPeer(createTestMesh(), {
+			epochCloserPresent: () => false,
+			hostOutOfReach: () => answers,
+			isCreator: false,
+			objectId: crypto.randomUUID(),
+			peerId: "peer",
+			seed: "blocked-peer",
+		});
+		const notices: (string | null)[] = [];
+		controller.subscribe((state) => notices.push(state.readOnlyNotice));
+		expect(controller.state().readOnlyNotice).toBe(V3_ROOM_HOST_GONE_NOTICE);
+		answers = true;
+		await waitFor(() => notices.at(-1) === V3_ROOM_HOST_OUT_OF_REACH_NOTICE, 2_000, "the reason to change");
+		await expect(controller.sealEpoch()).rejects.toThrow(V3_ROOM_HOST_OUT_OF_REACH_NOTICE);
+		answers = false;
+		await waitFor(() => notices.at(-1) === V3_ROOM_HOST_GONE_NOTICE, 2_000, "the host to be gone");
 	});
 	it("does not turn read-only for an absence shorter than the disconnect debounce", async () => {
 		let present = true;

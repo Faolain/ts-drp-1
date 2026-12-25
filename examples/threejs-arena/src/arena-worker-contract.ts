@@ -41,6 +41,8 @@ export interface ArenaWorkerNetwork {
 	readonly peerId: string;
 	readonly peers: readonly string[];
 	readonly dialable: boolean;
+	/** What to say while no direct connection to the other players can be made. */
+	readonly directNotice: string | null;
 }
 
 export type ArenaWorkerSessionSnapshot = Readonly<{ readonly peerId: string }> & Readonly<Record<string, unknown>>;

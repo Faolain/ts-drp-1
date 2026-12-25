@@ -126,6 +126,12 @@ export {
 	type V3RoomSuccessorNode,
 } from "./successor-delivery.js";
 export {
+	showV3RoomNoDirectConnectionNotice,
+	V3_ROOM_HOST_OUT_OF_REACH_NOTICE,
+	V3_ROOM_NO_DIRECT_CONNECTION_NOTICE,
+	v3RoomNoDirectConnectionNotice,
+} from "./direct-connection.js";
+export {
 	migrateV3RoomPlayerDatabase,
 	prepareV3RoomPlayerDatabase,
 	type V3RoomPlayerDatabaseApplication,

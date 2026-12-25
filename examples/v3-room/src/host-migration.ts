@@ -41,6 +41,9 @@ import {
 import { openBrowserSealVoteStore } from "@ts-drp/storage-browser/seal-vote";
 import { Message, MessageType } from "@ts-drp/types";
 
+import { V3_ROOM_HOST_OUT_OF_REACH_NOTICE } from "./direct-connection.js";
+import { v3RoomCreatorPeer } from "./successor-delivery.js";
+
 const ZERO_DIGEST = "0".repeat(64);
 const PUBLIC_KEY_HEX = /^[0-9a-f]{64}$/u;
 const textEncoder = new TextEncoder();
@@ -124,7 +127,10 @@ export interface HostMigrationState {
 	readonly quorumPeerIds: readonly string[];
 	readonly availablePeers: readonly HostMigrationPeerInfo[];
 	readonly pendingAction: HostMigrationActionKind | null;
-	/** V3_ROOM_HOST_GONE_NOTICE while nobody present can close the room's epochs, else null. */
+	/**
+	 * Why the room is read-only while nobody present can close its epochs, else null: V3_ROOM_HOST_GONE_NOTICE,
+	 * or V3_ROOM_HOST_OUT_OF_REACH_NOTICE when the host is online but cannot be reached directly.
+	 */
 	readonly readOnlyNotice: string | null;
 	readonly error: string | null;
 }
@@ -159,6 +165,7 @@ export interface V3RoomHostMigrationNode {
 		subscribeToPeerConnections?(handler: (peerId: string) => void): () => void;
 		subscribeToPeerDisconnects?(handler: (peerId: string) => void): () => void;
 		getBootstrapNodes?(): string[];
+		getPeersWithoutDirectPath?(): readonly string[];
 	}>;
 	readonly messageQueueManager: Readonly<{
 		subscribe(queueId: string, handler: (message: Message) => void | Promise<void>): void;
@@ -188,6 +195,8 @@ export interface CreateV3RoomHostMigrationControllerInput {
 	 * delivery's `creatorReachable`). Absent: the certified chain is the room, and its signers close it.
 	 */
 	epochCloserPresent?(): boolean;
+	/** Whether the host is online although no direct connection to it can be made. */
+	hostOutOfReach?(): boolean;
 	readonly heartbeatIntervalMs?: number;
 	readonly identity: V3RoomHostMigrationIdentity;
 	readonly initialProfileId?: MultiSignerProfileId;
@@ -613,9 +622,7 @@ export function createV3RoomHostMigrationChannel(
 		},
 		onPeerConnected: (listener: (peerId: string) => void): (() => void) =>
 			node.networkNode.subscribeToPeerConnections?.((peerId) => {
-				if (bootstrapPeers.has(peerId)) return;
-				if (roomPeers !== undefined && !roomPeers().includes(peerId)) return;
-				listener(peerId);
+				if (!bootstrapPeers.has(peerId)) listener(peerId);
 			}) ?? ((): void => undefined),
 		onPeerDisconnected: (listener: (peerId: string) => void): (() => void) =>
 			node.networkNode.subscribeToPeerDisconnects?.((peerId) => {
@@ -673,6 +680,7 @@ export function openV3RoomHostMigration(
 ): V3RoomHostMigrationController {
 	const channel = createV3RoomHostMigrationChannel(input.node, input.objectId, input.roomPeers);
 	const identity = createV3RoomHostMigrationIdentity(input.node);
+	const hostPeerId = v3RoomCreatorPeer(input.objectId);
 	return createV3RoomHostMigrationController({
 		...(input.allowProfileSwitch === undefined ? {} : { allowProfileSwitch: input.allowProfileSwitch }),
 		...(input.autoFailover === undefined ? {} : { autoFailover: input.autoFailover }),
@@ -680,6 +688,8 @@ export function openV3RoomHostMigration(
 		...(input.disconnectDebounceMs === undefined ? {} : { disconnectDebounceMs: input.disconnectDebounceMs }),
 		...(input.epochCloserPresent === undefined ? {} : { epochCloserPresent: input.epochCloserPresent }),
 		...(input.heartbeatIntervalMs === undefined ? {} : { heartbeatIntervalMs: input.heartbeatIntervalMs }),
+		hostOutOfReach: () =>
+			hostPeerId !== undefined && input.node.networkNode.getPeersWithoutDirectPath?.().includes(hostPeerId) === true,
 		identity,
 		...(input.initialProfileId === undefined ? {} : { initialProfileId: input.initialProfileId }),
 		isCreator: input.isCreator,
@@ -768,6 +778,8 @@ export function createV3RoomHostMigrationController(
 	let disconnectTimer: ReturnType<typeof setTimeout> | undefined;
 
 	const epochCloserPresent = (): boolean => input.epochCloserPresent?.() ?? true;
+	const hostAbsentNotice = (): string =>
+		input.hostOutOfReach?.() === true ? V3_ROOM_HOST_OUT_OF_REACH_NOTICE : V3_ROOM_HOST_GONE_NOTICE;
 	let closable = epochCloserPresent();
 	let closableTimer: ReturnType<typeof setTimeout> | undefined;
 	// Leaving counts only once it has lasted the disconnect debounce, so a short drop does not make the room
@@ -795,7 +807,7 @@ export function createV3RoomHostMigrationController(
 		return closable;
 	};
 	const assertEpochsClosable = (): void => {
-		if (!epochCloserPresent()) throw new Error(V3_ROOM_HOST_GONE_NOTICE);
+		if (!epochCloserPresent()) throw new Error(hostAbsentNotice());
 	};
 
 	let actionQueue: Promise<void> = Promise.resolve();
@@ -918,7 +930,7 @@ export function createV3RoomHostMigrationController(
 			),
 			availablePeers,
 			pendingAction,
-			readOnlyNotice: closable ? null : V3_ROOM_HOST_GONE_NOTICE,
+			readOnlyNotice: closable ? null : hostAbsentNotice(),
 			error: lastError,
 		});
 	};
@@ -1664,6 +1676,8 @@ export function createV3RoomHostMigrationController(
 	const handlePeerConnected = (peerId: string): void => {
 		epochsClosable();
 		if (closed || peerId === localPeerId || isInfrastructure(peerId)) return;
+		// Not known as a peer of this room yet: its room subscription follows the connection, and a heartbeat greets it.
+		if (!input.channel.peers().includes(peerId)) return;
 		const existing = knownPeers.get(peerId);
 		if (existing !== undefined) {
 			existing.connected = true;
@@ -1709,7 +1723,8 @@ export function createV3RoomHostMigrationController(
 
 	const runHeartbeatTick = (): void => {
 		if (closed || !started) return;
-		epochsClosable();
+		// While the host is absent, the reason can change without any other event.
+		if (!epochsClosable()) emitState();
 		const connectedPeers = new Set(input.channel.peers());
 
 		// Announce hello to any connected peers we haven't discovered yet, and re-admit known peers that are back.

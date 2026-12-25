@@ -97,6 +97,7 @@ import {
 	LEGACY_MAX_INBOUND_STREAMS,
 	LEGACY_MAX_OUTBOUND_STREAMS,
 } from "./direct-message.js";
+import { createDirectPathMonitor, type DirectPathMonitor } from "./direct-path.js";
 import { DirectMessageSessions } from "./direct-sessions.js";
 import { type FanoutLink, sendFanoutFrame } from "./fanout-relay-sfu.js";
 import { createMetricsRegister, type PrometheusMetricsRegister } from "./metrics/prometheus.js";
@@ -720,6 +721,7 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 	private _v3GossipAdmissionOpen = false;
 	private _activeUnreliableWebRtcOwner?: DRPUnreliableWebRtcOwner;
 	private _webRtcConfiguration?: WebRtcConfigurationOwner;
+	private _directPath?: DirectPathMonitor;
 	private _unreliableWebRtcIncoming?: (stream: Stream, connection: Connection) => Promise<void>;
 	private readonly _snapshotIncoming = new Map<string, (stream: Stream, connection: Connection) => Promise<void>>();
 	private _snapshotHandlerCount = 0;
@@ -1523,6 +1525,12 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 		) as DRPNetworkHostConfigSnapshot;
 		let builtHost: Libp2p | undefined;
 		let hostBuild: Promise<Libp2p> | undefined;
+		const directPath = createDirectPathMonitor((peerId) =>
+			(builtHost?.getConnections(peerIdFromString(peerId)) ?? []).some(
+				({ limits, status }) => limits === undefined && status === "open"
+			)
+		);
+		this._directPath = directPath;
 		const createHost = async (extensions: DRPNetworkHostExtensions = {}): Promise<Libp2p> => {
 			if (hostBuild) throw new Error("DRP network host factory may build only one host per start");
 			for (const serviceName of Object.keys(extensions.services ?? {})) {
@@ -1559,6 +1567,7 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 				const components = (host as unknown as { components: { connectionManager: object; transportManager: object } })
 					.components;
 				connectionAdmission.wrapConnectionManager(components.connectionManager);
+				directPath.watch(components.connectionManager);
 				connectionAdmission.wrapTransportManager(components.transportManager);
 				peerSelector.attachHost(host);
 				await host.start();
@@ -2364,6 +2373,7 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 		this._v3GossipAdmissionOpen = false;
 		this._deactivateUnreliableWebRtcOwner();
 		this._webRtcConfiguration = undefined;
+		this._directPath = undefined;
 		this._snapshotIncoming.clear();
 		this._sealEvidenceIncoming = undefined;
 		this._identifiedProtocols.clear();
@@ -2784,6 +2794,11 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 				};
 			}) ?? []
 		);
+	}
+
+	/** @returns Peers that answer through a relay while every direct connection to them fails. */
+	getPeersWithoutDirectPath(): readonly string[] {
+		return this._directPath?.blockedPeers() ?? [];
 	}
 
 	/** @returns Defensive snapshots owned by the active relay policy. */

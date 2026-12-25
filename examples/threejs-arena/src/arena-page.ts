@@ -3,7 +3,7 @@
  * keyboard/mouse controls, translucent HUD telemetry, and live `@ts-drp/ephemeral` pose/pulse
  * streaming over either the dedicated room worker (default) or main-thread fallback.
  */
-import type { HostMigrationState } from "@ts-drp/example-v3-room";
+import { type HostMigrationState, showV3RoomNoDirectConnectionNotice } from "@ts-drp/example-v3-room";
 import type { RoomWorkerEphemeralFrame, RoomWorkerEphemeralPublishInput } from "@ts-drp/room-worker";
 import * as THREE from "three";
 
@@ -381,6 +381,7 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 	const applyNetwork = (net: ArenaWorkerNetwork): void => {
 		networkPeers = net.peers;
 		dialable = net.dialable;
+		showV3RoomNoDirectConnectionNotice(net.directNotice);
 		if (dialable) {
 			dialableBadge.textContent = "P2P Ready";
 			dialableBadge.className = "badge badge-ok";
