@@ -1,14 +1,47 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 
 import { connectCreatorAndMember, openArenaPage, readSnapshot, readTelemetry } from "./arena-peers";
 const SCREENSHOT_DIR = resolve(process.env.ARENA_SCREENSHOT_DIR ?? "e2e/screenshots");
-const FAILOVER_SCREENSHOT_PATH = resolve(
-	process.env.HOST_MIGRATION_SCREENSHOT_PATH ?? resolve(SCREENSHOT_DIR, "member-failover-3d.png")
+const HOST_GONE_SCREENSHOT_PATH = resolve(
+	process.env.HOST_MIGRATION_SCREENSHOT_PATH ?? resolve(SCREENSHOT_DIR, "member-host-gone-3d.png")
 );
+const HOST_GONE = "The host has left. This room can only be viewed until the host comes back.";
 
-test("3D Arena Live Host Migration: click + Backup (1/2) -> abrupt Creator tab close -> automatic Member pacemaker failover + continued 3D building", async ({
+/**
+ * Check that a member whose room lost its creator is told so, and changes nothing.
+ * @param page - The member's tab.
+ */
+async function expectReadOnly(page: Page): Promise<void> {
+	await expect(page.getByTestId("read-only-notice")).toBeVisible({ timeout: 25_000 });
+	await expect(page.getByTestId("read-only-notice")).toContainText(HOST_GONE);
+	await expect(page.getByTestId("host-migration-failover-badge")).toBeHidden();
+	await expect(page.getByTestId("btn-backup-1of2")).toBeDisabled();
+	await expect(page.locator("#rolloverBtn")).toBeDisabled();
+	const before = await readSnapshot(page, true);
+	const refused = await page.evaluate(async () => {
+		const api = window.__TS_DRP_ARENA__;
+		if (api === undefined) throw new Error("member arena API missing");
+		const outcome = (task: Promise<unknown>): Promise<string> =>
+			task.then(
+				() => "accepted",
+				(error: unknown) => (error instanceof Error ? error.name + ": " + error.message : String(error))
+			);
+		return {
+			place: await outcome(api.placeCell({ x: 14, z: 14, style: "emerald", height: 4 })),
+			rollover: await outcome(api.triggerRollover()),
+		};
+	});
+	expect(refused.place).toContain("V3RoomReadOnly");
+	expect(refused.rollover).toContain(HOST_GONE);
+	const after = await readSnapshot(page, true);
+	expect(after.blocks).toEqual(before.blocks);
+	expect(after.epoch).toBe(before.epoch);
+	expect(after.hostMigration.epoch).toBe(before.hostMigration.epoch);
+}
+
+test("3D Arena Live Host Migration: click + Backup (1/2) -> abrupt Creator tab close -> read-only room -> the returning Creator reopens it", async ({
 	browser,
 }) => {
 	test.setTimeout(180_000);
@@ -17,7 +50,6 @@ test("3D Arena Live Host Migration: click + Backup (1/2) -> abrupt Creator tab c
 
 	const creatorContext = await browser.newContext();
 	const memberContext = await browser.newContext();
-	let creatorClosed = false;
 
 	try {
 		const creatorPage = await creatorContext.newPage();
@@ -67,82 +99,51 @@ test("3D Arena Live Host Migration: click + Backup (1/2) -> abrupt Creator tab c
 		await expect(memberPage.getByTestId("host-migration-role")).toHaveText("Backup", { timeout: 10_000 });
 		await expect(memberPage.getByTestId("host-migration-failover-badge")).toBeHidden();
 
-		const preFailoverMemberSnap = await readSnapshot(memberPage, true);
-		expect(preFailoverMemberSnap.hostMigration.epoch).toBe(1);
-		expect(preFailoverMemberSnap.hostMigration.signerIds.length).toBe(2);
-		expect(preFailoverMemberSnap.hostMigration.quorum).toBe(1);
-		expect(preFailoverMemberSnap.hostMigration.localRole).toBe("backup");
-		expect(preFailoverMemberSnap.hostMigration.signerPeers).toContain(memberPeerId);
+		const backupSnap = await readSnapshot(memberPage, true);
+		expect(backupSnap.hostMigration.epoch).toBe(1);
+		expect(backupSnap.hostMigration.signerIds.length).toBe(2);
+		expect(backupSnap.hostMigration.quorum).toBe(1);
+		expect(backupSnap.hostMigration.localRole).toBe("backup");
+		expect(backupSnap.hostMigration.signerPeers).toContain(memberPeerId);
 
-		// 2. Abruptly close the Creator browser tab!
+		// 2. Abruptly close the Creator browser tab. The backup holds no key that closes the room's epochs,
+		// so the room is read-only: nobody takes over in name only.
+		const invite = (await readSnapshot(creatorPage)).invite;
 		await creatorPage.close();
-		await creatorContext.close();
-		creatorClosed = true;
+		await expectReadOnly(memberPage);
 
-		// 3. Verify Member tab automatically runs real pacemaker failover -> promotes to active host/leader!
-		await expect(memberPage.getByTestId("host-migration-failover-badge")).toBeVisible({ timeout: 25_000 });
-		await expect(memberPage.getByTestId("host-migration-failover-badge")).toContainText("FAILOVER ACTIVE");
-		await expect(memberPage.getByTestId("host-migration-role")).toHaveText("Leader", { timeout: 15_000 });
-		await expect(memberPage.getByTestId("host-migration-epoch")).toContainText("Ep 2", { timeout: 15_000 });
-
-		const postFailoverSnap = await readSnapshot(memberPage, true);
-		expect(postFailoverSnap.hostMigration.failoverActive).toBe(true);
-		expect(postFailoverSnap.hostMigration.failoverCount).toBeGreaterThanOrEqual(1);
-		expect(postFailoverSnap.hostMigration.localRole).toBe("leader");
-		expect(postFailoverSnap.hostMigration.epoch).toBeGreaterThanOrEqual(2);
-		expect(postFailoverSnap.hostMigration.lastTransition?.failoverOccurred).toBe(true);
-		expect(postFailoverSnap.hostMigration.lastTransition?.round).toBeGreaterThanOrEqual(1);
-
-		// 4. Member continues placing durable 3D blocks after Creator is gone AND seals next epoch cleanly!
-		const blocksBefore = postFailoverSnap.blocks.length;
-		await memberPage.evaluate(async () => {
-			const api = window.__TS_DRP_ARENA__;
-			if (api === undefined) throw new Error("member arena API missing");
-			await api.placeCell({ x: 14, z: 14, style: "emerald", height: 4 });
-			await api.placeCell({ x: 10, z: 14, style: "beacon", height: 4 });
-		});
-
-		await expect
-			.poll(async () => (await readSnapshot(memberPage, true)).blocks.length, { timeout: 15_000 })
-			.toBeGreaterThanOrEqual(blocksBefore + 2);
-
-		const sealedNext = await memberPage.evaluate(() => window.__TS_DRP_ARENA__?.triggerRollover());
-		expect(sealedNext?.epoch).toBeGreaterThanOrEqual(3);
-		await expect(memberPage.getByTestId("host-migration-epoch")).toContainText("Ep 3", { timeout: 15_000 });
-
-		// 5. Capture crisp screenshot of Member's live 3D Arena after automatic failover!
-		await mkdir(dirname(FAILOVER_SCREENSHOT_PATH), { recursive: true });
-		await memberPage.evaluate(() => {
-			window.__TS_DRP_ARENA__?.setCameraMode("overview");
-			window.__TS_DRP_ARENA__?.firePulse();
-		});
+		await mkdir(dirname(HOST_GONE_SCREENSHOT_PATH), { recursive: true });
+		await memberPage.evaluate(() => window.__TS_DRP_ARENA__?.setCameraMode("overview"));
 		await memberPage.waitForTimeout(220);
-		await memberPage.screenshot({ path: FAILOVER_SCREENSHOT_PATH });
+		await memberPage.screenshot({ path: HOST_GONE_SCREENSHOT_PATH });
 
-		console.log(
-			JSON.stringify({
-				scenario: "3d-arena-backup-1of2-failover",
-				preFailoverEpoch: preFailoverMemberSnap.hostMigration.epoch,
-				postFailoverEpoch: postFailoverSnap.hostMigration.epoch,
-				postFailoverNextEpoch: sealedNext?.epoch,
-				failoverCount: postFailoverSnap.hostMigration.failoverCount,
-				failoverRound: postFailoverSnap.hostMigration.lastTransition?.round,
-				blocksAfterFailover: (await readSnapshot(memberPage, true)).blocks.length,
-				screenshot: FAILOVER_SCREENSHOT_PATH,
-			})
-		);
+		// 3. The Creator opens the arena again in the same browser: the room goes on by itself.
+		const blocks = (await readSnapshot(memberPage, true)).blocks;
+		const returnedPage = await creatorContext.newPage();
+		await openArenaPage(returnedPage, creatorErrors);
+		const returned = await returnedPage.evaluate((value) => window.__TS_DRP_ARENA__?.join(value), invite);
+		expect(returned?.role).toBe("creator");
+		expect(returned?.localPeerId).toBe(creatorPeerId);
+		await expect(memberPage.getByTestId("read-only-notice")).toBeHidden({ timeout: 60_000 });
+		await memberPage.evaluate(() => window.__TS_DRP_ARENA__?.placeCell({ x: 10, z: 14, style: "beacon", height: 4 }));
+		await expect
+			.poll(async () => (await readSnapshot(returnedPage, true)).blocks, { timeout: 30_000 })
+			.toEqual(expect.arrayContaining([...blocks, expect.objectContaining({ x: 10, z: 14, style: "beacon" })]));
+		await returnedPage.evaluate(() => window.__TS_DRP_ARENA__?.triggerRollover());
+		await expect
+			.poll(async () => (await readSnapshot(memberPage, true)).epoch, { timeout: 30_000 })
+			.toBeGreaterThan(backupSnap.epoch);
 
 		expect(creatorErrors).toEqual([]);
-		expect(memberErrors).toEqual([]);
+		// The member's node dials the creator that left; that this fails is the point of the test.
+		expect(memberErrors.filter((error) => !error.includes("::connect:group: AggregateError"))).toEqual([]);
 	} finally {
-		if (!creatorClosed) {
-			await creatorContext.close().catch(() => undefined);
-		}
+		await creatorContext.close().catch(() => undefined);
 		await memberContext.close().catch(() => undefined);
 	}
 });
 
-test("3D Arena Live Host Migration: click Handoff (1/1) -> clean sole host transfer to Member -> Creator demoted", async ({
+test("3D Arena Live Host Migration: click Handoff (1/1) -> clean sole host transfer to Member -> Creator demoted -> read-only once the Creator leaves", async ({
 	browser,
 }) => {
 	test.setTimeout(180_000);
@@ -174,23 +175,18 @@ test("3D Arena Live Host Migration: click Handoff (1/1) -> clean sole host trans
 		await expect(memberPage.getByTestId("host-migration-topology")).toHaveText("1-of-1 Solo", { timeout: 20_000 });
 		await expect(memberPage.getByTestId("host-migration-epoch")).toContainText("Ep 1", { timeout: 20_000 });
 
-		// Original Creator leaves gracefully; NewHost continues placing 3D blocks and sealing epochs cleanly!
+		// The handoff did not give the new host the key that closes the room's epochs: while the Creator is
+		// connected the room goes on, and once the Creator leaves it can only be viewed.
+		await memberPage.evaluate(() => window.__TS_DRP_ARENA__?.placeCell({ x: 11, z: 12, style: "amber", height: 3 }));
+		await expect.poll(async () => (await readSnapshot(creatorPage, true)).blocks.length, { timeout: 20_000 }).toBe(1);
 		await creatorPage.close();
 		await creatorContext.close();
 		creatorClosed = true;
-
-		await memberPage.evaluate(() => window.__TS_DRP_ARENA__?.placeCell({ x: 11, z: 12, style: "amber", height: 3 }));
-		const sealed = await memberPage.evaluate(() => window.__TS_DRP_ARENA__?.triggerRollover());
-		expect(sealed?.epoch).toBeGreaterThanOrEqual(2);
-		await expect(memberPage.getByTestId("host-migration-epoch")).toContainText("Ep 2", { timeout: 15_000 });
-
-		const finalMember = await readSnapshot(memberPage, true);
-		expect(finalMember.hostMigration.localRole).toBe("leader");
-		expect(finalMember.hostMigration.failoverActive).toBe(false);
-		expect(finalMember.blocks.length).toBeGreaterThanOrEqual(1);
+		await expectReadOnly(memberPage);
 
 		expect(creatorErrors).toEqual([]);
-		expect(memberErrors).toEqual([]);
+		// The member's node dials the creator that left; that this fails is the point of the test.
+		expect(memberErrors.filter((error) => !error.includes("::connect:group: AggregateError"))).toEqual([]);
 	} finally {
 		if (!creatorClosed) {
 			await creatorContext.close().catch(() => undefined);

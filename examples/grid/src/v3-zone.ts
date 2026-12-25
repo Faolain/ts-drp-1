@@ -972,8 +972,7 @@ export function createV3ZoneApi(
 						publishSuccessor ?? ((offer, epoch): Promise<void> => delivery?.publish(offer, epoch) ?? Promise.resolve()),
 					requestSuccessor: () => delivery?.request(),
 					// Between zones (no delivery yet) the creator is not judged unreachable.
-					creatorReachable: () =>
-						(hostMigration?.isLocalHostAuthority() ?? false) || (delivery?.creatorReachable() ?? true),
+					creatorReachable: () => hostMigration?.epochsClosable() ?? delivery?.creatorReachable() ?? true,
 					onStatus: (status) => {
 						if (status.state === "successor-unavailable")
 							console.warn("v3 zone is waiting for the creator's next epoch; kept placements", status.kept);
@@ -1111,6 +1110,7 @@ export function createV3ZoneApi(
 						custodyMode: "fate-shared-webcrypto",
 						correlatedEvictionTrustLabel: "Browser quorum · simultaneous eviction may stall the room",
 					},
+					epochCloserPresent: () => delivery?.creatorReachable() ?? true,
 					isCreator: creatorFinalitySigner !== undefined,
 					node,
 					objectId: zoneId,

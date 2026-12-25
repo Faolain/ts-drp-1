@@ -389,6 +389,27 @@ input[type="text"]:focus {
 	background: rgba(142, 169, 201, 0.22);
 }
 
+.read-only-notice {
+	position: fixed;
+	top: 16px;
+	left: 50%;
+	transform: translateX(-50%);
+	z-index: 20;
+	max-width: min(420px, calc(100vw - 32px));
+	padding: 10px 14px;
+	border: 1px solid rgba(255, 171, 0, 0.72);
+	border-radius: 8px;
+	background: rgba(40, 26, 4, 0.94);
+	color: #fff3b0;
+	font-size: 13px;
+	line-height: 1.4;
+	pointer-events: none;
+}
+
+.read-only-notice[hidden] {
+	display: none;
+}
+
 .status-line {
 	font-size: 11px;
 	color: #9ed4ff;

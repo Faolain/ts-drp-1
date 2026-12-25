@@ -121,6 +121,10 @@ body {
 	color: var(--text);
 }
 
+.pill[hidden] {
+	display: none;
+}
+
 .pill-role {
 	border-color: var(--accent);
 	color: var(--accent);
@@ -149,6 +153,18 @@ body {
 .status-banner.error {
 	color: var(--danger);
 	background: #2b1215;
+}
+
+.read-only-notice {
+	padding: 9px 18px;
+	border-bottom: 1px solid #b45309;
+	background: #2a1a05;
+	color: #fde68a;
+	font-size: 13px;
+}
+
+.read-only-notice[hidden] {
+	display: none;
 }
 
 .workspace-grid {

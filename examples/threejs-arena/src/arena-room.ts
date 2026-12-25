@@ -361,8 +361,7 @@ export function createArenaRoom(
 			const rolloverHooks = ephemeralManager.wrapRolloverHooks({
 				publishSuccessor: (offer, epoch) => delivery?.publish(offer, epoch) ?? Promise.resolve(),
 				requestSuccessor: () => delivery?.request(),
-				creatorReachable: () =>
-					(hostMigration?.isLocalHostAuthority() ?? false) || (delivery?.creatorReachable() ?? true),
+				creatorReachable: () => hostMigration?.epochsClosable() ?? delivery?.creatorReachable() ?? true,
 				onRollover: (event) => {
 					recordEpochTransition(event.successorEpoch);
 				},
@@ -464,6 +463,7 @@ export function createArenaRoom(
 					custodyMode: "fate-shared-webcrypto",
 					correlatedEvictionTrustLabel: "Browser quorum · simultaneous eviction may stall the room",
 				},
+				epochCloserPresent: () => delivery?.creatorReachable() ?? true,
 				isCreator,
 				node,
 				objectId: selectedArenaId,
@@ -583,6 +583,7 @@ export function createArenaRoom(
 		async triggerRollover(): Promise<Readonly<{ readonly epoch: number; readonly rolloverMs: number }>> {
 			const selected = room;
 			if (selected === undefined || closeRequested) throw new TypeError("arena room is not open");
+			hostMigration?.assertEpochsClosable();
 			if (role !== "creator" && !(hostMigration?.isLocalHostAuthority() ?? false)) {
 				throw new TypeError("only the active arena host can trigger an epoch rollover");
 			}

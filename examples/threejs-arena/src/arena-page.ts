@@ -181,6 +181,7 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 	const activeInviteOutput = requiredEl<HTMLInputElement>("activeInviteOutput");
 	const copyInviteBtn = requiredEl<HTMLButtonElement>("copyInviteBtn");
 	const statusToast = requiredEl<HTMLDivElement>("statusToast");
+	const readOnlyNotice = requiredEl<HTMLDivElement>("readOnlyNotice");
 	const blockPalette = requiredEl<HTMLDivElement>("blockPalette");
 
 	const scene = createArenaScene(canvas);
@@ -286,7 +287,14 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 		lastIssueMsValue.textContent =
 			currentSnap.lastIssueMs === null ? "—" : `${currentSnap.lastIssueMs.toFixed(2)} ms (#${currentSnap.issueCount})`;
 
-		if (hm.failoverActive && hm.localRole === "leader") {
+		// With nobody present who can close the room's epochs there is no host, whatever the local role.
+		const viewOnly = hm.readOnlyNotice !== null;
+		readOnlyNotice.hidden = !viewOnly;
+		readOnlyNotice.textContent = hm.readOnlyNotice ?? "";
+		if (viewOnly) {
+			roleBadge.textContent = "View Only";
+			roleBadge.className = "badge badge-idle";
+		} else if (hm.failoverActive && hm.localRole === "leader") {
 			roleBadge.textContent = "Host (Failover)";
 			roleBadge.className = "badge badge-creator";
 		} else if (currentSnap.role === "member" && hm.localRole === "leader") {
@@ -319,7 +327,7 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 			member: "Member",
 		};
 		hmRolePill.textContent = roleLabels[hm.localRole];
-		hmFailoverBadge.hidden = !hm.failoverActive;
+		hmFailoverBadge.hidden = !hm.failoverActive || viewOnly;
 		if (hm.failoverActive) {
 			hmFailoverBadge.textContent = hm.failoverCount > 1 ? `FAILOVER ACTIVE (×${hm.failoverCount})` : "FAILOVER ACTIVE";
 		}
@@ -351,7 +359,8 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 		}
 		hmPeerSelect.disabled = connectedPeers.length === 0;
 
-		const canManageHost = currentSnap.ready && hm.ready && hm.localRole === "leader" && hm.pendingAction === null;
+		const canManageHost =
+			currentSnap.ready && hm.ready && hm.localRole === "leader" && hm.pendingAction === null && !viewOnly;
 		hmBackupBtn.disabled = !(canManageHost && connectedPeers.length >= 1);
 		hmQuorum23Btn.disabled = !(canManageHost && hm.quorumPeerIds.length >= 2);
 		hmBft34Btn.disabled = !(canManageHost && hm.quorumPeerIds.length >= 3);
@@ -381,7 +390,11 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 				: "Active host/leader only"
 			: "Transfer sole 1-of-1 host authority cleanly to target peer";
 
-		rolloverBtn.disabled = !(currentSnap.ready && (currentSnap.role === "creator" || hm.localRole === "leader"));
+		rolloverBtn.disabled = !(
+			currentSnap.ready &&
+			!viewOnly &&
+			(currentSnap.role === "creator" || hm.localRole === "leader")
+		);
 		myEnrollmentOutput.value = currentSnap.enrollment;
 		copyEnrollmentBtn.disabled = currentSnap.enrollment.length === 0;
 		createArenaBtn.disabled = currentSnap.ready;
@@ -523,6 +536,11 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 	const placeAtCell = async (x: number, z: number, clear: boolean): Promise<void> => {
 		if (!currentSnap.ready) {
 			setStatus("Create or Join an Arena first to place durable 3D blocks.");
+			return;
+		}
+		const notice = currentSnap.hostMigration.readOnlyNotice;
+		if (notice !== null) {
+			setStatus(notice);
 			return;
 		}
 		const prev = existingHeightAt(x, z);
@@ -859,15 +877,17 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 		// Update local & remote 3D avatars
 		const localHm = currentSnap.hostMigration;
 		const localLabel =
-			localHm.failoverActive && localHm.localRole === "leader"
-				? "YOU (Host · Failover)"
-				: currentSnap.role === "member" && localHm.localRole === "leader"
-					? "YOU (Host)"
-					: currentSnap.role === "creator"
-						? "YOU (Creator)"
-						: currentSnap.role === "member"
-							? "YOU (Member)"
-							: "YOU";
+			localHm.readOnlyNotice !== null
+				? "YOU (View Only)"
+				: localHm.failoverActive && localHm.localRole === "leader"
+					? "YOU (Host · Failover)"
+					: currentSnap.role === "member" && localHm.localRole === "leader"
+						? "YOU (Host)"
+						: currentSnap.role === "creator"
+							? "YOU (Creator)"
+							: currentSnap.role === "member"
+								? "YOU (Member)"
+								: "YOU";
 		scene.updateLocalAvatar({
 			x: local.x,
 			y: local.y,

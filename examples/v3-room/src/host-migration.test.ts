@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	createV3RoomHostMigrationController,
 	type HostMigrationState,
+	V3_ROOM_HOST_GONE_NOTICE,
 	type V3RoomHostMigrationChannel,
 	type V3RoomHostMigrationController,
 	type V3RoomHostMigrationIdentity,
@@ -136,6 +137,7 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 		mesh: TestMesh,
 		options: Readonly<{
 			readonly withoutCustody?: boolean;
+			epochCloserPresent?(): boolean;
 			readonly initialProfileId?: "attested-bft-v1" | "delegated-trusted-v1";
 			readonly isCreator: boolean;
 			readonly objectId: string;
@@ -161,6 +163,7 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 			},
 			channel: mesh.connect(options.peerId),
 			disconnectDebounceMs: 60,
+			...(options.epochCloserPresent === undefined ? {} : { epochCloserPresent: options.epochCloserPresent }),
 			heartbeatIntervalMs: 200,
 			identity,
 			...(options.initialProfileId === undefined ? {} : { initialProfileId: options.initialProfileId }),
@@ -230,6 +233,107 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 		expect(controller.state().availablePeers).toHaveLength(3);
 		expect(controller.state().quorumPeerIds).toEqual(["b", "c"]);
 		expect((await controller.upgradeToLobbyQuorum()).signerPeers).not.toContain("a");
+	});
+	it("elects no host in name only while nobody present can close the room, and goes on when the creator returns", async () => {
+		const mesh = createTestMesh();
+		const objectId = crypto.randomUUID();
+		let present = true;
+		const creator = await spawnPeer(mesh, { isCreator: true, objectId, peerId: "host", seed: "gone-host" });
+		const backup = await spawnPeer(mesh, {
+			epochCloserPresent: () => present,
+			isCreator: false,
+			objectId,
+			peerId: "peer",
+			seed: "gone-peer",
+		});
+		await waitFor(() => creator.controller.state().availablePeers.length === 1 && backup.controller.state().ready);
+		await creator.controller.addBackupHost();
+		await waitFor(() => backup.controller.state().localRole === "backup");
+		expect(backup.controller.state().readOnlyNotice).toBeNull();
+
+		// The network can list a closed tab as connected for seconds: silence alone elects nobody either.
+		mesh.disconnect("host");
+		await new Promise((resolve) => setTimeout(resolve, 1_200));
+		expect(backup.controller.state()).toMatchObject({ epoch: 1, failoverActive: false, readOnlyNotice: null });
+
+		present = false;
+		await waitFor(() => backup.controller.state().readOnlyNotice === V3_ROOM_HOST_GONE_NOTICE, 5_000, "the notice");
+		// Twice the leader timeout.
+		await new Promise((resolve) => setTimeout(resolve, 1_200));
+		expect(backup.controller.state()).toMatchObject({ epoch: 1, failoverActive: false, localRole: "backup" });
+		expect(backup.controller.epochsClosable()).toBe(false);
+		await expect(backup.controller.sealEpoch()).rejects.toThrow(V3_ROOM_HOST_GONE_NOTICE);
+		await expect(backup.controller.triggerFailover()).rejects.toThrow(V3_ROOM_HOST_GONE_NOTICE);
+		expect(backup.controller.state().epoch).toBe(1);
+
+		present = true;
+		await waitFor(() => backup.controller.state().readOnlyNotice === null, 5_000, "the room going on");
+	});
+	it("still fails over from a host that can be replaced: the creator is present, a later host left", async () => {
+		const mesh = createTestMesh();
+		const objectId = crypto.randomUUID();
+		const spawn = (peerId: string, isCreator: boolean): ReturnType<typeof spawnPeer> =>
+			spawnPeer(mesh, { epochCloserPresent: () => true, isCreator, objectId, peerId, seed: `later-${peerId}` });
+		const creator = await spawn("host", true);
+		const later = await spawn("a-later-host", false);
+		const backup = await spawn("b-backup", false);
+		await waitFor(
+			() =>
+				creator.controller.state().availablePeers.length === 2 && later.controller.state().availablePeers.length === 2
+		);
+		await creator.controller.handoffHost("a-later-host");
+		await waitFor(() => later.controller.isLocalHostAuthority());
+		await later.controller.addBackupHost("b-backup");
+		await waitFor(() => backup.controller.state().localRole === "backup");
+		mesh.disconnect("a-later-host");
+		await waitFor(() => backup.controller.state().failoverActive, 12_000, "failover");
+		expect(backup.controller.isLocalHostAuthority()).toBe(true);
+	}, 20_000);
+	it("lets a member that joined before it reached the creator write as soon as the creator is there", async () => {
+		let present = false;
+		const { controller } = await spawnPeer(createTestMesh(), {
+			epochCloserPresent: () => present,
+			isCreator: false,
+			objectId: crypto.randomUUID(),
+			peerId: "peer",
+			seed: "early-peer",
+		});
+		expect(controller.epochsClosable()).toBe(false);
+		present = true;
+		expect(controller.epochsClosable()).toBe(true);
+		await waitFor(() => controller.state().readOnlyNotice === null, 2_000, "the notice gone");
+	});
+	it("does not turn read-only for an absence shorter than the disconnect debounce", async () => {
+		let present = true;
+		const { controller } = await spawnPeer(createTestMesh(), {
+			epochCloserPresent: () => present,
+			isCreator: false,
+			objectId: crypto.randomUUID(),
+			peerId: "peer",
+			seed: "flap-peer",
+		});
+		const seen: (string | null)[] = [];
+		controller.subscribe((state) => {
+			if (seen.at(-1) !== state.readOnlyNotice) seen.push(state.readOnlyNotice);
+		});
+		const flap = async (): Promise<void> => {
+			for (let i = 0; i < 6; i += 1) {
+				present = !present;
+				controller.epochsClosable();
+				await new Promise((resolve) => setTimeout(resolve, 15));
+			}
+		};
+		await flap();
+		await new Promise((resolve) => setTimeout(resolve, 150));
+		expect(controller.epochsClosable()).toBe(true);
+		expect(seen.filter((notice) => notice !== null)).toEqual([]);
+
+		present = false;
+		await waitFor(() => !controller.epochsClosable(), 2_000, "read-only");
+		present = true;
+		expect(controller.epochsClosable(), "at once").toBe(true);
+		await waitFor(() => controller.state().readOnlyNotice === null, 2_000, "the notice gone");
+		expect(seen.filter((notice, index) => index > 0 || notice !== null)).toEqual([V3_ROOM_HOST_GONE_NOTICE, null]);
 	});
 	it("Mode 1: Add Backup Co-Host (1-of-2, delegated-trusted-v1) -> Creator drops abruptly -> automatic pacemaker failover -> Backup promotes to leader and seals Epoch 1->2 & 2->3", async () => {
 		const mesh = createTestMesh();

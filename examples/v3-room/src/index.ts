@@ -162,6 +162,7 @@ export {
 	emptyHostMigrationState,
 	hostMigrationSignerId,
 	openV3RoomHostMigration,
+	V3_ROOM_HOST_GONE_NOTICE,
 	type CreateV3RoomHostMigrationControllerInput,
 	type HostMigrationActionKind,
 	type HostMigrationLocalRole,
