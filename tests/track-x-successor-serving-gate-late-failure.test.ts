@@ -60,12 +60,16 @@ function extracted(stop: () => Promise<void>, receiveOnly: boolean): Extracted {
 	);
 	const wrapperEnd = source.indexOf("\t// Genuine room-native turnover", wrapperStart);
 	const tailStart = source.lastIndexOf("\t\tactiveHandle = replacement;", wrapperStart);
+	const foregroundStart = source.indexOf("\tconst asHostForeground = async <Result>(");
+	const foregroundEnd = source.indexOf("\n\t};\n", foregroundStart) + "\n\t};\n".length;
 	expect(gateStart).toBeGreaterThan(0);
 	expect(gateEnd).toBeGreaterThan(gateStart);
 	expect(openStart).toBeGreaterThan(gateEnd);
 	expect(openEnd).toBeGreaterThan(openStart);
 	expect(tailStart).toBeGreaterThan(openEnd);
 	expect(wrapperEnd).toBeGreaterThan(wrapperStart);
+	expect(foregroundStart).toBeGreaterThan(0);
+	expect(foregroundEnd).toBeGreaterThan(foregroundStart);
 	const body = `let creatorSuccessorAdoptionTask, successorProjectionAuthority = null, closed = false, terminalFailure;
 const steps = [];
 ${source.slice(gateStart, gateEnd)}
@@ -99,6 +103,7 @@ const scheduleHeldLull = () => scheduledLulls?.schedule();
 const timedStage = (_stage, run) => run(), yieldToHost = async () => {};
 const supersessionRefusal = () => undefined, creatorRestoreGate = undefined;
 const beginForegroundWork = () => () => {}, releaseHeldIssues = () => {};
+${source.slice(foregroundStart, foregroundEnd)}
 const performCreatorSuccessorAdoption = async (received, onServing) => {
 const holdIngress = received === undefined && input.receiveOnly !== true;
 let successorReadPause, retainedReadPause, restoreRetainedReads = true, successorReady = false;

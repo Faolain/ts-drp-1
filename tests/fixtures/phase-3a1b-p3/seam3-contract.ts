@@ -344,6 +344,7 @@ export type V3EgressResultContract =
 			ok: false;
 			kind: (typeof EGRESS_FAILURE_KINDS)[number];
 			detail: string;
+			cause?: unknown;
 	  }>;
 
 export interface Seam3PrivateSurface {

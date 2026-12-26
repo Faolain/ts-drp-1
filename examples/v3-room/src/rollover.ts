@@ -96,6 +96,8 @@ export interface V3RoomRolloverHooks {
 	 * application state limit, or its admission policy): the policy declined it (the room drops its
 	 * record, so it holds no backlog slot and is never offered again). The page tells the user the move
 	 * did not happen. Called once per declined move.
+	 * Also for a move of the old room after the room moved, when the old room cannot prove whether it had
+	 * accepted it (settlementStatus().unproven): it is not sent in the new room.
 	 */
 	onDeclined?(declined: V3RoomMoveDeclined): void;
 	/**
@@ -348,7 +350,7 @@ export class V3RoomAwaitingFence extends Error {
  * room refused for a lasting reason (`reason`: "application-state-limit" or "admission-rejected"; the
  * room's V3RoomHandBackRefused is the `cause`). Offering it again would be refused again, so the policy
  * declined it (V3RoomSession.declineHandBack): it is not kept and never sent. The page tells the user
- * (hooks.onDeclined).
+ * (hooks.onDeclined). "moved-unproven": a move of the room this one moved from (settlementStatus().unproven).
  */
 export class V3RoomMoveDeclined extends Error {
 	/**
@@ -360,13 +362,15 @@ export class V3RoomMoveDeclined extends Error {
 	constructor(
 		readonly operation: Readonly<Record<string, unknown>>,
 		readonly epoch: number,
-		readonly reason: "application-state-limit" | "admission-rejected",
+		readonly reason: "application-state-limit" | "admission-rejected" | "moved-unproven",
 		options?: ErrorOptions
 	) {
 		super(
 			reason === "application-state-limit"
 				? "the room's state limit refused this given-back move; it was declined and is not sent"
-				: "the room's admission policy refused this given-back move; it was declined and is not sent",
+				: reason === "admission-rejected"
+					? "the room's admission policy refused this given-back move; it was declined and is not sent"
+					: "the room moved, and the old room cannot tell whether it had accepted this move; it is not sent again",
 			options
 		);
 		this.name = "V3RoomMoveDeclined";
@@ -423,10 +427,12 @@ export interface V3RoomRolloverPolicy {
 	/** The state the page shows, with the moves a member kept (see V3RoomSuccessorUnavailable). */
 	status(): V3RoomRolloverStatus;
 	/**
-	 * The kept moves the room never signed, in order: for the policy of the room a migration moved to.
-	 * A given-back move is not one of them; its row is in the old room, whose redirect carries it over.
+	 * Closes this policy and gives its kept moves the room never signed, in order, to the policy of the room a
+	 * migration moved to (its `kept`), with those still waiting for this room's next epoch. The moves in flight are
+	 * answered first, so one the room still took is not sent again. A given-back move is not one of them; its row is
+	 * in the old room, whose redirect carries it over.
 	 */
-	unsigned(): readonly Readonly<Record<string, unknown>>[];
+	handOver(): Promise<readonly Readonly<Record<string, unknown>>[]>;
 	/**
 	 * Creator: publishes the successor its room adopted when this policy published none for it, and
 	 * nothing otherwise. The room adopts outside the policy when its own retry of an interrupted
@@ -610,6 +616,8 @@ export function createV3RoomRolloverPolicy(
 		 * decides. Without it only budget, idle and refusal roll the room.
 		 */
 		writerCapacity?: Readonly<{ maxDependencies: number; profileId: V3RoomSuccessorAuthority["profileId"] }>;
+		/** The kept moves of the room this one moved from (its policy's handOver()): kept here, ahead of any other. */
+		kept?: Promise<readonly Readonly<Record<string, unknown>>[]>;
 	}>
 ): V3RoomRolloverPolicy {
 	const { role, budget } = input;
@@ -651,7 +659,7 @@ export function createV3RoomRolloverPolicy(
 	let successorWaits = 0;
 	const kept: Readonly<Record<string, unknown>>[] = [];
 	// The epoch kept new moves wait to be past, and the epoch each given-back move waits to be past.
-	let keptEpoch = 0;
+	let keptEpoch = -1;
 	const givenBackWait = new WeakMap<object, number>();
 	// The epoch in which a given-back move's re-offer was refused for good, by its hand-back record: the
 	// next listing of that record waits to be past it (one offer per record per epoch).
@@ -659,6 +667,7 @@ export function createV3RoomRolloverPolicy(
 	let keptTimer: ReturnType<typeof setTimeout> | undefined;
 	// The kept moves' re-offer runs one batch at a time, each move after the previous one's answer.
 	let reoffering = false;
+	let reoffered = Promise.resolve();
 	// The batch moves not yet answered: still kept for the page (status().kept) while they are offered
 	// again, until the room admits, supersedes or declines one, or it is kept again.
 	let reofferPending: Readonly<Record<string, unknown>>[] = [];
@@ -673,6 +682,8 @@ export function createV3RoomRolloverPolicy(
 	// is offered again with its record, whose consumption is part of the new row's own issuance
 	// transaction: after a crash the room lists it again only if that row was never issued.
 	let settlement: V3RoomSettlementStatus | undefined;
+	// The unproven moves of the old room the page was told about.
+	const toldUnproven = new Set<string>();
 	const takenBack = new Set<string>();
 	const handBackOf = new WeakMap<object, V3RoomHandBack>();
 	// The room's durable author order for a given-back move (its listing's supersededBy): the author's
@@ -690,7 +701,8 @@ export function createV3RoomRolloverPolicy(
 	// Each identity's moves whose issue() has not settled yet, with their places. A move in flight was asked
 	// before any move offered after it, so the room signs it first: a member's install holds its moves and
 	// signs them in the order they were asked (logical time).
-	const flying = new Map<string, Map<Promise<void>, number>>();
+	// A move without an identity is its own.
+	const flying = new Map<unknown, Map<Promise<void>, number>>();
 	const placeOf = (operation: Readonly<Record<string, unknown>>): number =>
 		handBackOf.has(operation) ? 0 : (requestOrder.get(operation) ?? 0);
 	const identityOf = (operation: Readonly<Record<string, unknown>>): string | undefined => {
@@ -703,6 +715,8 @@ export function createV3RoomRolloverPolicy(
 	let lastStatus = "";
 	const epochWaiters = new Set<() => void>();
 	let stopAdoptions: (() => void) | undefined;
+	// The room moved to a new one (handOver): ends the waits for this room's next epoch.
+	let movedAway: Error | undefined;
 	function close(): void {
 		closed = true;
 		stopAdoptions?.();
@@ -1022,7 +1036,7 @@ export function createV3RoomRolloverPolicy(
 			const done = (): void => {
 				epochWaiters.delete(done);
 				if (timer !== undefined) clearTimeout(timer);
-				if (closed) reject(new TypeError("v3 room rollover policy is closed"));
+				if (closed) reject(movedAway ?? new TypeError("v3 room rollover policy is closed"));
 				else resolve();
 			};
 			const poll = (): void => {
@@ -1059,7 +1073,7 @@ export function createV3RoomRolloverPolicy(
 		keptTimer = setTimeout(() => {
 			keptTimer = undefined;
 			if (closed || kept.length === 0) return;
-			if (reoffering) {
+			if (reoffering || room === undefined) {
 				watchKept();
 				return;
 			}
@@ -1085,12 +1099,12 @@ export function createV3RoomRolloverPolicy(
 			reportStatus();
 			watchKept();
 			reoffering = true;
-			void (async (): Promise<void> => {
+			reoffered = (async (): Promise<void> => {
 				try {
 					for (const [index, operation] of batch.entries()) {
 						// A superseded move signs nothing (offerKept), so it never waits for the epoch's budget.
-						if (!keptRoomLeft() && supersededBy(operation) === undefined) {
-							// The epoch's budget is spent: the rest of the batch waits for a later epoch, in order.
+						if (closed || (!keptRoomLeft() && supersededBy(operation) === undefined)) {
+							// The epoch's budget is spent (or the room moved): the rest of the batch stays kept, in order.
 							for (const unoffered of batch.slice(index)) keep(unoffered, currentEpoch());
 							break;
 						}
@@ -1182,7 +1196,7 @@ export function createV3RoomRolloverPolicy(
 		setAside.add(operation);
 		void Promise.all(waiting).then(() => {
 			setAside.delete(operation);
-			if (!closed) keep(operation, currentEpoch() - 1);
+			keep(operation, currentEpoch() - 1);
 		});
 	};
 	const offerKept = async (operation: Readonly<Record<string, unknown>>): Promise<"next" | "stop-new" | "stop-all"> => {
@@ -1291,6 +1305,12 @@ export function createV3RoomRolloverPolicy(
 				const next = room?.settlementStatus?.();
 				if (next !== undefined) {
 					settlement = next;
+					for (const move of next.unproven ?? []) {
+						if (toldUnproven.has(move.vertexDigest)) continue;
+						toldUnproven.add(move.vertexDigest);
+						for (const operation of move.operations)
+							hooks.onDeclined?.(new V3RoomMoveDeclined(operation, move.epoch, "moved-unproven"));
+					}
 					const listed = new Set<string>();
 					for (const given of next.undelivered) {
 						const key = handBackKey(given.handBack);
@@ -1325,9 +1345,14 @@ export function createV3RoomRolloverPolicy(
 
 	// Every move, the page's and the kept batch's, is in flight for its identity until its issue() settles.
 	function issue(operation: Readonly<Record<string, unknown>>): Promise<void> {
-		const issued = issueMove(operation);
-		const identity = identityOf(operation);
-		if (identity === undefined) return issued;
+		const asked = performance.now();
+		const issued = issueMove(operation).catch((error: unknown) => {
+			if (movedAway === undefined || error !== movedAway || isAccessChange(operation)) throw error;
+			// The old room refused it until its next epoch, which will not come: it goes along to the new room.
+			keep(operation, currentEpoch());
+			throw new V3RoomSuccessorUnavailable(operation, currentEpoch(), performance.now() - asked);
+		});
+		const identity = identityOf(operation) ?? operation;
 		const moves = flying.get(identity) ?? new Map<Promise<void>, number>();
 		flying.set(identity, moves);
 		const settle = (): void => {
@@ -1504,6 +1529,29 @@ export function createV3RoomRolloverPolicy(
 		}
 	}
 
+	const received = Promise.resolve(input.kept ?? []).then((operations) => {
+		if (operations.length === 0) return;
+		// Older than the first move asked for here (place 1).
+		for (const [index, operation] of operations.entries())
+			requestOrder.set(operation, (index + 1) / (operations.length + 1));
+		kept.unshift(...operations);
+		reportStatus();
+		watchKept();
+	});
+	const handOver = async (): Promise<readonly Readonly<Record<string, unknown>>[]> => {
+		movedAway ??= new TypeError("v3 room moved to a new room");
+		close();
+		await Promise.all([received, reoffered, ...[...flying.values()].flatMap((moves) => [...moves.keys()])]);
+		return listedKept()
+			.filter((operation) => {
+				if (handBackOf.has(operation)) return false;
+				const newer = supersededBy(operation);
+				if (newer !== undefined) hooks.onError?.(new V3RoomKeptMoveSuperseded(operation, newer, currentEpoch(), false));
+				return newer === undefined;
+			})
+			.sort((left, right) => placeOf(left) - placeOf(right));
+	};
+
 	return Object.freeze({
 		role,
 		bind(selected: RolloverRoom): void {
@@ -1541,7 +1589,7 @@ export function createV3RoomRolloverPolicy(
 		publishCurrent,
 		waiting: (): number => waiting,
 		status,
-		unsigned: () => listedKept().filter((operation) => !handBackOf.has(operation)),
+		handOver,
 		settled: async (): Promise<void> => {
 			while (rolling !== undefined || scheduled) {
 				await (rolling ?? new Promise((resolve) => setTimeout(resolve, 10)));

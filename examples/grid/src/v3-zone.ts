@@ -9,6 +9,7 @@ import {
 	emptyHostMigrationState,
 	type HostMigrationState,
 	openV3RoomHostMigration,
+	openV3RoomMigrationSourceDelivery,
 	openV3RoomSuccessorDelivery,
 	prepareV3RoomPlayerDatabase,
 	type V3RoomAcceptedOperation,
@@ -575,6 +576,13 @@ export function createV3ZoneApi(
 	let closing: Promise<void> | undefined;
 	let opening: Promise<void> | undefined;
 	const retainedSourceBridges = new Set<Awaited<ReturnType<typeof createV3RoomSession<ZoneProjection>>>>();
+	// The creator's deliveries of the zones it moved on from, one for each move after a rollover. Kept until the
+	// zone closes: a member or reader still behind learns of the move only here, and none reports that it did.
+	const sourceDeliveries = new Set<V3RoomSuccessorDelivery>();
+	const closeSourceDeliveries = (): void => {
+		for (const served of sourceDeliveries) served.close();
+		sourceDeliveries.clear();
+	};
 	const clearAoiProjection = (): void => {
 		for (const state of aoiReceivers.values()) clearTimeout(state.expiryTimer);
 		aoiPopulations.clear();
@@ -972,8 +980,9 @@ export function createV3ZoneApi(
 			delivery = openDelivery(selectedZoneId);
 			// Only the creator, which holds the finality signer, seals.
 			// One policy per room: it counts that room's moves and epochs.
-			const openPolicy = (): V3RoomRolloverPolicy =>
+			const openPolicy = (kept?: ReturnType<V3RoomRolloverPolicy["handOver"]>): V3RoomRolloverPolicy =>
 				createV3RoomRolloverPolicy({
+					...(kept === undefined ? {} : { kept }),
 					role: creatorFinalitySigner === undefined ? "member" : "creator",
 					budget: GRID_ROLLOVER_BUDGET,
 					// A later placement of a block supersedes an earlier one (the zone's displacement identity):
@@ -1057,19 +1066,24 @@ export function createV3ZoneApi(
 				onAcceptedVertex: (vertex) => rollover?.observe(vertex),
 				// A hot Writer's move refused at the creator's capacity: seal now, it lands in the successor.
 				onIngressCapacityRefusal: (reason) => rollover?.refused(reason),
-				onMigrationTarget: (target, targetObjectId): void => {
+				onMigrationTarget: (target, targetObjectId, source): void => {
 					redirectedDuringOpen = target;
 					if (sourceRoom !== undefined) retainedSourceBridges.add(sourceRoom);
 					room = target;
 					zoneId = targetObjectId;
 					delivery?.close();
+					// Members still behind the source's last epoch are led to its end, where the move is.
+					if (creatorFinalitySigner !== undefined) {
+						const served = openV3RoomMigrationSourceDelivery(node, source, (error) =>
+							console.warn("v3 zone could not serve the moved zone's last epoch; it is retried", error)
+						);
+						if (served !== undefined) sourceDeliveries.add(served);
+					}
 					const followed = openDelivery(targetObjectId);
 					delivery = followed;
 					followed.bind(target);
 					// The source takes no more moves and its epochs say nothing about the target's.
-					const kept = rollover?.unsigned() ?? [];
-					rollover?.close();
-					const policy = openPolicy();
+					const policy = openPolicy(rollover?.handOver());
 					rollover = policy;
 					// A creator reopening a migrated zone seals through the source session, whose restore
 					// check holds its finality key; only a reopened source forwards moves too.
@@ -1077,7 +1091,6 @@ export function createV3ZoneApi(
 						policy.bind(target);
 						policyBound = true;
 					}
-					for (const operation of kept) void policy.issue(operation).catch(() => undefined);
 					tradeIntent = undefined;
 					recoveredTradeIntent = false;
 					ephemeral?.close();
@@ -1170,6 +1183,7 @@ export function createV3ZoneApi(
 			rollover = undefined;
 			delivery?.close();
 			delivery = undefined;
+			closeSourceDeliveries();
 			await Promise.allSettled([opened?.close(), redirectedDuringOpen?.close()]);
 			resetZoneState();
 			throw error;
@@ -1408,6 +1422,7 @@ export function createV3ZoneApi(
 				rollover = undefined;
 				delivery?.close();
 				delivery = undefined;
+				closeSourceDeliveries();
 				room = undefined;
 				ephemeral = undefined;
 				resetZoneState();
@@ -2407,18 +2422,15 @@ function prepareZoneMigration(
 	kernel: ZoneStateKernel,
 	exactCanonicalSourceStateBytes?: Uint8Array
 ): V3RoomMigrationProjection {
-	const blocks = new Map<string, ZoneBlock>();
+	// An id may be placed more than once: the zone's own fold, whose result moves, keeps its last placement.
 	for (const row of operations) {
 		const action = Reflect.get(row.operation, "action");
 		if (action === "commit-outcome-v1") {
 			verifiedOutcomeCarrier(row.operation);
 			continue;
 		}
-		if (action !== "placeBlock") continue;
-		const block = kernel.blockForOperation(row.operation);
-		if (block === undefined) throw new TypeError("v3 zone migration block is invalid");
-		if (blocks.has(block.id)) throw new TypeError("v3 zone migration identity conflicts");
-		blocks.set(block.id, block);
+		if (action === "placeBlock" && kernel.blockForOperation(row.operation) === undefined)
+			throw new TypeError("v3 zone migration block is invalid");
 	}
 	const projection =
 		exactCanonicalSourceStateBytes === undefined

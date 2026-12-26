@@ -2122,11 +2122,11 @@ describe("Phase 3h shared-room reversible rehearsal RED", () => {
 		}
 	}, 60_000);
 
-	it.each([false, true])("requires a target floor on remote activation recovery (prepared=%s)", async (prepared) => {
+	it.each([true, false])("requires a target floor on remote activation recovery (lost=%s)", async (lost) => {
 		const remoteApplication = application();
 		const remoteObjectId = `creator:${"6".repeat(32)}`;
 		const remoteMaterial = creatorMaterial(remoteApplication, remoteObjectId, 0x58);
-		const remoteNonce = new Uint8Array(32).fill(prepared ? 0x79 : 0x7a);
+		const remoteNonce = new Uint8Array(32).fill(lost ? 0x7a : 0x79);
 		const remoteTargetObjectId = expectedTargetObjectId(remoteObjectId, remoteNonce);
 		const remoteTargetMaterial = creatorMaterial(remoteApplication, remoteTargetObjectId, 0x58);
 		const remoteDatabaseName = "phase-3h-activation-crash-remote-journal";
@@ -2161,26 +2161,6 @@ describe("Phase 3h shared-room reversible rehearsal RED", () => {
 			messageObjectId: remoteTopic,
 			operation: Object.freeze({ action: "migrationActivation", decision: remoteDecision }),
 		});
-		// A remote journal append can precede opening the redirect target. Recovery
-		// must never manufacture its protected floor from the journal alone.
-		if (prepared) {
-			const { createBrowserV3SixDatabaseStorageHost } = await roomModule;
-			const scratch = scratchRoomName(remoteObjectId, remoteTargetObjectId, remoteNonce);
-			const floor = await createBrowserV3SixDatabaseStorageHost().openRoomHead(`${scratch}--room-head`, {
-				kind: "create",
-			});
-			const anchor = remoteTargetMaterial.invite.pinnedGenesisAnchorDigest;
-			try {
-				expect(
-					await floor.create({
-						scope: { objectId: remoteTargetObjectId, pinnedGenesisAnchorDigest: anchor },
-						stable: { objectId: remoteTargetObjectId, currentAnchorDigest: anchor, epoch: 0 },
-					})
-				).toMatchObject({ ok: true });
-			} finally {
-				await floor.close();
-			}
-		}
 		probe.journalCrashAfterAppend = true;
 		probe.journalCrashDatabaseName = remoteDatabaseName;
 		await deliverLive(remoteDatabaseName, remoteActivation.message);
@@ -2198,7 +2178,14 @@ describe("Phase 3h shared-room reversible rehearsal RED", () => {
 				material: remoteMaterial,
 				objectId: remoteObjectId,
 			});
-		if (!prepared) {
+		if (lost) {
+			// The floor was made before the journal append. Recovery must never manufacture it from the journal alone.
+			const scratch = scratchRoomName(remoteObjectId, remoteTargetObjectId, remoteNonce);
+			await new Promise<void>((resolve, reject) => {
+				const deleted = indexedDB.deleteDatabase(`${scratch}--room-head`);
+				deleted.onsuccess = (): void => resolve();
+				deleted.onerror = (): void => reject(deleted.error);
+			});
 			await expect(reopen()).rejects.toMatchObject({ name: "AbortError" });
 			expect(await journalRowCount(remoteDatabaseName, remoteMaterial, remoteObjectId)).toBe(3);
 			return;
