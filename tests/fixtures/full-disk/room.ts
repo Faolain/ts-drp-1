@@ -17,7 +17,18 @@ import { createArenaRoom } from "../../../examples/threejs-arena/src/arena-room.
 import { DRPNode } from "../../../packages/node/src/index.js";
 import { createNodeRoomHeadAuthority } from "../../../packages/storage-node/src/room-head.js";
 import { createNodeV3RoomStorageHost } from "../../../packages/storage-node/src/v3-room-host.js";
+import { createProcessLockManager } from "../track-m/room-retention-fixture.js";
 
+/** Web Locks as a page has them (Node 22 has none), with nobody holding one. */
+function installLocks(): void {
+	Object.defineProperty(navigator, "locks", { configurable: true, value: createProcessLockManager() });
+}
+installLocks();
+
+/**
+ *
+ * @param milliseconds
+ */
 export const sleep = (milliseconds: number) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
 
 const closers: (() => unknown)[] = [];
@@ -93,8 +104,8 @@ export async function startDevice(
 		crash: async () => {
 			const next = temporaryDisk();
 			crashDisk(directory, next);
-			// The dead process's Web Lock ends with it; here its successor lives in the same process.
-			Object.defineProperty(navigator, "locks", { configurable: true, value: undefined });
+			// The dead process's Web Locks end with it; here its successor lives in the same process.
+			installLocks();
 			await node.stop().catch(() => undefined);
 			return startDevice(wiring, name, next, stores);
 		},
@@ -467,7 +478,11 @@ export async function openPair(wiring: Wiring, app: App, tag: string) {
 	return { devices, rooms, changes: new Changes(app, rooms) };
 }
 
-/** Connects one device to another. */
+/**
+ * Connects one device to another.
+ * @param from
+ * @param to
+ */
 export async function connect(from: Device, to: Device): Promise<void> {
 	await from.node.networkNode.connect(to.node.networkNode.getMultiaddrs() ?? []);
 	await sleep(500);
@@ -484,7 +499,13 @@ export const epochOf = (wiring: Wiring, device: Device): number =>
 
 type Pair = Awaited<ReturnType<typeof openPair>>;
 
-/** Uses the room until a device says that it cannot save. */
+/**
+ * Uses the room until a device says that it cannot save.
+ * @param root0
+ * @param root0.rooms
+ * @param root0.changes
+ * @param victim
+ */
 export async function useUntilUnsaved({ rooms, changes }: Pair, victim: Role): Promise<void> {
 	await vi.waitFor(
 		() => {
@@ -495,7 +516,15 @@ export async function useUntilUnsaved({ rooms, changes }: Pair, victim: Role): P
 	);
 }
 
-/** Both devices take changes, roll the room over, and show every accepted change once. */
+/**
+ * Both devices take changes, roll the room over, and show every accepted change once.
+ * @param wiring
+ * @param app
+ * @param root0
+ * @param root0.devices
+ * @param root0.rooms
+ * @param root0.changes
+ */
 export async function expectWorking(wiring: Wiring, app: App, { devices, rooms, changes }: Pair): Promise<void> {
 	await vi.waitFor(
 		() => {
