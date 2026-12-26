@@ -659,6 +659,7 @@
 		"tests/chat-64-writer-v7.test.ts": 195.9,
 		"tests/chat-archive-background-cleanup-native.test.ts": 254.6,
 		"tests/chat-archive-fast-check-native.test.ts": 314.1,
+		"tests/chat-archive-older-wait.test.ts": 5,
 		"tests/chat-local-archive.test.ts": 0.7,
 		"tests/chat-privacy.test.ts": 0.4,
 		"tests/chat-rolling-window-rule.test.ts": 6.9,
