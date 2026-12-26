@@ -997,6 +997,8 @@ export type V3EgressResult =
 				| "publication-state-unknown"
 				| "admission-rejected";
 			readonly detail: string;
+			/** What was thrown inside, where the kind alone would hide it (not enumerable, like an Error's cause). */
+			readonly cause?: unknown;
 	  }>;
 
 /**
@@ -7883,9 +7885,13 @@ function activationFailure(
 
 function egressFailure(
 	kind: Extract<V3EgressResult, { readonly ok: false }>["kind"],
-	detail: string
+	detail: string,
+	cause?: unknown
 ): Extract<V3EgressResult, { readonly ok: false }> {
-	return ObjectFreeze({ detail, kind, ok: false as const });
+	if (cause === undefined) return ObjectFreeze({ detail, kind, ok: false as const });
+	// Not enumerable: a copied or serialized result stays free of paths and bytes, which a thrown error may name.
+	const failure = { detail, kind, ok: false as const };
+	return ObjectFreeze(ObjectDefineProperty(failure, "cause", { enumerable: false, value: cause }));
 }
 
 function egressSuccess(kind: "empty" | "published"): Extract<V3EgressResult, { readonly ok: true }> {
@@ -28672,8 +28678,8 @@ async function publishPending(
 				);
 				if (ArrayIsArray(rawPage)) v3SettlementWorkCounts.publicationOutboxRows += rawPage.length;
 			}
-		} catch {
-			return egressFailure("store-failed", "v3 publication store read failed");
+		} catch (error) {
+			return egressFailure("store-failed", "v3 publication store read failed", error);
 		}
 		if (!currentRegistration(registration)) return egressFailure("not-active", "v3 plane is not active");
 		const page = onePage(rawPage);
@@ -28682,8 +28688,8 @@ async function publishPending(
 		let classified: ClassifiedRebaseRow | undefined;
 		try {
 			classified = await authenticatedOutboxRow(registration, page);
-		} catch {
-			return egressFailure("store-failed", "v3 publication issued record read failed");
+		} catch (error) {
+			return egressFailure("store-failed", "v3 publication issued record read failed", error);
 		}
 		if (classified === undefined) return egressFailure("record-rejected", "v3 publication record is invalid");
 		const row = classified.row;
@@ -28876,8 +28882,8 @@ async function completeRebaseSource(
 			return egressSuccess("published");
 		}
 		return await publishPending(registration, row);
-	} catch {
-		return egressFailure("store-failed", "v3 displaced source completion failed");
+	} catch (error) {
+		return egressFailure("store-failed", "v3 displaced source completion failed", error);
 	}
 }
 
@@ -29363,8 +29369,8 @@ async function prepareRetainedReplay(
 	let readiness;
 	try {
 		readiness = await registration.liveJournalStore.readiness({ scope });
-	} catch {
-		return egressFailure("store-failed", "v3 retained journal readiness failed");
+	} catch (error) {
+		return egressFailure("store-failed", "v3 retained journal readiness failed", error);
 	}
 	if (!currentRegistration(registration)) return egressFailure("not-active", "v3 plane is not active");
 	if (
@@ -29478,8 +29484,8 @@ async function readRetainedReplayMessage(
 	let authenticated;
 	try {
 		authenticated = await authenticateRetainedJournalRow(registration, row);
-	} catch {
-		return egressFailure("store-failed", "v3 retained issued record read failed");
+	} catch (error) {
+		return egressFailure("store-failed", "v3 retained issued record read failed", error);
 	}
 	if (!currentRegistration(registration)) return egressFailure("not-active", "v3 plane is not active");
 	if (authenticated === undefined) {
@@ -29887,17 +29893,17 @@ function enqueueRetainedPublication(
 	});
 	registration.replayableEgress ??= new IntrinsicMap<string, V3ReplayableEgressDemand>();
 	registration.replayableEgress.set(selector, ObjectFreeze({ gate: undefined, result, controller, broadcast }));
-	const fail = (): V3EgressResult =>
+	const fail = (error?: unknown): V3EgressResult =>
 		currentRegistration(registration)
-			? egressFailure("store-failed", "v3 retained publication native read failed")
+			? egressFailure("store-failed", "v3 retained publication native read failed", error)
 			: egressFailure("not-active", "v3 plane is not active");
 	const run = async (): Promise<V3EgressResult> => {
 		for (;;) {
 			let outcome: V3EgressResult;
 			try {
 				outcome = await republishRetained(registration, targetPeerId, controller.signal, summary);
-			} catch {
-				outcome = fail();
+			} catch (error) {
+				outcome = fail(error);
 			}
 			if (broadcast === undefined) return outcome;
 			const completed = broadcast.current,
@@ -29917,8 +29923,8 @@ function enqueueRetainedPublication(
 	};
 	// Install the native owner before starting any read. Cancellation keeps this
 	// owner charged until the physical send joins, including across full rounds.
-	void run().then(resolve, () => {
-		const outcome = fail();
+	void run().then(resolve, (error: unknown) => {
+		const outcome = fail(error);
 		if (broadcast !== undefined) {
 			broadcast.accepting = false;
 			broadcast.current.resolve(outcome);

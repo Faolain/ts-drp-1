@@ -281,6 +281,7 @@ type ExpectedEgress =
 				| "admission-rejected";
 			detail: string;
 	  }>;
+			cause?: unknown;
 
 type _Input = Assert<Equal<V3PlaneActivationInput, ExpectedInput>>;
 type _Sink = Assert<Equal<V3AdmittedVertexSink, ExpectedSink>>;

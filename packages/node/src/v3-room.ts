@@ -8228,7 +8228,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				})
 			)
 				return;
-			throw new TypeError(`v3 room retained publication failed: ${result.kind}`);
+			throw new TypeError(`v3 room retained publication failed: ${result.kind}`, { cause: result.cause });
 		};
 		openedTransport.setRetainedPublisher((targetPeerId, summary) => {
 			const held = startupGossipRepublicationBarrier;
@@ -9028,7 +9028,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			else assertIssueCurrent(issuePlane);
 			// One row per task, served from the outbox page cached on the plane where it offers it.
 			const published = await (activeHandle.publishPendingCached ?? activeHandle.publishPending)();
-			if (!published.ok) throw new TypeError(`v3 room publication failed: ${published.kind}`);
+			if (!published.ok)
+				throw new TypeError(`v3 room publication failed: ${published.kind}`, { cause: published.cause });
 			if (published.kind === "empty") return;
 		}
 	};
@@ -9057,7 +9058,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		// independently authenticates this exact current row and records its ACK.
 		// One call drains bootstrap only, not supported pending application debt.
 		const published = await activeHandle.publishPending();
-		if (!published.ok) throw new TypeError(`v3 room publication failed: ${published.kind}`);
+		if (!published.ok) throw new TypeError(`v3 room publication failed: ${published.kind}`, { cause: published.cause });
 		const observed = (await issuanceStore.readOutboxPage({ scope: settlementScope, limit: 1 }))[0];
 		if (
 			observed === undefined ||
@@ -11534,7 +11535,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					authorSequence: page.source.authorSequence,
 					digest: page.source.vertexDigest,
 				});
-				if (!completed.ok) throw new TypeError(`v3 room rebase completion failed: ${completed.kind}`);
+				if (!completed.ok)
+					throw new TypeError(`v3 room rebase completion failed: ${completed.kind}`, { cause: completed.cause });
 			}
 		}
 		noteV3RoomStage(`${stageRole}.drain.outboxScan`, scanStarted);
@@ -11715,7 +11717,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					authorSequence: source.authorSequence,
 					digest: source.vertexDigest,
 				});
-				if (!completed.ok) throw new TypeError(`v3 room rebase completion failed: ${completed.kind}`);
+				if (!completed.ok)
+					throw new TypeError(`v3 room rebase completion failed: ${completed.kind}`, { cause: completed.cause });
 			}
 		}
 	};
@@ -11804,7 +11807,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			await publishAccepted();
 			if (activeHandle === undefined) throw new TypeError("v3 room retained source plane is unavailable");
 			const replayed = await activeHandle.republishRetained();
-			if (!replayed.ok) throw new TypeError(`v3 room terminal replay failed: ${replayed.kind}`);
+			if (!replayed.ok)
+				throw new TypeError(`v3 room terminal replay failed: ${replayed.kind}: ${replayed.detail}`, {
+					cause: replayed.cause,
+				});
 			const redirect = ensureRedirect(recoveredActivation);
 			const startup = await Promise.race([
 				redirect.then(() => "ready" as const),

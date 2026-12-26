@@ -1070,6 +1070,7 @@
 		"tests/replaced-source-resolution-version-native.test.ts": 0,
 		"tests/replaced-source-resolution-withhold-native.test.ts": 154.3,
 		"tests/restored-device-writer-healing-native.test.ts": 7.8,
+		"tests/retained-publication-cause-native.test.ts": 1,
 		"tests/retained-reoffer-cost-native.test.ts": 0,
 		"tests/retained-reoffer-mixed-version-native.test.ts": 68.9,
 		"tests/retained-reoffer-red-native.test.ts": 175.4,
