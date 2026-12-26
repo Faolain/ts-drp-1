@@ -163,6 +163,8 @@ export async function readinessHoldRoom(
 		index: number,
 		openOptions: Readonly<{
 			reopen?: boolean;
+			/** Opens this peer as a reader, as a page does that is not a Writer yet. */
+			receiveOnly?: true;
 			/** Turns on this peer's presentation overlay; each overlay event goes to this observer. */
 			presentation?(event: unknown): void;
 			floor?: FloorHooks;
@@ -185,6 +187,8 @@ export async function readinessHoldRoom(
 			 * fault); unlike the hooks above, it may change results.
 			 */
 			host?(host: V3RoomStorageHost): V3RoomStorageHost;
+			/** Receives the session of the new room after a move (this peer's `room` stays the old room's). */
+			onMigrationTarget?(target: Room): void;
 			/** Optional SB9 rollout options passed straight to createV3RoomSession. */
 			authorSequenceBlocksRollout?: boolean;
 			memberSequenceBlocksSupport?(): ReadonlySet<string>;
@@ -295,6 +299,7 @@ export async function readinessHoldRoom(
 			...(index === 0
 				? { creatorFinalitySigner: (await createRecoverableFinalitySigner({ seed: creator.seed })).signer }
 				: {}),
+			...(openOptions.receiveOnly === true ? { receiveOnly: true as const } : {}),
 			creatorInvite: openOptions.room?.invite ?? invite,
 			...(options.createOperationAdmissionPolicy === undefined
 				? {}
@@ -329,6 +334,9 @@ export async function readinessHoldRoom(
 				return openOptions.sign === undefined ? genuine(digest) : openOptions.sign(digest, request, genuine);
 			},
 			onProjection: () => openOptions.onProjection?.(hookPeer),
+			...(openOptions.onMigrationTarget === undefined
+				? {}
+				: { onMigrationTarget: (target) => openOptions.onMigrationTarget?.(target as Room) }),
 			onAcceptedVertex: (vertex) => {
 				const digest = hex(vertex.digest);
 				if (!accepted.has(digest)) accepted.set(digest, performance.now());

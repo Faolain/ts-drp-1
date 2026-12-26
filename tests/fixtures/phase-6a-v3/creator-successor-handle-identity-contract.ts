@@ -74,6 +74,7 @@ export const D108D1A_V3_LIVE_EXPORTS = Object.freeze([
 	"readV3AuthorSequenceVector",
 	"readV3PlaneArchiveIndexRoot",
 	"readV3RetainedSummary",
+	"readV3RowsBefore",
 	"readV3RuntimeOwnerCensus",
 	"readV3SettlementWorkCounts",
 	"recoverV3LiveReplica",

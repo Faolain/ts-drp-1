@@ -127,10 +127,12 @@ async function installNativeRoomHeadAuthority(
 				);
 				return task;
 			};
-			// A page that is reloaded takes its locks with it, as a browser's own account store does. Kept here, a
-			// reservation the old document held would refuse every later write of the new one.
+			// A page that is reloaded or closed takes its locks with it, as a browser's own account store does. Kept
+			// here, a reservation the old document held would refuse every later lock and write of the new one.
 			const leaveDocument = async (page: Page): Promise<void> => {
-				const stale = [...capabilities].filter(([, c]) => c.page === page);
+				const stale = [...capabilities].filter(
+					([, c]) => c.context === context && (c.page === page || c.page.isClosed())
+				);
 				for (const [id] of stale) capabilities.delete(id);
 				const ids = new Set(stale.map(([id]) => id));
 				const held = [...handles].filter(([, h]) => ids.has(h.capability));

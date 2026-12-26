@@ -177,7 +177,10 @@ export function migrationDescriptor(
 	return descriptor as Readonly<Record<string, unknown>>;
 }
 
-export function prepareChatMigration(accepted: readonly V3RoomAcceptedOperation[]): ExpectedMigrationProjection {
+export function prepareChatMigration(
+	accepted: readonly V3RoomAcceptedOperation[],
+	sourceStateBytes?: Uint8Array
+): ExpectedMigrationProjection {
 	const identities = new Set<string>();
 	const values = accepted
 		.flatMap((row) => {
@@ -199,7 +202,12 @@ export function prepareChatMigration(accepted: readonly V3RoomAcceptedOperation[
 				compareText(left.row.vertexDigest, right.row.vertexDigest) ||
 				left.row.operationIndex - right.row.operationIndex
 		);
-	const state = Object.freeze(values.map(({ clientOperationId, text }) => Object.freeze({ clientOperationId, text })));
+	// The room's own state also holds the messages of the epochs it closed.
+	const messages =
+		sourceStateBytes === undefined ? values : (decodeCanonical(sourceStateBytes) as readonly (typeof values)[number][]);
+	const state = Object.freeze(
+		messages.map(({ clientOperationId, text }) => Object.freeze({ clientOperationId, text }))
+	);
 	return Object.freeze({
 		exactCanonicalApplicationStateBytes: encodeCanonical(state),
 		importOperations: Object.freeze(
