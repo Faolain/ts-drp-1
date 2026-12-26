@@ -2391,7 +2391,13 @@ export async function receiveCreatorSuccessorAdoption(
 		}
 	};
 	const prepareReceivedRecoveryTurnover = async (): Promise<boolean> => {
-		if (!(await receivedRecoveryTurnoverDue(source, input.snapshotStore, current.candidates))) {
+		// A stepped lull this install interrupted between two passes still owes the rest: its first pass
+		// may have relieved the pool, which is what makes a turnover due, while the closed journal scopes
+		// its generation drain suppressed wait for the next pass. Skipped here, they pile up, one or more per
+		// install, until the journal's bound of protected scopes refuses every install.
+		// Model: member-received-turnover-token.qnt (steppedLullDrain).
+		const lullUnfinished = recipientLullProgress.get(input.plane)?.epoch === source.currentTrust.currentEpoch;
+		if (!lullUnfinished && !(await receivedRecoveryTurnoverDue(source, input.snapshotStore, current.candidates))) {
 			observeReceivedTurnover("not-due");
 			return false;
 		}

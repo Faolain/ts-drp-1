@@ -17318,9 +17318,22 @@ async function readCreatorRecoveryDependencyCensus(
 					row.canonicalPreimageBytes,
 					row.digest
 				);
+			// A row resolved as expired (above: the author's signed expiry, or its completed settlement past the
+			// own-row window on the creator's signed frontier) is as terminal as a covered one: nothing replays
+			// it, it only waits for the retirement. That wait is counted in installs (its journal scope drains
+			// first), while the member may move several epochs per install: an anchor kept for it would outlive
+			// the bounded recovery generations and refuse every later install.
+			const resolvedExpiry =
+				dependencyKind === "source-authenticated-expiry" && vertex.epoch <= currentTrust.currentEpoch - 2;
 			// A verified detached source capsule owns its historical anchor/ACL/ABI
 			// in the charged native plan. It does not consume an old live generation.
-			if (!separateSourceAnchor && !terminallyCovered && !retiredCustody && classified.sourceContract === undefined) {
+			if (
+				!separateSourceAnchor &&
+				!terminallyCovered &&
+				!resolvedExpiry &&
+				!retiredCustody &&
+				classified.sourceContract === undefined
+			) {
 				if (anchors.has(vertex.epoch) && anchors.get(vertex.epoch) !== vertex.anchor) return undefined;
 				anchors.set(vertex.epoch, vertex.anchor);
 			}

@@ -146,12 +146,14 @@ export interface SettlementSourceContext {
  * application move held for the application, so their number and bytes are capped. A move whose
  * records do not fit is not given back yet: the writer keeps it live (it is not expired) until records
  * are free, and refuses new local moves while its backlog fills the record bound (V3RoomLocalBacklogFull).
+ * The byte bound leaves every record 1 KiB: a bound the moves fill before the records (it was 16 KiB, 42
+ * rich-text edits) keeps moves alive past the settlement window although the backlog bound admitted them.
  * `maxRecords` also bounds the plan's `reissueOrigins` entries (a separate bound: an entry never takes a
  * record slot).
  */
 export const SETTLEMENT_HAND_BACK_LIMITS = Object.freeze({
 	maxRecords: 64,
-	maxOperationBytes: 16_384,
+	maxOperationBytes: 65_536,
 });
 
 /** One hand-back record's key: its source row and the intent within it. */
