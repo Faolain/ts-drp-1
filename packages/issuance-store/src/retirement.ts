@@ -4430,11 +4430,12 @@ function classifyIssuanceRetirementPlans(
 		// Before its first target fence, a migrated author has a plan and no lineage here. Its
 		// entries then name only sources outside this object: an external source, or an
 		// inherited source whose operation the target creator imported into this object.
+		// An author who never wrote in the source has an empty plan: it names nothing, so
+		// nothing in it can need a lineage.
 		if (
 			!lineage &&
 			!(
 				p.fenceSequence === null &&
-				p.entries.length > 0 &&
 				p.entries.every(
 					(entry) =>
 						entry.replacementSequence === null &&
