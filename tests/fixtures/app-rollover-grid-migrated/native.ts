@@ -418,6 +418,21 @@ export async function playMigratedGrid({
 	await leave(firstVisit);
 	await reopenedCreatorZone.placeBlock({ id: "unsent", kind: "stone", x: 9, y: 9 });
 	await leave(await comeBack(unsent, "second"));
+	// The creator's last placement is still under way to the others, and an epoch may close meanwhile.
+	const positions = () =>
+		rooms.map((room) =>
+			["source-returning", "source-unsent", "unsent"].map((id) => {
+				const block = room.projection().blocks.find((each) => each.id === id);
+				return block === undefined ? `${id} missing` : `${id}@${block.x},${block.y}`;
+			})
+		);
+	await until(
+		() =>
+			rooms.every((room) => blocksOf(room).join() === target.join()) &&
+			positions().every((room) => room.every((each) => each.endsWith("@9,9"))),
+		60_000,
+		() => `the last placement ${JSON.stringify(positions())}; ${state()}`
+	);
 	// Their own blocks came along with the move, or were sent since: no old placement is sent again over the
 	// creator's newer one.
 	for (const room of rooms) {
