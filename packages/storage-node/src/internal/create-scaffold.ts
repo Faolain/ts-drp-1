@@ -86,6 +86,7 @@ import { hasExpectedPhysicalSchema, SCHEMA } from "./schema-sqlite.js";
 import { sqliteFilename } from "./sqlite-filename.js";
 import { connectionRevision, HeldRevision, RevisionReadMemo, sameReadResult } from "./sqlite-revision.js";
 import { cachedStatement } from "./sqlite-statement-cache.js";
+import { enterWalMode } from "./sqlite-wal.js";
 
 export type SqliteMutationOperation = Exclude<
 	StorageAdapterCommand["kind"],
@@ -1697,7 +1698,6 @@ function requireOneChange(changes: number | bigint, label: string): void {
 }
 
 function configureConnection(connection: DatabaseSync, initialization: "create" | "reopen" = "create"): void {
-	connection.exec("PRAGMA busy_timeout = 1000");
 	connection.exec("PRAGMA foreign_keys = ON");
 	if (initialization === "reopen") {
 		if (
@@ -1716,22 +1716,20 @@ function configureConnection(connection: DatabaseSync, initialization: "create" 
 		).get() as DatabaseRow
 	).count;
 	if (Number(tableCount) - nativeLocalSessionSchemaExtraRows(connection) === 0) {
-		if (Number(Object.values(cachedStatement(connection, "PRAGMA user_version").get() ?? {})[0]) !== 0)
-			throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
 		connection.exec("BEGIN IMMEDIATE");
 		try {
 			const nativeTableCount = cachedStatement(
 				connection,
 				"SELECT count(*) AS count FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
 			).get() as DatabaseRow;
-			if (
-				Number(nativeTableCount.count) - nativeLocalSessionSchemaExtraRows(connection) !== 0 ||
-				Number(Object.values(cachedStatement(connection, "PRAGMA user_version").get() ?? {})[0]) !== 0
-			)
-				throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
-			connection.exec(SCHEMA);
-			connection.exec("PRAGMA user_version = 2");
-			if (!hasExpectedPhysicalSchema(connection)) throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
+			// Another process may have created the schema first; the checks below cover its result.
+			if (Number(nativeTableCount.count) - nativeLocalSessionSchemaExtraRows(connection) === 0) {
+				if (Number(Object.values(cachedStatement(connection, "PRAGMA user_version").get() ?? {})[0]) !== 0)
+					throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
+				connection.exec(SCHEMA);
+				connection.exec("PRAGMA user_version = 2");
+				if (!hasExpectedPhysicalSchema(connection)) throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
+			}
 			connection.exec("COMMIT");
 		} catch (error) {
 			try {
@@ -1746,15 +1744,15 @@ function configureConnection(connection: DatabaseSync, initialization: "create" 
 	if (version === 0 && hasExpectedPhysicalSchema(connection, 0)) {
 		connection.exec("BEGIN IMMEDIATE");
 		try {
-			if (
-				!hasExpectedPhysicalSchema(connection, 0) ||
-				Number(Object.values(cachedStatement(connection, "PRAGMA user_version").get() ?? {})[0]) !== 0
-			)
-				throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
-			connection.exec(
-				"CREATE TABLE retirement_controls(object_id TEXT PRIMARY KEY, record BLOB NOT NULL) WITHOUT ROWID"
-			);
-			connection.exec("PRAGMA user_version = 2");
+			const lockedVersion = Number(Object.values(cachedStatement(connection, "PRAGMA user_version").get() ?? {})[0]);
+			if (lockedVersion !== 2) {
+				if (lockedVersion !== 0 || !hasExpectedPhysicalSchema(connection, 0))
+					throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
+				connection.exec(
+					"CREATE TABLE retirement_controls(object_id TEXT PRIMARY KEY, record BLOB NOT NULL) WITHOUT ROWID"
+				);
+				connection.exec("PRAGMA user_version = 2");
+			}
 			if (!hasExpectedPhysicalSchema(connection)) throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
 			connection.exec("COMMIT");
 		} catch (cause) {
@@ -1769,12 +1767,14 @@ function configureConnection(connection: DatabaseSync, initialization: "create" 
 	if (version === 1) {
 		connection.exec("BEGIN IMMEDIATE");
 		try {
-			if (
-				!hasExpectedPhysicalSchema(connection, 1) ||
-				cachedStatement(connection, "SELECT 1 FROM retirement_controls LIMIT 1").get() !== undefined
-			)
-				throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
-			connection.exec("PRAGMA user_version = 2");
+			if (Number(Object.values(cachedStatement(connection, "PRAGMA user_version").get() ?? {})[0]) !== 2) {
+				if (
+					!hasExpectedPhysicalSchema(connection, 1) ||
+					cachedStatement(connection, "SELECT 1 FROM retirement_controls LIMIT 1").get() !== undefined
+				)
+					throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
+				connection.exec("PRAGMA user_version = 2");
+			}
 			if (!hasExpectedPhysicalSchema(connection)) throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
 			connection.exec("COMMIT");
 		} catch (cause) {
@@ -1789,7 +1789,7 @@ function configureConnection(connection: DatabaseSync, initialization: "create" 
 	if (Number(Object.values(cachedStatement(connection, "PRAGMA user_version").get() ?? {})[0]) !== 2)
 		throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
 	if (!hasExpectedPhysicalSchema(connection)) throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
-	connection.exec("PRAGMA journal_mode = WAL");
+	enterWalMode(connection);
 	connection.exec("PRAGMA synchronous = FULL");
 }
 
@@ -1844,6 +1844,8 @@ export function createInstrumentedSqliteScaffold(
 	session?.assertCurrent();
 	const connection = new DatabaseSync(sqliteFilename(options.filename, options.initialization));
 	try {
+		// Before the first statement that reads the file: another process may be opening it for the first time.
+		connection.exec("PRAGMA busy_timeout = 1000");
 		enforceNativeLocalSessionFile(connection, options.filename, session, options.initialization !== "reopen");
 		configureConnection(connection, options.initialization);
 	} catch (error) {

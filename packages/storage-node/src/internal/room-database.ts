@@ -11,6 +11,7 @@ import { nativeTransactionOpen } from "./native-read-reservation.js";
 import { holdNativeWriter, nativeWriterBusyError, nativeWriterHeld, nativeWriterWaits } from "./native-writer-gate.js";
 import { sqliteFilename } from "./sqlite-filename.js";
 import { cachedStatement } from "./sqlite-statement-cache.js";
+import { enterWalMode } from "./sqlite-wal.js";
 
 /**
  * Node SQLite Single-DB Room Database (Track 3c / Slice 14a+14b).
@@ -452,7 +453,7 @@ export function prepareNodeRoomDatabase(
 	try {
 		database.exec(`PRAGMA busy_timeout=${ROOM_BUSY_TIMEOUT_MS}`);
 		database.exec("PRAGMA foreign_keys=ON");
-		if (input.initialization === "create") database.exec("PRAGMA journal_mode=WAL");
+		if (input.initialization === "create") enterWalMode(database, ROOM_BUSY_TIMEOUT_MS);
 		database.exec("PRAGMA synchronous=FULL");
 		if (String(cachedStatement(database, "PRAGMA journal_mode").get()?.journal_mode ?? "").toLowerCase() !== "wal")
 			throw new Error("ROOM_DATABASE_UNSUPPORTED_DURABILITY");
@@ -514,6 +515,8 @@ export function prepareNodeRoomDatabase(
 // ============================================================================
 
 const LOCK_TABLE_SQL = "CREATE TABLE room_owner_lock(id INTEGER PRIMARY KEY CHECK(id=1)) STRICT";
+// Another process may create it first; SQLite stores the text without IF NOT EXISTS, so the check below stays exact.
+const CREATE_LOCK_TABLE_SQL = LOCK_TABLE_SQL.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS");
 
 function ownerLockFilename(roomFilename: string, owner: NodeRoomLockOwner): string {
 	return `${resolve(roomFilename)}.${owner}.rsv.lock`;
@@ -532,7 +535,7 @@ function openOwnerLockDatabase(lockFile: string, nonBlocking = false): DatabaseS
 		const names = cachedStatement(db, "SELECT name FROM sqlite_schema WHERE type='table'").all();
 		if (names.length === 0) {
 			db.exec(
-				`PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; BEGIN EXCLUSIVE; ${LOCK_TABLE_SQL}; INSERT INTO room_owner_lock VALUES(1); COMMIT`
+				`PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; BEGIN EXCLUSIVE; ${CREATE_LOCK_TABLE_SQL}; INSERT OR IGNORE INTO room_owner_lock VALUES(1); COMMIT`
 			);
 		}
 		if (
