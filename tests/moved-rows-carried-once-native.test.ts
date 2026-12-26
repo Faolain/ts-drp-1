@@ -5,7 +5,7 @@ import { type Message, MessageType, V3Envelope } from "@ts-drp/types";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { creatorCurrency } from "./fixtures/creator-currency.js";
-import { expectedTargetObjectId } from "./fixtures/phase-3h/migration-rehearsal-fixture.js";
+import { expectedTargetObjectId, withChatMigration } from "./fixtures/phase-3h/migration-rehearsal-fixture.js";
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { settlementDelivery, type SettlementRoom } from "./fixtures/track-m/settlement-room.js";
 import {
@@ -19,7 +19,7 @@ import { createV3ChatApplication } from "../examples/v3-chat/src/index.js";
 // A room moves to a new room. A row the old room had accepted is in the state the move took over, whatever
 // became of its value since, and is never sent again; a row the old room never accepted is sent once. For the
 // creator's and a member's own rows, from the last epoch and from an earlier one, in a room that inherits
-// its authenticated state (Grid) and in one that does not (Chat), and again after a reload.
+// its authenticated state (Grid) and in one that does not (the Chat demo's application), and again after a reload.
 
 type Peer = ReadinessHoldPeer & Readonly<{ source: ReadinessHoldPeer }>;
 type Room = Readonly<{
@@ -49,7 +49,8 @@ const grid: App = {
 const chat: App = {
 	open: () =>
 		readinessHoldRoom({
-			wrapApplication: () => createV3ChatApplication("alice") as unknown as ReturnType<typeof createV3ZoneApplication>,
+			wrapApplication: () =>
+				withChatMigration(createV3ChatApplication("alice")) as unknown as ReturnType<typeof createV3ZoneApplication>,
 		}),
 	operation: (id, at) => ({ action: "message", clientOperationId: id, text: String(at) }),
 	shown: (peer) =>
