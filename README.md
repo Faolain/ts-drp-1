@@ -82,6 +82,8 @@ New blueprint builds use parser 8.74.0 and TypeScript 6.0.3. The publisher recor
 
 # Testing
 
+[Game integration tests](docs/game-replay.md) cover live Crimson co-op simulation, input latency during rollovers and a playable two-browser chess match with crash recovery.
+
 Cross-browser expectations, WebRTC evidence, and test-lifecycle constraints are documented in [docs/cross-browser-testing.md](docs/cross-browser-testing.md).
 
 ```bash
