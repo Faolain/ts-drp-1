@@ -100,5 +100,5 @@ it("leaves nothing of a generation when it is cut off before the commit", async 
 	});
 	expect(await stage(WHOLE).catch(() => ({ ok: false }))).toMatchObject({ ok: false });
 	cut = false;
-	expect(await generations(store).catch(() => [])).toEqual([]);
+	expect(await generations(store)).toEqual([]);
 });

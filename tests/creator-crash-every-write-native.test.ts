@@ -1,3 +1,4 @@
+import type { RoomHeadAuthority } from "@ts-drp/storage";
 import { createHash } from "node:crypto";
 import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -157,10 +158,13 @@ it("a creator that crashes after any write of its changes, the close or the adop
 	const device = await start(disk, "creator");
 	const room = await app.create(device, await start(directory(), "member"));
 	let name = 0;
+	// Every change the app has answered, in this order.
+	const answered: string[] = [];
 	const change = async (open: OpenApp): Promise<string> => {
-		const made = name++;
-		await within(Promise.resolve(open.change?.(made)), 120_000, "a change");
-		return app.id("creator", made);
+		const id = app.id("creator", name);
+		const made = Promise.resolve(open.change?.(name++)).then(() => answered.push(id));
+		await within(made, 120_000, "a change");
+		return id;
 	};
 	const rollTo = async (open: OpenApp, by: Device, epoch: number): Promise<string[]> => {
 		const made: string[] = [];
@@ -174,9 +178,9 @@ it("a creator that crashes after any write of its changes, the close or the adop
 	await sleep(1_500);
 	for (let made = 0; made < app.perEpoch - 2; made += 1) await change(room);
 
-	// Every state of the files from here until the room is in its next epoch.
-	const points: { readonly before: string; readonly disk: string }[] = [];
-	const safe = room.shown();
+	// Every state of the files from here until the room is in its next epoch, and the changes answered by then.
+	const points: { readonly before: string; readonly disk: string; safe: readonly string[] }[] = [];
+	const first = answered.length;
 	let last = "";
 	const digests = new Map<string, string>();
 	const digestOf = (file: string): string => {
@@ -191,11 +195,16 @@ it("a creator that crashes after any write of its changes, the close or the adop
 			.filter((file) => !file.endsWith("-shm"))
 			.map((file) => `${file} ${digestOf(join(disk, file))}`)
 			.join("\n");
-		if (state === last) return;
+		const point = points.at(-1);
+		if (state === last && point !== undefined) {
+			// Nothing was written since: these files owe the changes answered meanwhile too.
+			point.safe = [...answered];
+			return;
+		}
 		last = state;
 		const copy = directory();
 		cpSync(disk, copy, { recursive: true });
-		points.push({ before: sql.replace(/\s+/gu, " ").slice(0, 80), disk: copy });
+		points.push({ before: sql.replace(/\s+/gu, " ").slice(0, 80), disk: copy, safe: [...answered] });
 	};
 	watchWrites(keep);
 	await rollTo(room, device, 3);
@@ -206,6 +215,10 @@ it("a creator that crashes after any write of its changes, the close or the adop
 	await room.close();
 	await device.stop();
 	expect(points.length).toBeGreaterThan(30);
+	// The room was used while it was recorded: later moments owe more changes than the first one.
+	expect(points[0].safe).toHaveLength(first);
+	expect(points.at(-1)?.safe.length).toBeGreaterThan(first);
+	process.stdout.write(`CRASH_MOMENTS ${points.length}, owing ${points.map(({ safe }) => safe.length).join(" ")}\n`);
 
 	const failed: string[] = [];
 	for (const [index, point] of points.entries()) {
@@ -215,10 +228,14 @@ it("a creator that crashes after any write of its changes, the close or the adop
 		let open: OpenApp | undefined;
 		try {
 			open = await within(app.join(next, invite, "creator"), 60_000, "opening");
+			const missing = (owes: readonly string[]): string[] => {
+				const shown = open?.shown() ?? [];
+				expect(new Set(shown).size, "nothing twice").toBe(shown.length);
+				return owes.filter((id) => !shown.includes(id));
+			};
+			expect(missing(point.safe), "lost when it opened").toEqual([]);
 			const made = await rollTo(open, next, 4);
-			const shown = open.shown();
-			expect(shown).toEqual(expect.arrayContaining([...safe, ...made]));
-			expect(new Set(shown).size, "nothing twice").toBe(shown.length);
+			expect(missing([...point.safe, ...made]), "lost after it went on").toEqual([]);
 			expect(wiring.equivocations).toEqual([]);
 		} catch (error) {
 			failed.push(`${index}, before ${point.before}: ${reasons(error)}`);
@@ -229,6 +246,95 @@ it("a creator that crashes after any write of its changes, the close or the adop
 	}
 	expect(failed, `of ${points.length} crashes`).toEqual([]);
 }, 3_600_000);
+
+// The native head moves: a close or an adoption is published.
+const PUBLISHES = /DO UPDATE SET head_record = excluded\.head_record/iu;
+
+it.each([
+	["its first close", 0, 5],
+	["a close after a clean-up", 4, 6],
+] as const)(
+	"%s is not published after a crash once the account's floor has moved",
+	async (_what, from, reads) => {
+		vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		Object.defineProperty(navigator, "locks", { configurable: true, value: undefined });
+		const app = APPS.grid();
+		const disk = directory();
+		const device = await start(disk, "creator");
+		const room = await app.create(device, await start(directory(), "member"));
+		let made = 0;
+		for (; epochOf(wiring, device) < from; made += 1) {
+			await room.change?.(made);
+			await sleep(40);
+		}
+		await sleep(1_500);
+		// The files just before the close is published.
+		const complete = directory();
+		let kept = false;
+		watchWrites((sql) => {
+			if (kept || !PUBLISHES.test(sql)) return;
+			kept = true;
+			cpSync(disk, complete, { recursive: true });
+		});
+		for (const until = made + 3 * app.perEpoch; !kept && made < until; made += 1) {
+			await room.change?.(made);
+			await sleep(40);
+		}
+		watchWrites(undefined);
+		const { invite } = room;
+		await room.close();
+		await device.stop();
+		expect(kept).toBe(true);
+
+		// Opens those files; another owner of the floor moves it right after its read number `moved`.
+		const reopen = async (moved: number): Promise<{ error?: unknown; readsBeforePublication?: number }> => {
+			const copy = directory();
+			cpSync(complete, copy, { recursive: true });
+			const next = await start(copy, "creator");
+			let count = 0;
+			let readsBeforePublication: number | undefined;
+			const head = (): never => {
+				const floor = next.head() as RoomHeadAuthority;
+				const read: RoomHeadAuthority["read"] = async (input) => {
+					const result = await floor.read(input);
+					if (++count === moved && result.ok && result.state !== null) {
+						const { stable } = result.state;
+						const other = { ...stable, epoch: stable.epoch + 1, currentAnchorDigest: "f".repeat(64) };
+						expect(await floor.begin({ scope: input.scope, expected: result.state, next: other })).toMatchObject({
+							ok: true,
+						});
+					}
+					return result;
+				};
+				return { ...floor, read } as never;
+			};
+			watchWrites((sql) => {
+				if (PUBLISHES.test(sql)) readsBeforePublication ??= count;
+			});
+			let open: OpenApp | undefined;
+			let error: unknown;
+			try {
+				open = await within(app.join({ ...next, head }, invite, "creator"), 60_000, "opening");
+			} catch (cause) {
+				error = cause;
+			}
+			watchWrites(undefined);
+			await open?.close();
+			await next.stop();
+			return { error, readsBeforePublication };
+		};
+		const { error, readsBeforePublication = 0 } = await reopen(0);
+		expect(error).toBeUndefined();
+		for (let moved = 1; moved === 1 || moved < readsBeforePublication; moved += 1) {
+			const refused = await reopen(moved);
+			expect(refused.readsBeforePublication, `moved after read ${moved}: ${reasons(refused.error)}`).toBeUndefined();
+			expect(reasons(refused.error), `moved after read ${moved}`).toMatch(/creator complete close (?:whole|differs)/u);
+		}
+		// The room's own first read, then the close's: at its start, twice as it is proven, and before each of its writes.
+		expect(readsBeforePublication).toBeGreaterThanOrEqual(reads);
+	},
+	600_000
+);
 
 // The snapshots' record of the clean-up: the epoch store has begun it, the other stores have not.
 const CLEAN_UP = /^\s*UPDATE snapshot_retirement_controls /iu;
