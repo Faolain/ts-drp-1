@@ -256,6 +256,8 @@ it(`Grid Writers follow ${ROLLOVERS} rollovers of a migrated zone through the zo
 	while (epochOf(creatorRoom) < migratedEpoch + ROLLOVERS) {
 		await place(creator, `creator-${index}`, index);
 		if (index % 3 === 1) await place(joined, `joined-${index}`, index);
+		// Some of these are still unsettled when an epoch closes, so the Writer has to send them again.
+		await place(redirected, `redirected-${index}`, index);
 		index++;
 		if (index > ROLLOVERS * budget * 4 + 4) throw new Error("APP_ROLLOVER_MIGRATED_NO_PROGRESS");
 	}

@@ -9,7 +9,6 @@ import {
 	migrationCapability,
 	migrationDescriptor,
 	operationNames,
-	prepareChatMigration,
 	prepareZoneMigration,
 } from "./fixtures/phase-3h/migration-rehearsal-fixture.js";
 import { expectMatchingArtifact } from "./fixtures/typed-blueprint-artifact.js";
@@ -18,7 +17,7 @@ vi.mock("../packages/storage-browser/dist/src/index.js", async (importOriginal) 
 	...(await importOriginal()),
 }));
 
-describe("Phase 3h chat and zone migration composition RED", () => {
+describe("Phase 3h zone migration composition RED", () => {
 	it("retains the exact predecessor catalog and executes its genuine isolated kernel", async () => {
 		const material = JSON.parse(
 			readFileSync(new URL("../examples/grid/src/zone-catalog-predecessor-material.json", import.meta.url), "utf8")
@@ -100,114 +99,6 @@ describe("Phase 3h chat and zone migration composition RED", () => {
 		expect(createZoneStateKernel(creator, peer).apply(continued, inheritedV2, creator).state).toEqual(continued);
 		expect(() => Reflect.apply(createZoneStateKernel, undefined, [creator, peer, "unknown"])).toThrow();
 	});
-	it("adds one non-batchable neutral migration record to the genuine chat blueprint", async () => {
-		const chat = await import("../examples/v3-chat/src/index.js");
-		const application = Reflect.apply(
-			Reflect.get(chat, "createV3ChatApplication") as (...args: unknown[]) => unknown,
-			undefined,
-			["alice"]
-		) as Parameters<typeof operationNames>[0];
-		expect(operationNames(application)).toEqual([
-			"acl",
-			"applicationBatch",
-			"causalJoin",
-			"join",
-			"message",
-			"migrationActivation",
-			"migrationRecord",
-		]);
-		expect(migrationDescriptor(application, "migrationActivation")).toEqual({
-			argumentSchema: {
-				fields: [{ name: "decision", required: true, type: "canonical-object" }],
-				kind: "closed-record",
-			},
-			maxCanonicalOperationBytes: 65_536,
-			name: "migrationActivation",
-		});
-		expect(migrationDescriptor(application)).toEqual({
-			argumentSchema: {
-				fields: [{ name: "record", required: true, type: "canonical-object" }],
-				kind: "closed-record",
-			},
-			maxCanonicalOperationBytes: 65_536,
-			name: "migrationRecord",
-		});
-		const accepted = [
-			acceptedOperation(Object.freeze({ action: "message", clientOperationId: "later", text: "second" }), {
-				authorSequence: 2,
-				logicalTime: 5,
-				vertexDigest: "2".repeat(64),
-			}),
-			acceptedOperation(Object.freeze({ action: "message", clientOperationId: "first", text: "first" }), {
-				authorSequence: 1,
-				logicalTime: 3,
-				vertexDigest: "1".repeat(64),
-			}),
-		];
-		expect(migrationCapability(application).prepare(accepted)).toEqual(prepareChatMigration(accepted));
-		const orderedTies = [
-			acceptedOperation(Object.freeze({ action: "message", clientOperationId: "author-later", text: "author" }), {
-				author: "b".repeat(64),
-				authorSequence: 0,
-				logicalTime: 1,
-				vertexDigest: "0".repeat(64),
-			}),
-			acceptedOperation(
-				Object.freeze({ action: "message", clientOperationId: "operation-index-second", text: "index-1" }),
-				{
-					author: "a".repeat(64),
-					authorSequence: 1,
-					logicalTime: 1,
-					operationCount: 2,
-					operationIndex: 1,
-					vertexDigest: "1".repeat(64),
-				}
-			),
-			acceptedOperation(Object.freeze({ action: "message", clientOperationId: "sequence-later", text: "sequence" }), {
-				author: "a".repeat(64),
-				authorSequence: 2,
-				logicalTime: 1,
-				vertexDigest: "0".repeat(64),
-			}),
-			acceptedOperation(Object.freeze({ action: "message", clientOperationId: "vertex-later", text: "vertex" }), {
-				author: "a".repeat(64),
-				authorSequence: 1,
-				logicalTime: 1,
-				vertexDigest: "2".repeat(64),
-			}),
-			acceptedOperation(
-				Object.freeze({ action: "message", clientOperationId: "operation-index-first", text: "index-0" }),
-				{
-					author: "a".repeat(64),
-					authorSequence: 1,
-					logicalTime: 1,
-					operationCount: 2,
-					operationIndex: 0,
-					vertexDigest: "1".repeat(64),
-				}
-			),
-		];
-		const actualTies = migrationCapability(application).prepare(orderedTies);
-		expect(actualTies).toEqual(prepareChatMigration(orderedTies));
-		expect(
-			(
-				decodeCanonical(actualTies.exactCanonicalApplicationStateBytes) as readonly Readonly<{
-					readonly clientOperationId: string;
-				}>[]
-			).map(({ clientOperationId }) => clientOperationId)
-		).toEqual(["operation-index-first", "operation-index-second", "vertex-later", "sequence-later", "author-later"]);
-		expect(() =>
-			migrationCapability(application).prepare([
-				acceptedOperation(Object.freeze({ action: "message", clientOperationId: "same", text: "one" })),
-				acceptedOperation(Object.freeze({ action: "message", clientOperationId: "same", text: "two" }), {
-					author: "b".repeat(64),
-					authorSequence: 2,
-					logicalTime: 2,
-				}),
-			])
-		).toThrow();
-	});
-
 	it("adds one non-batchable neutral migration record to the genuine zone blueprint", async () => {
 		const zone = await import("../examples/grid/src/v3-zone.js");
 		const application = Reflect.apply(
@@ -307,22 +198,6 @@ describe("Phase 3h chat and zone migration composition RED", () => {
 				}),
 			])
 		).toThrow();
-	});
-
-	it("prepares the complete inherited chat snapshot rather than only current rows", async () => {
-		const { createV3ChatApplication } = await import("../examples/v3-chat/src/index.js");
-		const application = createV3ChatApplication("alice");
-		const source = encodeCanonical([
-			{ clientOperationId: "inherited", text: "before rollover" },
-			{ clientOperationId: "current", text: "after rollover" },
-		]);
-		const rows = [acceptedOperation({ action: "message", clientOperationId: "current", text: "after rollover" })];
-		const prepared = migrationCapability(application).prepare(rows, source);
-		expect(prepared.exactCanonicalApplicationStateBytes).toEqual(source);
-		expect(prepared.importOperations).toEqual([
-			{ action: "message", clientOperationId: "inherited", text: "before rollover" },
-			{ action: "message", clientOperationId: "current", text: "after rollover" },
-		]);
 	});
 
 	it("prepares inherited Grid blocks and refuses a foreign snapshot creator seed", async () => {

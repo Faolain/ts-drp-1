@@ -151,7 +151,8 @@ describe.each(["browser", "Node"] as const)("a read of old messages on the %s ar
 				await new Promise((resolve) => setTimeout(resolve, 20));
 			}
 		});
-		for (let epoch = 1; epoch < 4; epoch++) await rollover(room.role, epoch);
+		// Until enough reads ended while the room rolled over: how many fit into one depends on the machine.
+		for (let epoch = 1; epoch < 4 || (outcomes.length <= 48 && epoch < 20); epoch++) await rollover(room.role, epoch);
 		rolling = false;
 		await Promise.all(readers);
 		expect(outcomes.filter((outcome) => !outcome.ok)).toEqual([]);
