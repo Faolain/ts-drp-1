@@ -31,6 +31,8 @@ import {
 interface Host {
 	editorEl: HTMLElement;
 	author: string;
+	/** The first number for the author's own characters (newAuthorSeqFloor). */
+	initialSeq: number;
 	ready(): boolean;
 	commit(ops: readonly RichTextEditOperation[], state: RichTextState, nextSeq: number): void;
 	onSelectionChange(selection: LocalSelectionRange): void;
@@ -70,6 +72,7 @@ export function prosemirrorSurface(host: Host): RichTextSurfaceController {
 	const binding = createTipTapProseMirrorBinding({
 		author: host.author,
 		initialState: createRichTextState(),
+		initialSeq: host.initialSeq,
 		docOffset: 1,
 		emitOps: (ops) => host.commit(ops, binding.getState(), binding.getNextSeq()),
 		applyRemoteSteps(steps) {
@@ -160,6 +163,7 @@ export function codeMirrorSurface(host: Host): RichTextSurfaceController {
 	const binding = createCodeMirror6Binding({
 		author: host.author,
 		initialState: createRichTextState(),
+		initialSeq: host.initialSeq,
 		emitOps: (ops) => host.commit(ops, binding.getState(), binding.getNextSeq()),
 		getSelection: () => view.state.selection.main,
 		dispatchRemote(changes, selection) {

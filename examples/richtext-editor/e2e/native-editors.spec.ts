@@ -51,6 +51,7 @@ for (const { name, create, content } of [
 			const surface = window.nativeEditors[factory]({
 				editorEl,
 				author: "a".repeat(64),
+				initialSeq: 0,
 				ready: () => window.readOnlyFixture.ready,
 				commit: () => void window.readOnlyFixture.commits++,
 				onSelectionChange: () => undefined,
