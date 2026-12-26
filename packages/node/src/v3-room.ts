@@ -5427,8 +5427,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	};
 	// No genesis preparation, fence acquisition, journal import or old writer may
 	// precede native retained-custody selection under the original bootstrap.
+	// A room that another one moved to is no exception: its first successor may be stored ahead of its floor.
 	if (
-		selectRoomStartup() !== "internal" &&
 		openedRoomHeadState !== undefined &&
 		roomHeadAuthority !== undefined &&
 		(openedRoomHeadState.pending === null || input.openCreatorArchive !== undefined)

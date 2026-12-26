@@ -664,6 +664,94 @@ it.each([
 	120_000
 );
 
+// The new room's own first epoch change: its stores and its floor move on one after the other.
+describe.each(["begin", "commit"] as const)(
+	"a peer dies in the new room's first rollover, before its floor's %s",
+	(step) => {
+		it.each([
+			["the creator", 0],
+			["the member", 1],
+		] as const)(
+			"%s opens the new room afterwards",
+			async (_name, index) => {
+				let armed = false;
+				let dead = false;
+				const host = (inner: Host): Host => ({
+					...inner,
+					openRoomHead: async (name, initialization): Promise<Floor> => {
+						const floor = await inner.openRoomHead(name, initialization);
+						return {
+							...floor,
+							[step]: (input: never): Promise<unknown> => {
+								dead ||= armed;
+								return dead ? Promise.reject(new Error("the process died here")) : floor[step](input);
+							},
+						};
+					},
+				});
+				const room = await openRoom(grid, index === 1 ? { host } : {});
+				// The creator's store names are read here too, to hand its successor to the member.
+				let creatorDatabase = "";
+				await room.fixture.stop(room.peers[0].source);
+				room.peers[0] = await openPeer(room.fixture, 0, {
+					reopen: true,
+					onNetwork: recordSends(room.sent[0]),
+					host:
+						index === 0
+							? host
+							: (inner): Host => ({
+									...inner,
+									openRoomHead: (name, initialization): Promise<Floor> => {
+										creatorDatabase = name.slice(0, -"--room-head".length);
+										return inner.openRoomHead(name, initialization);
+									},
+								}),
+				});
+				await play(room, 0, "creator", 3);
+				const target = await move(room);
+				await room.peers[index].room.issue(grid.operation("in-the-new-room", 8));
+				await exchange(room, target);
+				armed = index === 0;
+				const rolled = (async (): Promise<void> => {
+					await sealAndAdopt(room);
+					armed = true;
+					const { storageHost } = room.fixture.host;
+					const transfer = await settlementDelivery({
+						...(room.fixture as unknown as SettlementRoom),
+						objectId: target,
+						invite: await room.fixture.material(target),
+						host: {
+							storageHost: {
+								openAhe: () => storageHost.openAhe(`${creatorDatabase}--ahe`),
+								openJournal: () => storageHost.openJournal(creatorDatabase),
+								openSnapshots: () => storageHost.openSnapshots(creatorDatabase),
+							},
+						},
+					});
+					Reflect.set(room.peers[1].networkNode, "createSnapshotChunkProtocolHost", () => transfer.port);
+					await room.peers[1].room.installCreatorSuccessor({
+						offer: transfer.offer,
+						peers: transfer.peers,
+						...creatorCurrency(room.peers[0].room),
+					});
+				})();
+				await expect(rolled).rejects.toThrow("D110C_FLOOR_UNAVAILABLE");
+				expect(dead).toBe(true);
+				await room.fixture.stop(room.peers[index].source).catch(() => undefined);
+				const reopened = await openPeer(room.fixture, index, {
+					reopen: true,
+					onNetwork: recordSends(room.sent[index]),
+				});
+				room.peers[index] = reopened;
+				expect(reopened.room.objectId).toBe(target);
+				expect(reopened.room.authority()?.epoch).toBe(1);
+				expect(grid.shown(reopened)).toEqual(expect.arrayContaining(["creator@3", "in-the-new-room@8"]));
+			},
+			120_000
+		);
+	}
+);
+
 it("a member that cannot make the new room's floor (its disk is full) takes the move once it can", async () => {
 	let full = true;
 	const room = await openRoom(grid, {
