@@ -10121,6 +10121,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			entry.replacementSequence === (effect.throughIntent === progress.intentCount ? authorSequence : null)
 		);
 	};
+	// The authority of the plane that is being replaced by one over the same stores: ephemeral channels stay under it
+	// meanwhile, and a page that opens its channel just then is not refused.
+	let replacedEphemeralAuthority: ReturnType<RoomPlaneHandle["currentEphemeralAuthority"]>;
+	const currentEphemeralAuthority = (): typeof replacedEphemeralAuthority =>
+		activeHandle?.currentEphemeralAuthority() ?? replacedEphemeralAuthority;
 	const recoverSettlementOwner = async (receivedRetry = false): Promise<void> => {
 		const predecessor = activeHandle;
 		const predecessorClose = creatorCloseHandle;
@@ -10130,6 +10135,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		// revoked plane; the carry takes both and the recovered successor of the same epoch re-offers
 		// them through its ordinary ingress (model plane-recovery-pending-carry.qnt).
 		const carried = predecessor === undefined ? undefined : carryV3PendingIngress(predecessor);
+		replacedEphemeralAuthority = predecessor?.currentEphemeralAuthority();
 		try {
 			await Promise.resolve(predecessor?.deactivate());
 			activeHandle = undefined;
@@ -10155,10 +10161,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		} catch (error) {
 			terminalFailure = error;
 			if (carried !== undefined) releaseV3CarriedPendingIngress(carried);
-			return throwAfterJoinedCleanup(error, [
+			return await throwAfterJoinedCleanup(error, [
 				shutdown,
 				(): Promise<void> => predecessorClose?.stop() ?? Promise.resolve(),
 			]);
+		} finally {
+			replacedEphemeralAuthority = undefined;
 		}
 	};
 	let recoveredSettlementSources:
@@ -14579,10 +14587,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						return matches.length === 1 ? matches[0]?.author : undefined;
 					},
 					currentAuthority() {
-						return activeHandle?.currentEphemeralAuthority();
+						return currentEphemeralAuthority();
 					},
 					isCurrentWriter(author: string): boolean {
-						return activeHandle?.currentEphemeralAuthority()?.isCurrentWriter(author) === true;
+						return currentEphemeralAuthority()?.isCurrentWriter(author) === true;
 					},
 				},
 				options
