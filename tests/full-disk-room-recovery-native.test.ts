@@ -88,42 +88,46 @@ describe.each(Object.keys(APPS) as (keyof typeof APPS)[])("%s", (name) => {
 	}, 240_000);
 });
 
-it.each([
-	...[0, 1, 2, 3, 4, 5, 6, 7].map((passing) => ({
-		what: `saves only ${passing} rows of a close's votes`,
-		from: 0,
-		writes: /^\s*INSERT INTO signing_rows/iu,
-		passing,
-	})),
-	{
-		what: "can neither finish its recovery nor the snapshot of a close",
-		from: 1,
-		writes: /^\s*INSERT INTO (?:issuance_outbox|snapshot_chunks_v2)/iu,
-		passing: 0,
-	},
-])(
-	"Grid: goes on by itself after the creator $what",
-	async ({ from, writes, passing }) => {
+it.each([0, 1, 2, 3, 4, 5, 6, 7])(
+	"Grid: goes on by itself after the creator saved only the first %i rows of a close's votes",
+	async (saved) => {
 		vi.spyOn(console, "warn").mockImplementation(() => undefined);
 		const app = APPS.grid();
-		const pair = await openPair(wiring, app, `grid-close-${from}-${passing}`);
-		const { devices, changes } = pair;
-		await vi.waitFor(
-			async () => {
-				await changes.make();
-				expect(epochOf(wiring, devices.creator)).toBeGreaterThanOrEqual(from);
-			},
-			{ timeout: 60_000, interval: 20 }
-		);
-		refuseWrites(devices.creator.directory, /./u, writes, passing);
+		const pair = await openPair(wiring, app, `grid-votes-${saved}`);
+		const { directory } = pair.devices.creator;
+		refuseWrites(directory, /./u, /^\s*INSERT INTO signing_rows/iu, saved);
 		await useUntilUnsaved(pair, "creator");
-		// The recovery and the close are both tried again meanwhile.
-		await sleep(8_000);
-		freeDisk(devices.creator.directory);
+		await sleep(3_000);
+		freeDisk(directory);
 		await expectWorking(wiring, app, pair);
 	},
 	240_000
 );
+
+it("Grid: no close begins before the creator's recovery is finished", async () => {
+	vi.spyOn(console, "warn").mockImplementation(() => undefined);
+	const app = APPS.grid();
+	const pair = await openPair(wiring, app, "grid-early-close");
+	const { devices, changes } = pair;
+	await vi.waitFor(
+		async () => {
+			await changes.make();
+			expect(epochOf(wiring, devices.creator)).toBeGreaterThanOrEqual(1);
+		},
+		{ timeout: 120_000, interval: 20 }
+	);
+	// The recovery cannot write its row, and the close, asked for meanwhile, stops within its snapshot.
+	const { author, directory } = devices.creator;
+	refuseWrites(directory, /./u, /^\s*INSERT INTO (?:issuance_outbox|snapshot_chunks_v2)/iu);
+	await useUntilUnsaved(pair, "creator");
+	for (const end = Date.now() + 6_000; Date.now() < end; await sleep(100))
+		await wiring.sessions
+			.get(author)
+			?.sealEpoch()
+			.catch(() => undefined);
+	freeDisk(directory);
+	await expectWorking(wiring, app, pair);
+}, 240_000);
 
 it.each([false, true])(
 	"Chat: a member writes on while only the host cannot save and a checkpoint is due (its page reopened: %s)",
