@@ -576,7 +576,8 @@ export function createV3ZoneApi(
 	let closing: Promise<void> | undefined;
 	let opening: Promise<void> | undefined;
 	const retainedSourceBridges = new Set<Awaited<ReturnType<typeof createV3RoomSession<ZoneProjection>>>>();
-	// The creator's deliveries of the zones it moved on from.
+	// The creator's deliveries of the zones it moved on from, one for each move after a rollover. Kept until the
+	// zone closes: a member or reader still behind learns of the move only here, and none reports that it did.
 	const sourceDeliveries = new Set<V3RoomSuccessorDelivery>();
 	const closeSourceDeliveries = (): void => {
 		for (const served of sourceDeliveries) served.close();
