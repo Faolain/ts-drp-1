@@ -54,18 +54,20 @@ function execute<T>(body: string, bindings: Record<string, unknown>): T {
 }
 
 describe("ordinary dimension owner integrity without repeated serialization", () => {
+	// Read once: parsing this large source for every fixture took one test beyond its time limit on a slow machine.
+	const path = new URL("../src/v3-live.ts", import.meta.url),
+		ast = ts.createSourceFile(path.pathname, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
+	const helper = ast.statements.find(
+		(node): node is ts.FunctionDeclaration =>
+			ts.isFunctionDeclaration(node) && node.name?.text === "captureCreatorOrdinaryDimensionIntegrity"
+	);
+	if (helper === undefined) throw Error("missing original dimension integrity owner");
+	const helperText = helper.getText(ast);
 	function fixture(): { capture(value: unknown): () => boolean; state: { encodes: number } } {
-		const path = new URL("../src/v3-live.ts", import.meta.url),
-			ast = ts.createSourceFile(path.pathname, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
-		const helper = ast.statements.find(
-			(node): node is ts.FunctionDeclaration =>
-				ts.isFunctionDeclaration(node) && node.name?.text === "captureCreatorOrdinaryDimensionIntegrity"
-		);
-		if (helper === undefined) throw Error("missing original dimension integrity owner");
 		const state = { encodes: 0 },
 			typed = Object.getPrototypeOf(Uint8Array.prototype);
 		const capture = execute<(value: unknown) => () => boolean>(
-			helper.getText(ast) + "\nreturn captureCreatorOrdinaryDimensionIntegrity;",
+			helperText + "\nreturn captureCreatorOrdinaryDimensionIntegrity;",
 			{
 				encodeCanonical: (value: unknown) => {
 					state.encodes++;
