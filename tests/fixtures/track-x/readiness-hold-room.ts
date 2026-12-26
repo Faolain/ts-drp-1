@@ -163,6 +163,8 @@ export async function readinessHoldRoom(
 		index: number,
 		openOptions: Readonly<{
 			reopen?: boolean;
+			/** Opens this peer as a reader, as a page does that is not a Writer yet. */
+			receiveOnly?: true;
 			/** Turns on this peer's presentation overlay; each overlay event goes to this observer. */
 			presentation?(event: unknown): void;
 			floor?: FloorHooks;
@@ -297,6 +299,7 @@ export async function readinessHoldRoom(
 			...(index === 0
 				? { creatorFinalitySigner: (await createRecoverableFinalitySigner({ seed: creator.seed })).signer }
 				: {}),
+			...(openOptions.receiveOnly === true ? { receiveOnly: true as const } : {}),
 			creatorInvite: openOptions.room?.invite ?? invite,
 			...(options.createOperationAdmissionPolicy === undefined
 				? {}

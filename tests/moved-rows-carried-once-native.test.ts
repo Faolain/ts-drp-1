@@ -380,14 +380,33 @@ describe.each([
 	["after it", true, 0],
 	["one rollover after it", true, 1],
 ] as const)("the move reaches a member that skipped epochs %s", (_name, resolves, more) => {
-	it.each([1, 2])(
-		"accepted rows stay, %i unsent ones are sent once, nothing is unproven",
-		async (unsent) => {
-			const room = await openRoom(grid);
-			await play(room, 1, "accepted", 3);
-			await play(room, 1, "accepted-too", 4);
+	// A member that was a reader first writes no row of its own before its first blocks: none of them follows an
+	// author fence of their epoch, unlike those of a member that opened as a Writer.
+	it.each([
+		{ unsent: 1, reader: false },
+		{ unsent: 2, reader: false },
+		{ unsent: 2, reader: true },
+		{ unsent: 3, reader: true },
+	])(
+		"accepted rows stay, $unsent unsent ones are sent once, nothing is unproven (its first ones, no fence: $reader)",
+		async ({ unsent, reader }) => {
+			const room = await openRoom(grid, reader ? { receiveOnly: true } : {});
+			if (reader) {
+				await play(room, 0, "accepted", 3);
+				await sealAndAdopt(room);
+				await install(room);
+				await room.fixture.stop(room.peers[1].source);
+				room.peers[1] = await openPeer(room.fixture, 1, { reopen: true, onNetwork: recordSends(room.sent[1]) });
+			} else {
+				await play(room, 1, "accepted", 3);
+				await play(room, 1, "accepted-too", 4);
+			}
 			const blocks = Array.from({ length: unsent }, (_, index) => `unsent-${index}`);
 			for (const [index, block] of blocks.entries()) await room.peers[1].room.issue(grid.operation(block, 6 + index));
+			if (reader) {
+				const rows = await room.fixture.publishedAfter(1, null);
+				expect(rows.map(isMove)).toEqual(blocks.map(() => true));
+			}
 			await room.fixture.stop(room.peers[1].source);
 			for (let epoch = 0; epoch < 2; epoch++) {
 				await sealAndAdopt(room);
@@ -428,7 +447,7 @@ describe.each([
 			}
 			await follow(room, target);
 			const shown = [...blocks.map((block, index) => `${block}@${6 + index}`)];
-			const expected = ["accepted@11", "accepted-too@4", ...shown].sort();
+			const expected = ["accepted@11", ...(reader ? [] : ["accepted-too@4"]), ...shown].sort();
 			await expect.poll(async () => (await exchange(room, target), grid.shown(room.peers[0]))).toEqual(expected);
 			// Each once, in the old room or in the new one, and never an accepted one again.
 			const sent = memberSent(room, target);
