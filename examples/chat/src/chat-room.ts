@@ -146,6 +146,8 @@ export type ChatStatusState = "joining" | "ready" | "error";
 
 /** Choices of the person who creates a room. */
 export interface ChatOpenOptions {
+	/** Close on membership and share changes so a new player need not wait for two idle periods. */
+	readonly promptMembership?: boolean;
 	/** How much of the room's history its archive on this device keeps (default: the newest, within a budget). */
 	readonly history?: ChatHistoryPolicy | undefined;
 }
@@ -199,6 +201,7 @@ export interface ChatRoomListeners {
 
 // What reopening the open room needs: the same databases, invite and format.
 interface ChatOpenContext {
+	readonly promptMembership: boolean;
 	readonly author: string;
 	readonly objectId: string;
 	/** Whether this author created the room, on its first open and every later one. */
@@ -566,7 +569,12 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 			? undefined
 			: createV3RoomRolloverPolicy({
 					role: context.creator ? "creator" : "member",
-					budget: shippingChatRolloverBudget({ objectId, shares: context.shares, version: context.shareVersion }),
+					budget: shippingChatRolloverBudget({
+						objectId,
+						shares: context.shares,
+						version: context.shareVersion,
+						promptMembership: context.promptMembership,
+					}),
 					// The room parameters' dependency bound (exactCanonicalParametersCarrierBytes below).
 					writerCapacity: {
 						maxDependencies: 16,
@@ -824,6 +832,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 				databaseName,
 				archive: openedArchive,
 				history: options.history,
+				promptMembership: options.promptMembership === true,
 			});
 			// Signed genesis membership selects acquisition, not portable Writer
 			// authority. Recovery and each ordinary operation recheck the native ACL.

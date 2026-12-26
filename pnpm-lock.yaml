@@ -304,6 +304,9 @@ importers:
       '@ts-drp/types':
         specifier: 0.11.0
         version: link:../../packages/types
+      chess.js:
+        specifier: 1.4.0
+        version: 1.4.0
       dompurify:
         specifier: ^3.2.4
         version: 3.2.4
@@ -4147,6 +4150,9 @@ packages:
   check-error@2.1.1:
     resolution: {integrity: sha512-OAlb+T7V4Op9OwdkjmguYRqncdlx5JiofwOAUkmTF+jNdHwzTaTs4sRAGpzLF3oOz5xAyDGrPgeIDFQmDOTiJw==}
     engines: {node: '>= 16'}
+
+  chess.js@1.4.0:
+    resolution: {integrity: sha512-BBJgrrtKQOzFLonR0l+k64A98NLemPwNsCskwb+29bRwobUa4iTm51E1kwGPbWXAcfdDa18nad6vpPPKPWarqw==}
 
   chownr@3.0.0:
     resolution: {integrity: sha512-+IxzY9BZOQd/XuYPRmrvEVjF/nqj5kgT4kEq7VofrDoM1MxoRjEWkrCC3EtLi59TVawxTAn+orJwFQcrqEN1+g==}
@@ -9717,6 +9723,8 @@ snapshots:
   chardet@2.2.0: {}
 
   check-error@2.1.1: {}
+
+  chess.js@1.4.0: {}
 
   chownr@3.0.0: {}
 
