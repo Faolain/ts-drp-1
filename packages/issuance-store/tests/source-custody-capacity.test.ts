@@ -178,9 +178,9 @@ describe("accepted source custody numerical reserve", () => {
 		}
 	);
 	it.each([
-		[64, 256],
-		[1, 16_384],
-		[16, 1_024],
+		[64, 1_024],
+		[1, 65_536],
+		[16, 4_096],
 	])("bounds %i hand-back records of %i operation bytes added by a frontier resolution", (records, operation) => {
 		// Model issuance-image-capacity.qnt (HB, noHandBackReserve): a frontier resolution that hands
 		// operations back must stay within the forecast taken before it, so the reserve covers every

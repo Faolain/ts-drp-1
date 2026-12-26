@@ -22,6 +22,14 @@
 // plan only when every record names owed rows alone (copySettlementSourceAuthorities), so that write must
 // narrow the record (normalizeSettlementSourceAuthorities) exactly like a replacement does.
 //
+// Full hand-back records (a member whose changes keep missing the creator, as when both type without
+// pause): at the window an owed row whose hand-back does not fit stays owed. DEFERALL (the code before
+// fix/richtext-nonstop-typing) let rule R defer it like any other row, install after install: it kept an
+// epoch the recovery certificate stops covering, and it kept a record, so the merge of a newer epoch found
+// no free one and that epoch's rows had no authority later ("original replacement source Writer authority
+// is unavailable"). FIX: rule R defers only once no owed row is past the window or without a record;
+// until then the drain goes on, oldest first.
+//
 // The defect (PRE-FIX): a deferral at plane P+1 leaves epoch-P rows owed at plane P+2, where only kept
 // covers epoch P; a cold reopen clears kept, and the reopen's drain throws.
 // The merge defect (MERGE, cand/int7-c3 before its fix): the records of FIX, but the refused-replay
@@ -32,16 +40,17 @@
 //   neverStuck               - the drain never throws;
 //   coldReopenKeepsAuthority - every owed epoch e has authority: e == P-1, or e in kept, or e in records;
 //   noReclaimWhileOwed (FIX) - every owed epoch below P-1 is recorded, and every record still has owed rows;
-//   recordsBounded           - at most W - 1 = 3 records (the store's maxRecords).
-// PRE-FIX must violate neverStuck (and coldReopenKeepsAuthority); MERGE must violate neverStuck; FIX must
-// satisfy all of them.
+//   recordsBounded           - at most W - 1 = 3 records (the store's maxRecords);
+//   noneOwedPastWindow       - once an install's drain has run, no owed row is past the window.
+// PRE-FIX must violate neverStuck (and coldReopenKeepsAuthority); MERGE must violate neverStuck; DEFERALL
+// must violate neverStuck and noneOwedPastWindow; FIX must satisfy all of them.
 module coldReopenSourceAuthority {
   pure val W = 4
   pure val MAX_P = 8
   pure val MAX_ROWS = 2
   pure val EPOCHS = 2.to(MAX_P)
 
-  var mode: str                 // "fix" | "prefix" | "merge", fixed at init
+  var mode: str                 // "fix" | "prefix" | "merge" | "deferAll", fixed at init
   var plane: int                // P
   var owed: int -> int          // epoch -> owed rows of that epoch still in the plan (durable)
   var kept: Set[int]            // in-memory predecessor authority (cleared by a cold reopen)
@@ -56,6 +65,7 @@ module coldReopenSourceAuthority {
   action init = initWith("fix")
   action initPreFix = initWith("prefix")
   action initMerge = initWith("merge")
+  action initDeferAll = initWith("deferAll")
   // Records are kept by FIX and by MERGE (MERGE differs only in the refused-replay hand-back write).
   val recordsKept = mode != "prefix"
 
@@ -63,25 +73,37 @@ module coldReopenSourceAuthority {
   val owedEpochs = owedOf(owed)
   def hasAuthority(e: int): bool = e == plane - 1 or kept.contains(e) or records.contains(e)
   val allCovered = owedEpochs.forall(e => hasAuthority(e))
+  // The owed epochs rule R may not defer (v3-room mustReplaceNow), at plane p with records r.
+  def mustNow(o: int -> int, r: Set[int], p: int): Set[int] =
+    if (mode == "fix") owedOf(o).filter(e => e <= p - W or not(r.contains(e))) else Set()
 
-  // Install P -> P+1 with n new owed rows of epoch P; rows of epochs <= P+1-W are given back.
-  action installWith(n: int): bool = all {
+  // Install P -> P+1 with n new owed rows of epoch P; rows of epochs <= P+1-W are given back, or stay owed
+  // when the hand-back records are full.
+  action installFull(n: int, full: bool): bool = all {
     not(stuck), not(drainDue), plane < MAX_P,
     val p2 = plane + 1
     val kept2 = kept.union(Set(plane - 1)).filter(e => e > p2 - W)
-    val owed2 = EPOCHS.mapBy(e => if (e == plane) n else if (e <= p2 - W) 0 else owed.get(e))
+    val owed2 = EPOCHS.mapBy(e => if (e == plane) n else if (e <= p2 - W and not(full)) 0 else owed.get(e))
+    val left = owedOf(owed2).intersect(records)
     all {
+      full implies (mode == "fix" or mode == "deferAll"),
       plane' = p2, kept' = kept2, owed' = owed2,
-      records' = if (recordsKept) owedOf(owed2).intersect(records.union(if (n > 0) Set(plane) else Set()))
-                 else records,
+      // The epoch this install closed takes a free record, if there is one.
+      records' = if (not(recordsKept)) records
+                 else if (n > 0 and left.size() < W - 1) left.union(Set(plane)) else left,
       drainDue' = true, stuck' = false, mode' = mode,
     },
   }
-  action install = { nondet n = 0.to(MAX_ROWS).oneOf() installWith(n) }
+  action installWith(n: int): bool = installFull(n, false)
+  action install = {
+    nondet n = 0.to(MAX_ROWS).oneOf()
+    nondet full = Set(false, true).oneOf()
+    installFull(n, full)
+  }
 
   // Rule R defers: nothing is signed this install.
   action drainDefer = all {
-    not(stuck), drainDue,
+    not(stuck), drainDue, mustNow(owed, records, plane) == Set(),
     drainDue' = false,
     mode' = mode, plane' = plane, owed' = owed, kept' = kept, records' = records, stuck' = stuck,
   }
@@ -100,14 +122,16 @@ module coldReopenSourceAuthority {
     mode' = mode, plane' = plane, kept' = kept, stuck' = stuck,
   }
 
-  // Replace one row of the oldest owed epoch, then defer the rest; the last row of e drops e's record.
+  // Replace one row of the oldest owed epoch, then defer the rest if rule R may; the last row of e drops
+  // e's record.
   action drainSome = all {
     not(stuck), drainDue, allCovered, owedEpochs != Set(),
     nondet e = owedEpochs.oneOf()
     val owed2 = owed.set(e, owed.get(e) - 1)
     all {
       owedEpochs.forall(x => x >= e),
-      owed' = owed2, records' = records.intersect(owedOf(owed2)), drainDue' = false,
+      owed' = owed2, records' = records.intersect(owedOf(owed2)),
+      drainDue' = (mustNow(owed2, records.intersect(owedOf(owed2)), plane) != Set()),
       mode' = mode, plane' = plane, kept' = kept, stuck' = stuck,
     },
   }
@@ -125,7 +149,8 @@ module coldReopenSourceAuthority {
       owedEpochs.forall(x => x >= e),
       owed' = if (refusedByStore) owed else owed2,
       records' = if (refusedByStore) records else records.intersect(owedOf(owed2)),
-      stuck' = refusedByStore, drainDue' = false,
+      stuck' = refusedByStore,
+      drainDue' = (mustNow(owed2, records.intersect(owedOf(owed2)), plane) != Set()),
       mode' = mode, plane' = plane, kept' = kept,
     },
   }
@@ -149,9 +174,12 @@ module coldReopenSourceAuthority {
   val noReclaimWhileOwed = recordsKept implies
     (owedEpochs.forall(e => e < plane - 1 implies records.contains(e)) and records.subseteq(owedEpochs))
   // The store's record bound (SETTLEMENT_SOURCE_AUTHORITY_LIMITS.maxRecords = W - 1): the window leaves at
-  // most the epochs P-1, P-2, P-3 owed, so the merge always finds a free slot for the epoch it closed.
+  // most the epochs P-1, P-2, P-3 owed, so the merge finds a free slot for the epoch it closed, unless a
+  // row past the window could not be given back; that install then signs every row without a record.
   val recordsBounded = records.size() <= W - 1
-  val safety = neverStuck and coldReopenKeepsAuthority and noReclaimWhileOwed and recordsBounded
+  val noneOwedPastWindow = drainDue or stuck or owedEpochs.forall(e => e > plane - W)
+  val safety = neverStuck and coldReopenKeepsAuthority and noReclaimWhileOwed and recordsBounded and
+    noneOwedPastWindow
 
   // FIX: owed epoch-2 rows deferred at plane 3, kept at plane 4, then a cold reopen: the record covers them.
   run fixColdReopenAfterDeferralTest =
@@ -195,6 +223,26 @@ module coldReopenSourceAuthority {
   run fixOwnInstallHandBackTest =
     init.then(installWith(1)).then(drainHandBack)
       .then(all { assert(not(stuck) and owedEpochs == Set() and records == Set() and safety), stutter })
+
+  // FIX: the row past the window holds a record, so the newest epoch has none: the drain signs on until
+  // neither is left, then may defer; a cold reopen finds every authority.
+  run fixFullRecordsTest =
+    init.then(installWith(1)).then(drainDefer).then(installWith(1)).then(drainDefer).then(installWith(1))
+      .then(drainDefer).then(installFull(1, true))
+      .then(all { assert(plane == 6 and owedEpochs == Set(2, 3, 4, 5) and records == Set(2, 3, 4)), drainSome })
+      .then(all { assert(owedEpochs == Set(3, 4, 5) and drainDue and not(records.contains(5))), crashReopen })
+      .then(drainSome).then(drainSome)
+      .then(all { assert(owedEpochs == Set(5) and drainDue), drainSome })
+      .then(all { assert(owedEpochs == Set() and not(drainDue) and safety), stutter })
+
+  // DEFERALL: the same installs; the row stays owed past the window, and one install later epoch 5's row
+  // has no authority after a cold reopen: the drain throws.
+  run deferAllFullRecordsStuckTest =
+    initDeferAll.then(installWith(1)).then(drainDefer).then(installWith(1)).then(drainDefer).then(installWith(1))
+      .then(drainDefer).then(installFull(1, true)).then(drainDefer)
+      .then(all { assert(owedEpochs.contains(2) and not(noneOwedPastWindow)), installFull(0, true) })
+      .then(crashReopen).then(all { assert(not(hasAuthority(5))), drainThrow })
+      .then(all { assert(stuck), stutter })
 
   // PRE-FIX without a crash: kept carries epoch 2's authority across the live install.
   run preFixLiveInstallReplacesTest =
