@@ -3893,6 +3893,26 @@ export function bindV3IngressCopyRefusalObserver(sink: object, observer: () => v
 	ingressCopyRefusalObservers.set(sink, observer);
 }
 
+/** What a room does before a received move of the room is journaled, keyed by the plane's admitted sink. */
+const terminalPreparations = new WeakMap<
+	object,
+	(vertex: Parameters<V3TerminalVertexClassifier>[0]["vertex"]) => Promise<void>
+>();
+
+/**
+ * Prepares for a received terminal row before its journal append: a durable row then implies the preparation
+ * is durable too, whenever the process stops. The row is not admitted while its preparation fails; it stays
+ * pending ingress and is offered again.
+ * @param sink - The admitted-vertex sink the room activates its planes with.
+ * @param prepare - Called with the authenticated, authorized row; it may run again for the same row.
+ */
+export function bindV3TerminalPreparation(
+	sink: object,
+	prepare: (vertex: Parameters<V3TerminalVertexClassifier>[0]["vertex"]) => Promise<void>
+): void {
+	terminalPreparations.set(sink, prepare);
+}
+
 function observeIngressCopyRefused(registration: V3PlaneRegistration): void {
 	try {
 		ingressCopyRefusalObservers.get(registration.onAdmittedVertex)?.();
@@ -11020,6 +11040,27 @@ async function handleV3IngressWithSource(
 		releaseOperationReservation(reservation);
 		ingressFailureLog("admission-rejected", "application-state-limit");
 		return false;
+	}
+	if (terminalClassification === "terminal-authorized") {
+		try {
+			await terminalPreparations.get(registration.onAdmittedVertex)?.(authenticated.admitted);
+		} catch (error) {
+			releaseOperationReservation(reservation);
+			retainPendingIngress(
+				registration,
+				evidence,
+				V3Envelope.encode({
+					canonicalPreimage: evidence.exactCanonicalPreimageBytes,
+					signature: evidence.signature,
+				}).finish().byteLength
+			);
+			ingressFailureLog(
+				"admission-rejected",
+				`terminal-preparation:${error instanceof Error ? error.message : "unavailable"}`
+			);
+			resumePendingIngress(registration);
+			return false;
+		}
 	}
 	let maintenanceAdmission: CreatorIssuanceMaintenanceAdmission | undefined;
 	if (!alreadyAccepted && registration.creatorMaintenanceBound) {

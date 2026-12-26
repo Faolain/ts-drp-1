@@ -144,6 +144,7 @@ import {
 	bindV3MissingDependencyRequest,
 	bindV3PlaneWriteBehindPolicy,
 	bindV3RetainedPrefixClosed,
+	bindV3TerminalPreparation,
 	carryV3PendingIngress,
 	consumeV3WriteBehindPublished,
 	deactivateV3LivePlaneJoined,
@@ -5530,9 +5531,6 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		throw new TypeError("v3 room migration activation history is invalid");
 	}
 	let recoveredActivation = recoveredActivations[0];
-	// Whether that move was received by this session, while it opened or installed an epoch: no earlier
-	// session can have created the target's floor then.
-	let activationReceivedHere = false;
 	const acceptedVertices = new Map<string, V3RoomAcceptedVertex>();
 	const acceptedOperationRows = new Map<string, readonly V3RoomAcceptedOperation[] | null>();
 	let projection!: Projection;
@@ -7100,6 +7098,28 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			vertexDigests: before,
 		});
 	};
+	// The new room's floor is made before the move to it is journaled, by the creator and by a member. A
+	// journaled move therefore always has one, and a missing floor is a lost floor, never recreated.
+	const createMigrationTargetFloor = async (
+		rehearsalNonce: Uint8Array,
+		head: V3RoomHead
+	): Promise<Readonly<{ floor: Awaited<ReturnType<V3RoomStorageHost["openRoomHead"]>>; state: V3RoomHeadState }>> => {
+		const scratchDigest = digest(
+			"ts-drp/v3-room-migration-scratch/v1",
+			encodeCanonical({ rehearsalNonce, sourceObjectId: input.objectId, targetObjectId: head.objectId })
+		);
+		const floor = await input.storageHost.openRoomHead(`${migrationScratchDatabaseName(scratchDigest)}--room-head`, {
+			kind: "create",
+		});
+		try {
+			const scope = { objectId: head.objectId, pinnedGenesisAnchorDigest: head.currentAnchorDigest };
+			const existing = await callRoomHeadAuthority(() => floor.read({ scope }), scope);
+			return Object.freeze({ floor, state: existing ?? (await initializeRoomHeadAuthority(floor, scope, head)) });
+		} catch (error) {
+			await floor.close().catch(() => undefined);
+			throw error;
+		}
+	};
 	const createRedirectSession = async (
 		activation: AuthenticatedMigrationActivation
 	): Promise<
@@ -7141,10 +7161,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		const preparedTargetFloor =
 			preparingMigrationTargetFloorScope?.objectId === targetObjectId &&
 			preparingMigrationTargetFloorScope.pinnedGenesisAnchorDigest === targetMaterial.pinnedGenesisAnchorDigest;
-		const targetFloorExpected = (recoveredActivation !== undefined && !activationReceivedHere) || preparedTargetFloor;
-		const targetFloor = await input.storageHost.openRoomHead(`${scratchDatabaseName}--room-head`, {
-			kind: targetFloorExpected ? "reopen" : "create",
-		});
+		// createMigrationTargetFloor made it before the move was journaled: one that is missing now was lost.
+		const targetFloor = await input.storageHost.openRoomHead(`${scratchDatabaseName}--room-head`, { kind: "reopen" });
 		const acquireTargetFloorReservation = targetFloor.acquireNativeReadReservation;
 		const targetFloorOwner =
 			preparedTargetFloor && acquireTargetFloorReservation !== undefined
@@ -7171,20 +7189,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				objectId: targetObjectId,
 				pinnedGenesisAnchorDigest: targetMaterial.pinnedGenesisAnchorDigest,
 			};
-			const existingTargetFloor = await callRoomHeadAuthority(
-				() => targetFloor.read({ scope: targetScope }),
-				targetScope
-			);
-			if (existingTargetFloor === null) {
-				// recoveredActivation is original authenticated journal/replay state,
-				// not a wire flag. Recovery cannot recreate a lost protected floor.
-				if (targetFloorExpected) return roomHeadFailure("D110C_FLOOR_MIGRATION_REQUIRED");
-				await initializeRoomHeadAuthority(targetFloor, targetScope, {
-					objectId: targetObjectId,
-					currentAnchorDigest: targetMaterial.pinnedGenesisAnchorDigest,
-					epoch: 0,
-				});
-			}
+			await readRoomHeadAuthority(targetFloor, targetScope);
 			const acceptedVertices: AdmittedReceivedVertexView[] = [];
 			let callbacksReady = false;
 			let migrationTargetCallbacksReady = false;
@@ -7421,7 +7426,6 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		presentationHook((overlay) => overlay.durableChanged());
 	};
 	const admittedSink = async ({
-		transportSender,
 		vertex,
 	}: Parameters<V3AdmittedVertexSink>[0]): Promise<
 		Readonly<{
@@ -7431,12 +7435,6 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		localOwner?.assertCurrent();
 		if (startupReplay !== undefined) {
 			startupReplay.push(vertex);
-			// A replayed row carries this node as its sender; a received one is delivered once, when first accepted.
-			if (
-				transportSender !== transport?.networkNode.peerId &&
-				Reflect.get(Object(detachedRoomOperation(vertex.operation)), "action") === "migrationActivation"
-			)
-				activationReceivedHere = true;
 			return Object.freeze({ kind: "continue" as const });
 		}
 		try {
@@ -7478,6 +7476,23 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	let ingressRefusedSinceLullRepair = false;
 	bindV3IngressCopyRefusalObserver(admittedSink, () => {
 		ingressRefusedSinceLullRepair = true;
+	});
+	bindV3TerminalPreparation(admittedSink, async (vertex) => {
+		const operation = detachedRoomOperation(vertex.operation);
+		const activation =
+			operation === undefined || migrationActivationAuthority === undefined
+				? undefined
+				: migrationActivationOperation(operation, vertex.author, {
+						...migrationActivationAuthority,
+						anchorDigest: vertex.anchor,
+					});
+		if (activation === undefined) throw new TypeError("v3 room migration activation is invalid");
+		const { floor } = await createMigrationTargetFloor(activation.decision.rehearsalNonce as Uint8Array, {
+			objectId: activation.decision.targetObjectId as string,
+			currentAnchorDigest: activation.targetCreatorInvite.pinnedGenesisAnchorDigest,
+			epoch: 0,
+		});
+		await floor.close();
 	});
 	const readDurableIssuedLineage = async (
 		scope: Readonly<{ author: string; objectId: string }>,
@@ -12494,19 +12509,15 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		let targetFloor: Awaited<ReturnType<V3RoomStorageHost["openRoomHead"]>> | undefined;
 		let publicationEntered = false;
 		try {
-			const openedTargetFloor = await input.storageHost.openRoomHead(`${scratchDatabaseName}--room-head`, {
-				kind: "create",
-			});
-			targetFloor = openedTargetFloor;
 			// Prepare this exact target before the irreversible source activation.
 			// A crash after publication must reopen it, not recreate missing floors.
-			const observed = await callRoomHeadAuthority(() => openedTargetFloor.read({ scope: targetScope }), targetScope);
 			const targetHead = {
 				objectId: targetObjectId,
 				currentAnchorDigest: targetCreatorInvite.pinnedGenesisAnchorDigest,
 				epoch: 0,
 			};
-			const preparedFloor = observed ?? (await initializeRoomHeadAuthority(targetFloor, targetScope, targetHead));
+			const { floor, state: preparedFloor } = await createMigrationTargetFloor(rehearsalNonce, targetHead);
+			targetFloor = floor;
 			if (preparedFloor.pending !== null || !sameRoomHead(preparedFloor.stable, targetHead))
 				return roomHeadFailure("D110C_FLOOR_MISMATCH");
 			if (targetFloor.acquireNativeReadReservation === undefined || targetFloor.readRetirementImage === undefined)

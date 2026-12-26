@@ -2,6 +2,9 @@
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import type { DurableIssuanceOutboxRecord } from "@ts-drp/issuance-store";
 import { type Message, MessageType, V3Envelope } from "@ts-drp/types";
+import { createHash } from "node:crypto";
+import { existsSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { creatorCurrency } from "./fixtures/creator-currency.js";
@@ -506,3 +509,178 @@ it.each([false, true])(
 	},
 	240_000
 );
+
+// The new room's floor is made before the move is journaled. A peer that dies anywhere on the way opens the new
+// room afterwards; one whose floor was made and is gone is refused, since it may have signed there.
+const DEATHS = [
+	"before the new room's floor file",
+	"before the floor file has its row",
+	"before the move is journaled",
+	"before the journaled move opens the floor",
+	"before openAhe",
+	"before openIssuance",
+	"before openJournal",
+] as const;
+
+type Host = Parameters<NonNullable<OpenOptions["host"]>>[0];
+type Floor = Awaited<ReturnType<Host["openRoomHead"]>>;
+
+// A host that fails at `death`, and from then on, as if the process were gone.
+function dying(death: (typeof DEATHS)[number]): Readonly<{
+	host: NonNullable<OpenOptions["host"]>;
+	arm(): void;
+	dead(): boolean;
+}> {
+	let armed = false;
+	let floorMade = false;
+	let dead = false;
+	const at = (point: string): void => {
+		dead ||= armed && point === death;
+		if (dead) throw new Error("the process died here");
+	};
+	return {
+		arm: () => (armed = true),
+		dead: () => dead,
+		host: (host): Host => ({
+			...host,
+			openRoomHead: async (...args): Promise<Floor> => {
+				at(floorMade ? "before the journaled move opens the floor" : "before the new room's floor file");
+				const floor = await host.openRoomHead(...args);
+				return {
+					...floor,
+					create: async (...input): ReturnType<Floor["create"]> => {
+						at("before the floor file has its row");
+						const made = await floor.create(...input);
+						at("before the move is journaled");
+						floorMade = true;
+						return made;
+					},
+				};
+			},
+			...Object.fromEntries(
+				(["openAhe", "openIssuance", "openJournal"] as const).map((open) => [
+					open,
+					(name: string): Promise<unknown> => {
+						at(floorMade && name.includes("-migration--") ? `before ${open}` : "");
+						return host[open](name);
+					},
+				])
+			),
+		}),
+	};
+}
+
+describe.each(DEATHS)("a peer dies %s", (death) => {
+	it.each([0, 1])(
+		"the member opens the new room afterwards (%i rollovers)",
+		async (rollovers) => {
+			const process = dying(death);
+			const room = await openRoom(grid, { host: process.host });
+			await play(room, 1, "member", 2);
+			await play(room, 0, "creator", 3);
+			for (let epoch = 0; epoch < rollovers; epoch++) await rollOver(room);
+			process.arm();
+			const target = await activate(room);
+			room.peers[1].inject(await room.fixture.publishedAfter(0, room.delivered[0]), 0);
+			await expect.poll(process.dead, { timeout: 20_000 }).toBe(true);
+			await room.fixture.stop(room.peers[1].source).catch(() => undefined);
+			room.peers[1] = await openPeer(room.fixture, 1, { reopen: true, onNetwork: recordSends(room.sent[1]) });
+			// The creator's page still serves the old room's rows, the move last.
+			if (room.peers[1].room.objectId !== target)
+				room.peers[1].injectRetained(await room.fixture.publishedAfter(0, room.delivered[0]), 0);
+			await follow(room, target);
+			await expectLive(room, target);
+		},
+		120_000
+	);
+
+	it("the creator opens the new room afterwards", async () => {
+		const process = dying(death);
+		const room = await openRoom(grid);
+		await room.fixture.stop(room.peers[0].source);
+		room.peers[0] = await openPeer(room.fixture, 0, {
+			reopen: true,
+			host: process.host,
+			onNetwork: recordSends(room.sent[0]),
+		});
+		await play(room, 0, "creator", 3);
+		process.arm();
+		await expect(activate(room)).rejects.toThrow();
+		expect(process.dead()).toBe(true);
+		await room.fixture.stop(room.peers[0].source).catch(() => undefined);
+		room.peers[0] = await openPeer(room.fixture, 0, { reopen: true, onNetwork: recordSends(room.sent[0]) });
+		const target = expectedTargetObjectId(room.fixture.objectId, new Uint8Array(32).fill(0x72));
+		if (room.peers[0].room.objectId !== target) await activate(room);
+		await deliver(room, 0);
+		await follow(room, target);
+		await expectLive(room, target);
+	}, 120_000);
+});
+
+it.each([
+	["a member", 1, "before the new room is used"],
+	["a member", 1, "after the new room was used"],
+	["the creator", 0, "after the new room was used"],
+] as const)(
+	"%s (%i) whose new room's floor is lost %s is refused, and no floor is made again",
+	async (_name, index, when) => {
+		const process = dying("before openAhe");
+		let floor = "";
+		const room = await openRoom(grid);
+		await room.fixture.stop(room.peers[index].source);
+		room.peers[index] = await openPeer(room.fixture, index, {
+			reopen: true,
+			onNetwork: recordSends(room.sent[index]),
+			host: (host): Host => {
+				const wrapped = process.host(host);
+				return {
+					...wrapped,
+					openRoomHead: (name, initialization): Promise<Floor> => {
+						floor = createHash("sha256")
+							.update(JSON.stringify(["room-head", name]))
+							.digest("hex");
+						return wrapped.openRoomHead(name, initialization);
+					},
+				};
+			},
+		});
+		await play(room, 0, "creator", 3);
+		if (when === "before the new room is used") {
+			process.arm();
+			await activate(room);
+			room.peers[1].inject(await room.fixture.publishedAfter(0, room.delivered[0]), 0);
+			await expect.poll(process.dead, { timeout: 20_000 }).toBe(true);
+		} else {
+			await expectLive(room, await move(room));
+			await room.peers[index].room.close();
+		}
+		await room.fixture.stop(room.peers[index].source).catch(() => undefined);
+		const file = join(room.fixture.directory, `${floor}.sqlite`);
+		expect(existsSync(file)).toBe(true);
+		for (const suffix of ["", "-wal", "-shm"]) rmSync(`${file}${suffix}`, { force: true });
+		await expect(openPeer(room.fixture, index, { reopen: true })).rejects.toThrow("unable to open database file");
+		expect(existsSync(file)).toBe(false);
+	},
+	120_000
+);
+
+it("a member that cannot make the new room's floor (its disk is full) takes the move once it can", async () => {
+	let full = true;
+	const room = await openRoom(grid, {
+		host: (host): Host => ({
+			...host,
+			openRoomHead: (...args): Promise<Floor> =>
+				full ? Promise.reject(new Error("database or disk is full")) : host.openRoomHead(...args),
+		}),
+	});
+	await play(room, 0, "creator", 3);
+	const target = await activate(room);
+	const rows = await room.fixture.publishedAfter(0, room.delivered[0]);
+	room.peers[1].inject(rows, 0);
+	await new Promise((resolve) => setTimeout(resolve, 1_000));
+	expect(room.peers[1].room.objectId).not.toBe(target);
+	full = false;
+	room.peers[1].injectRetained(rows, 0);
+	await follow(room, target);
+	await expectLive(room, target);
+}, 120_000);

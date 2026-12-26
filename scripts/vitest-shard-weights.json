@@ -836,7 +836,7 @@
 		"tests/move-baseline-golden-native.test.ts": 0,
 		"tests/move-trace-native.test.ts": 0,
 		"tests/moved-room-issuance-retirement-native.test.ts": 15,
-		"tests/moved-rows-carried-once-native.test.ts": 250,
+		"tests/moved-rows-carried-once-native.test.ts": 330,
 		"tests/native-directory-census-held-lock.test.ts": 0,
 		"tests/node-readback-fence-red.test.ts": 3.7,
 		"tests/node-room-db-watermark-lull-native.test.ts": 43.6,

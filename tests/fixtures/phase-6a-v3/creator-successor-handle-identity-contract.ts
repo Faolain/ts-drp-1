@@ -47,6 +47,7 @@ export const D108D1A_V3_LIVE_EXPORTS = Object.freeze([
 	"bindV3MissingDependencyRequest",
 	"bindV3PlaneWriteBehindPolicy",
 	"bindV3RetainedPrefixClosed",
+	"bindV3TerminalPreparation",
 	"captureV3LocalSettlementFloor",
 	"captureV3LocalSettlementPolicy",
 	"carryV3PendingIngress",
