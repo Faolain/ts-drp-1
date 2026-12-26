@@ -35,7 +35,7 @@ it("co-located recovery-pool maintenance defers its host turns behind an in-flig
 	};
 	// Recipient pool maintenance host turns, by resume time. Test-only async context
 	// marks every checkpoint created inside the recipient pool maintenance call.
-	const resumes: number[] = [];
+	const resumes: { readonly at: number; readonly released: number }[] = [];
 	const walk = new AsyncLocalStorage<true>();
 	const maintain = creatorAdoption.maintainCreatorRecipientRecoveryPool;
 	vi.spyOn(creatorAdoption, "maintainCreatorRecipientRecoveryPool").mockImplementation((input) =>
@@ -49,6 +49,11 @@ it("co-located recovery-pool maintenance defers its host turns behind an in-flig
 	vi.spyOn(creatorAdoption, "prepareCreatorRecipientRecoveryPoolStep").mockImplementation((input) =>
 		walk.run(true, () => prepareStep(input))
 	);
+	// A turn that waited out the idle window or the hard bound runs on purpose: a slow machine has more of those.
+	const released = (): number => {
+		const { idle, bound } = cooperativeWork.readBackgroundLaneCounts();
+		return idle + bound;
+	};
 	const createCheckpoint = cooperativeWork.createWorkCheckpoint;
 	vi.spyOn(cooperativeWork, "createWorkCheckpoint").mockImplementation(() => {
 		const background = walk.getStore() === true;
@@ -57,7 +62,7 @@ it("co-located recovery-pool maintenance defers its host turns behind an in-flig
 			const turn = checkpoint();
 			if (!background || turn === undefined) return turn;
 			return turn.then(() => {
-				resumes.push(performance.timeOrigin + performance.now());
+				resumes.push({ at: performance.timeOrigin + performance.now(), released: released() });
 			});
 		};
 	});
@@ -117,18 +122,24 @@ it("co-located recovery-pool maintenance defers its host turns behind an in-flig
 				(attempt) =>
 					attempt.role === 0 && attempt.outcome === "accepted" && attempt.phase.endsWith("maintenance-overlap")
 			)
-			.map((attempt) => ({
-				epoch: record.epoch,
-				issueMs: Math.round(attempt.completedAt - attempt.startedAt),
-				backgroundTurns: resumes.filter((at) => at > attempt.startedAt && at < attempt.completedAt).length,
-			}));
+			.map((attempt) => {
+				const during = resumes.filter(({ at }) => at > attempt.startedAt && at < attempt.completedAt);
+				const before = resumes.findLast(({ at }) => at <= attempt.startedAt)?.released ?? 0;
+				return {
+					epoch: record.epoch,
+					issueMs: Math.round(attempt.completedAt - attempt.startedAt),
+					backgroundTurns: during.length,
+					released: (during.at(-1)?.released ?? before) - before,
+				};
+			});
 	});
 	console.log("FOREGROUND_PRIORITY", JSON.stringify({ measured, recipientMaintenanceTurns: resumes.length }));
 	// The scenario is real: the Writer's pool maintenance ran and took host turns,
 	// and overlapped creator issues in at least two epochs.
 	expect(resumes.length).toBeGreaterThan(20);
 	expect(measured.length).toBeGreaterThanOrEqual(2);
-	// One background span may already be runnable when the issue registers, and an
-	// idle window or the hard bound may release one more; never one per creator yield.
-	for (const issue of measured) expect(issue.backgroundTurns, `epoch ${issue.epoch}`).toBeLessThanOrEqual(2);
+	// One background span may already be runnable when the issue registers, and one more may start as it
+	// ends; besides those only the idle window and the hard bound release any, never a creator yield.
+	for (const issue of measured)
+		expect(issue.backgroundTurns - issue.released, `epoch ${issue.epoch}`).toBeLessThanOrEqual(2);
 }, 600_000);
