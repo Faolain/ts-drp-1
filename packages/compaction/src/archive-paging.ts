@@ -6,7 +6,7 @@ import {
 	readArchiveSegmentWithDescriptor,
 	verifyAndDecodeArchiveIndexEntry,
 } from "./archive.js";
-import { EMPTY_MERKLE_ROOT } from "./ct-merkle.js";
+import { EMPTY_MERKLE_ROOT, inclusionPrefixRoots } from "./ct-merkle.js";
 import type { InclusionProof } from "./types.js";
 
 const DIGEST = /^[0-9a-f]{64}$/u;
@@ -250,13 +250,21 @@ export type VerifiedArchivePageErrorCode =
 	| "ARCHIVE_UNCOMMITTED"
 	| "ARCHIVE_PROOF_INVALID";
 
+/** The archive roots a page's inclusion proof commits to: over all leaves before it, and including it. */
+export type ArchivePrefixRoots = Readonly<{ before: string; through: string }>;
+
 export type VerifiedArchivePageResult =
-	| Readonly<{ ok: true; page: VerifiedArchivePage }>
+	| Readonly<{ ok: true; page: VerifiedArchivePage; prefix: ArchivePrefixRoots }>
 	| Readonly<{ ok: false; code: VerifiedArchivePageErrorCode; detail: string }>;
 
 export type VerifiedArchiveContentPageResult =
-	| Readonly<{ ok: true; page: VerifiedArchiveContentPage }>
+	| Readonly<{ ok: true; page: VerifiedArchiveContentPage; prefix: ArchivePrefixRoots }>
 	| Readonly<{ ok: false; code: VerifiedArchivePageErrorCode; detail: string }>;
+
+function archivePrefixRoots(verified: UntrustedArchivePageResponse): ArchivePrefixRoots {
+	const { before, through } = inclusionPrefixRoots(verified.exactCanonicalEntryBytes, verified.proof);
+	return Object.freeze({ before: hex(before), through: hex(through) });
+}
 
 /**
  * Fetches one archived segment leaf from an untrusted source and verifies BOTH:
@@ -397,7 +405,7 @@ export async function fetchVerifiedArchivePage(
 			records,
 			transferredBytes: Math.max(measuredBytes, reportedBytes),
 		});
-		return Object.freeze({ ok: true, page });
+		return Object.freeze({ ok: true, page, prefix: archivePrefixRoots(candidate) });
 	} catch (cause) {
 		return Object.freeze({
 			ok: false,
@@ -546,7 +554,7 @@ export async function fetchVerifiedArchiveContentPage(
 			signatureChunkDigests,
 			transferredBytes: Math.max(measuredBytes, reportedBytes),
 		});
-		return Object.freeze({ ok: true, page });
+		return Object.freeze({ ok: true, page, prefix: archivePrefixRoots(candidate) });
 	} catch (cause) {
 		return Object.freeze({
 			ok: false,
@@ -692,7 +700,7 @@ export type VerifiedArchivePageViewResult<TValue = unknown> =
 	  }>
 	| Readonly<{
 			ok: false;
-			code: VerifiedArchivePageErrorCode | "ARCHIVE_NOT_BOOTSTRAPPED";
+			code: VerifiedArchivePageErrorCode | "ARCHIVE_NOT_BOOTSTRAPPED" | "ARCHIVE_ROOT_NOT_EXTENDED";
 			detail: string;
 	  }>;
 
@@ -702,6 +710,8 @@ export interface VerifiedArchivePagerStats {
 	readonly floor: ColdJoinPinFloor;
 	readonly cachedPageCount: number;
 	readonly cachedLeafIndices: readonly number[];
+	/** Pages proven under an earlier root and not yet under `pin`. They count towards `maxCachePages`. */
+	readonly carriedLeafIndices: readonly number[];
 	readonly maxCachePages: number;
 	readonly totalRequests: number;
 	readonly downloadedPages: number;
@@ -710,10 +720,29 @@ export interface VerifiedArchivePagerStats {
 	readonly transferredBytes: number;
 }
 
+export interface ArchivePagerBootstrapOptions {
+	/**
+	 * Carries the pages held over to a new root instead of dropping them. They are served again only after a
+	 * `continuesHeld` page has proven that the new archive extends the one they were proven in. Without this, any
+	 * page still carried is dropped too.
+	 */
+	readonly carryHeld?: boolean | undefined;
+}
+
+export interface ArchivePagerGetOptions {
+	/**
+	 * This page directly follows the newest one held in the walk. If pages are carried over from an earlier root, its
+	 * proof must show that they are in the current one; otherwise they are dropped with ARCHIVE_ROOT_NOT_EXTENDED.
+	 */
+	readonly continuesHeld?: boolean | undefined;
+}
+
 export interface VerifiedArchivePager<TValue = unknown> {
-	bootstrap(offeredPin: ColdJoinArchivePin): ColdJoinPinResult;
+	bootstrap(offeredPin: ColdJoinArchivePin, options?: ArchivePagerBootstrapOptions): ColdJoinPinResult;
 	applyOverlay(mutation: ArchiveOverlayMutation<TValue>): void;
-	getPage(leafIndex: number): Promise<VerifiedArchivePageViewResult<TValue>>;
+	getPage(leafIndex: number, options?: ArchivePagerGetOptions): Promise<VerifiedArchivePageViewResult<TValue>>;
+	/** Every page held, cached or carried, through the current overlay. Fetches nothing. */
+	heldItems(): ReadonlyMap<number, readonly ResolvedArchivedItem<TValue>[]>;
 	inspect(): VerifiedArchivePagerStats;
 }
 
@@ -741,16 +770,94 @@ export type VerifiedArchiveContentPageViewResult<TValue = unknown> =
 	  }>
 	| Readonly<{
 			ok: false;
-			code: VerifiedArchivePageErrorCode | "ARCHIVE_NOT_BOOTSTRAPPED";
+			code: VerifiedArchivePageErrorCode | "ARCHIVE_NOT_BOOTSTRAPPED" | "ARCHIVE_ROOT_NOT_EXTENDED";
 			detail: string;
 	  }>;
 
 export interface VerifiedArchiveContentPager<TValue = unknown> {
-	bootstrap(offeredPin: ColdJoinArchivePin): ColdJoinPinResult;
+	bootstrap(offeredPin: ColdJoinArchivePin, options?: ArchivePagerBootstrapOptions): ColdJoinPinResult;
 	applyOverlay(mutation: ArchiveOverlayMutation<TValue>): void;
-	getPage(leafIndex: number): Promise<VerifiedArchiveContentPageViewResult<TValue>>;
+	getPage(leafIndex: number, options?: ArchivePagerGetOptions): Promise<VerifiedArchiveContentPageViewResult<TValue>>;
+	/** Every page held, cached or carried, through the current overlay. Fetches nothing. */
+	heldItems(): ReadonlyMap<number, readonly ResolvedArchivedItem<TValue>[]>;
 	inspect(): VerifiedArchivePagerStats;
 }
+
+interface HeldPage<TPage> {
+	readonly page: TPage;
+	readonly prefix: ArchivePrefixRoots;
+}
+
+/**
+ * The pages a pager holds, at most `maxPages` in all: `cached` ones are proven under the active root, `carried` ones
+ * under an earlier one. Both maps keep insertion order; delete + set makes a page the most recently used.
+ */
+class HeldPages<TPage extends VerifiedArchivePage | VerifiedArchiveContentPage> {
+	readonly cached = new Map<number, HeldPage<TPage>>();
+	carried: Readonly<{ pin: ColdJoinArchivePin; pages: Map<number, HeldPage<TPage>> }> | null = null;
+
+	constructor(private readonly maxPages: number) {}
+
+	// The pager moves from one pin to the next. Every cached page stays proven under the active one.
+	repin(previous: ColdJoinArchivePin | null, next: ColdJoinArchivePin, carry: boolean): void {
+		if (!carry) this.carried = null;
+		if (previous === null || previous.archiveIndexRoot === next.archiveIndexRoot) return;
+		// Pages of a root that was itself never connected to the carried ones stay behind.
+		if (carry) this.carried ??= { pin: previous, pages: new Map(this.cached) };
+		this.cached.clear();
+	}
+
+	// Moves the carried pages under `pin`, if `next`, proven under `pin`, shows that they are in its archive: the
+	// root over all leaves before `next` is the very root the carried pages were proven in.
+	connect(next: HeldPage<TPage>, pin: ColdJoinArchivePin): boolean {
+		if (this.carried === null) return true;
+		const { pin: earlier, pages } = this.carried;
+		const { leafIndex } = next.page;
+		const known =
+			leafIndex === earlier.archiveIndexSize ? earlier.archiveIndexRoot : pages.get(leafIndex - 1)?.prefix.through;
+		this.carried = null;
+		if (known !== next.prefix.before) {
+			this.cached.clear();
+			return false;
+		}
+		const newer = [...this.cached];
+		this.cached.clear();
+		const { archiveIndexRoot, archiveIndexSize } = pin;
+		for (const [index, { page, prefix }] of pages) {
+			if (index >= leafIndex) continue;
+			const moved: TPage = { ...page, archiveIndexRoot, archiveIndexSize };
+			this.cached.set(index, { page: Object.freeze(moved) as TPage, prefix });
+		}
+		for (const [index, held] of newer) this.touch(index, held);
+		return true;
+	}
+
+	touch(leafIndex: number, held: HeldPage<TPage>): void {
+		this.cached.delete(leafIndex);
+		this.cached.set(leafIndex, held);
+	}
+
+	// Strictly enforces the bound by evicting the least recently used page BEFORE inserting (G1/G21).
+	insert(leafIndex: number, held: HeldPage<TPage>): void {
+		this.cached.delete(leafIndex);
+		this.carried?.pages.delete(leafIndex);
+		while (this.cached.size + (this.carried?.pages.size ?? 0) >= this.maxPages) {
+			const oldest = this.carried?.pages.size ? this.carried.pages : this.cached;
+			oldest.delete(oldest.keys().next().value as number);
+		}
+		this.cached.set(leafIndex, held);
+	}
+
+	all(): readonly TPage[] {
+		return [...(this.carried?.pages.values() ?? []), ...this.cached.values()].map(({ page }) => page);
+	}
+}
+
+const ROOT_NOT_EXTENDED = Object.freeze({
+	ok: false as const,
+	code: "ARCHIVE_ROOT_NOT_EXTENDED" as const,
+	detail: "the certified archive does not contain the pages loaded before",
+});
 
 /**
  * Bounded LRU Merkle-verified content-only demand-paging client optimized for `schemaVersion: 2`
@@ -788,7 +895,7 @@ export function createVerifiedArchiveContentPager<TValue = unknown>(
 	let floor: ColdJoinPinFloor = initialFloor;
 	let activePin: ColdJoinArchivePin | null = null;
 	let overlay: ReadonlyMap<string, ArchiveOverlayEntry<TValue>> = new Map();
-	const cache = new Map<number, VerifiedArchiveContentPage>();
+	const held = new HeldPages<VerifiedArchiveContentPage>(options.maxCachePages);
 	let totalRequests = 0;
 	let downloadedPages = 0;
 	let cacheHits = 0;
@@ -796,12 +903,10 @@ export function createVerifiedArchiveContentPager<TValue = unknown>(
 	let transferredBytes = 0;
 
 	return Object.freeze({
-		bootstrap(offeredPin: ColdJoinArchivePin): ColdJoinPinResult {
+		bootstrap(offeredPin: ColdJoinArchivePin, { carryHeld = false } = {}): ColdJoinPinResult {
 			const result = verifyColdJoinPin({ offered: offeredPin, floor });
 			if (!result.ok) return result;
-			if (activePin !== null && activePin.archiveIndexRoot !== result.pin.archiveIndexRoot) {
-				cache.clear();
-			}
+			held.repin(activePin, result.pin, carryHeld);
 			floor = result.nextFloor;
 			activePin = result.pin;
 			return result;
@@ -811,7 +916,10 @@ export function createVerifiedArchiveContentPager<TValue = unknown>(
 			overlay = applyArchiveOverlayMutation(overlay, mutation);
 		},
 
-		async getPage(leafIndex: number): Promise<VerifiedArchiveContentPageViewResult<TValue>> {
+		async getPage(
+			leafIndex: number,
+			{ continuesHeld = false } = {}
+		): Promise<VerifiedArchiveContentPageViewResult<TValue>> {
 			if (activePin === null) {
 				return Object.freeze({
 					ok: false,
@@ -827,10 +935,11 @@ export function createVerifiedArchiveContentPager<TValue = unknown>(
 				});
 			}
 			const pinSnapshot = activePin;
-			const cached = cache.get(leafIndex);
-			if (cached !== undefined && cached.archiveIndexRoot === pinSnapshot.archiveIndexRoot) {
-				cache.delete(leafIndex);
-				cache.set(leafIndex, cached);
+			const hit = held.cached.get(leafIndex);
+			if (hit !== undefined) {
+				if (continuesHeld && !held.connect(hit, pinSnapshot)) return ROOT_NOT_EXTENDED;
+				const cached = hit.page;
+				held.touch(leafIndex, hit);
 				cacheHits++;
 				const exposed = cloneVerifiedArchiveContentPage(cached);
 				const items = resolveArchivedPageWithOverlay({
@@ -866,16 +975,8 @@ export function createVerifiedArchiveContentPager<TValue = unknown>(
 			}
 			downloadedPages++;
 			transferredBytes += fetched.page.transferredBytes;
-			if (cache.has(leafIndex)) {
-				cache.delete(leafIndex);
-			} else {
-				while (cache.size >= options.maxCachePages) {
-					const oldestKey = cache.keys().next().value;
-					if (oldestKey === undefined) break;
-					cache.delete(oldestKey);
-				}
-			}
-			cache.set(leafIndex, fetched.page);
+			if (continuesHeld && !held.connect(fetched, pinSnapshot)) return ROOT_NOT_EXTENDED;
+			held.insert(leafIndex, { page: fetched.page, prefix: fetched.prefix });
 			const exposed = cloneVerifiedArchiveContentPage(fetched.page);
 			const items = resolveArchivedPageWithOverlay({
 				page: cloneVerifiedArchiveContentPage(fetched.page),
@@ -890,13 +991,27 @@ export function createVerifiedArchiveContentPager<TValue = unknown>(
 			});
 		},
 
+		heldItems(): ReadonlyMap<number, readonly ResolvedArchivedItem<TValue>[]> {
+			return new Map(
+				held.all().map((page) => [
+					page.leafIndex,
+					resolveArchivedPageWithOverlay({
+						page: cloneVerifiedArchiveContentPage(page),
+						overlay,
+						extract: options.extract,
+					}),
+				])
+			);
+		},
+
 		inspect(): VerifiedArchivePagerStats {
 			return Object.freeze({
 				bootstrapped: activePin !== null,
 				pin: activePin,
 				floor,
-				cachedPageCount: cache.size,
-				cachedLeafIndices: Object.freeze([...cache.keys()]),
+				cachedPageCount: held.cached.size,
+				cachedLeafIndices: Object.freeze([...held.cached.keys()]),
+				carriedLeafIndices: Object.freeze([...(held.carried?.pages.keys() ?? [])]),
 				maxCachePages: options.maxCachePages,
 				totalRequests,
 				downloadedPages,
@@ -924,6 +1039,9 @@ function cloneVerifiedArchiveContentPage(page: VerifiedArchiveContentPage): Veri
 	});
 }
 
+/**
+ *
+ */
 export function createVerifiedArchivePager<TValue = unknown>(
 	options: VerifiedArchivePagerOptions<TValue>
 ): VerifiedArchivePager<TValue> {
@@ -955,8 +1073,7 @@ export function createVerifiedArchivePager<TValue = unknown>(
 	let floor: ColdJoinPinFloor = initialFloor;
 	let activePin: ColdJoinArchivePin | null = null;
 	let overlay: ReadonlyMap<string, ArchiveOverlayEntry<TValue>> = new Map();
-	// Map preserves insertion order; delete + set promotes hits to MRU, keys().next() is LRU.
-	const cache = new Map<number, VerifiedArchivePage>();
+	const held = new HeldPages<VerifiedArchivePage>(options.maxCachePages);
 	let totalRequests = 0;
 	let downloadedPages = 0;
 	let cacheHits = 0;
@@ -964,13 +1081,10 @@ export function createVerifiedArchivePager<TValue = unknown>(
 	let transferredBytes = 0;
 
 	return Object.freeze({
-		bootstrap(offeredPin: ColdJoinArchivePin): ColdJoinPinResult {
+		bootstrap(offeredPin: ColdJoinArchivePin, { carryHeld = false } = {}): ColdJoinPinResult {
 			const result = verifyColdJoinPin({ offered: offeredPin, floor });
 			if (!result.ok) return result;
-			if (activePin !== null && activePin.archiveIndexRoot !== result.pin.archiveIndexRoot) {
-				// Re-pinning to a new archive root clears cached pages so every cached page stays proven under activePin.
-				cache.clear();
-			}
+			held.repin(activePin, result.pin, carryHeld);
 			floor = result.nextFloor;
 			activePin = result.pin;
 			return result;
@@ -980,7 +1094,7 @@ export function createVerifiedArchivePager<TValue = unknown>(
 			overlay = applyArchiveOverlayMutation(overlay, mutation);
 		},
 
-		async getPage(leafIndex: number): Promise<VerifiedArchivePageViewResult<TValue>> {
+		async getPage(leafIndex: number, { continuesHeld = false } = {}): Promise<VerifiedArchivePageViewResult<TValue>> {
 			if (activePin === null) {
 				return Object.freeze({
 					ok: false,
@@ -996,11 +1110,12 @@ export function createVerifiedArchivePager<TValue = unknown>(
 				});
 			}
 			const pinSnapshot = activePin;
-			const cached = cache.get(leafIndex);
-			if (cached !== undefined && cached.archiveIndexRoot === pinSnapshot.archiveIndexRoot) {
+			const hit = held.cached.get(leafIndex);
+			if (hit !== undefined) {
+				if (continuesHeld && !held.connect(hit, pinSnapshot)) return ROOT_NOT_EXTENDED;
+				const cached = hit.page;
 				// LRU touch: move to MRU position without network fetch.
-				cache.delete(leafIndex);
-				cache.set(leafIndex, cached);
+				held.touch(leafIndex, hit);
 				cacheHits++;
 				return Object.freeze({
 					ok: true,
@@ -1033,18 +1148,8 @@ export function createVerifiedArchivePager<TValue = unknown>(
 
 			downloadedPages++;
 			transferredBytes += fetched.page.transferredBytes;
-
-			// Strictly enforce MAX_CACHE_PAGES via LRU eviction BEFORE inserting (G1/G21).
-			if (cache.has(leafIndex)) {
-				cache.delete(leafIndex);
-			} else {
-				while (cache.size >= options.maxCachePages) {
-					const oldestKey = cache.keys().next().value;
-					if (oldestKey === undefined) break;
-					cache.delete(oldestKey);
-				}
-			}
-			cache.set(leafIndex, fetched.page);
+			if (continuesHeld && !held.connect(fetched, pinSnapshot)) return ROOT_NOT_EXTENDED;
+			held.insert(leafIndex, { page: fetched.page, prefix: fetched.prefix });
 
 			return Object.freeze({
 				ok: true,
@@ -1054,13 +1159,22 @@ export function createVerifiedArchivePager<TValue = unknown>(
 			});
 		},
 
+		heldItems(): ReadonlyMap<number, readonly ResolvedArchivedItem<TValue>[]> {
+			return new Map(
+				held
+					.all()
+					.map((page) => [page.leafIndex, resolveArchivedPageWithOverlay({ page, overlay, extract: options.extract })])
+			);
+		},
+
 		inspect(): VerifiedArchivePagerStats {
 			return Object.freeze({
 				bootstrapped: activePin !== null,
 				pin: activePin,
 				floor,
-				cachedPageCount: cache.size,
-				cachedLeafIndices: Object.freeze([...cache.keys()]),
+				cachedPageCount: held.cached.size,
+				cachedLeafIndices: Object.freeze([...held.cached.keys()]),
+				carriedLeafIndices: Object.freeze([...(held.carried?.pages.keys() ?? [])]),
 				maxCachePages: options.maxCachePages,
 				totalRequests,
 				downloadedPages,
