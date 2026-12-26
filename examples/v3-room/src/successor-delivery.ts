@@ -3,7 +3,9 @@ import type {
 	V3RoomCreatorCurrencyEvidence,
 	V3RoomCreatorMemberView,
 	V3RoomCurrencyStatement,
+	V3RoomHistoryStorageStatus,
 	V3RoomSession,
+	V3RoomStorageFullReason,
 } from "@ts-drp/node/v3-room";
 import { Message, MessageType } from "@ts-drp/types";
 
@@ -57,6 +59,11 @@ import { observeV3DeliveryBind, observeV3RolloverStage } from "./worker-observat
  *   transport could not deliver is retried after VIEW_RETRY_MS. The transport's own first
  *   connection attempts failing everywhere (initialReach "unreachable") with nobody connected is
  *   reported to the room. Asking continues until the room stops watching.
+ * - A creator that cannot save new messages (its room's `historyStorage`) tells the peers it knows, and tells
+ *   them when it can again. Each member's pull says what that member believes, and the creator answers only if it
+ *   is wrong: a lost or late notice, a new member and a restarted creator all correct themselves on the next
+ *   pull, which comes sooner (V3_ROOM_STORAGE_POLL_MS) while a member believes the creator is full. A member
+ *   takes it from the creator's peer only.
  *
  * Size: `/drp/message` and the creator-successor material protocol do not run on limited (relayed)
  * connections, so a member reachable only over a relay waits for a direct connection, as live
@@ -68,6 +75,8 @@ import { observeV3DeliveryBind, observeV3RolloverStage } from "./worker-observat
 export const V3_ROOM_SUCCESSOR_OFFER_MAX_BYTES = 120 * 1024;
 /** A member's slow poll for the creator's latest offer. */
 export const V3_ROOM_SUCCESSOR_POLL_MS = 15_000;
+/** The same poll while the creator said that it cannot save new messages. */
+export const V3_ROOM_STORAGE_POLL_MS = 5_000;
 const REQUEST_MIN_INTERVAL_MS = 1_000;
 const ANSWER_MIN_INTERVAL_MS = 500;
 const SEND_DEADLINE_MS = 10_000;
@@ -79,6 +88,7 @@ const PULL_RETRY_MS = [1_000, 2_000, 4_000, 8_000] as const;
 const OFFER_KIND = "ts-drp-v3-successor-offer";
 const REQUEST_KIND = "ts-drp-v3-successor-offer-request";
 const CURRENCY_KIND = "ts-drp-v3-room-currency";
+const STORAGE_KIND = "ts-drp-v3-room-creator-storage";
 const VIEW_REQUEST_KIND = "ts-drp-v3-room-creator-view-request";
 const VIEW_KIND = "ts-drp-v3-room-creator-view";
 const VIEW_RESEND_MS = 1_000;
@@ -91,7 +101,11 @@ const VIEW_ASKS_PER_PEER = 3;
 // authors and the member dropped the frame unread. Room for 1,024 authors (AUTHOR_SV_V2_MAX_AUTHORS).
 const FRAME_LIMITS = { maxBytes: V3_ROOM_SUCCESSOR_OFFER_MAX_BYTES, maxDepth: 3, maxItems: 16_384 };
 const OFFER_KEYS = ["cut", "kind", "manifest", "qc", "successorEpoch", "trust", "version"];
-const REQUEST_KEYS = ["epoch", "kind", "version"];
+const REQUEST_KEYS = ["epoch", "full", "kind", "version"];
+/** What is full at the creator, or "" when nothing is. */
+type StorageNotice = V3RoomStorageFullReason | "";
+const STORAGE_NOTICES: readonly unknown[] = ["", "device-storage", "history-limit"] satisfies StorageNotice[];
+const STORAGE_KEYS = ["full", "kind", "version"];
 const CURRENCY_KEYS = ["anchorDigest", "epoch", "frontiers", "kind", "objectId", "version"];
 const VIEW_REQUEST_KEYS = ["kind", "version"];
 const VIEW_KEYS = ["anchor", "kind", "objectId", "version", "vertex"];
@@ -234,6 +248,8 @@ export type V3RoomSuccessorDeliveryStats = Readonly<{
 	currencyConfirmed: number;
 	/** Creator: pulls from a member behind a successor the room adopted with no offer published for it. */
 	behind: number;
+	/** Creator: notices sent about its storage, on a change and to members that believed otherwise. */
+	storageNotices: number;
 }>;
 
 export interface V3RoomSuccessorDeliveryHooks {
@@ -243,13 +259,23 @@ export interface V3RoomSuccessorDeliveryHooks {
 	 */
 	onMemberBehind?(): void;
 	onInstalled?(epoch: number): void;
+	/** Member: the creator's storage became full, or has room again. */
+	onCreatorStorage?(status: V3RoomHistoryStorageStatus): void;
 	onRefused?(error: unknown): void;
 	onError?(error: unknown): void;
 }
 
 type DeliveryRoom = Pick<V3RoomSession, "authority" | "connectedPeers" | "installCreatorSuccessor"> &
 	Partial<
-		Pick<V3RoomSession, "currencyStatement" | "confirmCurrent" | "localIssueCurrency" | "creatorCurrencyEvidence">
+		Pick<
+			V3RoomSession,
+			| "currencyStatement"
+			| "confirmCurrent"
+			| "localIssueCurrency"
+			| "creatorCurrencyEvidence"
+			| "historyStorage"
+			| "onHistoryStorage"
+		>
 	>;
 
 export interface V3RoomSuccessorDelivery {
@@ -270,6 +296,8 @@ export interface V3RoomSuccessorDelivery {
 	 * rollover policy's `creatorReachable`: with no creator a member cannot follow or settle.
 	 */
 	creatorReachable(): boolean;
+	/** Whether the creator can save new messages, as it last said (a creator: always "ready"; its room knows). */
+	creatorStorage(): V3RoomHistoryStorageStatus;
 	/** Settles when no install is running or queued (tests and orderly shutdown). */
 	idle(): Promise<void>;
 	stats(): V3RoomSuccessorDeliveryStats;
@@ -293,7 +321,8 @@ function encodeOffer(offer: V3RoomSuccessorOffer, successorEpoch: number): Uint8
 
 type Frame =
 	| Readonly<{ kind: "offer"; offer: V3RoomSuccessorOffer; successorEpoch: number; bytes: Uint8Array }>
-	| Readonly<{ kind: "request"; epoch: number }>
+	| Readonly<{ kind: "request"; epoch: number; full: StorageNotice }>
+	| Readonly<{ kind: "storage"; full: StorageNotice }>
 	| Readonly<{ kind: "currency"; statement: V3RoomCurrencyStatement }>
 	| Readonly<{ kind: "view-request" }>
 	| Readonly<{ kind: "view"; evidence: V3RoomCreatorCurrencyEvidence }>;
@@ -399,10 +428,12 @@ function decodeFrame(bytes: Uint8Array): Frame | undefined {
 	if (record.kind === VIEW_REQUEST_KIND && keys === VIEW_REQUEST_KEYS.join(",")) return { kind: "view-request" };
 	if (record.kind === VIEW_KIND && keys === VIEW_KEYS.join(",")) return decodeView(record);
 	if (record.kind === REQUEST_KIND && keys === REQUEST_KEYS.join(",")) {
-		return Number.isSafeInteger(record.epoch) && Number(record.epoch) >= 0
-			? { kind: "request", epoch: Number(record.epoch) }
+		return Number.isSafeInteger(record.epoch) && Number(record.epoch) >= 0 && STORAGE_NOTICES.includes(record.full)
+			? { kind: "request", epoch: Number(record.epoch), full: record.full as StorageNotice }
 			: undefined;
 	}
+	if (record.kind === STORAGE_KIND && keys === STORAGE_KEYS.join(","))
+		return STORAGE_NOTICES.includes(record.full) ? { kind: "storage", full: record.full as StorageNotice } : undefined;
 	if (record.kind !== OFFER_KIND || keys !== OFFER_KEYS.join(",")) return undefined;
 	const { cut, qc, trust, manifest, successorEpoch } = record;
 	if (
@@ -482,6 +513,7 @@ export function createV3RoomSuccessorDelivery(
 		currencyAnswered: 0,
 		currencyConfirmed: 0,
 		behind: 0,
+		storageNotices: 0,
 		lastError: undefined as string | undefined,
 	};
 	// Creator.
@@ -506,6 +538,7 @@ export function createV3RoomSuccessorDelivery(
 	let pollTimer: ReturnType<typeof setTimeout> | undefined;
 	let pullRetryTimer: ReturnType<typeof setTimeout> | undefined;
 	let pullFailures = 0;
+	let creatorFull: StorageNotice = "";
 	const failed: { bytes: Uint8Array; retryAt: number; failures: number }[] = [];
 	const unsubscribe: (() => void)[] = [];
 
@@ -554,26 +587,41 @@ export function createV3RoomSuccessorDelivery(
 		if (now - requestedAt < REQUEST_MIN_INTERVAL_MS) return;
 		requestedAt = now;
 		stats.requested++;
-		void send(creatorPeer, encodeCanonical({ kind: REQUEST_KIND, version: 1, epoch: epoch() }, FRAME_LIMITS)).then(
-			(sent) => {
-				if (closed) return;
-				if (sent) {
-					pullFailures = 0;
-					return;
-				}
-				pullFailures++;
-				pullRetry();
+		void send(
+			creatorPeer,
+			encodeCanonical({ kind: REQUEST_KIND, version: 1, epoch: epoch(), full: creatorFull }, FRAME_LIMITS)
+		).then((sent) => {
+			if (closed) return;
+			if (sent) {
+				pullFailures = 0;
+				return;
 			}
-		);
+			pullFailures++;
+			pullRetry();
+		});
 	};
 	const poll = (): void => {
 		if (closed) return;
-		pollTimer = setTimeout(() => {
-			pollTimer = undefined;
-			request();
-			poll();
-		}, pollMs);
+		pollTimer = setTimeout(
+			() => {
+				pollTimer = undefined;
+				request();
+				poll();
+			},
+			creatorFull === "" ? pollMs : Math.min(pollMs, V3_ROOM_STORAGE_POLL_MS)
+		);
 	};
+	// Creator: what its own room says now.
+	const ownStorage = (): StorageNotice => {
+		const status = room?.historyStorage?.();
+		return status?.state === "full" ? status.reason : "";
+	};
+	const tellStorage = (peerId: string): void => {
+		stats.storageNotices++;
+		void send(peerId, encodeCanonical({ kind: STORAGE_KIND, version: 1, full: ownStorage() }, FRAME_LIMITS));
+	};
+	const storageStatus = (full: StorageNotice): V3RoomHistoryStorageStatus =>
+		Object.freeze(full === "" ? { state: "ready" as const } : { state: "full" as const, reason: full });
 
 	const backoffOf = (bytes: Uint8Array): (typeof failed)[number] | undefined =>
 		failed.find((entry) => compareBytes(entry.bytes, bytes) === 0);
@@ -737,6 +785,7 @@ export function createV3RoomSuccessorDelivery(
 				return;
 			}
 			remember(sender);
+			if (frame.full !== ownStorage()) tellStorage(sender);
 			if (frame.epoch < epoch() && (latest?.successorEpoch ?? 0) < epoch()) {
 				stats.behind++;
 				try {
@@ -782,6 +831,20 @@ export function createV3RoomSuccessorDelivery(
 			} else if (currency !== undefined) {
 				stats.currencyAnswered++;
 				void send(sender, currency);
+			}
+			return;
+		}
+		if (frame.kind === "storage") {
+			if (role !== "member" || sender !== creatorPeer || frame.full === creatorFull) return;
+			creatorFull = frame.full;
+			if (pollTimer !== undefined) {
+				clearTimeout(pollTimer);
+				poll();
+			}
+			try {
+				hooks.onCreatorStorage?.(storageStatus(creatorFull));
+			} catch (error) {
+				report(error);
 			}
 			return;
 		}
@@ -903,6 +966,12 @@ export function createV3RoomSuccessorDelivery(
 			if (role === "creator") {
 				for (const [peerId, bytes] of early) receive(peerId, bytes);
 				early.clear();
+				const stop = selected.onHistoryStorage?.(() => {
+					for (const peerId of selected.connectedPeers()) remember(peerId);
+					const connected = new Set(channel.peers());
+					for (const peerId of known) if (connected.has(peerId)) tellStorage(peerId);
+				});
+				if (stop !== undefined) unsubscribe.push(stop);
 			} else {
 				unsubscribe.push(channel.listen(receive));
 				unsubscribe.push(
@@ -940,6 +1009,7 @@ export function createV3RoomSuccessorDelivery(
 		request,
 		creatorReachable: (): boolean =>
 			role === "creator" || (!closed && creatorPeer !== undefined && channel.peers().includes(creatorPeer)),
+		creatorStorage: (): V3RoomHistoryStorageStatus => storageStatus(creatorFull),
 		idle: async (): Promise<void> => {
 			while (installing !== undefined) await installing;
 		},

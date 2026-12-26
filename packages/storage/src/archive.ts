@@ -1,3 +1,5 @@
+import type { ArchiveKeptRange } from "./archive-retention.js";
+
 /** Archive-tier capacity is a local custody policy, not shared operation validity or a hard-memory target. */
 export interface ArchiveStorageCapacity {
 	readonly maxArtifactBytes: number;
@@ -74,6 +76,8 @@ export interface ArchiveCapacityPromise {
 export interface ArchiveStorageStatus {
 	readonly maxControlByteLength: number;
 	readonly position: ArchiveIndexPosition;
+	/** The oldest segment still stored; older ones were deleted on purpose (`trim`), never lost. */
+	readonly kept: ArchiveKeptRange;
 	readonly storedArtifactBytes: number;
 	readonly storedArtifacts: number;
 	readonly storedArtifactMetadataBytes: number;
@@ -91,11 +95,14 @@ export interface ArchiveIndexPageEntry {
 
 export interface ArchiveStorageRead {
 	readonly position: ArchiveIndexPosition;
+	/** The oldest segment still stored. Fixed while this read is open: nothing is deleted under a reader. */
+	readonly kept: ArchiveKeptRange;
 	/** O(log index size) native frontier, checked under this same reserved current-position read. */
 	readIndexFrontier(): Promise<Readonly<{ size: number; peaks: readonly (Uint8Array | null)[] }>>;
 	/** Bounded local lookup; metadata is not authentication or portable authority. */
 	lookupArtifact(digest: string): Promise<ArchiveArtifactRef>;
 	readArtifact(ref: ArchiveArtifactRef): Promise<Uint8Array>;
+	/** Kept leaves only, in order: the first page of an archive that deleted old ones starts at `kept`. */
 	readIndexPage(
 		input: Readonly<{ afterLeafIndex: number | null; limit: number }>
 	): Promise<readonly ArchiveIndexPageEntry[]>;
@@ -103,8 +110,18 @@ export interface ArchiveStorageRead {
 	release(): Promise<void>;
 }
 
+export interface ArchiveTrimResult {
+	readonly deletedSegments: number;
+	readonly kept: ArchiveKeptRange;
+	/** The headroom is not restored yet: call again. */
+	readonly more: boolean;
+}
+
 /**
- * One object-scoped immutable archive tier. No method deletes artifacts.
+ * One object-scoped archive tier: stored segments are immutable, and either kept or deleted whole.
+ * Only the oldest are ever deleted, only by a store opened with `whenFull: "delete-oldest"`, and never the last
+ * completed append (its close may still have to read it again) or a pending one. One deletion is one durable
+ * transaction, which removes the segments with their index entries and moves `kept` past them.
  * Completion/readback and mechanical CAS are NOT source authentication,
  * portable authority, a certified Cut, retrievability, or permission to prune.
  */
@@ -132,5 +149,11 @@ export interface ArchiveStorage {
 		input: Readonly<{ intentDigest: string; expected: ArchiveIndexPosition }>
 	): Promise<ArchiveIndexPosition>;
 	acquireRead(expected: ArchiveIndexPosition): Promise<ArchiveStorageRead>;
+	/**
+	 * Restores the archive's headroom ahead of need, by one bounded batch. A store that keeps everything, or that
+	 * has room, does nothing. The caller runs it in the background; a reservation that still does not fit deletes
+	 * what it needs itself.
+	 */
+	trim(): Promise<ArchiveTrimResult>;
 	close(): Promise<void>;
 }

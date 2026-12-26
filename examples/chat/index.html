@@ -6,6 +6,7 @@
 		<title>DRP - Chat</title>
 		<link rel="stylesheet" href="styles.css" />
 		<style>
+			#keepEverythingRow[hidden],
 			#chatInviteRow[hidden],
 			#membershipPanel[hidden] {
 				display: none;
@@ -13,6 +14,7 @@
 			#authorId {
 				word-break: break-all;
 			}
+			#storageNotice:not(:empty),
 			#shareWarning:not(:empty) {
 				overflow-wrap: anywhere;
 				padding: 0.75rem;
@@ -99,6 +101,11 @@
 			<button id="createRoom" disabled>Create Room</button>
 		</div>
 		<div id="chatStatus" role="status" aria-label="Chat connection status">Starting configured chat…</div>
+		<label id="keepEverythingRow">
+			<input id="keepEverything" type="checkbox" />
+			New room: keep all history on this device. Otherwise the oldest history is deleted once it uses 128 MB.
+		</label>
+		<div id="storageNotice" role="alert"></div>
 		<div id="shareWarning" role="alert"></div>
 		<div id="membershipPanel" class="control-panel" hidden>
 			<input

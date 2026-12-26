@@ -134,7 +134,7 @@ export default defineRoomWorkerApp<ChatWorkerInit>({
 		};
 		const ready: ChatWorkerReady = { peerId: node.networkNode.peerId, view: room.view(), session: summary() };
 		const commands: ChatWorkerCommands = {
-			open: (operation, invite) => room.open(operation, invite),
+			open: (operation, invite, options) => room.open(operation, invite, options),
 			loadOlderArchivePage: room.loadOlderArchivePage,
 			privacy: room.privacy,
 			send: room.send,

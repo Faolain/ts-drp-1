@@ -536,7 +536,7 @@ describe("Phase 7a.1 Browser IndexedDB ArchiveStorage", () => {
 		await expect(openBrowserArchive(dbName, "create")).rejects.toThrow(/EMPTY_STORE|CREATE/);
 		await expect(openBrowserArchive(dbName, "reopen", CAPACITY, "creator:foreign")).rejects.toThrow(/MISMATCH/);
 		await expect(
-			openBrowserArchive(dbName, "reopen", { ...CAPACITY, maxTotalEncodedBytes: CAPACITY.maxTotalEncodedBytes + 1 })
+			openBrowserArchive(dbName, "reopen", { ...CAPACITY, maxReadHandles: CAPACITY.maxReadHandles + 1 })
 		).rejects.toThrow(/MISMATCH/);
 
 		// Tamper with a stored artifact's bytes directly in IndexedDB -> read & next append fail closed
@@ -607,8 +607,9 @@ describe("Phase 7a.1 Browser IndexedDB ArchiveStorage", () => {
 
 		const read = await browser.acquireRead(committed);
 		expect(await read.readArtifact(firstArtifact.ref)).toEqual(firstArtifact.bytes);
-		await expect(browser.acquireRead(committed)).rejects.toThrow(/CAPACITY|BUSY/);
+		const next = browser.acquireRead(committed);
 		await read.release();
+		await (await next).release(); // The next reader waited for its turn.
 		await expect(read.check()).rejects.toThrow(/REVOKED/);
 		await browser.close();
 		await expect(browser.inspect()).rejects.toThrow(/CLOSED/);

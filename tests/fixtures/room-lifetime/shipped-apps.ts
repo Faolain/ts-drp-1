@@ -6,8 +6,10 @@ import type * as CanvasModule from "../../../examples/canvas/src/canvas-room.js"
 import type * as ChatModule from "../../../examples/chat/src/chat-room.js";
 import type { V3RoomSession } from "../../../examples/v3-room/src/index.js";
 import { DRPNode } from "../../../packages/node/src/index.js";
+import { createBrowserArchiveStorage } from "../../../packages/storage-browser/src/archive.js";
 import { createNodeRoomHeadAuthority } from "../../../packages/storage-node/src/room-head.js";
 import { createNodeV3RoomStorageHost } from "../../../packages/storage-node/src/v3-room-host.js";
+import { ROLLING } from "../rolling-archive/room.js";
 import { sqliteDirectoryFileCensus } from "../track-m-apps/app-long-room.js";
 
 /**
@@ -22,6 +24,26 @@ export const SHIPPED_APPS = ["grid", "canvas", "chat", "threejs-arena", "richtex
 export type ShippedApp = (typeof SHIPPED_APPS)[number];
 
 type Session = V3RoomSession<unknown>;
+
+/**
+ * Chat's creator archive as its page opens it, with the smallest budget: the shipped one fills only after thousands
+ * of epochs, and here its deletion must be seen to keep up.
+ * @param scope - The room and its database.
+ * @returns The archive and the segment limits it was built with.
+ */
+async function openSmallChatArchive(
+	scope: Readonly<{ databaseName: string; objectId: string; pinnedGenesisAnchorDigest: string }>
+): Promise<unknown> {
+	const { CHAT_ARCHIVE_DEFAULT_LIMITS } = await import("../../../examples/chat/src/archive-history.js");
+	const store = await createBrowserArchiveStorage({
+		...scope,
+		databaseName: `${scope.databaseName}-archive`,
+		initialization: "create",
+		capacity: ROLLING.capacity,
+		whenFull: ROLLING.whenFull,
+	});
+	return { store, limits: CHAT_ARCHIVE_DEFAULT_LIMITS, schemaVersion: 2 };
+}
 
 /** Filled by the `@ts-drp/example-v3-room` mock of the test file (its storage host is replaced). */
 export interface RoomWiring {
@@ -203,6 +225,7 @@ export async function openShippedRoom(app: ShippedApp, root: string, wiring: Roo
 				publishSuccessor: silent,
 				readWriterReplica: () => false,
 				markWriterReplica: silent,
+				openCreatorArchive: () => openSmallChatArchive as never,
 			},
 			{ view: silent, status: silent }
 		);

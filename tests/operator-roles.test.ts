@@ -1,7 +1,11 @@
 import type { SignedArchiveAvailabilityReceipt } from "@ts-drp/compaction";
 import {
+	ARCHIVE_WIRE_REQUEST_PREFIX,
 	ARCHIVE_WIRE_RESPONSE_PREFIX,
+	type ArchiveSegmentFetchResult,
+	type ArchiveSegmentTransport,
 	createHttpArchiveMirrorTransport,
+	decodeArchiveWireRequest,
 	decodeArchiveWireResponse,
 	encodeArchiveWireRequest,
 	encodeArchiveWireResponse,
@@ -152,6 +156,112 @@ it("mirrors verified segments across restart and releases only with authenticate
 		expect((await maintenance.observe("b")).usableRollbackIds).toEqual(["b", "c"]);
 		db.close();
 	} finally {
+		upstream.close();
+		await host.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+it("mirrors and releases an archive longer than one epoch's segment limit whose oldest epochs were deleted", async () => {
+	const FIRST_KEPT = 3;
+	const fixture = await buildArchiveFixture(6, 4);
+	const { archiveRootDigest, archiveIndexSize, blobs } = fixture;
+	expect(archiveIndexSize).toBeGreaterThan(LIMITS.maxSegments);
+	const manifest = {
+		objectId: ROOM_ID,
+		archiveRootDigest,
+		archiveIndexSize,
+		revision: 1,
+		epoch: 5,
+		lastArchivedOrdinal: 23,
+	};
+	const segment = (leafIndex: number): ArchiveSegmentFetchResult => {
+		const blob = blobs[leafIndex];
+		return leafIndex < FIRST_KEPT
+			? { status: "no-longer-kept", reason: "deleted" }
+			: { ...blob, status: "ok", merkleProof: blob.proof, transferredBytes: blob.byteLength };
+	};
+	const upstream = createServer((request, response) => {
+		void (async (): Promise<void> => {
+			const url = new URL(request.url ?? "", "http://127.0.0.1");
+			const body = Buffer.concat(await request.toArray());
+			const asked =
+				request.method === "POST"
+					? decodeArchiveWireRequest(new Uint8Array(body).subarray(ARCHIVE_WIRE_REQUEST_PREFIX.length))
+					: undefined;
+			const leaf = asked?.kind === "segment" ? asked.leafIndex : Number(url.searchParams.get("leaf"));
+			response.end(
+				encodeArchiveWireResponse({
+					kind: "segment",
+					requestId: asked?.requestId ?? "a".repeat(16),
+					result: segment(leaf),
+				}).subarray(asked === undefined ? ARCHIVE_WIRE_RESPONSE_PREFIX.length : 0)
+			);
+		})();
+	});
+	upstream.listen(0, "127.0.0.1");
+	await once(upstream, "listening");
+	const dir = mkdtempSync(join(tmpdir(), "mirror-"));
+	const file = join(dir, "subscription.json");
+	const upstreamUrl = `http://127.0.0.1:${(upstream.address() as { port: number }).port}`;
+	writeFileSync(file, JSON.stringify({ manifest, limits: LIMITS, upstream: upstreamUrl, fromEpoch: 0, ttlMs: 60_000 }));
+	const host = await main(["node", "drp", "mirror", "--data-dir", dir, "--subscription", file, "--health-port", "0"]);
+	const baseUrl = `http://127.0.0.1:${host.port}`;
+	const db = new DatabaseSync(join(dir, "release.sqlite"));
+	try {
+		await expect
+			.poll(async () => ((await (await fetch(`${baseUrl}/health`)).json()) as { ready: boolean }).ready)
+			.toBe(true);
+		const mirrored = createHttpArchiveMirrorTransport({ baseUrl });
+		expect(await mirrored.getManifest({ objectId: ROOM_ID })).toMatchObject({ firstKeptLeafIndex: FIRST_KEPT });
+		const ask = (leafIndex: number): ReturnType<typeof mirrored.getSegment> =>
+			mirrored.getSegment({ objectId: ROOM_ID, archiveRootDigest, archiveIndexSize, leafIndex });
+		expect((await ask(FIRST_KEPT - 1)).status).toBe("no-longer-kept");
+		expect((await ask(FIRST_KEPT)).status).toBe("ok");
+		const receipt = JSON.parse(await (await fetch(`${baseUrl}/receipt`, { method: "POST" })).text(), (key, value) =>
+			["signature", "mirrorPublicKey", "exactCanonicalPayloadBytes"].includes(key)
+				? new Uint8Array(Buffer.from(value as string, "base64"))
+				: (value as unknown)
+		) as SignedArchiveAvailabilityReceipt;
+		expect(receipt.payload.segmentCount).toBe(archiveIndexSize - FIRST_KEPT);
+		const maintenance = createSqliteRollbackMaintenance(db, 1, () => ({
+			availabilityPolicyDigest: rollbackPolicyDigest(1),
+			manifest,
+			epoch: 0,
+			headEpoch: 8,
+			fromEpoch: 0,
+			certified: true,
+			headRevision: 1,
+			storageRevision: 1,
+			generationRevision: 1,
+			policyRevision: 1,
+			usableRollbackIds: ["a", "b", "c", "d"],
+			unreconciledReserveEpochs: [],
+			minMirrorReceipts: 1,
+			receiptTtlMs: 60_000,
+			mirrors: new Map([[receipt.payload.mirrorPeerId, { publicKey: receipt.mirrorPublicKey, transport: mirrored }]]),
+		}));
+		const release = (generationId: string, firstKeptLeafIndex: number): Promise<string> => {
+			const local: ArchiveSegmentTransport = {
+				getManifest: () =>
+					Promise.resolve({ ...manifest, ...(firstKeptLeafIndex === 0 ? {} : { firstKeptLeafIndex }) }),
+				getSegment: ({ leafIndex }) => {
+					const { proof, byteLength, ...blob } = blobs[leafIndex];
+					return Promise.resolve({ ...blob, status: "ok", merkleProof: proof, transferredBytes: byteLength });
+				},
+			};
+			return releaseRollbackGeneration(
+				{ local, limits: LIMITS, current: () => ({ objectId: ROOM_ID, epoch: 8, root: archiveRootDigest }) },
+				{ generationId, receipts: [receipt], maintenance }
+			);
+		};
+		// The archive here still keeps an epoch the mirror does not: its only copy must not be released.
+		expect(await release("a", FIRST_KEPT - 1)).toBe("RECEIPT_INVALID");
+		expect(await release("a", FIRST_KEPT)).toBe("RELEASED");
+		// The mirror may keep more than this archive.
+		expect(await release("b", FIRST_KEPT + 2)).toBe("RELEASED");
+	} finally {
+		db.close();
 		upstream.close();
 		await host.close();
 		rmSync(dir, { recursive: true, force: true });
