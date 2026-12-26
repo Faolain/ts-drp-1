@@ -347,6 +347,57 @@ it.each([
 	240_000
 );
 
+it.each([0, 1])(
+	"blocks placed again in the epoch of the move keep the place the zone shows, and nobody sends them again (%i rollovers before)",
+	async (rollovers) => {
+		const room = await openRoom(grid);
+		const [creator, member] = room.peers;
+		for (let epoch = 0; epoch < rollovers; epoch++) {
+			await play(room, 0, "creators", 1);
+			await play(room, 1, "members", 1);
+			await play(room, 0, "both", 1);
+			await rollOver(room);
+		}
+		for (const at of [3, 4]) await play(room, 0, "creators", at);
+		await play(room, 1, "members", 5);
+		await play(room, 0, "members", 6);
+		for (const at of [7, 8, 7]) await play(room, 1, "back", at);
+		// Both place the same block without having seen the other's: the room's order, the same for both, decides.
+		await creator.room.issue(grid.operation("both", 10));
+		await member.room.issue(grid.operation("both", 11));
+		await deliver(room, 0);
+		await deliver(room, 1);
+		const placed = (both: number): string[] => ["back@7", `both@${both}`, "creators@4", "members@6"];
+		await expect.poll(() => grid.shown(member)).toEqual(grid.shown(creator));
+		const expected = grid.shown(creator);
+		expect([placed(10), placed(11)]).toContainEqual(expected);
+		const target = await move(room);
+		expect(memberSent(room, target)).toEqual([]);
+		for (const peer of room.peers) expect(grid.shown(peer)).toEqual(expected);
+		await expectLive(room, target);
+		await reload(room);
+		expect(memberSent(room, target)).toEqual(["after-member@20"]);
+		for (const peer of room.peers) expect(grid.shown(peer)).toEqual(expect.arrayContaining(expected));
+	},
+	240_000
+);
+
+it("a member placed its block twice, and twice more unsent: the new zone shows the last one", async () => {
+	const room = await openRoom(grid);
+	for (const at of [3, 4]) await play(room, 1, "block", at);
+	for (const at of [6, 7]) await room.peers[1].room.issue(grid.operation("block", at));
+	const target = await move(room);
+	const sent = memberSent(room, target);
+	expect(sent.at(-1)).toBe("block@7");
+	expect(new Set(sent).size).toBe(sent.length);
+	expect(sent.filter((each) => !["block@6", "block@7"].includes(each))).toEqual([]);
+	await expectLive(room, target);
+	for (const peer of room.peers) expect(grid.shown(peer)).toContain("block@7");
+	await reload(room);
+	expect(memberSent(room, target)).toEqual([...sent, "after-member@20"]);
+	for (const peer of room.peers) expect(grid.shown(peer)).toContain("block@7");
+}, 240_000);
+
 it.each([1, 2])(
 	"a member away during the last %i rollovers and the move: accepted rows stay, the unsent one is sent once",
 	async (missed) => {

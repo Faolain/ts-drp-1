@@ -3178,6 +3178,8 @@ it.each([false, true])(
 		}
 		const oldContextOperation = fixture.outcome(room, "source-current");
 		await room.issue(oldContextOperation);
+		// A block placed again beside the trade: it moves where it was last, and the trade once.
+		for (const x of [1, 2]) await room.issue({ action: "placeBlock", id: "placed-again", kind: "stone", x, y: 1 });
 		const expectedOutcomes = encodeCanonical(Reflect.get(room.projection(), "outcomes"));
 		const sourceState = required(fixture.application.migration).canonicalStateBytes(room.projection());
 		const nonce = new Uint8Array(32).fill(inherited ? 0x73 : 0x72);
@@ -3197,6 +3199,7 @@ it.each([false, true])(
 		).toMatchObject({ activated: true });
 		expect(room.objectId).toBe(targetObjectId);
 		expect(encodeCanonical(Reflect.get(room.projection(), "outcomes"))).toEqual(expectedOutcomes);
+		expect(room.projection()).toMatchObject({ blocks: [{ id: "placed-again", x: 2, y: 1 }] });
 		const targetState = required(fixture.application.migration).canonicalStateBytes(room.projection());
 		await expect(room.issue(oldContextOperation)).rejects.toThrow();
 		expect(required(fixture.application.migration).canonicalStateBytes(room.projection())).toEqual(targetState);

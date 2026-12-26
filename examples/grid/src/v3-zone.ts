@@ -2423,18 +2423,15 @@ function prepareZoneMigration(
 	kernel: ZoneStateKernel,
 	exactCanonicalSourceStateBytes?: Uint8Array
 ): V3RoomMigrationProjection {
-	const blocks = new Map<string, ZoneBlock>();
+	// An id may be placed more than once: the zone's own fold, whose result moves, keeps its last placement.
 	for (const row of operations) {
 		const action = Reflect.get(row.operation, "action");
 		if (action === "commit-outcome-v1") {
 			verifiedOutcomeCarrier(row.operation);
 			continue;
 		}
-		if (action !== "placeBlock") continue;
-		const block = kernel.blockForOperation(row.operation);
-		if (block === undefined) throw new TypeError("v3 zone migration block is invalid");
-		if (blocks.has(block.id)) throw new TypeError("v3 zone migration identity conflicts");
-		blocks.set(block.id, block);
+		if (action === "placeBlock" && kernel.blockForOperation(row.operation) === undefined)
+			throw new TypeError("v3 zone migration block is invalid");
 	}
 	const projection =
 		exactCanonicalSourceStateBytes === undefined
