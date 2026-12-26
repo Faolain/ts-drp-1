@@ -41,6 +41,7 @@ import { nativeWriterBusyError, nativeWriterHeld, nativeWriterWaits } from "./in
 import { acquireSnapshotDependencyLock } from "./internal/snapshot-dependency-lock.js";
 import { connectionRevision, HeldRevision } from "./internal/sqlite-revision.js";
 import { cachedStatement } from "./internal/sqlite-statement-cache.js";
+import { enterWalMode } from "./internal/sqlite-wal.js";
 
 const SCHEMA =
 	"CREATE TABLE room_head (id INTEGER PRIMARY KEY CHECK(id = 1), image BLOB NOT NULL CHECK(length(image) <= 16384)) STRICT";
@@ -318,7 +319,7 @@ export function createNodeRoomHeadAuthority(
 				))
 		)
 			throw new Error("ROOM_HEAD_UNSUPPORTED_SCHEMA");
-		if (initialization.kind !== "reopen") database.exec("PRAGMA journal_mode=WAL");
+		if (initialization.kind !== "reopen") enterWalMode(database);
 		if (cachedStatement(database, "PRAGMA journal_mode").get()?.journal_mode !== "wal")
 			throw new Error("ROOM_HEAD_UNSUPPORTED_DURABILITY");
 		database.exec("PRAGMA synchronous=FULL");

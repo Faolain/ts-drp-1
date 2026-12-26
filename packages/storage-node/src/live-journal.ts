@@ -148,6 +148,7 @@ import {
 	configuredStatement as rawConfiguredStatement,
 	iterationStatement as rawIterationStatement,
 } from "./internal/sqlite-statement-cache.js";
+import { enterWalMode } from "./internal/sqlite-wal.js";
 
 export { journalResidualImageCounts, type JournalResidualImageCounts } from "./internal/journal-residual-image.js";
 
@@ -314,7 +315,6 @@ function dataVersion(database: DatabaseSync): number {
 }
 
 function admit(database: DatabaseSync, initialization: "create" | "reopen" = "create"): void {
-	database.exec("PRAGMA busy_timeout=1000");
 	database.exec("PRAGMA synchronous=FULL");
 	const initial = nativeLocalSessionSchemaRows(
 		database,
@@ -352,7 +352,7 @@ function admit(database: DatabaseSync, initialization: "create" | "reopen" = "cr
 		});
 	if (fresh || legacy || currentV2 || currentV3) {
 		database.exec("PRAGMA page_size=4096");
-		if (String(scalar(database, "PRAGMA journal_mode=WAL")).toLowerCase() !== "wal") {
+		if (enterWalMode(database) !== "wal") {
 			throw new Error("durability-unavailable");
 		}
 		database.exec("BEGIN IMMEDIATE");
@@ -361,36 +361,40 @@ function admit(database: DatabaseSync, initialization: "create" | "reopen" = "cr
 				database,
 				configuredStatement(database, "SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name").all()
 			);
-			if (scalar(database, "PRAGMA user_version") !== version || JSON.stringify(locked) !== JSON.stringify(initial))
-				throw new Error("unsupported-schema");
-			if (fresh) {
-				database.exec(SCOPES_DDL);
-				database.exec(ENTRIES_DDL);
-			}
-			if (!fresh && !currentV3) database.exec("ALTER TABLE scopes ADD COLUMN closed_membership_bytes BLOB");
-			if (currentV2 || currentV3) database.exec("ALTER TABLE retirement_controls ADD COLUMN plan_record BLOB");
-			if (!currentV2 && !currentV3) {
-				database.exec(RETIREMENT_DDL);
-				for (const trigger of RETIREMENT_TRIGGERS) database.exec(trigger.sql);
-			}
-			if (currentV2 || currentV3) {
-				// Finish each bounded point read before rewriting that same WITHOUT ROWID
-				// record. An open table iterator can revisit the rewritten payload.
-				const old = configuredStatement(
-					database,
-					"SELECT object_id, CASE WHEN typeof(record)='blob' AND length(record)<=? THEN record ELSE NULL END AS record FROM retirement_controls WHERE object_id>? ORDER BY object_id LIMIT 1"
-				);
-				let priorObjectId = "";
-				for (;;) {
-					const row = old.get(LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES, priorObjectId);
-					if (row === undefined) break;
-					const control = decodeJournalRetirementControl(row.record);
-					if (control.objectId !== row.object_id) throw new Error("store-poisoned");
-					writeRetirementControl(database, control);
-					priorObjectId = control.objectId;
+			const lockedVersion = scalar(database, "PRAGMA user_version");
+			// Another process may have brought the file to the current schema first; the check below covers its result.
+			if (lockedVersion !== 4) {
+				if (lockedVersion !== version || JSON.stringify(locked) !== JSON.stringify(initial))
+					throw new Error("unsupported-schema");
+				if (fresh) {
+					database.exec(SCOPES_DDL);
+					database.exec(ENTRIES_DDL);
 				}
+				if (!fresh && !currentV3) database.exec("ALTER TABLE scopes ADD COLUMN closed_membership_bytes BLOB");
+				if (currentV2 || currentV3) database.exec("ALTER TABLE retirement_controls ADD COLUMN plan_record BLOB");
+				if (!currentV2 && !currentV3) {
+					database.exec(RETIREMENT_DDL);
+					for (const trigger of RETIREMENT_TRIGGERS) database.exec(trigger.sql);
+				}
+				if (currentV2 || currentV3) {
+					// Finish each bounded point read before rewriting that same WITHOUT ROWID
+					// record. An open table iterator can revisit the rewritten payload.
+					const old = configuredStatement(
+						database,
+						"SELECT object_id, CASE WHEN typeof(record)='blob' AND length(record)<=? THEN record ELSE NULL END AS record FROM retirement_controls WHERE object_id>? ORDER BY object_id LIMIT 1"
+					);
+					let priorObjectId = "";
+					for (;;) {
+						const row = old.get(LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES, priorObjectId);
+						if (row === undefined) break;
+						const control = decodeJournalRetirementControl(row.record);
+						if (control.objectId !== row.object_id) throw new Error("store-poisoned");
+						writeRetirementControl(database, control);
+						priorObjectId = control.objectId;
+					}
+				}
+				database.exec("PRAGMA user_version=4");
 			}
-			database.exec("PRAGMA user_version=4");
 			database.exec("COMMIT");
 		} catch (error) {
 			try {
@@ -1597,13 +1601,16 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 		}
 	});
 	try {
-		if (!roomMode)
+		if (!roomMode) {
+			// Before the first statement that reads the file: another process may be opening it for the first time.
+			database.exec("PRAGMA busy_timeout=1000");
 			enforceNativeLocalSessionFile(
 				database,
 				`${filename}.drp-live-journal-v1.sqlite`,
 				session,
 				initialization !== "reopen"
 			);
+		}
 		database.function("journal_retirement_allows", (objectId, epoch, anchorDigest) => {
 			if (
 				typeof objectId !== "string" ||
