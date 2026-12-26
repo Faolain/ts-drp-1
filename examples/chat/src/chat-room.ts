@@ -40,6 +40,7 @@ import {
 	createChatArchiveHistoryClient,
 	loadOlderChatPage,
 	mergeChatArchiveWithLiveWindow,
+	olderChatPageNotice,
 	openChatCreatorArchive,
 } from "./archive-history";
 import { openShippingChatCatalogs, type ShippingChatCatalog } from "./chat-catalogs";
@@ -943,15 +944,10 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 			mayStillCome: () =>
 				room === selected && !closing && (isAdmin() || mirror !== undefined || selected.connectedPeers().length > 0),
 		});
-		if (!loaded.ok)
-			return loaded.code === "ARCHIVE_NO_OLDER_PAGES"
-				? "No older pages"
-				: loaded.code === "ARCHIVE_NO_LONGER_KEPT"
-					? "Older messages are no longer kept: the room keeps its newest history only."
-					: loaded.detail;
 		if (room !== selected || closing) return "Room closed";
+		// Also without an older page: newer ones may have been loaded before it.
 		await publish();
-		return "Merkle verified · page " + loaded.leafIndex;
+		return olderChatPageNotice(loaded);
 	};
 	return {
 		presence,

@@ -570,4 +570,40 @@ export class CompactMerkleAccumulator {
 	}
 }
 
+/**
+ * Derives the two earlier trees that a verified inclusion proof commits to: the audit path's left siblings are
+ * exactly the peaks over all leaves before the proven one. A later tree that proves leaf `n` with the root a reader
+ * knew at size `n` therefore extends that reader's tree, leaf by leaf.
+ * @param input - Leaf bytes that verifyInclusion accepted with this proof.
+ * @param proof - The accepted inclusion proof.
+ * @returns The root over the leaves before the proven one, and the root that also includes it.
+ */
+export function inclusionPrefixRoots(
+	input: Uint8Array | ArrayBuffer,
+	proof: InclusionProof
+): Readonly<{ before: Uint8Array; through: Uint8Array }> {
+	const { auditPath, leafIndex, treeSize } = proof;
+	const left: Uint8Array[] = [];
+	let fn = leafIndex;
+	let sn = treeSize - 1;
+	for (const sibling of auditPath) {
+		if (fn % 2 === 1 || fn === sn) {
+			left.push(sibling);
+			while (fn % 2 === 0 && fn !== 0) {
+				fn = Math.floor(fn / 2);
+				sn = Math.floor(sn / 2);
+			}
+		}
+		fn = Math.floor(fn / 2);
+		sn = Math.floor(sn / 2);
+	}
+	const peaks: Array<Uint8Array | null> = [];
+	for (let rest = leafIndex; rest > 0; rest = Math.floor(rest / 2)) {
+		peaks.push(rest % 2 === 1 ? (left.shift() ?? null) : null);
+	}
+	if (left.length > 0) throw new RangeError("audit path does not match its leaf index");
+	const prefix = new CompactMerkleAccumulator({ peaks, size: leafIndex });
+	return { before: prefix.root(), through: prefix.append(input).root() };
+}
+
 export type { AccumulatorSnapshot, BatchOptions, ConsistencyProof, InclusionProof, MerkleTree };
