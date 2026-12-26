@@ -264,8 +264,11 @@ test("members follow the demo's own rollovers, and a closed member catches up wh
 		await expect.poll(() => epochOf(bob), { timeout: FOLLOW_MS }).toBe(await epochOf(alice));
 		await bob.evaluate(() => window.v3ChatRollover.send("bob-after-reopen"));
 		await expect.poll(() => texts(alice), { timeout: FOLLOW_MS }).toContain("bob-after-reopen");
-		await expect.poll(() => texts(bob), { timeout: FOLLOW_MS }).toEqual(await texts(alice));
-		await expect.poll(() => texts(carol), { timeout: FOLLOW_MS }).toEqual(await texts(alice));
+		// The creator's order can still change after a rollover, so both sides are read in each attempt.
+		await expect(async () => {
+			const [creatorTexts, ...memberTexts] = await Promise.all([texts(alice), texts(bob), texts(carol)]);
+			expect(memberTexts).toEqual([creatorTexts, creatorTexts]);
+		}).toPass({ timeout: FOLLOW_MS });
 
 		const [creator, reopened, member] = await Promise.all([rollover(alice), rollover(bob), rollover(carol)]);
 		process.stdout.write(
