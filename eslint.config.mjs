@@ -88,7 +88,7 @@ const trackP2eExactSourceFixtures = ["tests/fixtures/track-p2-e/message-register
 const trackP2eExactArtifactFixtures = ["tests/fixtures/track-p2-e/message-register/artifact.mjs"];
 const trackP2eHarnessFixtures = ["tests/fixtures/track-p2-e/build-synthetic-bundle.mjs"];
 // Byte-pinned compiled blueprint artifacts and catalog-pinned authoring sources verified by
-// tests/blueprint-runtime-profile-rebuild.test.ts and tests/phase-3h-chat-zone-migration-red.test.ts.
+// tests/blueprint-runtime-profile-rebuild.test.ts and tests/phase-3h-zone-migration-red.test.ts.
 const pinnedBlueprintPrettierExclusions = [
 	"examples/chat/capacity-blueprint/blueprint.ts",
 	"examples/chat/shares-v6-blueprint/blueprint.ts",

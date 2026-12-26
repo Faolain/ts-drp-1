@@ -6,14 +6,10 @@ import {
 	createV3RoomSession,
 	createV3RoomSuccessorChannel,
 	createV3RoomSuccessorDelivery,
-	type V3RoomAcceptedOperation,
 	type V3RoomApplication,
 	type V3RoomCreatorInviteMaterial,
 	type V3RoomHead,
 	type V3RoomHeadAuthority,
-	type V3RoomMigrationActivationReceipt,
-	type V3RoomMigrationProjection,
-	type V3RoomMigrationRehearsalReceipt,
 	type V3RoomProjectionInput,
 	type V3RoomRolloverPolicy,
 	type V3RoomSession,
@@ -151,11 +147,8 @@ interface ActiveChat {
 	readonly policy: V3RoomRolloverPolicy | undefined;
 	readonly delivery: V3RoomSuccessorDelivery | undefined;
 	closeSuccessorNode(): void;
-	readonly clientId: ClientId;
 	readonly clientAuthors: Readonly<Record<ClientId, string>>;
 	readonly databaseName: string;
-	readonly migrationInvites: Map<string, V3RoomCreatorInviteMaterial>;
-	readonly objectId: string;
 	readonly room: V3RoomSession;
 }
 
@@ -212,63 +205,6 @@ function digest(domain: string, value: Uint8Array): string {
 
 function compareText(left: string, right: string): number {
 	return left < right ? -1 : left > right ? 1 : 0;
-}
-
-function migrationTargetObjectId(sourceObjectId: string, rehearsalNonce: Uint8Array): string {
-	const separator = sourceObjectId.indexOf(":");
-	if (separator <= 0 || separator === sourceObjectId.length - 1) {
-		throw new TypeError("v3 chat migration source object id is invalid");
-	}
-	const identity = hashDomain(
-		"ts-drp/v3-room-migration-target-object/v1",
-		encodeCanonical({ rehearsalNonce: new Uint8Array(rehearsalNonce), sourceObjectId })
-	);
-	const targetObjectId = `${sourceObjectId.slice(0, separator)}:${hex(identity.subarray(0, 16))}`;
-	if (targetObjectId === sourceObjectId) throw new TypeError("v3 chat migration target object id is invalid");
-	return targetObjectId;
-}
-
-function prepareChatMigration(
-	operations: readonly V3RoomAcceptedOperation[],
-	exactCanonicalSourceStateBytes?: Uint8Array
-): V3RoomMigrationProjection {
-	const identities = new Set<string>();
-	const messages = operations
-		.flatMap((row) => {
-			if (Reflect.get(row.operation, "action") !== "message") return [];
-			const clientOperationId = Reflect.get(row.operation, "clientOperationId");
-			const text = Reflect.get(row.operation, "text");
-			if (typeof clientOperationId !== "string" || clientOperationId.length === 0 || typeof text !== "string") {
-				throw new TypeError("v3 chat migration message is invalid");
-			}
-			if (identities.has(clientOperationId)) throw new TypeError("v3 chat migration identity conflicts");
-			identities.add(clientOperationId);
-			return [Object.freeze({ clientOperationId, row, text })];
-		})
-		.sort(
-			(left, right) =>
-				left.row.logicalTime - right.row.logicalTime ||
-				compareText(left.row.author, right.row.author) ||
-				left.row.authorSequence - right.row.authorSequence ||
-				compareText(left.row.vertexDigest, right.row.vertexDigest) ||
-				left.row.operationIndex - right.row.operationIndex
-		);
-	const state = Object.freeze(
-		(exactCanonicalSourceStateBytes === undefined ? messages : snapshotMessages(exactCanonicalSourceStateBytes)).map(
-			({ clientOperationId, text }) => Object.freeze({ clientOperationId, text })
-		)
-	);
-	const sourceIdentities = new Set<string>();
-	for (const { clientOperationId } of state) {
-		if (sourceIdentities.has(clientOperationId)) throw new TypeError("v3 chat migration identity conflicts");
-		sourceIdentities.add(clientOperationId);
-	}
-	return Object.freeze({
-		exactCanonicalApplicationStateBytes: encodeCanonical(state),
-		importOperations: Object.freeze(
-			state.map(({ clientOperationId, text }) => Object.freeze({ action: "message", clientOperationId, text }))
-		),
-	});
 }
 
 function isSnapshotAcceptedMessage(message: ProjectedMessage): message is SnapshotAcceptedMessage {
@@ -395,7 +331,7 @@ function applicationMaterial(): ApplicationMaterial {
 }
 
 /**
- * Encodes the durable chat projection shared by genesis and migration.
+ * Encodes the durable chat projection shared by genesis and the epoch snapshot.
  * @param projection - Product-owned durable chat state.
  * @returns Exact canonical durable chat state bytes.
  */
@@ -438,9 +374,13 @@ export function createV3ChatApplication(clientId: ClientId): V3RoomApplication<C
 			return identity;
 		},
 		displacementPolicies: Object.freeze({ message: "rebase" as const }),
+		// The room reads its epoch snapshot's state bytes here, and the type also asks for `prepare`,
+		// which only a room move calls. This demo's rooms do not move.
 		migration: Object.freeze({
 			canonicalStateBytes: canonicalChatStateBytes,
-			prepare: prepareChatMigration,
+			prepare(): never {
+				throw new TypeError("v3 chat rooms do not move");
+			},
 		}),
 		projectAcceptedOperations: projectChat,
 	});
@@ -473,7 +413,7 @@ async function keychainLocalAuthorSeed(configuredSeed: string): Promise<Uint8Arr
 	return new Uint8Array(await crypto.subtle.digest("SHA-256", preimage));
 }
 
-async function createCreatorAuthorityMaterial(objectId = OBJECT_ID): Promise<CreatorAuthorityMaterial> {
+async function createCreatorAuthorityMaterial(): Promise<CreatorAuthorityMaterial> {
 	const keychains = await Promise.all(CLIENT_IDS.map((clientId) => createLocalKeychain(clientId)));
 	const alice = keychains[0];
 	if (alice === undefined) throw new TypeError("v3 chat creator keychain is unavailable");
@@ -509,7 +449,7 @@ async function createCreatorAuthorityMaterial(objectId = OBJECT_ID): Promise<Cre
 				groups: Object.freeze(groups),
 			});
 		}).sort((left, right) => compareText(left.author, right.author)),
-		objectId,
+		objectId: OBJECT_ID,
 		permissionless: false,
 		version: V3_CHAT_GENESIS_PROFILE.latchedAclVersion,
 	});
@@ -532,14 +472,10 @@ async function createCreatorAuthorityMaterial(objectId = OBJECT_ID): Promise<Cre
 		exactCanonicalParametersCarrierBytes,
 		exactCanonicalProfileBytes,
 		exactCanonicalSignerSetBytes,
-		objectId,
+		objectId: OBJECT_ID,
 		signGenesisAnchorDigest: (anchorDigest) => finalityKeychain.signWithLocalAuthor(anchorDigest),
 	});
 	return Object.freeze({ material, signer: finality.signer });
-}
-
-async function createCreatorInviteMaterial(objectId = OBJECT_ID): Promise<V3RoomCreatorInviteMaterial> {
-	return (await createCreatorAuthorityMaterial(objectId)).material;
 }
 
 function createRoomNetwork(
@@ -665,10 +601,7 @@ function authenticatedSnapshotMessages(
 	input: V3RoomProjectionInput["authenticatedBase"]
 ): readonly SnapshotAcceptedMessage[] {
 	if (input === undefined) return Object.freeze([]);
-	return snapshotMessages(input.exactCanonicalApplicationStateBytes);
-}
-
-function snapshotMessages(exactCanonicalApplicationStateBytes: Uint8Array): readonly SnapshotAcceptedMessage[] {
+	const { exactCanonicalApplicationStateBytes } = input;
 	let decoded: unknown;
 	try {
 		decoded = decodeCanonical(exactCanonicalApplicationStateBytes);
@@ -706,7 +639,6 @@ function projectChat(input: V3RoomProjectionInput): ChatProjection {
 	const accepted = input.currentEpochOperations.flatMap((acceptedOperation) => {
 		const operation = acceptedOperation.operation;
 		const action = Reflect.get(operation, "action");
-		if (action === "migrationActivation" || action === "migrationRecord") return [];
 		const clientOperationId = Reflect.get(operation, "clientOperationId");
 		const text = Reflect.get(operation, "text");
 		if (action !== "message") return [];
@@ -757,21 +689,13 @@ async function joinRoom(input: RoomJoinInput): Promise<ActiveChat> {
 	const keychain = await createLocalKeychain(input.clientId);
 	const author = keychain.localAuthorId;
 	const accepted = new Map<string, ProjectedMessage>();
-	let redirectedRoom: V3RoomSession<ChatProjection> | undefined;
-	let currentObjectId = OBJECT_ID;
-	const source = { room: undefined as V3RoomSession<ChatProjection> | undefined };
-	const roomChannelName = (openedObjectId: string): string =>
-		`${input.channelName}--${digest("ts-drp/v3-chat-room-channel/v1", encodeCanonical({ objectId: openedObjectId }))}`;
 	const knownPeerIds = Object.values(clientAuthors);
 	// The demo's own rollover (rollover.ts) and successor delivery on the room's channel. Only the
 	// creator's open holds the finality signer, so only it seals; members install each successor
-	// the delivery brings. A migration target is not rolled over (its source's policy and delivery
-	// end at the redirect).
+	// the delivery brings.
 	const automatic = Reflect.get(globalThis, ROLLOVER_OVERRIDE) !== "manual";
 	const role = input.creatorFinalitySigner === undefined ? "member" : "creator";
-	const successorNode = automatic
-		? createV3ChatSuccessorNode(author, roomChannelName(OBJECT_ID), knownPeerIds)
-		: undefined;
+	const successorNode = automatic ? createV3ChatSuccessorNode(author, input.channelName, knownPeerIds) : undefined;
 	const delivery =
 		successorNode === undefined
 			? undefined
@@ -825,19 +749,10 @@ async function joinRoom(input: RoomJoinInput): Promise<ActiveChat> {
 			databaseName: input.databaseName,
 			initialLogicalTime: selected.logicalTime,
 			issuanceDatabaseName: input.databaseName,
-			migrationDatabaseNamespace: input.databaseName,
 			objectId: OBJECT_ID,
-			openTransport: (openedObjectId) =>
-				createRoomNetwork(author, roomChannelName(openedObjectId), knownPeerIds, automatic),
-			// The policy ends at a migration redirect, so it counts the source room only.
+			openTransport: () => createRoomNetwork(author, input.channelName, knownPeerIds, automatic),
 			onAcceptedVertex: (vertex) => policy?.observe(vertex),
 			onIngressCapacityRefusal: (reason) => policy?.refused(reason),
-			onMigrationTarget: (target, targetObjectId): void => {
-				redirectedRoom = target;
-				currentObjectId = targetObjectId;
-				endSuccessors();
-				if (source.room !== undefined) retainedSourceBridges.add(source.room);
-			},
 			onProjection: (projection): void => {
 				accepted.clear();
 				for (const [index, message] of projection.accepted.entries()) {
@@ -857,36 +772,20 @@ async function joinRoom(input: RoomJoinInput): Promise<ActiveChat> {
 		endSuccessors();
 		throw error;
 	}
-	source.room = room;
-	if (redirectedRoom !== undefined) retainedSourceBridges.add(room);
-	else {
-		policy?.bind(room);
-		delivery?.bind(room);
-	}
+	policy?.bind(room);
+	delivery?.bind(room);
 	return Object.freeze({
 		accepted,
-		get policy(): V3RoomRolloverPolicy | undefined {
-			return redirectedRoom === undefined ? policy : undefined;
-		},
-		get delivery(): V3RoomSuccessorDelivery | undefined {
-			return redirectedRoom === undefined ? delivery : undefined;
-		},
+		policy,
+		delivery,
 		closeSuccessorNode: endSuccessors,
-		clientId: input.clientId,
 		clientAuthors,
 		databaseName: input.databaseName,
-		migrationInvites: new Map<string, V3RoomCreatorInviteMaterial>(),
-		get objectId(): string {
-			return currentObjectId;
-		},
-		get room(): V3RoomSession<ChatProjection> {
-			return redirectedRoom ?? room;
-		},
+		room,
 	});
 }
 
 let active: ActiveChat | undefined;
-const retainedSourceBridges = new Set<V3RoomSession<ChatProjection>>();
 
 const api = Object.freeze({
 	async create(input: CreateInput): Promise<string> {
@@ -955,42 +854,6 @@ const api = Object.freeze({
 			delivery: delivery?.stats() ?? null,
 		});
 	},
-	async rehearseMigration(): Promise<V3RoomMigrationRehearsalReceipt> {
-		const selected = active;
-		if (selected === undefined) throw new TypeError("v3 chat client is not joined");
-		if (selected.clientId !== "alice") throw new TypeError("v3 chat migration requires the creator");
-		const rehearsalNonce = new Uint8Array(32);
-		crypto.getRandomValues(rehearsalNonce);
-		const targetObjectId = migrationTargetObjectId(selected.objectId, rehearsalNonce);
-		const targetCreatorInvite = await createCreatorInviteMaterial(targetObjectId);
-		const receipt = await selected.room.rehearseMigration({
-			rehearsalNonce,
-			targetCreatorInvite,
-		});
-		selected.migrationInvites.set(targetObjectId, targetCreatorInvite);
-		return receipt;
-	},
-	async activateMigration(receipt: V3RoomMigrationRehearsalReceipt): Promise<V3RoomMigrationActivationReceipt> {
-		const selected = active;
-		if (selected === undefined) throw new TypeError("v3 chat client is not joined");
-		if (selected.clientId !== "alice") throw new TypeError("v3 chat migration requires the creator");
-		const record = decodeCanonical(receipt.exactCanonicalRecordBytes);
-		const nonce = record !== null && typeof record === "object" ? Reflect.get(record, "rehearsalNonce") : undefined;
-		const targetObjectId =
-			record !== null && typeof record === "object" ? Reflect.get(record, "targetObjectId") : undefined;
-		if (!(nonce instanceof Uint8Array) || nonce.byteLength !== 32 || typeof targetObjectId !== "string") {
-			throw new TypeError("v3 chat migration receipt is invalid");
-		}
-		const targetCreatorInvite = selected.migrationInvites.get(targetObjectId);
-		if (targetCreatorInvite === undefined) throw new TypeError("v3 chat migration invite is unavailable");
-		const activated = await selected.room.activateMigration({
-			exactCanonicalRecordBytes: new Uint8Array(receipt.exactCanonicalRecordBytes),
-			recordVertexDigest: receipt.recordVertexDigest,
-			targetCreatorInvite,
-		});
-		selected.migrationInvites.delete(targetObjectId);
-		return activated;
-	},
 	async submitAcl(
 		operation: Readonly<{
 			readonly group: "admin" | "finality" | "referee" | "writer";
@@ -1021,10 +884,8 @@ const api = Object.freeze({
 	async close(): Promise<void> {
 		const selected = active;
 		active = undefined;
-		const sources = [...retainedSourceBridges];
-		retainedSourceBridges.clear();
 		selected?.closeSuccessorNode();
-		await Promise.all([selected?.room.close(), ...sources.map((source) => source.close())]);
+		await selected?.room.close();
 	},
 });
 

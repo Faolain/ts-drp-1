@@ -2,6 +2,7 @@ import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical"
 
 import { createV3ChatApplication } from "../../../examples/v3-chat/src/index.js";
 import type { V3RoomAcceptedOperation, V3RoomProjectionInput } from "../../../examples/v3-room/src/index.js";
+import { prepareChatMigration } from "../phase-3h/migration-rehearsal-fixture.js";
 
 const ARTIFACT_ID = "f5b-transient-payload.v1";
 
@@ -114,7 +115,7 @@ export function createTransientPayloadApplication(): ReturnType<typeof createV3C
 			}),
 		migration: Object.freeze({
 			canonicalStateBytes: migration.canonicalStateBytes,
-			prepare: (accepted: readonly V3RoomAcceptedOperation[]) => migration.prepare(boundedOperations(accepted)),
+			prepare: (accepted: readonly V3RoomAcceptedOperation[]) => prepareChatMigration(boundedOperations(accepted)),
 		}),
 	});
 }

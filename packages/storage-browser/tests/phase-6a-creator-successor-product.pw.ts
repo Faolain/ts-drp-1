@@ -21,20 +21,7 @@ const contractLoad = import(
 		readonly D108D2_BROWSER_BEHAVIORS: readonly [string, string, string];
 		readonly D108E2B_BROWSER_BEHAVIORS: readonly [string, string, string, string];
 		readonly D108E2C_PRODUCT_BROWSER_BEHAVIORS: readonly [string, string];
-		readonly D108E3_BROWSER_BEHAVIORS: readonly [
-			string,
-			string,
-			string,
-			string,
-			string,
-			string,
-			string,
-			string,
-			string,
-			string,
-			string,
-			string,
-		];
+		readonly D108E3_BROWSER_BEHAVIORS: readonly [string, string, string, string, string, string, string];
 		readonly D108E5_BROWSER_BEHAVIORS: readonly [string, string, string, string];
 		readonly PRODUCT_ROOM_PROFILE_ID: RoomProfileId;
 		readonly LEGACY_DIRECT_ROOM_PROFILE_ID: RoomProfileId;
@@ -110,7 +97,6 @@ function createState() {
     pauseAfterPredecessorDeactivation: false,
     pauseMigrationRecord: false,
     pauseRedirectRecovery: false,
-    pauseTerminalTransition: false,
     pauseVerification: false,
     postActivationGate: Promise.resolve(),
     postActivationPauseCount: 0,
@@ -126,7 +112,6 @@ function createState() {
     releaseRedirectRecovery: undefined,
     releasePostActivation: undefined,
     releasePostPredecessorDeactivation: undefined,
-    releaseTerminalTransition: undefined,
     releaseVerification: undefined,
     replacementDeactivateCount: 0,
     replacementDeactivateCompletedCount: 0,
@@ -134,8 +119,6 @@ function createState() {
     redirectRecoveryCount: 0,
     redirectRecoveryGate: Promise.resolve(),
     targetPlaneId: 0,
-    terminalTransitionCount: 0,
-    terminalTransitionGate: Promise.resolve(),
     throwIssueLocal: false,
     verificationCount: 0,
     d108e5VerificationCount: 0,
@@ -171,7 +154,6 @@ function createState() {
     state.pauseMigrationRecord = input.pauseMigrationRecord === true;
     state.pauseRedirectRecovery = input.pauseRedirectRecovery === true;
     state.d108e5Mode = input.pauseRedirectRecovery === true;
-    state.pauseTerminalTransition = input.pauseTerminalTransition === true;
     state.pauseVerification = input.pauseVerification === true;
     state.postActivationPauseCount = 0;
     state.postPredecessorDeactivationPauseCount = 0;
@@ -182,8 +164,7 @@ function createState() {
     state.replacementDeactivateCount = 0;
     state.replacementDeactivateCompletedCount = 0;
     state.redirectRecoveryCount = 0;
-    if (input.retainTarget !== true) state.targetPlaneId = state.latestPredecessorPlaneId;
-    state.terminalTransitionCount = 0;
+    state.targetPlaneId = state.latestPredecessorPlaneId;
     state.throwIssueLocal = input.throwIssueLocal === true;
     state.verificationCount = 0;
     state.d108e5VerificationCount = 0;
@@ -208,9 +189,6 @@ function createState() {
     state.verificationGate = state.pauseVerification
       ? new Promise((resolve) => { state.releaseVerification = resolve; })
       : Promise.resolve();
-    state.terminalTransitionGate = state.pauseTerminalTransition
-      ? new Promise((resolve) => { state.releaseTerminalTransition = resolve; })
-      : Promise.resolve();
     if (!state.pauseActivationFailure) state.releaseActivationFailure = undefined;
     if (!state.pauseAcceptedVertexFailure) state.releaseAcceptedVertexFailure = undefined;
     if (!state.pauseMigrationRecord) state.releaseMigrationRecord = undefined;
@@ -218,7 +196,6 @@ function createState() {
     if (!state.pauseAfterActivation) state.releasePostActivation = undefined;
     if (!state.pauseAfterPredecessorDeactivation) state.releasePostPredecessorDeactivation = undefined;
     if (!state.pauseVerification) state.releaseVerification = undefined;
-    if (!state.pauseTerminalTransition) state.releaseTerminalTransition = undefined;
   };
   Object.defineProperty(globalThis, "__d108e2bLifetimeInstrumentation", {
     configurable: false,
@@ -289,11 +266,6 @@ function createState() {
         state.releasePostPredecessorDeactivation?.();
         state.releasePostPredecessorDeactivation = undefined;
       },
-      releaseTerminalTransition: () => {
-        state.pauseTerminalTransition = false;
-        state.releaseTerminalTransition?.();
-        state.releaseTerminalTransition = undefined;
-      },
       releaseVerification: () => {
         state.pauseVerification = false;
         state.releaseVerification?.();
@@ -328,7 +300,6 @@ function createState() {
         predecessorDeactivateCount: state.predecessorDeactivateCount,
         replacementDeactivateCount: state.replacementDeactivateCount,
         replacementDeactivateCompletedCount: state.replacementDeactivateCompletedCount,
-        terminalTransitionCount: state.terminalTransitionCount,
         verificationCount: state.verificationCount,
       }),
     }),
@@ -394,18 +365,6 @@ const instrumentPlane = (plane, kind, ownerPlaneId) => {
           if (hasAction("migrationRecord")) {
             state.migrationRecordIssueCount += 1;
             if (state.pauseMigrationRecord) return state.migrationRecordGate.then(() => result);
-          }
-          return result;
-        },
-      });
-    } else if (key === "beginTerminalTransition") {
-      Object.defineProperty(wrapper, key, {
-        enumerable: descriptor.enumerable,
-        value: async (...args) => {
-          const result = Reflect.apply(descriptor.value, plane, args);
-          if (planeId === state.targetPlaneId) {
-            state.terminalTransitionCount += 1;
-            if (state.pauseTerminalTransition) await state.terminalTransitionGate;
           }
           return result;
         },
@@ -1351,15 +1310,6 @@ async function transitionSnapshot(page: Page): Promise<Readonly<Record<string, u
 	>;
 }
 
-async function settleBrowserTurns(page: Page): Promise<void> {
-	await page.evaluate(
-		() =>
-			new Promise<void>((resolvePromise) => {
-				setTimeout(resolvePromise, 250);
-			})
-	);
-}
-
 test(D108E2B_BROWSER_BEHAVIORS.join("; "), async () => {
 	const counts = async (page: Page): Promise<LifetimeCounts> => {
 		const selected = await page.evaluate(() => window.phase6aCreatorSuccessorProduct.lifetimeSnapshot());
@@ -1656,7 +1606,6 @@ test(D108E3_BROWSER_BEHAVIORS.join("; "), async () => {
 		return Object.freeze({
 			acceptedVertexFailureCount: Number(selected.acceptedVertexFailureCount),
 			activationCount: Number(selected.activationCount),
-			activationSettled: selected.activationSettled === true,
 			adoptionSettled: selected.adoptionSettled === true,
 			closeSettled: selected.closeSettled === true,
 			independentVerificationCount: Number(selected.independentVerificationCount),
@@ -1667,7 +1616,6 @@ test(D108E3_BROWSER_BEHAVIORS.join("; "), async () => {
 			replacementDeactivateCount: Number(selected.replacementDeactivateCount),
 			rehearsalSettled: selected.rehearsalSettled === true,
 			sendSettled: selected.sendSettled === true,
-			terminalTransitionCount: Number(selected.terminalTransitionCount),
 			verificationCount: Number(selected.verificationCount),
 		});
 	};
@@ -1787,119 +1735,6 @@ test(D108E3_BROWSER_BEHAVIORS.join("; "), async () => {
 	);
 	const drainFailureSecondCounts = await selectedCounts(drainFailure.page);
 	await drainFailure.page.close();
-
-	const rehearsalThenAdoption = await openD108e3Creator(true);
-	await configure(rehearsalThenAdoption.page, {});
-	await rehearsalThenAdoption.page.evaluate(() => window.phase6aCreatorSuccessorProduct.prepareRehearsal());
-	await configure(rehearsalThenAdoption.page, { pauseMigrationRecord: true });
-	await rehearsalThenAdoption.page.evaluate(() => window.phase6aCreatorSuccessorProduct.beginRehearsal());
-	await expect
-		.poll(() =>
-			rehearsalThenAdoption.page.evaluate(
-				() => window.phase6aCreatorSuccessorProduct.transitionSnapshot().migrationRecordIssueCount
-			)
-		)
-		.toBe(1);
-	await rehearsalThenAdoption.page.evaluate(() => window.phase6aCreatorSuccessorProduct.beginAdoption());
-	await rehearsalThenAdoption.page.evaluate(() => window.phase6aCreatorSuccessorProduct.beginActivation());
-	await settleBrowserTurns(rehearsalThenAdoption.page);
-	const rehearsalThenAdoptionBefore = await selectedCounts(rehearsalThenAdoption.page);
-	await rehearsalThenAdoption.page.evaluate(() => window.phase6aCreatorSuccessorProduct.releaseMigrationRecord());
-	const [rehearsalFirst, rehearsalSecond, rehearsalThird] = await Promise.all([
-		rehearsalThenAdoption.page.evaluate(() => window.phase6aCreatorSuccessorProduct.waitForRehearsal()),
-		rehearsalThenAdoption.page.evaluate(() => window.phase6aCreatorSuccessorProduct.waitForAdoption()),
-		rehearsalThenAdoption.page.evaluate(() => window.phase6aCreatorSuccessorProduct.waitForActivation()),
-	]);
-	const rehearsalThenAdoptionAfter = await selectedCounts(rehearsalThenAdoption.page);
-	await disposeD108e3Creator(rehearsalThenAdoption);
-
-	const activationThenAdoption = await openD108e3Creator(true);
-	await configure(activationThenAdoption.page, {});
-	await activationThenAdoption.page.evaluate(() => window.phase6aCreatorSuccessorProduct.prepareRehearsal());
-	await configure(activationThenAdoption.page, { pauseTerminalTransition: true, retainTarget: true });
-	await activationThenAdoption.page.evaluate(() => window.phase6aCreatorSuccessorProduct.beginActivation());
-	await expect
-		.poll(() =>
-			activationThenAdoption.page.evaluate(
-				() => window.phase6aCreatorSuccessorProduct.transitionSnapshot().terminalTransitionCount
-			)
-		)
-		.toBe(1);
-	await activationThenAdoption.page.evaluate(() => window.phase6aCreatorSuccessorProduct.beginAdoption());
-	await settleBrowserTurns(activationThenAdoption.page);
-	const activationThenAdoptionBefore = await selectedCounts(activationThenAdoption.page);
-	await activationThenAdoption.page.evaluate(() => window.phase6aCreatorSuccessorProduct.releaseTerminalTransition());
-	const [activationFirst, activationSecond] = await Promise.all([
-		activationThenAdoption.page.evaluate(() => window.phase6aCreatorSuccessorProduct.waitForActivation()),
-		activationThenAdoption.page.evaluate(() => window.phase6aCreatorSuccessorProduct.waitForAdoption()),
-	]);
-	const activationThenAdoptionAfter = await selectedCounts(activationThenAdoption.page);
-	await disposeD108e3Creator(activationThenAdoption);
-
-	const adoptionThenRehearsal = await openD108e3Creator(true);
-	await configure(adoptionThenRehearsal.page, { pauseVerification: true });
-	await adoptionThenRehearsal.page.evaluate(() => window.phase6aCreatorSuccessorProduct.beginAdoption());
-	await expect
-		.poll(() =>
-			adoptionThenRehearsal.page.evaluate(
-				() => window.phase6aCreatorSuccessorProduct.transitionSnapshot().verificationCount
-			)
-		)
-		.toBe(1);
-	await adoptionThenRehearsal.page.evaluate(() => window.phase6aCreatorSuccessorProduct.beginRehearsal());
-	await settleBrowserTurns(adoptionThenRehearsal.page);
-	const adoptionThenRehearsalBefore = await selectedCounts(adoptionThenRehearsal.page);
-	await adoptionThenRehearsal.page.evaluate(() => window.phase6aCreatorSuccessorProduct.releaseVerification());
-	const [rehearsalAfterAdoption, adoptionBeforeRehearsal] = await Promise.all([
-		adoptionThenRehearsal.page.evaluate(() => window.phase6aCreatorSuccessorProduct.waitForRehearsal()),
-		adoptionThenRehearsal.page.evaluate(() => window.phase6aCreatorSuccessorProduct.waitForAdoption()),
-	]);
-	const adoptionThenRehearsalAfter = await selectedCounts(adoptionThenRehearsal.page);
-	await disposeD108e3Creator(adoptionThenRehearsal);
-
-	const adoptionThenActivation = await openD108e3Creator(true);
-	await configure(adoptionThenActivation.page, {});
-	await adoptionThenActivation.page.evaluate(() => window.phase6aCreatorSuccessorProduct.prepareRehearsal());
-	await configure(adoptionThenActivation.page, { pauseVerification: true, retainTarget: true });
-	await adoptionThenActivation.page.evaluate(() => window.phase6aCreatorSuccessorProduct.beginAdoption());
-	await expect
-		.poll(() =>
-			adoptionThenActivation.page.evaluate(
-				() => window.phase6aCreatorSuccessorProduct.transitionSnapshot().verificationCount
-			)
-		)
-		.toBe(1);
-	await adoptionThenActivation.page.evaluate(() => window.phase6aCreatorSuccessorProduct.beginActivation());
-	await settleBrowserTurns(adoptionThenActivation.page);
-	const adoptionThenActivationBefore = await selectedCounts(adoptionThenActivation.page);
-	await adoptionThenActivation.page.evaluate(() => window.phase6aCreatorSuccessorProduct.releaseVerification());
-	const [activationAfterAdoption, adoptionBeforeActivation] = await Promise.all([
-		adoptionThenActivation.page.evaluate(() => window.phase6aCreatorSuccessorProduct.waitForActivation()),
-		adoptionThenActivation.page.evaluate(() => window.phase6aCreatorSuccessorProduct.waitForAdoption()),
-	]);
-	const adoptionThenActivationAfter = await selectedCounts(adoptionThenActivation.page);
-	await disposeD108e3Creator(adoptionThenActivation);
-
-	const overlappingRehearsal = await openD108e3Creator(true);
-	await configure(overlappingRehearsal.page, { pauseMigrationRecord: true });
-	await overlappingRehearsal.page.evaluate(() => window.phase6aCreatorSuccessorProduct.beginRehearsal());
-	await expect
-		.poll(() =>
-			overlappingRehearsal.page.evaluate(
-				() => window.phase6aCreatorSuccessorProduct.transitionSnapshot().migrationRecordIssueCount
-			)
-		)
-		.toBe(1);
-	await overlappingRehearsal.page.evaluate(() => window.phase6aCreatorSuccessorProduct.beginOverlappingRehearsal());
-	const overlappingRehearsalSecond = await overlappingRehearsal.page.evaluate(() =>
-		window.phase6aCreatorSuccessorProduct.waitForOverlappingRehearsal()
-	);
-	const overlappingRehearsalBefore = await selectedCounts(overlappingRehearsal.page);
-	await overlappingRehearsal.page.evaluate(() => window.phase6aCreatorSuccessorProduct.releaseMigrationRecord());
-	const overlappingRehearsalFirst = await overlappingRehearsal.page.evaluate(() =>
-		window.phase6aCreatorSuccessorProduct.waitForRehearsal()
-	);
-	await disposeD108e3Creator(overlappingRehearsal);
 
 	const independent = await openD108e3Creator(false);
 	const independentA = `independent-a-${lifetimeScenario}`;
@@ -2115,46 +1950,6 @@ test(D108E3_BROWSER_BEHAVIORS.join("; "), async () => {
 			},
 		},
 		serialization: {
-			activationThenAdoption: {
-				after: { verificationCount: activationThenAdoptionAfter.verificationCount },
-				before: {
-					firstSettled: activationThenAdoptionBefore.activationSettled,
-					preVerification: activationThenAdoptionBefore.verificationCount,
-					secondSettled: activationThenAdoptionBefore.adoptionSettled,
-				},
-				settled: [
-					{ order: activationFirst.order, status: activationFirst.status },
-					{ order: activationSecond.order, status: activationSecond.status },
-				],
-			},
-			adoptionThenActivation: {
-				after: { terminalTransitionCount: adoptionThenActivationAfter.terminalTransitionCount },
-				before: {
-					firstSettled: adoptionThenActivationBefore.adoptionSettled,
-					preTerminal: adoptionThenActivationBefore.terminalTransitionCount,
-					secondSettled: adoptionThenActivationBefore.activationSettled,
-				},
-				settled: [
-					{ order: adoptionBeforeActivation.order, status: adoptionBeforeActivation.status },
-					{ order: activationAfterAdoption.order, status: activationAfterAdoption.status },
-				],
-			},
-			adoptionThenRehearsal: {
-				after: { migrationRecordIssueCount: adoptionThenRehearsalAfter.migrationRecordIssueCount },
-				before: {
-					firstSettled: adoptionThenRehearsalBefore.adoptionSettled,
-					preRecord: adoptionThenRehearsalBefore.migrationRecordIssueCount,
-					secondSettled: adoptionThenRehearsalBefore.rehearsalSettled,
-				},
-				settled: [
-					{ order: adoptionBeforeRehearsal.order, status: adoptionBeforeRehearsal.status },
-					{
-						detail: rehearsalAfterAdoption.detail,
-						order: rehearsalAfterAdoption.order,
-						status: rehearsalAfterAdoption.status,
-					},
-				],
-			},
 			independent: {
 				before: independentSettledBeforeRelease,
 				preIndependentVerification: independentBeforeRelease.independentVerificationCount,
@@ -2162,31 +1957,6 @@ test(D108E3_BROWSER_BEHAVIORS.join("; "), async () => {
 					a: { order: independentASettlement.order, status: independentASettlement.status },
 					b: { order: independentBSettlement.order, status: independentBSettlement.status },
 				},
-			},
-			overlappingRehearsal: {
-				before: {
-					migrationRecordIssueCount: overlappingRehearsalBefore.migrationRecordIssueCount,
-					rehearsalSettled: overlappingRehearsalBefore.rehearsalSettled,
-				},
-				settled: { first: overlappingRehearsalFirst, second: overlappingRehearsalSecond },
-			},
-			rehearsalThenAdoption: {
-				after: {
-					terminalTransitionCount: rehearsalThenAdoptionAfter.terminalTransitionCount,
-					verificationCount: rehearsalThenAdoptionAfter.verificationCount,
-				},
-				before: {
-					activationSettled: rehearsalThenAdoptionBefore.activationSettled,
-					firstSettled: rehearsalThenAdoptionBefore.rehearsalSettled,
-					preTerminal: rehearsalThenAdoptionBefore.terminalTransitionCount,
-					preVerification: rehearsalThenAdoptionBefore.verificationCount,
-					secondSettled: rehearsalThenAdoptionBefore.adoptionSettled,
-				},
-				settled: [
-					{ order: rehearsalFirst.order, status: rehearsalFirst.status },
-					{ order: rehearsalSecond.order, status: rehearsalSecond.status },
-					{ order: rehearsalThird.order, status: rehearsalThird.status },
-				],
 			},
 			retry: {
 				settled: [retryFirst.status, retrySecond.status],
@@ -2299,30 +2069,6 @@ test(D108E3_BROWSER_BEHAVIORS.join("; "), async () => {
 			},
 		},
 		serialization: {
-			activationThenAdoption: {
-				after: { verificationCount: 1 },
-				before: { firstSettled: false, preVerification: 0, secondSettled: false },
-				settled: [
-					{ order: 1, status: "rejected" },
-					{ order: 2, status: "fulfilled" },
-				],
-			},
-			adoptionThenActivation: {
-				after: { terminalTransitionCount: 1 },
-				before: { firstSettled: false, preTerminal: 0, secondSettled: false },
-				settled: [
-					{ order: 1, status: "fulfilled" },
-					{ order: 2, status: "rejected" },
-				],
-			},
-			adoptionThenRehearsal: {
-				after: { migrationRecordIssueCount: 0 },
-				before: { firstSettled: false, preRecord: 0, secondSettled: false },
-				settled: [
-					{ order: 1, status: "fulfilled" },
-					{ detail: "D110C_0C1G_SUCCESSOR_MIGRATION_UNAVAILABLE", order: 2, status: "rejected" },
-				],
-			},
 			independent: {
 				before: { a: false, b: true },
 				preIndependentVerification: 1,
@@ -2330,33 +2076,6 @@ test(D108E3_BROWSER_BEHAVIORS.join("; "), async () => {
 					a: { order: 2, status: "fulfilled" },
 					b: { order: 1, status: "fulfilled" },
 				},
-			},
-			overlappingRehearsal: {
-				before: { migrationRecordIssueCount: 1, rehearsalSettled: false },
-				settled: {
-					first: { lifetime: expect.any(Object), order: 2, status: "fulfilled" },
-					second: {
-						detail: "v3 room migration rehearsal is already active",
-						lifetime: expect.any(Object),
-						order: 1,
-						status: "rejected",
-					},
-				},
-			},
-			rehearsalThenAdoption: {
-				after: { terminalTransitionCount: 0, verificationCount: 0 },
-				before: {
-					activationSettled: false,
-					firstSettled: false,
-					preTerminal: 0,
-					preVerification: 0,
-					secondSettled: false,
-				},
-				settled: [
-					{ order: 1, status: "fulfilled" },
-					{ order: 2, status: "fulfilled" },
-					{ order: 3, status: "rejected" },
-				],
 			},
 			retry: { settled: ["rejected", "fulfilled"], verificationCount: 1 },
 		},

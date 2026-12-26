@@ -5,16 +5,6 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { importWorkspacePackageExportFile } from "./fixtures/shared/workspace-package-export-file.mjs";
-
-const { decodeCanonical } = (
-	await importWorkspacePackageExportFile({
-		expectedPackageName: "@ts-drp/canonical",
-		exportKey: ".",
-		packageDirectory: resolve(import.meta.dirname, "../packages/canonical"),
-	})
-).module as Readonly<{ decodeCanonical(bytes: Uint8Array): unknown }>;
-
 interface ChatSnapshot {
 	readonly accepted: readonly Readonly<{
 		readonly author: string;
@@ -45,30 +35,12 @@ interface ChatSnapshot {
 	readonly trustStatus: "Creator-trusted; not Byzantine-fault-tolerant." | "";
 }
 
-interface MigrationReceipt {
-	readonly activated: false;
-	readonly applicationStateDigest: string;
-	readonly exactCanonicalRecordBytes: Uint8Array;
-	readonly importedOperationCount: number;
-	readonly recordDigest: string;
-	readonly recordVertexDigest: string;
-	readonly targetAnchorDigest: string;
-}
-
 const EIGHT_CLIENT_IDS = ["alice", "bob", "carol", "dave", "erin", "frank", "grace", "heidi"] as const;
 type ClientId = (typeof EIGHT_CLIENT_IDS)[number];
 
 declare global {
 	interface Window {
 		readonly d9336V3Chat: Readonly<{
-			activateMigration(receipt: MigrationReceipt): Promise<
-				Readonly<{
-					readonly activated: true;
-					readonly activationDecisionDigest: string;
-					readonly activationVertexDigest: string;
-					readonly targetAnchorDigest: string;
-				}>
-			>;
 			create(
 				input: Readonly<{
 					readonly channelName: string;
@@ -85,7 +57,6 @@ declare global {
 				}>
 			): Promise<void>;
 			close(): Promise<void>;
-			rehearseMigration(): Promise<MigrationReceipt>;
 			send(text: string): Promise<void>;
 			submitAcl(
 				operation: Readonly<{
@@ -164,18 +135,18 @@ test("two isolated clients join one v3 room and observe the same durable transcr
 	try {
 		await Promise.all([install(alice), install(bob)]);
 		const channelName = `d9336-room-${run}`;
-		const bobJoinInput = {
-			channelName,
-			clientId: "bob",
-			databaseName: `d9336-bob-${run}`,
-		} as const;
 		const invite = await alice.evaluate((input) => window.d9336V3Chat.create(input), {
 			channelName,
 			clientId: "alice",
 			databaseName: `d9336-alice-${run}`,
 		} as const);
 		expect(invite).toMatch(/^[0-9a-f]+$/u);
-		await bob.evaluate((input) => window.d9336V3Chat.join(input), { ...bobJoinInput, invite });
+		await bob.evaluate((input) => window.d9336V3Chat.join(input), {
+			channelName,
+			clientId: "bob",
+			databaseName: `d9336-bob-${run}`,
+			invite,
+		} as const);
 		await expect(snapshot(alice)).resolves.toMatchObject({
 			accepted: [],
 			ready: true,
@@ -202,54 +173,6 @@ test("two isolated clients join one v3 room and observe the same durable transcr
 		expect(aliceState.durableTranscriptDigest).toBe(bobState.durableTranscriptDigest);
 		expect(aliceState.acceptedOperationDigest).toMatch(DIGEST);
 		expect(aliceState.durableTranscriptDigest).toMatch(DIGEST);
-		await expect(bob.evaluate(() => window.d9336V3Chat.rehearseMigration())).rejects.toThrow();
-		const rehearsal = await alice.evaluate(async () => {
-			const receipt = await window.d9336V3Chat.rehearseMigration();
-			return Object.freeze({
-				...receipt,
-				exactCanonicalRecordBytes: Array.from(receipt.exactCanonicalRecordBytes),
-			});
-		});
-		expect(rehearsal).toMatchObject({
-			activated: false,
-			importedOperationCount: 2,
-		});
-		expect(rehearsal.applicationStateDigest).toMatch(DIGEST);
-		expect(rehearsal.recordDigest).toMatch(DIGEST);
-		expect(rehearsal.recordVertexDigest).toMatch(DIGEST);
-		expect(rehearsal.targetAnchorDigest).toMatch(DIGEST);
-		const migrationRecord = decodeCanonical(Uint8Array.from(rehearsal.exactCanonicalRecordBytes));
-		expect(Reflect.get(migrationRecord as object, "sourceAcceptedOperationCount")).toBe(4);
-		expect(Reflect.get(migrationRecord as object, "sourceAcceptedOperationsDigest")).toMatch(DIGEST);
-		const activationInput = {
-			...rehearsal,
-			exactCanonicalRecordBytes: Uint8Array.from(rehearsal.exactCanonicalRecordBytes),
-		};
-		const sourceBeforeRejectedActivation = await Promise.all([snapshot(alice), snapshot(bob)]);
-		await expect(
-			bob.evaluate((receipt) => window.d9336V3Chat.activateMigration(receipt as MigrationReceipt), activationInput)
-		).rejects.toThrow();
-		expect(await Promise.all([snapshot(alice), snapshot(bob)])).toEqual(sourceBeforeRejectedActivation);
-		await bob.evaluate(() => window.d9336V3Chat.close());
-		const activation = await alice.evaluate(
-			(receipt) => window.d9336V3Chat.activateMigration(receipt as MigrationReceipt),
-			activationInput
-		);
-		expect(activation).toMatchObject({
-			activated: true,
-			activationDecisionDigest: expect.stringMatching(DIGEST),
-			activationVertexDigest: expect.stringMatching(DIGEST),
-			targetAnchorDigest: rehearsal.targetAnchorDigest,
-		});
-		await expect.poll(async () => (await snapshot(alice)).roomId).toBe(activation.targetAnchorDigest);
-		await bob.evaluate((input) => window.d9336V3Chat.join(input), { ...bobJoinInput, invite });
-		await expect.poll(async () => (await snapshot(bob)).roomId).toBe(activation.targetAnchorDigest);
-		await alice.evaluate(() => window.d9336V3Chat.send("after activation"));
-		await expect.poll(async () => (await snapshot(bob)).accepted.map(({ text }) => text)).toContain("after activation");
-		const targetAlice = await snapshot(alice);
-		const targetBob = await snapshot(bob);
-		expect(targetBob.accepted).toEqual(targetAlice.accepted);
-		expect(targetBob.acceptedOperationDigest).toBe(targetAlice.acceptedOperationDigest);
 	} finally {
 		await Promise.allSettled([
 			alice.evaluate(() => window.d9336V3Chat.close()),

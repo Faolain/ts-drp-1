@@ -27,14 +27,6 @@ declare global {
 			identity: string,
 			invite?: string
 		): Promise<{ invite: string; before: unknown; after: unknown; trace: Report["trace"]; databases: string[] }>;
-		startupShippedMigration(identity: string): Promise<{
-			receipt: unknown;
-			activation: unknown;
-			before: unknown;
-			after: unknown;
-			trace: Report["trace"];
-			databases: string[];
-		}>;
 		startupSetup(identity: string, scenario: Scenario): Promise<SetupReport>;
 		startupRecover(b: Bootstrap, fault: RecoveryFault, oldHint?: boolean): Promise<Report>;
 		startupSettlementRecovery(identity: string): Promise<Report>;
@@ -282,44 +274,6 @@ for (const consumer of ["chat", "grid"] as const) {
 		}
 	);
 }
-test("shipped chat explicit private rehearsal and activation routes preserve replay and redirect", async ({
-	context,
-}, info) => {
-	const identity = "startup-" + info.project.name + "-" + crypto.randomUUID(),
-		pages: Page[] = [];
-	let primary: unknown;
-	let exactTargets: string[] = [];
-	let freshNativeOwner = false;
-	try {
-		const page = await context.newPage();
-		pages.push(page);
-		await page.goto(server.origin + "/shipped");
-		await page.waitForFunction(() => typeof window.startupShippedMigration === "function");
-		expect(await nativeDatabases(page), "SHIPPED_CONTEXT_NATIVE_BASELINE_MUST_BE_EMPTY").toEqual([]);
-		freshNativeOwner = true;
-		const report = await page.evaluate((identity) => window.startupShippedMigration(identity), identity);
-		exactTargets = report.databases;
-		await info.attach("actual-private-routes", { body: JSON.stringify(report), contentType: "application/json" });
-		expect(report.receipt).toMatchObject({ activated: false, importedOperationCount: 1 });
-		expect(report.activation).toMatchObject({ activated: true });
-		const texts = (value: unknown): string[] => (value as { accepted: { text: string }[] }).accepted.map((x) => x.text);
-		expect(texts(report.before)).toEqual(["migration-zero"]);
-		expect(texts(report.after)).toEqual(["migration-zero", "migration-continued"]);
-		expect(report.trace.filter((e) => e.site === "explicit-rehearsal-start")).toHaveLength(1);
-		expect(report.trace.filter((e) => e.site === "explicit-activation-start")).toHaveLength(1);
-	} catch (error) {
-		primary = error;
-	} finally {
-		try {
-			const livePage = pages.findLast((p) => !p.isClosed());
-			if (freshNativeOwner && livePage !== undefined) exactTargets = await nativeDatabases(livePage);
-			await cleanup(context, pages, identity, exactTargets);
-		} catch (error) {
-			primary = primary === undefined ? error : new AggregateError([primary, error], "STARTUP_PRIMARY_AND_CLEANUP");
-		}
-	}
-	if (primary !== undefined) throw primary;
-});
 for (const fault of [
 	"missing-metadata",
 	"poisoned",
