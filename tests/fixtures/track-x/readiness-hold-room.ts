@@ -489,6 +489,7 @@ export async function readinessHoldRoom(
 		}
 	};
 	return {
+		directory,
 		identities,
 		roster,
 		application,

@@ -576,7 +576,8 @@ export function createV3ZoneApi(
 	let closing: Promise<void> | undefined;
 	let opening: Promise<void> | undefined;
 	const retainedSourceBridges = new Set<Awaited<ReturnType<typeof createV3RoomSession<ZoneProjection>>>>();
-	// The creator's deliveries of the zones it moved on from.
+	// The creator's deliveries of the zones it moved on from, one for each move after a rollover. Kept until the
+	// zone closes: a member or reader still behind learns of the move only here, and none reports that it did.
 	const sourceDeliveries = new Set<V3RoomSuccessorDelivery>();
 	const closeSourceDeliveries = (): void => {
 		for (const served of sourceDeliveries) served.close();
@@ -979,8 +980,9 @@ export function createV3ZoneApi(
 			delivery = openDelivery(selectedZoneId);
 			// Only the creator, which holds the finality signer, seals.
 			// One policy per room: it counts that room's moves and epochs.
-			const openPolicy = (): V3RoomRolloverPolicy =>
+			const openPolicy = (kept?: ReturnType<V3RoomRolloverPolicy["handOver"]>): V3RoomRolloverPolicy =>
 				createV3RoomRolloverPolicy({
+					...(kept === undefined ? {} : { kept }),
 					role: creatorFinalitySigner === undefined ? "member" : "creator",
 					budget: GRID_ROLLOVER_BUDGET,
 					// A later placement of a block supersedes an earlier one (the zone's displacement identity):
@@ -1081,9 +1083,7 @@ export function createV3ZoneApi(
 					delivery = followed;
 					followed.bind(target);
 					// The source takes no more moves and its epochs say nothing about the target's.
-					const kept = rollover?.unsigned() ?? [];
-					rollover?.close();
-					const policy = openPolicy();
+					const policy = openPolicy(rollover?.handOver());
 					rollover = policy;
 					// A creator reopening a migrated zone seals through the source session, whose restore
 					// check holds its finality key; only a reopened source forwards moves too.
@@ -1091,7 +1091,6 @@ export function createV3ZoneApi(
 						policy.bind(target);
 						policyBound = true;
 					}
-					for (const operation of kept) void policy.issue(operation).catch(() => undefined);
 					tradeIntent = undefined;
 					recoveredTradeIntent = false;
 					ephemeral?.close();
