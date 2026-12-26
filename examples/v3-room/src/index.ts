@@ -210,6 +210,8 @@ export function createBrowserV3SixDatabaseStorageHost(): V3RoomStorageHost {
 }
 
 const ROOM_AHE_SUFFIX = "--ahe";
+// A moved room opens its issuance under `${name}--issuance` (v3-room.ts, createRedirectSession).
+const ROOM_ISSUANCE_SUFFIX = "--issuance";
 const ROOM_DATABASE_VERSION = 7;
 
 /**
@@ -240,10 +242,22 @@ function existingDatabaseVersion(databaseName: string): Promise<number | undefin
 }
 
 /**
+ * The one database of the room an owner's store name belongs to. A retirement session acts for every owner in
+ * one transaction, so an owner left in a database of its own is refused (RETENTION_FOREIGN_OWNER).
+ * @param name - The name the room opens the store under.
+ * @returns The room's database name.
+ */
+function roomDatabaseName(name: string): string {
+	for (const suffix of [ROOM_AHE_SUFFIX, ROOM_ISSUANCE_SUFFIX])
+		if (name.endsWith(suffix)) return name.slice(0, -suffix.length);
+	return name;
+}
+
+/**
  * Slice 14a: every owner of a room in ONE version-7 IndexedDB database. The
- * AHE store the room opens under `${name}--ahe` lives in database `name` with the
- * others; its retirement session then runs each owner's original retirement on one
- * strict transaction per stage. The host floor (`--room-head`) stays its own database.
+ * AHE store the room opens under `${name}--ahe`, and a moved room's issuance under
+ * `${name}--issuance`, live in database `name` with the others; its retirement session
+ * then runs each owner's original retirement on one strict transaction per stage. The host floor (`--room-head`) stays its own database.
  * `createV3RoomSession` uses it, with retention, for every new room when the application
  * passes no storage host (Track Z); rooms created in six databases keep that host.
  * @param options - `roomRetention` (slice 14b, opt-in on top of the room database):
@@ -265,7 +279,7 @@ export function createBrowserV3RoomDatabaseStorageHost(
 		await prepareBrowserRoomDatabase({ databaseName });
 	};
 	const room = async (name: string): Promise<string> => {
-		const databaseName = name.endsWith(ROOM_AHE_SUFFIX) ? name.slice(0, -ROOM_AHE_SUFFIX.length) : name;
+		const databaseName = roomDatabaseName(name);
 		let ready = prepared.get(databaseName);
 		if (ready === undefined) {
 			ready = prepare(databaseName);
@@ -307,7 +321,7 @@ export function createOpfsBrowserV3RoomDatabaseStorageHost(
 ): V3RoomStorageHost {
 	const prepared = new Map<string, Promise<void>>();
 	const room = async (name: string): Promise<string> => {
-		const databaseName = name.endsWith(ROOM_AHE_SUFFIX) ? name.slice(0, -ROOM_AHE_SUFFIX.length) : name;
+		const databaseName = roomDatabaseName(name);
 		let ready = prepared.get(databaseName);
 		if (ready === undefined) {
 			ready = prepareOpfsBrowserRoomDatabase({ databaseName }).then(() => undefined);
