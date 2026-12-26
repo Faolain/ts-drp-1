@@ -213,6 +213,7 @@ import {
 	configuredStatement as rawConfiguredStatement,
 	iterationStatement as rawIterationStatement,
 } from "./sqlite-statement-cache.js";
+import { enterWalMode } from "./sqlite-wal.js";
 
 function issuanceSql(database: DatabaseSync, sql: string): string {
 	if (!isNodeRoomConnection(database)) return sql;
@@ -768,7 +769,6 @@ function migrateUnsignedLineage(database: DatabaseSync): void {
 }
 
 function admit(database: DatabaseSync, initialization: "create" | "reopen" = "create"): void {
-	database.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT}`);
 	if (scalar(database, "PRAGMA busy_timeout") !== BUSY_TIMEOUT) {
 		throw failure("ISSUANCE_DURABILITY_UNAVAILABLE", "SQLite busy timeout could not be established");
 	}
@@ -789,8 +789,7 @@ function admit(database: DatabaseSync, initialization: "create" | "reopen" = "cr
 		if (scalar(database, "PRAGMA page_size") !== PAGE_SIZE) {
 			throw failure("ISSUANCE_DURABILITY_UNAVAILABLE", "SQLite page size could not be established");
 		}
-		const journalResult = scalar(database, "PRAGMA journal_mode=WAL");
-		if (String(journalResult).toLowerCase() !== "wal") {
+		if (enterWalMode(database, BUSY_TIMEOUT) !== "wal") {
 			throw failure("ISSUANCE_DURABILITY_UNAVAILABLE", "SQLite WAL mode could not be established");
 		}
 	} else if (
@@ -7993,6 +7992,8 @@ export function createNodeDurableIssuanceStoreImplementation(
 	}
 	try {
 		if (!roomMode) {
+			// Before the first statement that reads the file: another process may be opening it for the first time.
+			database.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT}`);
 			enforceNativeLocalSessionFile(database, physicalFilename, session, initialization !== "reopen");
 			registerRetirementConnection(database);
 			admit(database, initialization);
