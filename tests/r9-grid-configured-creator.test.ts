@@ -5,13 +5,23 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { createV3ZoneApi, type V3ZoneApi, type V3ZoneSettlementSourceApproval } from "../examples/grid/src/v3-zone.js";
 import type { createV3RoomSession, V3RoomHeadAuthority, V3RoomSession } from "../examples/v3-room/src/index.js";
+import { openV3RoomSuccessorDelivery } from "../examples/v3-room/src/successor-delivery.js";
 
 type RoomInput = Parameters<typeof createV3RoomSession>[0];
 
-const probe = vi.hoisted(() => ({ inputs: [] as RoomInput[], close: (): Promise<void> => Promise.resolve() }));
+const probe = vi.hoisted(() => ({
+	inputs: [] as RoomInput[],
+	close: (): Promise<void> => Promise.resolve(),
+	issue: (): Promise<void> => Promise.resolve(),
+	creatorReachable: false,
+}));
 
 vi.mock("@ts-drp/example-v3-room", async (original) => ({
 	...(await original<Record<string, unknown>>()),
+	openV3RoomSuccessorDelivery: (...args: Parameters<typeof openV3RoomSuccessorDelivery>): unknown => {
+		const delivery = openV3RoomSuccessorDelivery(...args);
+		return { ...delivery, creatorReachable: () => probe.creatorReachable || delivery.creatorReachable() };
+	},
 	createV3RoomSession: (input: RoomInput): Promise<unknown> => {
 		probe.inputs.push(input);
 		return Promise.resolve({
@@ -27,6 +37,7 @@ vi.mock("@ts-drp/example-v3-room", async (original) => ({
 							})
 						),
 			close: (): Promise<void> => probe.close(),
+			issue: (): Promise<void> => probe.issue(),
 			authority: (): null => null,
 			previewLatchedAcl: (): unknown => ({ current: { epoch: 0 } }),
 			openEphemeral: (): unknown => ({
@@ -81,6 +92,8 @@ function zone(keychain: Keychain, peerId: string, approval?: V3ZoneSettlementSou
 
 afterEach(async () => {
 	probe.close = (): Promise<void> => Promise.resolve();
+	probe.issue = (): Promise<void> => Promise.resolve();
+	probe.creatorReachable = false;
 	await Promise.allSettled(zones.splice(0).map((selected) => selected.close()));
 	await Promise.all(identities.splice(0).map((keychain) => keychain.stop()));
 	probe.inputs.length = 0;
@@ -212,7 +225,15 @@ it("reports close failure only after all retained source work has joined", async
 	} as unknown as V3RoomSession;
 	const redirect = probe.inputs[0]?.onMigrationTarget;
 	if (redirect === undefined) throw new Error("migration target callback is absent");
-	redirect(target, `close-creator:${"e".repeat(32)}`);
+	redirect(target, `close-creator:${"e".repeat(32)}`, {
+		objectId: sender.snapshot().zoneId,
+		authority: () => null,
+		connectedPeers: () => [],
+		currencyStatement: () => {
+			throw new Error("a zone moved in its first epoch is not served");
+		},
+		exportCreatorSuccessor: () => Promise.reject(new Error("a zone moved in its first epoch is not served")),
+	});
 	let finished = false;
 	const closing = sender.close();
 	const outcome = closing.catch((error) => {
@@ -224,4 +245,46 @@ it("reports close failure only after all retained source work has joined", async
 	expect(finished).toBe(false);
 	release();
 	expect(await outcome).toBe(failure);
+});
+
+it("a placement the old zone refused reaches the zone it moved to, also when that one's disk is full at first", async () => {
+	const creator = await identity("r9-grid-kept-move-creator");
+	const member = await identity("r9-grid-kept-move-member");
+	const sender = zone(creator, "kept-creator");
+	const reader = zone(member, "kept-member");
+	await sender.create(reader.snapshot().enrollment);
+	await reader.join(sender.snapshot().invite);
+	probe.creatorReachable = true;
+	probe.issue = (): Promise<void> =>
+		Promise.reject(Object.assign(new Error("undelivered moves"), { name: "V3RoomLocalBacklogFull" }));
+	for (const id of ["one", "two"]) await reader.placeBlock({ id, kind: "stone", x: 1, y: 1 }).catch(() => undefined);
+	const placed: unknown[] = [];
+	let full = true;
+	const target = {
+		close: (): Promise<void> => Promise.resolve(),
+		authority: (): null => null,
+		issue: (operation: Readonly<Record<string, unknown>>): Promise<void> => {
+			if (full) return Promise.reject(Object.assign(new Error("the disk is full"), { name: "QuotaExceededError" }));
+			placed.push(operation.id);
+			return Promise.resolve();
+		},
+		openEphemeral: (): unknown => ({
+			close: (): undefined => undefined,
+			subscribe: (): (() => undefined) => (): undefined => undefined,
+			stats: (): object => ({}),
+		}),
+	} as unknown as V3RoomSession;
+	probe.inputs[1]?.onMigrationTarget?.(target, `kept-creator:${"e".repeat(32)}`, {
+		objectId: sender.snapshot().zoneId,
+		authority: () => null,
+		connectedPeers: () => [],
+		currencyStatement: () => {
+			throw new Error("a member serves no epoch");
+		},
+		exportCreatorSuccessor: () => Promise.reject(new Error("a member serves no epoch")),
+	});
+	await new Promise((resolve) => setTimeout(resolve, 1_000));
+	expect(placed).toEqual([]);
+	full = false;
+	await expect.poll(() => placed, { timeout: 5_000 }).toEqual(["one", "two"]);
 });

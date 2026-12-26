@@ -4,6 +4,7 @@ import type {
 	V3RoomCreatorMemberView,
 	V3RoomCurrencyStatement,
 	V3RoomHistoryStorageStatus,
+	V3RoomMigrationSource,
 	V3RoomSession,
 	V3RoomStorageFullReason,
 } from "@ts-drp/node/v3-room";
@@ -1049,4 +1050,43 @@ export function openV3RoomSuccessorDelivery(
 		channel: createV3RoomSuccessorChannel(node, objectId),
 		...(hooks === undefined ? {} : { hooks }),
 	});
+}
+
+/**
+ * The creator's delivery of a room it moved to a new one: the last epoch the room closed before the
+ * move. The move is a row of that epoch, so a member that is still behind (it was busy or away while
+ * the room rolled over) finds its way to the new room only after this successor.
+ * @param node - The page's started node.
+ * @param source - The moved room (its session's `onMigrationTarget`).
+ * @param onError - Error reporting; a member's next pull tries again.
+ * @returns The delivery, or undefined when the room moved in its first epoch, where nobody is behind.
+ */
+export function openV3RoomMigrationSourceDelivery(
+	node: V3RoomSuccessorNode,
+	source: V3RoomMigrationSource,
+	onError: (error: unknown) => void
+): V3RoomSuccessorDelivery | undefined {
+	const epoch = source.authority()?.epoch ?? 0;
+	if (epoch < 1) return undefined;
+	let publishing = false;
+	const publish = (): void => {
+		if (publishing) return;
+		publishing = true;
+		void source
+			.exportCreatorSuccessor()
+			.then((offer) => delivery.publish(offer, epoch))
+			.catch(onError)
+			.finally(() => {
+				publishing = false;
+			});
+	};
+	const delivery = openV3RoomSuccessorDelivery(node, source.objectId, "creator", { onError, onMemberBehind: publish });
+	delivery.bind({
+		authority: () => source.authority(),
+		connectedPeers: () => source.connectedPeers(),
+		currencyStatement: () => source.currencyStatement(),
+		installCreatorSuccessor: () => Promise.reject(new TypeError("a moved room installs no successor")),
+	});
+	publish();
+	return delivery;
 }
