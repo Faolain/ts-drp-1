@@ -13249,6 +13249,23 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			terminalFailure = error;
 		});
 	}
+	/**
+	 * Finishes what a rebuilt plane was left with, before it takes a new row: a rebuild may land in the next
+	 * epoch, where this author's displaced work and its fence are still owed. A row without its epoch's fence is
+	 * lost once the member is two epochs behind.
+	 */
+	const finishRebuiltPlane = async (): Promise<void> => {
+		if (input.receiveOnly || settlementProfile !== "v1") return;
+		try {
+			await publishAccepted();
+			await drainRebaseOutbox();
+			await prepareCurrentCreatorOrdinaryReadiness();
+			await publishAccepted();
+		} catch (error) {
+			terminalFailure = error;
+			return throwAfterJoinedCleanup(error, [shutdown]);
+		}
+	};
 	const installCreatorSuccessor = (request: V3RoomCreatorSuccessorInstallRequest): Promise<void> => {
 		let offer: CreatorSuccessorOffer;
 		let peers: readonly string[];
@@ -13346,7 +13363,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				await recoverSettlementOwner(true);
 				await refreshRoomHeadState();
 				await resumeRecoveredRecipientRetirement();
-				if (await matchesInstalledOffer()) {
+				const installed = await matchesInstalledOffer();
+				// The rebuild may land in the next epoch although a newer one is offered by now. A session not yet
+				// current signs nothing here, and takes no change either.
+				if (installed || localIssueCurrent) await finishRebuiltPlane();
+				if (installed) {
 					creatorRecipientRecoveryRequired = false;
 					return;
 				}
