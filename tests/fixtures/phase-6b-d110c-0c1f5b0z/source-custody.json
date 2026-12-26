@@ -10,7 +10,7 @@
 		"packages/storage-node/src/maintenance.ts": "d986835aee9bc908fe39e1b3842d306e8c903d1e0e3e4041137544801c37b80c",
 		"packages/storage-node/package.json": "afc0e8faa53e026005380dfdbcb2ea06caf61b6ed7cb52d506a742245af200a2",
 		"packages/storage-browser/src/internal/idb-adapter.ts": "41d13f8462d96a0e569180aad194881ca2992ee01cb2e36574e60f1274cfc4d3",
-		"packages/storage-node/src/internal/create-scaffold.ts": "d0cc24e1f316245f28ac1be5502cf3140e391cf7dbe6797865c1ff9a6fd5f544",
+		"packages/storage-node/src/internal/create-scaffold.ts": "b4fcd3f25172f24aa287a0b6829991a6fce2b049daaf65641cbbbb4b5f675ded",
 		"packages/issuance-store/src/maintenance.ts": "0ca9a13f9ffd569e12c970526e883c4e739129560f1ce9c4fbf032c2399d0448"
 	},
 	"spans": {

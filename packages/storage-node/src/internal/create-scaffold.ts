@@ -131,7 +131,9 @@ const STRICT_CAPABILITIES: Readonly<StoreCapabilities> = Object.freeze({
 type DatabaseRow = Record<string, unknown>;
 
 // The capability by which every durable store stages a whole generation in one transaction.
-const AHE_STAGED_GENERATION_BATCH_SYMBOL = Symbol.for("ts-drp.storage-browser.aheCommitStagedGenerationBatch");
+const AHE_STAGED_GENERATION_BATCH_SYMBOL: unique symbol = Symbol.for(
+	"ts-drp.storage-browser.aheCommitStagedGenerationBatch"
+);
 
 type AheStagedGenerationStep = "beginGeneration" | "putCachedBlob" | "promoteReference" | "completeGeneration";
 
@@ -213,9 +215,6 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 		private readonly crashObserver?: SqliteCrashCheckpointObserver,
 		private readonly session?: LocalSessionLifetime
 	) {
-		Object.defineProperty(this, AHE_STAGED_GENERATION_BATCH_SYMBOL, {
-			value: (input: AheStagedGenerationBatchInput) => this.commitStagedGenerationBatch(input),
-		});
 		this.#filename = filename;
 		this.#roomMode = isNodeRoomConnection(connection);
 		this.#writeFiles = this.#roomMode ? nodeRoomOwnerWriteFiles(filename, "ahe") : [filename];
@@ -1103,7 +1102,7 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	 * blobs and the digests to promote.
 	 * @returns The completed generation and each step's result, or the failing step's refusal.
 	 */
-	private commitStagedGenerationBatch(input: AheStagedGenerationBatchInput): Promise<AheStagedGenerationBatchResult> {
+	[AHE_STAGED_GENERATION_BATCH_SYMBOL](input: AheStagedGenerationBatchInput): Promise<AheStagedGenerationBatchResult> {
 		const scope = { objectId: input.objectId, generationId: input.generationId };
 		const steps: { kind: AheStagedGenerationStep; index: number; prepared: PreparedStorageAdapterCommand }[] = [];
 		const commands: (readonly [AheStagedGenerationStep, number, object])[] = [

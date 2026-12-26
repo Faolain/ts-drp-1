@@ -59,7 +59,7 @@ function open(observe?: (checkpoint: SqliteCrashCheckpoint) => void): {
 				Reflect.get(store, Symbol.for("ts-drp.storage-browser.aheCommitStagedGenerationBatch")) as (
 					input: object
 				) => Promise<Readonly<{ ok: boolean }>>
-			)(input),
+			).call(store, input),
 	};
 }
 
