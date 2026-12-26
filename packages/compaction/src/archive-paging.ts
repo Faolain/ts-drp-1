@@ -1040,7 +1040,9 @@ function cloneVerifiedArchiveContentPage(page: VerifiedArchiveContentPage): Veri
 }
 
 /**
- *
+ * Bounded LRU Merkle-verified demand-paging client for full pages, signatures included.
+ * @param options - The page source, limits, cache bound and how to read an item.
+ * @returns The pager.
  */
 export function createVerifiedArchivePager<TValue = unknown>(
 	options: VerifiedArchivePagerOptions<TValue>
