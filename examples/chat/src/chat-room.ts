@@ -182,6 +182,8 @@ export interface ChatRoomListeners {
 interface ChatOpenContext {
 	readonly author: string;
 	readonly objectId: string;
+	/** Whether this author created the room, on its first open and every later one. */
+	readonly creator: boolean;
 	readonly invite: string | V3RoomCreatorInviteMaterial;
 	readonly application: ShippingChatApplication;
 	readonly shares: boolean;
@@ -206,7 +208,7 @@ function bytes(value: string): Uint8Array {
 // (v4) or lifetime (v3) format keep it.
 const catalogs = openShippingChatCatalogs();
 
-function inGroup(acl: unknown, author: string, group: "admin" | "writer"): boolean {
+function inGroup(acl: unknown, author: string, group: "admin" | "finality" | "writer"): boolean {
 	if (acl === null || typeof acl !== "object") return false;
 	if (group === "writer" && Reflect.get(acl, "permissionless") === true) return true;
 	const members: unknown = Reflect.get(acl, "members");
@@ -490,18 +492,19 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 		const publishSuccessor = host.publishSuccessor();
 		if (publishSuccessor !== undefined && typeof publishSuccessor !== "function")
 			throw new TypeError("Chat successor publisher is invalid");
-		const successors = openV3RoomSuccessorDelivery(started, objectId, operation === "create" ? "creator" : "member", {
+		const successors = openV3RoomSuccessorDelivery(started, objectId, context.creator ? "creator" : "member", {
 			onError: (error) => console.warn("Chat successor delivery failed; it is retried", error),
 			onRefused: (error) => console.warn("Chat successor offer was refused", error),
 			// A successor the room adopted outside the policy (its own close retry) is published on a member's pull.
 			onMemberBehind: () => void policy?.publishCurrent(),
 		});
-		// Only the creator's first open holds the finality signer, so only it seals. An observer issues
-		// nothing and needs no policy; its delivery still installs each successor.
+		// Only the creator holds the finality signer, so only it seals: also after it reloaded the page and
+		// joined its own room again. An observer issues nothing and needs no policy; its delivery still
+		// installs each successor.
 		const policy = receiveOnly
 			? undefined
 			: createV3RoomRolloverPolicy({
-					role: operation === "create" ? "creator" : "member",
+					role: context.creator ? "creator" : "member",
 					budget: shippingChatRolloverBudget({ objectId, shares: context.shares, version: context.shareVersion }),
 					// The room parameters' dependency bound (exactCanonicalParametersCarrierBytes below).
 					writerCapacity: {
@@ -535,7 +538,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 				migrationDatabaseNamespace: context.author + ":" + objectId,
 				initialLogicalTime: 3,
 				...(receiveOnly ? { receiveOnly: true as const } : {}),
-				...(operation === "create"
+				...(context.creator
 					? {
 							creatorFinalitySigner: await started.keychain.acquireLocalAuthorFinalitySigner(),
 							// Creator restore currency: a creator reopened from storage asks the members first.
@@ -744,6 +747,8 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 			const context: ChatOpenContext = Object.freeze({
 				author,
 				objectId,
+				// The authenticated genesis names one finality key, the creator's.
+				creator: inGroup(decodeCanonical(exactCanonicalLatchedAclBytes), author, "finality"),
 				invite,
 				application,
 				shares: format === catalogs.v7 || format === catalogs.shared || format === catalogs.shares,

@@ -698,7 +698,10 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 	readonly #maxLinks: number;
 	readonly #links = new Map<string, ActiveLink>();
 	readonly #pendingReplacementLinks = new Map<string, ActiveLink>();
-	readonly #pendingLinkAborts = new Map<string, AbortController>();
+	readonly #pendingLinkAborts = new Map<
+		string,
+		Readonly<{ connection: AuthenticatedWebRtcConnection; controller: AbortController }>
+	>();
 	readonly #pendingLinks = new Map<string, Promise<ActiveLink | undefined>>();
 	readonly #pendingPeerConnections = new Map<RTCPeerConnection, PendingPeerConnection>();
 	readonly #readiness = new Map<ActiveLink, LinkReadiness>();
@@ -935,7 +938,15 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 			}
 		}
 		const pending = this.#pendingLinks.get(peerId);
-		if (pending !== undefined) return staleOpen ? existing : pending;
+		if (pending !== undefined) {
+			const asked = this.#pendingLinkAborts.get(peerId)?.connection;
+			if (asked !== undefined && connection !== undefined && !this.#sameConnection(asked, connection)) {
+				// The peer connected again since this setup asked it: a reloaded page leaves its earlier connection
+				// open but silent for many seconds. Stop waiting for that one; the retry asks over the new one.
+				this.#abortPendingLink(peerId, new Error("unreliable WebRTC peer connected again"));
+			}
+			return staleOpen ? existing : pending;
+		}
 		if (staleOpen && this.#retiringLinks.has(peerId)) return existing;
 		this.#pruneReplacementAdmissions();
 		if (
@@ -950,7 +961,7 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 		if (staleOpen && this.#retryLinks.has(peerId)) return existing;
 		const deadlineAt = Date.now() + SETUP_TIMEOUT_MS;
 		const setupAbort = new AbortController();
-		this.#pendingLinkAborts.set(peerId, setupAbort);
+		this.#pendingLinkAborts.set(peerId, { connection, controller: setupAbort });
 		const setup = withDeadline(
 			(signal) => this.#initiate(connection, AbortSignal.any([signal, setupAbort.signal]), deadlineAt),
 			deadlineAt - Date.now()
@@ -962,7 +973,7 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 				return undefined;
 			})
 			.finally(() => {
-				if (this.#pendingLinkAborts.get(peerId) === setupAbort) this.#pendingLinkAborts.delete(peerId);
+				if (this.#pendingLinkAborts.get(peerId)?.controller === setupAbort) this.#pendingLinkAborts.delete(peerId);
 			});
 		this.#pendingLinks.set(peerId, setup);
 		if (staleOpen) {
@@ -978,11 +989,16 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 		}
 	}
 
+	/**
+	 * The peer's newest connection: after a page reload the earlier one stays open, but nobody answers on it.
+	 * @param peerId - The remote peer.
+	 * @returns The connection to ask over, if there is one.
+	 */
 	#connectionFor(peerId: string): AuthenticatedWebRtcConnection | undefined {
 		return this.#signaling
 			.connections()
 			.filter((connection) => connection.remotePeerId === peerId && connection.transport === "webrtc")
-			.sort((left, right) => left.id.localeCompare(right.id))[0];
+			.sort((left, right) => right.generation - left.generation)[0];
 	}
 
 	#createPeerConnection(): RTCPeerConnection {
@@ -1893,7 +1909,7 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 	}
 
 	#abortPendingLink(peerId: string, error: Error): void {
-		const controller = this.#pendingLinkAborts.get(peerId);
+		const controller = this.#pendingLinkAborts.get(peerId)?.controller;
 		if (controller === undefined || controller.signal.aborted) return;
 		controller.abort(error);
 	}

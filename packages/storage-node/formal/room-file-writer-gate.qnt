@@ -26,7 +26,7 @@
 //   roomIsLast        - nobody waits while it holds the room file.
 // Temporal: everyWriteEnds - every operation ends.
 //
-// Exhaustive (quint verify --backend tlc, on a copy without the runs and the violating inits, which QNT409 refuses):
+// Exhaustive (TLC; safety and two of the violations run nightly, everyWriteEnds was checked by hand on a copy):
 // together keeps safety and everyWriteEnds over its whole state space, 697,659 distinct states, depth 20;
 // unregistered, selfWait and roomFirst each violate safety.
 module roomFileWriterGate {

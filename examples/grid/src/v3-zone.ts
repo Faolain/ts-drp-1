@@ -69,11 +69,18 @@ import {
  */
 export const GRID_ZONE_BOARD = Object.freeze({ width: 32, height: 32, maxKindLength: 16 });
 /**
- * The application state limit Grid creates its rooms with (the room's signed parameters): a full board
- * of the widest cells is 52,771 canonical bytes; 98,304 leaves ~45 KB for the roster, trade outcomes and
- * id-keyed placements, and is within the library ceiling (131,072).
+ * The application state limit Grid creates its rooms with (the room's signed parameters): a full board of
+ * the widest cells, a full roster and the kept trades, each of the largest size, are 88,123 canonical bytes;
+ * 98,304 leaves ~10 KB for id-keyed placements, and is within the library ceiling (131,072).
  */
 export const GRID_ZONE_STATE_LIMIT_BYTES = 98_304;
+/**
+ * The trades a zone keeps: its latest ones (TRADES_KEPT in the zone's blueprint). They fit beside a full board
+ * of the widest cells and a full roster also when every one is of the largest admitted size.
+ */
+export const GRID_ZONE_TRADES_KEPT = 16;
+/** The largest trade proof a zone admits: a trade whose identity and two asset names have 128 characters each. */
+export const GRID_ZONE_TRADE_PROOF_LIMIT_BYTES = 1_403;
 /** The parameters Grid signs into every new room's genesis. */
 export const GRID_ZONE_ROOM_PARAMETERS = Object.freeze({
 	authorShareMultiplier: 4,
@@ -289,6 +296,7 @@ export interface ZoneSnapshot {
 	readonly localAuthor: string;
 	readonly localPeerId: string;
 	readonly localRoles: readonly string[];
+	/** The trades the zone still keeps (its latest GRID_ZONE_TRADES_KEPT), not every trade ever made. */
 	readonly outcomeCount: number;
 	readonly outcomeContext: OutcomeContext | null;
 	readonly ready: boolean;
@@ -330,8 +338,11 @@ interface TradeIntentView extends OutcomeContext {
 	readonly counterparties: readonly string[];
 	readonly intentDigest: string;
 	readonly outcomeKind: string;
-	/** `expired`: accepted here, but the creator closed the epoch without it; the trade was not made. */
-	readonly status: "absent" | "accepted" | "approved" | "expired" | "pending" | "ready" | "recovered";
+	/**
+	 * `expired`: accepted here, but the creator closed the epoch without it; the trade was not made.
+	 * `unlisted`: accepted here in an epoch now closed, and the zone keeps only newer trades: it may have been made.
+	 */
+	readonly status: "absent" | "accepted" | "approved" | "expired" | "pending" | "ready" | "recovered" | "unlisted";
 }
 
 export interface PreparedTradeIntent {
@@ -352,7 +363,10 @@ export interface ZoneProjection {
 	readonly creatorPeerId: string;
 	readonly acceptedDigests: readonly string[];
 	readonly blocks: readonly ZoneBlock[];
+	/** The latest trades, oldest first: all that the zone's state keeps of them. */
 	readonly outcomes: readonly OutcomeCommitAdmissionOperation[];
+	/** Every trade accepted in the current epoch, by its client operation id, whether the state still keeps it or not. */
+	readonly trades: ReadonlyMap<string, TradeIntentView>;
 	readonly roster: readonly Readonly<Enrollment & { readonly order: number }>[];
 	readonly transportPeerAuthors: readonly Readonly<{ readonly author: string; readonly peerId: string }>[];
 	readonly writerAuthors: readonly string[];
@@ -698,6 +712,8 @@ export function createV3ZoneApi(
 		return Object.freeze({ context, prepared });
 	};
 
+	// Opening ends by setting the invite: a zone without one is not ready to be shared.
+	const isReady = (): boolean => room !== undefined && invite !== "";
 	const snapshot = (): ZoneSnapshot => {
 		const aoiEntries = [...aoiPopulations.entries()].sort(([left], [right]) => compareText(left, right));
 		const aoiBandwidthEntries = [...aoiSenders.entries()]
@@ -736,22 +752,22 @@ export function createV3ZoneApi(
 			tradeIntent !== undefined && outcomeContext !== null && sameOutcomeContext(tradeIntent, outcomeContext)
 				? tradeIntent
 				: undefined;
-		const committedOutcome =
+		const committed =
+			contextualTradeIntent === undefined ? undefined : projection.trades.get(contextualTradeIntent.clientOperationId);
+		const closedTradeIntent =
 			contextualTradeIntent === undefined
-				? undefined
-				: projection.outcomes.find(
-						(outcome) => outcome.proof.clientOperationId === contextualTradeIntent.clientOperationId
-					);
-		const committedPrepared = committedOutcome === undefined ? undefined : preparedOutcomeCarrier(committedOutcome);
-		const committedApprovalCount = committedOutcome?.proof.approvals.length ?? 2;
+				? closedEpochTradeIntent(tradeIntent, outcomeContext, projection, localAuthor)
+				: undefined;
+		// Decided once: the trades that prove it leave the zone's state later.
+		if (closedTradeIntent !== undefined) tradeIntent = closedTradeIntent;
 		const currentTradeIntent =
 			contextualTradeIntent !== undefined
-				? committedPrepared === undefined ||
-					(contextualTradeIntent.intentDigest === committedPrepared.intentDigest &&
+				? committed === undefined ||
+					(contextualTradeIntent.intentDigest === committed.intentDigest &&
 						(contextualTradeIntent.status === "accepted" || contextualTradeIntent.status === "recovered"))
 					? contextualTradeIntent
-					: tradeIntentView(committedPrepared, "accepted", committedApprovalCount)
-				: (expiredTradeIntent(tradeIntent, outcomeContext, projection) ?? absentTradeIntent());
+					: committed
+				: (closedTradeIntent ?? absentTradeIntent());
 		return Object.freeze({
 			acceptedOperationDigest,
 			aclMembers: aclView.aclMembers,
@@ -775,7 +791,7 @@ export function createV3ZoneApi(
 			localRoles: aclView.localRoles,
 			outcomeCount: projection.outcomes.length,
 			outcomeContext,
-			ready: room !== undefined,
+			ready: isReady(),
 			rawTransport: Object.freeze({
 				authenticatedConnectionLosses: raw?.authenticatedConnectionLosses ?? 0,
 				backpressuredDrops: raw?.backpressuredDrops ?? 0,
@@ -807,7 +823,7 @@ export function createV3ZoneApi(
 		// capture; a subscriber cannot mutate the owner's next visual frame.
 		onTransient(
 			Object.freeze({
-				ready: room !== undefined,
+				ready: isReady(),
 				zoneId,
 				transientPositions: Object.freeze(
 					Object.fromEntries([...transientPositions.entries()].sort(([left], [right]) => compareText(left, right)))
@@ -1029,6 +1045,7 @@ export function createV3ZoneApi(
 						epoch: context.epoch,
 						objectId: context.objectId,
 						maxEntries: PARAMETERS.maxEpochVertices,
+						maxProofBytes: GRID_ZONE_TRADE_PROOF_LIMIT_BYTES,
 						...(context.exactCanonicalLatchedAclBytes === undefined
 							? {}
 							: { exactCanonicalLatchedAclBytes: context.exactCanonicalLatchedAclBytes }),
@@ -1085,8 +1102,18 @@ export function createV3ZoneApi(
 				},
 				onProjection: (value): void => {
 					installProjection(value);
+					if (tradeIntent !== undefined) {
+						const committed = value.trades.get(tradeIntent.clientOperationId);
+						if (committed?.intentDigest === tradeIntent.intentDigest) {
+							if (tradeIntent.status !== "recovered") tradeIntent = committed;
+						} else if (tradeIntent.status === "accepted" && keepsTrade(value, tradeIntent)) {
+							// Made: it is in the state of the epoch's successor, and may leave it later.
+							tradeIntent = undefined;
+						}
+					}
 					const latestOutcome = value.outcomes.at(-1);
-					if (latestOutcome !== undefined) {
+					// Only a trade of the current epoch is followed: an older one is in the zone's state, so it was made.
+					if (latestOutcome !== undefined && value.trades.has(latestOutcome.proof.clientOperationId)) {
 						const preparedOutcome = preparedOutcomeCarrier(latestOutcome);
 						const isCounterparty = preparedOutcome.intent.counterparties.includes(localAuthor);
 						const isRefereeSigner =
@@ -1486,15 +1513,10 @@ export function createV3ZoneApi(
 			try {
 				await selected.issue(operation);
 			} catch (error) {
-				const existing = projection.outcomes.find(
-					(candidate) => candidate.proof.clientOperationId === verified.verified.clientOperationId
-				);
-				if (
-					existing !== undefined &&
-					preparedOutcomeCarrier(existing).intentDigest === verified.verified.intentDigest
-				) {
+				const existing = projection.trades.get(verified.verified.clientOperationId);
+				if (existing?.intentDigest === verified.verified.intentDigest) {
 					if (recoveredTradeIntent) {
-						tradeIntent = tradeIntentView(prepared, "recovered", existing.proof.approvals.length);
+						tradeIntent = tradeIntentView(prepared, "recovered", existing.approvalCount);
 						recoveredTradeIntent = false;
 						emit();
 					}
@@ -1507,13 +1529,11 @@ export function createV3ZoneApi(
 				recoveredTradeIntent = false;
 				throw new TypeError("v3 zone trade context changed while committing");
 			}
-			const accepted = projection.outcomes.find(
-				(candidate) => candidate.proof.clientOperationId === verified.verified.clientOperationId
-			);
-			if (accepted === undefined || preparedOutcomeCarrier(accepted).intentDigest !== verified.verified.intentDigest) {
+			const accepted = projection.trades.get(verified.verified.clientOperationId);
+			if (accepted?.intentDigest !== verified.verified.intentDigest) {
 				throw new TypeError("v3 zone trade commit was not projected");
 			}
-			tradeIntent = tradeIntentView(prepared, "accepted", accepted.proof.approvals.length);
+			tradeIntent = accepted;
 			emit();
 			return Object.freeze({ kind: "accepted" as const });
 		},
@@ -2055,7 +2075,7 @@ export function createV3ZoneApplication(
 			const base = prior !== undefined || baseBytes === undefined ? undefined : decodeZoneState(baseBytes, kernel);
 			const fold = foldZone(input.currentEpochOperations, kernel, base, prior, baseBytes);
 			lastFold = fold;
-			const projection = zoneProjection([...fold.acceptedDigests], fold.state);
+			const projection = zoneProjection([...fold.acceptedDigests], fold.state, fold.trades);
 			folds.set(projection, fold);
 			return projection;
 		},
@@ -2071,7 +2091,7 @@ export function createV3ZoneApplication(
 			const continued = foldZone(operations, kernel, undefined, prior, prior.baseBytes);
 			const fold = prior.continuable ? continued : Object.freeze({ ...continued, continuable: false });
 			if (kept !== undefined) lastFold = fold;
-			const projection = zoneProjection([...fold.acceptedDigests], fold.state);
+			const projection = zoneProjection([...fold.acceptedDigests], fold.state, fold.trades);
 			folds.set(projection, fold);
 			return projection;
 		},
@@ -2089,6 +2109,7 @@ function carriedFold(projection: ZoneProjection, spatial: boolean): ZoneFold {
 		baseBytes: undefined,
 		operations: Object.freeze([]),
 		acceptedDigests: new Set(projection.acceptedDigests),
+		trades: projection.trades,
 		state: projectionState(projection, spatial),
 		continuable: false,
 	});
@@ -2099,6 +2120,7 @@ type ZoneFold = Readonly<{
 	baseBytes: Uint8Array | undefined;
 	operations: readonly V3RoomAcceptedOperation[];
 	acceptedDigests: ReadonlySet<string>;
+	trades: ZoneProjection["trades"];
 	state: ZoneState | ZoneStateV3;
 	continuable: boolean;
 }>;
@@ -2134,7 +2156,7 @@ function projectZone(
 	base?: ZoneProjection
 ): ZoneProjection {
 	const fold = foldZone(operations, kernel, base);
-	return zoneProjection([...fold.acceptedDigests], fold.state);
+	return zoneProjection([...fold.acceptedDigests], fold.state, fold.trades);
 }
 
 function foldZone(
@@ -2148,6 +2170,7 @@ function foldZone(
 		prior?.state ??
 		(base === undefined ? (kernel.spatial ?? kernel).emptyState() : projectionState(base, !!kernel.spatial));
 	const acceptedDigests = new Set<string>(prior?.acceptedDigests);
+	const trades = new Map(prior?.trades);
 	const start = prior?.operations.length ?? 0;
 	for (const accepted of operations.slice(start)) {
 		acceptedDigests.add(accepted.vertexDigest);
@@ -2163,6 +2186,11 @@ function foldZone(
 			if (!spatial) throw new TypeError("unexpected spatial state");
 			state = spatial.apply(state, operation, accepted.author).state;
 		} else state = kernel.apply(state, operation, accepted.author).state;
+		if (operation.action === "commit-outcome-v1") {
+			const { approvals } = (operation as OutcomeCommitAdmissionOperation).proof;
+			const trade = tradeIntentView(preparedOutcomeCarrier(operation), "accepted", approvals.length);
+			trades.set(trade.clientOperationId, trade);
+		}
 	}
 	// Continuable only over frozen records and a frozen (captured) state: identity then proves
 	// the prefix and its result are unchanged.
@@ -2176,12 +2204,17 @@ function foldZone(
 		// A frozen list is already immutable: it is kept as is (no copy per move).
 		operations: Object.isFrozen(operations) ? operations : Object.freeze([...operations]),
 		acceptedDigests,
+		trades,
 		state,
 		continuable,
 	});
 }
 
-function zoneProjection(acceptedDigests: readonly string[], state: ZoneState | ZoneStateV3): ZoneProjection {
+function zoneProjection(
+	acceptedDigests: readonly string[],
+	state: ZoneState | ZoneStateV3,
+	trades: ZoneProjection["trades"] = new Map()
+): ZoneProjection {
 	const projection = Object.freeze({
 		acceptedDigests: Object.freeze([...acceptedDigests]),
 		creatorAuthor: state.creatorAuthor,
@@ -2192,6 +2225,7 @@ function zoneProjection(acceptedDigests: readonly string[], state: ZoneState | Z
 				: Object.freeze(materializeZoneBlocks(state).sort((a, b) => compareText(a.id, b.id))),
 		outcomes: state.version === 2 ? state.outcomes : zoneBinaryOutcomes(state.outcomes),
 		roster: state.roster,
+		trades,
 		transportPeerAuthors: Object.freeze(state.roster.map(({ author, peerId }) => Object.freeze({ author, peerId }))),
 		writerAuthors: Object.freeze(state.roster.map(({ author }) => author)),
 	});
@@ -2774,26 +2808,54 @@ function tradeIntentView(
 	});
 }
 
+function keepsTrade(projection: ZoneProjection, trade: TradeIntentView): boolean {
+	return projection.outcomes.some(
+		(outcome) =>
+			outcome.proof.clientOperationId === trade.clientOperationId &&
+			preparedOutcomeCarrier(outcome).intentDigest === trade.intentDigest
+	);
+}
+
 /**
- * A trade accepted on this device whose epoch closed without it. Its proof is bound to that epoch, so the
- * room never offers it again; the page must say that the trade was not made.
+ * What the page says of a trade it accepted in an epoch that has closed. Its proof is bound to that epoch,
+ * so the room never offers it again. The state keeps the trades in order and drops only the oldest, so a trade
+ * that is absent beside an older one, or while nothing was dropped yet, was not made. Beside only trades of
+ * its own epoch or later, it may have been made and dropped.
  * @param intent - The last trade this page followed.
  * @param context - The zone's current context.
  * @param projection - The zone's current projection.
- * @returns The expired view, or undefined when the trade stands or was never accepted.
+ * @param localAuthor - This page's author.
+ * @returns The expired or unlisted view, or undefined when the trade was made or was never accepted.
  */
-function expiredTradeIntent(
+function closedEpochTradeIntent(
 	intent: TradeIntentView | undefined,
 	context: OutcomeContext | null,
-	projection: ZoneProjection
+	projection: ZoneProjection,
+	localAuthor: string
 ): TradeIntentView | undefined {
-	return intent?.status === "accepted" &&
-		context !== null &&
-		context.objectId === intent.objectId &&
-		context.anchorDigest !== intent.anchorDigest &&
-		!projection.outcomes.some((outcome) => outcome.proof.clientOperationId === intent.clientOperationId)
-		? Object.freeze({ ...intent, status: "expired" as const })
-		: undefined;
+	if (
+		intent === undefined ||
+		context === null ||
+		context.objectId !== intent.objectId ||
+		context.anchorDigest === intent.anchorDigest
+	)
+		return undefined;
+	if (intent.status === "expired" || intent.status === "unlisted") return intent;
+	if (
+		intent.status !== "accepted" ||
+		// The creator closes its epoch with every trade it accepted.
+		localAuthor === projection.creatorAuthor ||
+		projection.trades.get(intent.clientOperationId)?.intentDigest === intent.intentDigest ||
+		keepsTrade(projection, intent)
+	)
+		return undefined;
+	const [oldest] = projection.outcomes;
+	const oldestIntent = oldest === undefined ? undefined : preparedOutcomeCarrier(oldest).intent;
+	const mayBeDropped =
+		projection.outcomes.length >= GRID_ZONE_TRADES_KEPT &&
+		oldestIntent?.objectId === intent.objectId &&
+		oldestIntent.epoch >= intent.epoch;
+	return Object.freeze({ ...intent, status: mayBeDropped ? ("unlisted" as const) : ("expired" as const) });
 }
 
 function absentTradeIntent(): TradeIntentView {

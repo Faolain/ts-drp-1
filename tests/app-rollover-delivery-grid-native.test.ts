@@ -117,12 +117,15 @@ it(`Grid creator and two Writers over real libp2p follow ${ROLLOVERS} automatic 
 			.toContain(peer.node.networkNode.peerId);
 	};
 	for (const peer of [steady, late]) await connect(required(peer));
+	const readyWithoutInvite: string[] = [];
 	const zoneFor = (peer: typeof creator) => {
 		const reopen = peer.floorOpened;
 		peer.floorOpened = true;
 		const zone = createV3ZoneApi(
 			peer.node,
-			() => undefined,
+			(snapshot) => {
+				if (snapshot.ready && snapshot.invite === "") readyWithoutInvite.push(peer.name);
+			},
 			() => {
 				const floor = createNodeRoomHeadAuthority({
 					filename: join(peer.directory, "external-floor.sqlite"),
@@ -148,6 +151,8 @@ it(`Grid creator and two Writers over real libp2p follow ${ROLLOVERS} automatic 
 	const invite = creatorZone.snapshot().invite;
 	await steadyZone.join(invite);
 	await lateZone.join(invite);
+	// A page that sees "ready" shares the invite: it must be there already.
+	expect(readyWithoutInvite).toEqual([]);
 	const creatorRoom = await roomOf(creator);
 	let steadyRoom = await roomOf(steady);
 	let lateRoom = await roomOf(late);

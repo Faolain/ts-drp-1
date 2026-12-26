@@ -18,7 +18,7 @@ import { installEnvironment } from "./fixtures/track-m-apps/app-long-room.js";
 it("grid with a hot writer: no admitted move's settlement is refused by the Writer's own store", async () => {
 	const restore = await installEnvironment("node", () => undefined);
 	try {
-		// 700: past the deadlock (about writer move 505 without the reserve), and past the room's
+		// 1,130: past the deadlock (about writer move 505 without the reserve), and past the room's
 		// application state limit (row 96, 32,768 canonical bytes): each move adds a Grid block that is
 		// never removed, and with the creator's block every 8 Writer moves the state passes the limit at
 		// about the 686th Writer move (700 moves would be 788 blocks, 33,461 B). A move refused at the limit
@@ -28,7 +28,7 @@ it("grid with a hot writer: no admitted move's settlement is refused by the Writ
 		// 97) and declined by its policy, which tells the app (V3RoomMoveDeclined). Every admitted move settles
 		// or is declined typed at the limit with no room left for it, and the state holds exactly the admitted
 		// moves less the declined ones (playPastCeiling, stateLimitDeclines).
-		const writerMoves = Number(process.env.HOT_WRITER_SETTLEMENT_MOVES ?? 700);
+		const writerMoves = Number(process.env.HOT_WRITER_SETTLEMENT_MOVES ?? 1_130);
 		// The creator moves every 8 Writer moves (admission evidence, as an online room has).
 		const creatorEvery = Number(process.env.HOT_WRITER_CREATOR_EVERY ?? 8);
 		const refusals: { role: number; ordinal: number; name: string; kind: unknown; limitBytes: unknown }[] = [];

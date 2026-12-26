@@ -1004,10 +1004,11 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 				}
 				let connection: Connection | undefined;
 				try {
+					// The newest one: after a page reload the earlier connection stays open, but nobody answers on it.
 					connection = this._node
 						.getConnections(peerIdFromString(peerId))
 						.filter(({ status, limits }) => status === "open" && limits === undefined)
-						.sort((left, right) => left.id.localeCompare(right.id))[0];
+						.at(-1);
 				} catch {
 					connection = undefined;
 				}
@@ -2861,7 +2862,8 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 						if (this._isReachedDespite(error, group.peerId)) {
 							log.debug("::connect:group: peer already reached by another connection", error);
 						} else {
-							log.error("::connect:group:", error);
+							// A peer that has left can stay discoverable for a while, so this is expected in normal use.
+							log.warn("::connect:group:", error);
 						}
 					}
 				})

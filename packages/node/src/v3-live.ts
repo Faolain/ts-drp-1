@@ -235,6 +235,7 @@ import { type DRPNetworkNode, Message, MessageType, V3Envelope } from "@ts-drp/t
 
 import {
 	bindCreatorLiveClose,
+	CREATOR_ARCHIVE_PREDECESSOR_DIFFERS,
 	type CreatorCloseGraph,
 	type CreatorIssuanceClosePreview,
 	type CreatorIssuanceMaintenanceAdmission,
@@ -11052,9 +11053,10 @@ async function handleV3IngressWithSource(
 			// Typed as on the local issue path: the bare Refusal kind ("proof-budget-exceeded") is not.
 			const capacity = issuanceCapacityRefusalOf(error);
 			ingressFailureLog("admission-rejected", `received-maintenance-${maintenancePhase}:${capacity ?? reason}`);
-			if (capacity !== undefined) {
+			const clearedByRollover = capacity ?? (reason === CREATOR_ARCHIVE_PREDECESSOR_DIFFERS ? reason : undefined);
+			if (clearedByRollover !== undefined) {
 				try {
-					ingressCapacityRefusalListeners.get(registration.onAdmittedVertex)?.(capacity);
+					ingressCapacityRefusalListeners.get(registration.onAdmittedVertex)?.(clearedByRollover);
 				} catch {
 					/* Observation cannot alter admission. */
 				}

@@ -1719,7 +1719,34 @@ export async function createOpfsBrowserRoomAheDurableStore(
 					if (mutation.kind === "reclaim") {
 						applyAheReclamationInTx(db, mutation.source.reclamation, true);
 					} else {
-						const cmds = aheRetirementNativeCommands(mutation);
+						// The generation may be written already: nominated before a crash that came ahead of its publication, or
+						// Complete since an earlier close. It is checked, not written again; only the control changes.
+						const nominee = mutation.kind === "stage" ? rec.control.nominee : undefined;
+						const writtenDigest =
+							nominee?.recordDigest ??
+							(mutation.kind === "stage" ? mutation.material.existingGenerationRecordDigest : undefined);
+						if (writtenDigest !== undefined) {
+							const row = db
+								.prepare(
+									`SELECT record FROM ${OPFS_ROOM_TABLES.ahe.generations} WHERE object_id = ? AND generation_id = ?`
+								)
+								.get(objectId, mutation.material.generationId);
+							const record = row === undefined ? undefined : dbBytes(row.record);
+							const recordDigest = record === undefined ? undefined : digestBlob(record);
+							if (
+								record === undefined ||
+								recordDigest?.ok !== true ||
+								recordDigest.value !== writtenDigest ||
+								next.nominee?.recordDigest !== writtenDigest ||
+								(nominee != null && !canonicalValuesEqual(nominee, next.nominee))
+							)
+								throw abortError({ ok: false, reason: "RETIREMENT_FENCED" });
+							const written = decodeGenerationRecordV1(record);
+							if (!written.ok) throw abortError({ ok: false, reason: "NON_CANONICAL_RECORD" });
+							const closure = verifyAheClosure(db, objectId, written.value, "candidate");
+							if (!closure.ok) throw abortError(closure);
+						}
+						const cmds = writtenDigest === undefined ? aheRetirementNativeCommands(mutation) : [];
 						for (const rawCmd of cmds) {
 							const prepared = prepareStorageAdapterCommand(rawCmd);
 							if (!prepared.ok) throw abortError(prepared);

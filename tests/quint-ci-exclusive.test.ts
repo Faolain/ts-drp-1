@@ -1,8 +1,10 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+
+import { parseJvmMaxHeapMiB } from "../scripts/quint/quint-ci.mjs";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const QUINT_CI = join(REPO_ROOT, "scripts/quint/quint-ci.mjs");
@@ -93,7 +95,7 @@ process.exit(0);
 		defaults: {
 			apalacheVersion: "0.56.1",
 			maxSteps: 10,
-			nightly: { sampleScale: 2 },
+			nightly: { sampleScale: 2, seeds: 1 },
 			samples: 10,
 			seed: "7",
 			timeoutMs: 30_000,
@@ -186,28 +188,81 @@ setTimeout(() => {
 }
 
 describe("scripts/quint/quint-ci.mjs exclusive scheduling", () => {
-	it("marks high-heap (-Xmx12g) verifies exclusive in the repository manifest", () => {
+	it("keeps every heap in the repository manifest within a 16 GB runner", () => {
 		const manifest = JSON.parse(readFileSync(REPO_MANIFEST, "utf8")) as {
-			files: Array<{
-				file: string;
-				modules?: Array<{ checks?: Array<{ exclusive?: boolean; jvmArgs?: string; kind: string }> }>;
-			}>;
+			files: Array<{ file: string; modules?: Array<{ checks?: Array<{ jvmArgs?: string }> }> }>;
 		};
-		const bigHeapVerifies: Array<{ exclusive?: boolean; file: string; jvmArgs?: string }> = [];
-		for (const entry of manifest.files) {
-			for (const mod of entry.modules ?? []) {
-				for (const check of mod.checks ?? []) {
-					if (check.jvmArgs === "-Xmx12g") {
-						bigHeapVerifies.push({ exclusive: check.exclusive, file: entry.file, jvmArgs: check.jvmArgs });
-					}
-				}
-			}
-		}
-		expect(bigHeapVerifies.length).toBeGreaterThanOrEqual(2);
-		expect(bigHeapVerifies.some((entry) => entry.file.endsWith("chat-shares-v6-delta.qnt"))).toBe(true);
-		for (const entry of bigHeapVerifies) {
-			expect(entry.exclusive, `${entry.file} must be marked exclusive: true`).toBe(true);
-		}
+		// A 12 GiB heap got its runner killed three nights in a row: the JVM's own memory comes on top of the heap.
+		const oversized = manifest.files.flatMap((entry) =>
+			(entry.modules ?? []).flatMap((mod) =>
+				(mod.checks ?? [])
+					.filter((check) => (parseJvmMaxHeapMiB(check.jvmArgs) ?? 0) > 8 * 1024)
+					.map((check) => `${entry.file} ${check.jvmArgs}`)
+			)
+		);
+		expect(oversized).toEqual([]);
+	});
+
+	it("checks a tlc verify through a wrapper that imports the model, and shares nightly samples out over seeds", () => {
+		const fixture = createFakeQuintRepo();
+		const manifest = JSON.parse(readFileSync(fixture.manifestPath, "utf8")) as {
+			defaults: { nightly: { seeds?: number } };
+			files: Array<{ modules: Array<{ checks: Array<Record<string, unknown>> }> }>;
+		};
+		manifest.defaults.nightly.seeds = 2;
+		const verify = { backend: "tlc", invariants: ["safety", "bounded"], kind: "verify" };
+		manifest.files[2].modules[0].checks = [
+			{ init: "init", invariants: ["safety"], kind: "hold", samples: 30 },
+			{ ...verify, expect: "hold", init: "initWhole", step: "stepOnly" },
+			{ ...verify, expect: "hold", init: "initDepth", maxSteps: 5 },
+			{ ...verify, expect: "violation", init: "initBroken" },
+		];
+		writeFileSync(fixture.manifestPath, JSON.stringify(manifest));
+		const run = spawnSync(
+			process.execPath,
+			[
+				QUINT_CI,
+				"run",
+				"--tier",
+				"nightly",
+				"--repo",
+				fixture.root,
+				"--manifest",
+				fixture.manifestPath,
+				"--filter",
+				"model-c",
+			],
+			{ encoding: "utf8" }
+		);
+		// The fake quint answers "ok" to everything, so the check that must be violated fails, and shows its wrapper.
+		expect(run.status, run.stdout).toBe(1);
+		expect(run.stdout).toMatch(/PASS verify .* initWhole tlc \[safety,bounded\] hold/);
+		expect(run.stdout).toMatch(/PASS verify .* initDepth tlc steps=5 /);
+		expect(run.stdout).toMatch(/FAIL verify .* initBroken tlc .* expected violation, got hold/);
+		expect(run.stdout).toContain(">   action tlcInit = initBroken");
+
+		const events = readFileSync(fixture.eventsPath, "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line) as ConcurrencyEvent);
+		const after = (args: readonly string[], flag: string): string => args[args.indexOf(flag) + 1];
+		const runs = events.filter((event) => event.args[0] === "run");
+		expect(runs.map((event) => [after(event.args, "--seed"), after(event.args, "--max-samples")]).sort()).toEqual([
+			["7", "30"],
+			["8", "30"],
+		]);
+		const [whole, depth] = events
+			.filter((event) => event.args[0] === "verify" && event.args.includes("tlc"))
+			.map((event) => {
+				temporaryRoots.push(dirname(event.args[1]));
+				return readFileSync(event.args[1], "utf8");
+			});
+		expect(whole).toMatch(/import modC\.\* from "\.\.\/.*\/packages\/demo\/formal\/model-c"/);
+		expect(whole).toContain("action tlcInit = initWhole\n");
+		expect(whole).toContain("action tlcStep = stepOnly\n");
+		expect(whole).toContain("val tlcInvariant = safety and bounded\n");
+		expect(depth).toContain("action tlcInit = all { initDepth, tlcDepth' = 0 }");
+		expect(depth).toContain("action tlcStep = all { tlcDepth < 5, step, tlcDepth' = tlcDepth + 1 }");
 	});
 
 	it("exports heap parser, exclusive classifier, and deterministic scheduler", async () => {

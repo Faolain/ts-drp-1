@@ -33,11 +33,11 @@ it("partitions by signed tile row and column, then ID, independently of insertio
 	const start = spatial.apply(spatial.emptyState(), roster, author).state;
 	const forward = operations.reduce((s, op) => spatial.apply(s, op).state, start);
 	const reverse = operations.reduceRight((s, op) => spatial.apply(s, op).state, start);
-	expect(forward.blockChunks.map((c) => c.map((b) => b.id))).toEqual([["d"], ["z"], ["a", "b"], ["c"]]);
+	expect(forward.blockChunks.map((c) => c.map(([id]) => id))).toEqual([["d"], ["z"], ["a", "b"], ["c"]]);
 	expect(spatial.encodeCanonicalState(forward)).toEqual(encodeCanonical(reverse));
 	expect(forward.blockChunks.map(zoneChunkDigest)).toEqual(reverse.blockChunks.map(zoneChunkDigest));
 	const moved = spatial.apply(forward, place("z", 17, 1)).state;
-	expect(moved.blockChunks.map((c) => c.map((b) => b.id))).toEqual([["d"], ["a", "b", "z"], ["c"]]);
+	expect(moved.blockChunks.map((c) => c.map(([id]) => id))).toEqual([["d"], ["a", "b", "z"], ["c"]]);
 	expect(moved.blockChunks[0]).toBe(forward.blockChunks[0]);
 	expect(moved.blockChunks[2]).toBe(forward.blockChunks[3]);
 	expect(() => spatial.captureState({ ...moved, blockChunks: [...moved.blockChunks].reverse() })).toThrow();

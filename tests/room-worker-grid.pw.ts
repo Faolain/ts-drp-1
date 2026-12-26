@@ -1,6 +1,7 @@
 import { type Browser, type BrowserContext, expect, type Page, test } from "@playwright/test";
 
 import { installGridRoomHeadAuthority } from "./fixtures/phase-3a1b/grid-room-head-authority";
+import type { V3ZoneRoomHeadAuthorityForOpen } from "../examples/grid/src/v3-zone";
 
 /**
  * Grid hosts its zone in a room worker by default (`?mainThread` opts out): the default and the
@@ -181,9 +182,13 @@ test("A control: a placement lost to a crash before the worker admitted it is of
 	try {
 		const block: Block = { id: "crash-before-admission", kind: "glass", x: 6, y: 2 };
 		const before = (await zone(creator)).durableVertexCount;
-		// The call is posted and the worker stopped in the same page task: the worker never runs it.
+		// The worker stops before the call reaches it. Posting the call and stopping the worker in one page task
+		// is not enough: a stopped worker often still runs a message it was already sent.
 		const name = await member.evaluate(async (placed) => {
+			const post = Worker.prototype.postMessage;
+			Worker.prototype.postMessage = (): void => undefined;
 			const pending = window.__TS_DRP_V3_ZONE__?.placeBlock(placed);
+			Worker.prototype.postMessage = post;
 			window.__TS_DRP_GRID_ROOM_WORKER__?.terminate("test: crash before admission");
 			try {
 				await pending;
@@ -217,6 +222,73 @@ test("A control: a placement lost to a crash before the worker admitted it is of
 		expect((await zone(member)).durableVertexCount).toBe(before + 2);
 	} finally {
 		await closeAll([creator, member], contexts);
+	}
+});
+
+test("a crash while the worker takes an account lock does not lock the player out of the zone", async ({ browser }) => {
+	test.setTimeout(120_000);
+	const context = await browser.newContext();
+	const memberContext = await browser.newContext();
+	await installGridRoomHeadAuthority([context]);
+	const page = await context.newPage();
+	const member = await memberContext.newPage();
+	try {
+		await Promise.all([openGrid(page, ""), openGrid(member, "")]);
+		await page.evaluate(() => {
+			const target = window as typeof window & {
+				__TS_DRP_GRID_ROOM_HEAD_AUTHORITY_FOR_OPEN__?: V3ZoneRoomHeadAuthorityForOpen;
+				crashOnNextAccountLock?: Promise<void>;
+			};
+			const open = target.__TS_DRP_GRID_ROOM_HEAD_AUTHORITY_FOR_OPEN__;
+			if (open === undefined) throw new Error("the zone's account is missing");
+			target.__TS_DRP_GRID_ROOM_HEAD_AUTHORITY_FOR_OPEN__ = async (
+				opened
+			): Promise<Awaited<ReturnType<typeof open>>> => {
+				const authority = await open(opened);
+				const acquire = authority.acquireNativeReadReservation?.bind(authority);
+				if (acquire === undefined) throw new Error("the zone's account has no native reservations");
+				return {
+					...authority,
+					// The account grants the lock, but its answer comes only after the worker stopped.
+					acquireNativeReadReservation: async (input): ReturnType<typeof acquire> => {
+						const reservation = await acquire(input);
+						const answered = target.crashOnNextAccountLock;
+						if (answered !== undefined) {
+							target.crashOnNextAccountLock = undefined;
+							window.__TS_DRP_GRID_ROOM_WORKER__?.terminate("test: crash while taking an account lock");
+							await answered;
+						}
+						return reservation;
+					},
+				};
+			};
+		});
+		// A zone needs an enrolled member; this one stays away.
+		const { enrollment } = await zone(member);
+		await page.evaluate((enrolled) => window.__TS_DRP_V3_ZONE__?.create([enrolled]), enrollment);
+		const { invite, zoneId } = await zone(page);
+		const crashed = await page.evaluate(async () => {
+			let answer = (): void => undefined;
+			Reflect.set(window, "crashOnNextAccountLock", new Promise<void>((resolve) => (answer = resolve)));
+			let outcome = "placed";
+			try {
+				await window.__TS_DRP_V3_ZONE__?.placeBlock({ id: "crash-in-lock", kind: "glass", x: 6, y: 3 });
+			} catch (error) {
+				outcome = (error as Error).name;
+			}
+			const reopening = window.__TS_DRP_GRID_ROOM_WORKER__?.reopen();
+			answer();
+			await reopening;
+			return outcome;
+		});
+		expect(crashed).toBe("RoomWorkerCrashed");
+		await page.evaluate((own) => window.__TS_DRP_V3_ZONE__?.join(own), invite);
+		expect((await zone(page)).zoneId).toBe(zoneId);
+		const block: Block = { id: "after-crash", kind: "sand", x: 1, y: 7 };
+		await page.evaluate((placed) => window.__TS_DRP_V3_ZONE__?.placeBlock(placed), block);
+		expect((await zone(page)).blocks.some((placed) => placed.id === block.id)).toBe(true);
+	} finally {
+		await closeAll([page, member], [context, memberContext]);
 	}
 });
 

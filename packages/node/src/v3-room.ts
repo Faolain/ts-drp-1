@@ -1113,7 +1113,8 @@ export interface CreateV3RoomSessionInput<Projection extends V3RoomProjectionAut
 	onAcceptedVertex(vertex: AdmittedReceivedVertexView): void | Promise<void>;
 	/**
 	 * Creator: a received move was refused at a capacity a rollover clears, with the typed reason
-	 * (ISSUANCE_CAPACITY_FORECAST_EXCEEDED). Local observation only: the move stays held and its
+	 * (ISSUANCE_CAPACITY_FORECAST_EXCEEDED, or CREATOR_ARCHIVE_PREDECESSOR_DIFFERS after a reload
+	 * inside a rollover). Local observation only: the move stays held and its
 	 * Writer offers it again; a rollover policy may seal sooner (examples/v3-room rollover `refused`).
 	 */
 	onIngressCapacityRefusal?(reason: string): void;

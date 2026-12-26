@@ -31,7 +31,7 @@ Try the hosted peer-to-peer demos directly in your browser on GitHub Pages — z
 - **Compact Authenticated Ephemeral Streaming (`@ts-drp/ephemeral` `v4`):** Epoch- and ACL-bound unreliable WebRTC channels carrying `54–63 B` live rich-text cursors and `81 B` 128 Hz 3D poses with DoS rate limiting and zero-drop rollover rebinding.
 - **256-Writer Proof-Cap Scaling:** Binary ACL v4, compact frontiers, columnar snapshots v2, and `SV v2` (`124–325 B` sync frames across 64–256 writers) keep 256 concurrent writers under the `1.25 MiB` ordinary proof cap (`1.168 MiB`).
 - **Merkle-Verified Columnar Archival & Erasure (Phase 7a/7b/7c):** `drp-columnar-v1` v2 splits compressed content from signatures (`9.25×` smaller 1M-message archives, `60×` less wire for content-only scrollback, `0 B` cold-join bootstrap) with compress-before-AEAD AES-256-GCM encryption and `3.7 µs` irreversible per-epoch DEK erasure.
-- **Live Host Migration (Phase 5):** Seamless topology upgrades (`+ Backup 1/2`, `2/3 Quorum`, `3/4 BFT`, `Handoff 1/1`) for the co-host group. Only the creator can close a room's epochs, so while the creator is away the room can only be viewed; it goes on by itself when the creator returns.
+- **Live Host Migration (Phase 5):** Seamless topology upgrades (`+ Backup 1/2`, `2/3 Quorum`, `3/4 BFT`, `Handoff 1/1`) for the co-host group, through the page's debug API; the Arena shows no buttons for them. Only the creator can close a room's epochs, so while the creator is away the room can only be viewed; it goes on by itself when the creator returns.
 
 Full apples-to-apples measurements (including `Yjs@13.6.33` and `@automerge/automerge@3.5.0` comparisons across Grid, Chat, 128 Hz poses, 1M-message cold join, 256-writer sync, 10k-edit rich-text, and real-browser 30-epoch worker gates) live in [docs/production-hardening/benchmarks-c21/README.md](docs/production-hardening/benchmarks-c21/README.md).
 
@@ -104,5 +104,5 @@ pnpm test:public-convergence   # two Nodes converge over public Nostr + public r
 
 # Known Issues
 
-- Peers behind strict VPNs or symmetric NATs without operator-configured TURN (`network_config.webrtc.ice_servers`) cannot establish direct WebRTC data channels and fall back to relayed connectivity.
+- Peers behind strict VPNs or symmetric NATs without operator-configured TURN (`network_config.webrtc.ice_servers`, or `VITE_ICE_SERVERS` in the example apps) cannot connect directly, and rooms do not work over a relayed connection: the example apps then say so. See [When a TURN server is needed](docs/DEPLOYING.md#when-a-turn-server-is-needed).
 - Firefox `opfs-sqlite-strict` `member-install` I/O fsync spikes can still cause occasional >5 s rollover windows on heavy Grid workloads while preserving 100% conservation and zero errors (see [benchmarks-c21](docs/production-hardening/benchmarks-c21/README.md)).

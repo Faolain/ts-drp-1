@@ -10,6 +10,25 @@ const HOST_GONE_SCREENSHOT_PATH = resolve(
 const HOST_GONE = "The host has left. This room can only be viewed until the host comes back.";
 
 /**
+ * Wait until the Creator can name the member as a co-host. The page shows no control for that: a co-host could
+ * not keep the room going without the Creator, so these tests use the page's debug API.
+ * @param page - The Creator's tab.
+ */
+async function expectCoHostAvailable(page: Page): Promise<void> {
+	await expect
+		.poll(
+			async () => {
+				const { hostMigration } = await readSnapshot(page, true);
+				return hostMigration.ready && hostMigration.localRole === "leader"
+					? hostMigration.availablePeers.filter((peer) => peer.connected).length
+					: 0;
+			},
+			{ timeout: 15_000 }
+		)
+		.toBeGreaterThanOrEqual(1);
+}
+
+/**
  * Check that a member whose room lost its creator is told so, and changes nothing.
  * @param page - The member's tab.
  */
@@ -17,7 +36,6 @@ async function expectReadOnly(page: Page): Promise<void> {
 	await expect(page.getByTestId("read-only-notice")).toBeVisible({ timeout: 25_000 });
 	await expect(page.getByTestId("read-only-notice")).toContainText(HOST_GONE);
 	await expect(page.getByTestId("host-migration-failover-badge")).toBeHidden();
-	await expect(page.getByTestId("btn-backup-1of2")).toBeDisabled();
 	await expect(page.locator("#rolloverBtn")).toBeDisabled();
 	const before = await readSnapshot(page, true);
 	const refused = await page.evaluate(async () => {
@@ -41,7 +59,7 @@ async function expectReadOnly(page: Page): Promise<void> {
 	expect(after.hostMigration.epoch).toBe(before.hostMigration.epoch);
 }
 
-test("3D Arena Live Host Migration: click + Backup (1/2) -> abrupt Creator tab close -> read-only room -> the returning Creator reopens it", async ({
+test("3D Arena Live Host Migration: + Backup (1/2) -> abrupt Creator tab close -> read-only room -> the returning Creator reopens it", async ({
 	browser,
 }) => {
 	test.setTimeout(180_000);
@@ -83,10 +101,9 @@ test("3D Arena Live Host Migration: click + Backup (1/2) -> abrupt Creator tab c
 			memberPage.evaluate(() => document.getElementById("lobbyPanel")?.classList.add("collapsed")),
 		]);
 
-		// 1. Click "+ Backup (1/2)" right in the Creator's live 3D Arena HUD!
-		const backupBtn = creatorPage.getByTestId("btn-backup-1of2");
-		await expect(backupBtn).toBeEnabled({ timeout: 15_000 });
-		await backupBtn.click();
+		// 1. The Creator names the member as its backup (1/2).
+		await expectCoHostAvailable(creatorPage);
+		await creatorPage.evaluate(() => window.__TS_DRP_ARENA__?.hostMigrationBackup());
 
 		// Verify both Creator and Member HUDs update to 1-of-2 Backup (epoch >= 1, 2 signers)
 		await expect(creatorPage.getByTestId("host-migration-topology")).toHaveText("1-of-2 Backup", { timeout: 20_000 });
@@ -143,7 +160,7 @@ test("3D Arena Live Host Migration: click + Backup (1/2) -> abrupt Creator tab c
 	}
 });
 
-test("3D Arena Live Host Migration: click Handoff (1/1) -> clean sole host transfer to Member -> Creator demoted -> read-only once the Creator leaves", async ({
+test("3D Arena Live Host Migration: Handoff (1/1) -> clean sole host transfer to Member -> Creator demoted -> read-only once the Creator leaves", async ({
 	browser,
 }) => {
 	test.setTimeout(180_000);
@@ -161,15 +178,14 @@ test("3D Arena Live Host Migration: click Handoff (1/1) -> clean sole host trans
 		await Promise.all([openArenaPage(creatorPage, creatorErrors), openArenaPage(memberPage, memberErrors)]);
 		await connectCreatorAndMember(creatorPage, memberPage);
 
-		// Click "Handoff (1/1)" right in the Creator's live 3D Arena HUD!
-		const handoffBtn = creatorPage.getByTestId("btn-handoff-1of1");
-		await expect(handoffBtn).toBeEnabled({ timeout: 15_000 });
-		await handoffBtn.click();
+		// The page offers no takeover: nobody could keep the room going without the Creator.
+		await expect(creatorPage.getByRole("button", { name: /backup|quorum|bft|handoff/iu })).toHaveCount(0);
+		await expectCoHostAvailable(creatorPage);
+		await creatorPage.evaluate(() => window.__TS_DRP_ARENA__?.hostMigrationHandoff());
 
 		// Creator is cleanly demoted to Member; Member becomes sole 1-of-1 Leader!
 		await expect(creatorPage.getByTestId("host-migration-role")).toHaveText("Member", { timeout: 20_000 });
 		await expect(creatorPage.getByTestId("host-migration-epoch")).toContainText("Ep 1", { timeout: 20_000 });
-		await expect(creatorPage.getByTestId("btn-handoff-1of1")).toBeDisabled();
 
 		await expect(memberPage.getByTestId("host-migration-role")).toHaveText("Leader", { timeout: 20_000 });
 		await expect(memberPage.getByTestId("host-migration-topology")).toHaveText("1-of-1 Solo", { timeout: 20_000 });

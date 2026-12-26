@@ -7,6 +7,7 @@ import {
 	canonicalArrayResourceForSizing,
 	canonicalArrayResourcesForSizing,
 	canonicalBytesResourceForSizing,
+	canonicalPrimitiveResourceForSizing,
 	canonicalRecordResourceForSizing,
 } from "@ts-drp/canonical/resource";
 
@@ -100,6 +101,22 @@ function blockValue(value, operation) {
 	)
 		return undefined;
 	return Object.freeze({ id: value.id, kind: value.kind, x: value.x, y: value.y });
+}
+
+// A block in the spatial state is the row [id, kind, x, y] (see zone-spatial.mts). Hosts read it as a block, and
+// keep the one they read from a row that can no longer change.
+const rowBlocks = new WeakMap();
+function blockRow({ id, kind, x, y }) {
+	return Object.freeze([id, kind, x === 0 ? 0 : x, y === 0 ? 0 : y]);
+}
+function rowBlock(row) {
+	const known = rowBlocks.get(row);
+	if (known !== undefined) return known;
+	if (!Array.isArray(row) || row.length !== 4) return undefined;
+	const [id, kind, x, y] = row;
+	const block = blockValue({ id, kind, x: x === 0 ? 0 : x, y: y === 0 ? 0 : y }, false);
+	if (block !== undefined && Object.isFrozen(row) && !Object.is(x, -0) && !Object.is(y, -0)) rowBlocks.set(row, block);
+	return block;
 }
 
 function outcomeValue(value) {
@@ -343,7 +360,11 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 			};
 			return resource;
 		};
-		const unit = canonicalRecordResourceForSizing({ id: "x", kind: "x", x: 0, y: 0 });
+		const blockResource = (block) =>
+			spatial
+				? canonicalArrayResourcesForSizing(blockRow(block).map((value) => canonicalPrimitiveResourceForSizing(value)))
+				: canonicalRecordResourceForSizing(block);
+		const unit = blockResource({ id: "x", kind: "x", x: 0, y: 0 });
 		const tileCounts = new Map();
 		// Track the framing of each occupied tile separately from the widest block per ID.
 		// A quote only overlays the tiles it touches. If an ID can occur in different
@@ -351,7 +372,7 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 		const arrayHeader = (n) => canonicalArrayResourceForSizing(n, unit).byteLength - n * unit.byteLength;
 		const totals = { count: 0, sum: 0, tiles: 0, extraHeaderBytes: 0, relocated: false };
 		const addPlacement = (block, changes, counts, next) => {
-			const resource = canonicalRecordResourceForSizing(block);
+			const resource = blockResource(block);
 			const prior = changes.get(block.id) ?? rows.get(block.id);
 			const tile = spatial ? Math.floor(block.x / 16) + "," + Math.floor(block.y / 16) : undefined;
 			if (prior === undefined) {
@@ -666,7 +687,7 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 				if (!Array.isArray(event.value) || !event.value.length) invalid();
 				let last;
 				for (const item of event.value) {
-					const block = blockValue(item, false);
+					const block = rowBlock(item);
 					if (
 						!block ||
 						base.ids.has(block.id) ||
@@ -1001,7 +1022,7 @@ function materializeZoneBlocks(state) {
 		const flat = [];
 		for (let c = 0; c < state.blockChunks.length; c += 1) {
 			const chunk = state.blockChunks[c];
-			for (let i = 0; i < chunk.length; i += 1) flat.push(chunk[i]);
+			for (let i = 0; i < chunk.length; i += 1) flat.push(Array.isArray(chunk[i]) ? rowBlock(chunk[i]) : chunk[i]);
 		}
 		return flat;
 	}
@@ -1051,6 +1072,7 @@ function zoneStateV2ToV3(v2State, spatial = false) {
 			while (end < validatedBlocks.length && compareTile(validatedBlocks[i], validatedBlocks[end]) === 0) end++;
 		else end = i + ZONE_STATE_V3_CHUNK_MAX;
 		const slice = validatedBlocks.slice(i, end);
+		if (spatial) for (let row = 0; row < slice.length; row++) slice[row] = blockRow(slice[row]);
 		i = end;
 		const frozenChunk = Object.freeze(slice);
 		v3DeeplyImmutableChunks.add(frozenChunk);
@@ -1312,7 +1334,7 @@ function encodeZoneStateV3Canonical(state) {
 		creatorAuthorBytes.byteLength +
 		V3_KEY_CREATOR_PEER_ID.byteLength +
 		creatorPeerIdBytes.byteLength;
-	// Exact canonical item count bound: root(1) + 6 keys + 3 scalars + 3 arrays(1+chunkCount+totalBlockCount*9 + roster*7 + outcomes*23).
+	// Canonical item count bound (a spatial block, a row, has fewer than its 9): root(1) + 6 keys + 3 scalars + 3 arrays(1+chunkCount+totalBlockCount*9 + roster*7 + outcomes*23).
 	// If aggregate canonical byte or item limits are approached, delegate to encodeCanonical(state) for identical limit enforcement.
 	const totalItems = 13 + chunkCount + totalBlockCount * 9 + state.roster.length * 7 + state.outcomes.length * 23;
 	if (totalBytes > CANONICAL_DEFAULT_MAX_BYTES || totalItems > CANONICAL_DEFAULT_MAX_ITEMS) {
@@ -1466,7 +1488,11 @@ function createChunkedZoneStateKernel(creatorAuthor, creatorPeerId, spatial = fa
 			const chunk = new Array(candidateChunk.length);
 			for (let i = 0; i < candidateChunk.length; i += 1) {
 				const candidate = candidateChunk[i];
-				const block = capturedBlocks.has(candidate) ? candidate : blockValue(candidate, false);
+				const block = spatial
+					? rowBlock(candidate)
+					: capturedBlocks.has(candidate)
+						? candidate
+						: blockValue(candidate, false);
 				if (block === undefined) {
 					throw new TypeError("v3 zone authenticated projection state is invalid");
 				}
@@ -1485,14 +1511,17 @@ function createChunkedZoneStateKernel(creatorAuthor, creatorPeerId, spatial = fa
 				if (ids) {
 					if (
 						ids.has(block.id) ||
-						(i === 0 ? c > 0 && compareTile(blockChunks[c - 1][0], block) >= 0 : compareTile(chunk[0], block) !== 0)
+						(i === 0
+							? c > 0 && compareTile(rowBlock(blockChunks[c - 1][0]), block) >= 0
+							: compareTile(rowBlock(chunk[0]), block) !== 0)
 					)
 						throw new TypeError("invalid spatial chunk");
 					ids.add(block.id);
 				}
 				prevMaxId = normalizedBlock.id;
-				capturedBlocks.add(normalizedBlock);
-				chunk[i] = normalizedBlock;
+				const entry = !spatial ? normalizedBlock : rowBlocks.has(candidate) ? candidate : blockRow(normalizedBlock);
+				capturedBlocks.add(entry);
+				chunk[i] = entry;
 			}
 			const frozenChunk = Object.freeze(chunk);
 			capturedChunks.add(frozenChunk);
