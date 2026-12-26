@@ -25,10 +25,6 @@ function installLocks(): void {
 }
 installLocks();
 
-/**
- *
- * @param milliseconds
- */
 export const sleep = (milliseconds: number) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
 
 const closers: (() => unknown)[] = [];
@@ -478,11 +474,7 @@ export async function openPair(wiring: Wiring, app: App, tag: string) {
 	return { devices, rooms, changes: new Changes(app, rooms) };
 }
 
-/**
- * Connects one device to another.
- * @param from
- * @param to
- */
+/** Connects one device to another. */
 export async function connect(from: Device, to: Device): Promise<void> {
 	await from.node.networkNode.connect(to.node.networkNode.getMultiaddrs() ?? []);
 	await sleep(500);
@@ -499,13 +491,7 @@ export const epochOf = (wiring: Wiring, device: Device): number =>
 
 type Pair = Awaited<ReturnType<typeof openPair>>;
 
-/**
- * Uses the room until a device says that it cannot save.
- * @param root0
- * @param root0.rooms
- * @param root0.changes
- * @param victim
- */
+/** Uses the room until a device says that it cannot save. */
 export async function useUntilUnsaved({ rooms, changes }: Pair, victim: Role): Promise<void> {
 	await vi.waitFor(
 		() => {
@@ -516,15 +502,7 @@ export async function useUntilUnsaved({ rooms, changes }: Pair, victim: Role): P
 	);
 }
 
-/**
- * Both devices take changes, roll the room over, and show every accepted change once.
- * @param wiring
- * @param app
- * @param root0
- * @param root0.devices
- * @param root0.rooms
- * @param root0.changes
- */
+/** Both devices take changes, roll the room over, and show every accepted change once. */
 export async function expectWorking(wiring: Wiring, app: App, { devices, rooms, changes }: Pair): Promise<void> {
 	await vi.waitFor(
 		() => {
