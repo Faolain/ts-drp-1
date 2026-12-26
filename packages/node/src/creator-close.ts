@@ -376,6 +376,8 @@ export interface CreatorLiveCloseHandle {
 	interruptedClosePending?(): boolean;
 	/** This session is a creator reopen whose next close would resume a retirement (its lull runs that first). */
 	reopenResumeOwed?(): boolean;
+	/** Offers the received moves this creator had to refuse, and kept, to their original admission again. */
+	resumeHeldWork?(): void;
 	stop(): Promise<void>;
 }
 
@@ -780,9 +782,10 @@ function archiveCapacityPromiseCovers(promise: ArchiveCapacityPromise, needed: A
 }
 
 /**
- * Whether the creator archive durably holds every epoch this anchor closed, with no append under way.
- * The anchor certifies the archive root its own transition committed, and an archive only grows, so an
- * archive at exactly that position holds a copy of everything retirement may select: closed epochs only.
+ * Whether the creator archive has taken in every epoch this anchor closed, with no append under way.
+ * The anchor certifies the archive root its own transition committed, so an archive at exactly that position
+ * once held a copy of everything retirement may select: closed epochs only. It holds it still, or it deleted it
+ * on purpose to stay within its budget (`status.kept`): retirement never waits for a copy that is not wanted.
  * A pending append, or a position behind or ahead of the anchor, belongs to an unfinished close.
  * @param exactCanonicalAnchorPreimageBytes - The current epoch's authenticated anchor.
  * @param status - The archive's own status, read now.
@@ -6773,6 +6776,9 @@ export async function bindCreatorLiveClose(
 				!stopping && lifecycle !== "successor-adopted" && registration.interruptedClosePending(),
 			reopenResumeOwed: (): boolean =>
 				!stopping && lifecycle !== "successor-adopted" && registration.reopenResumeOwed?.() === true,
+			resumeHeldWork: (): void => {
+				if (!stopping && lifecycle === "active") registration.resumePendingIngress();
+			},
 			acquireLocalSessionWithdrawal: (author: string): Promise<CreatorLocalSessionWithdrawal> => {
 				if (
 					stopping ||

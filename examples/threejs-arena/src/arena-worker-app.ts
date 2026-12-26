@@ -6,6 +6,7 @@ import { createModularBrowserNetwork } from "@ts-drp/example-browser-network/ses
 import {
 	bindV3RoomWorkerEphemeral,
 	V3_ROOM_WORKER_ERROR_CODECS,
+	v3RoomNoDirectConnectionNotice,
 	v3RoomWorkerNodeConfig,
 } from "@ts-drp/example-v3-room";
 import { DRPNode } from "@ts-drp/node";
@@ -44,6 +45,7 @@ export default defineRoomWorkerApp<ArenaWorkerInit>({
 				peerId: node.networkNode.peerId,
 				peers: node.networkNode.getAllPeers(),
 				dialable,
+				directNotice: v3RoomNoDirectConnectionNotice(node.networkNode),
 			};
 			const json = JSON.stringify(info);
 			if (json === lastNetworkJson) return;

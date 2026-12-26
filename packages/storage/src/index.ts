@@ -36,7 +36,25 @@ export type {
 	ArchiveIndexPageEntry,
 	ArchiveStorageRead,
 	ArchiveStorage,
+	ArchiveTrimResult,
 } from "./archive.js";
+export {
+	COMPLETE_ARCHIVE,
+	deletedArchiveIndexNodes,
+	freeArchiveCapacity,
+	isStorageFullError,
+	keepEverythingArchivePolicy,
+	minimumRollingArchiveBytes,
+	rollingArchiveHeadroom,
+	rollingArchivePolicy,
+} from "./archive-retention.js";
+export type {
+	ArchiveKeptRange,
+	ArchiveOperationLimits,
+	ArchiveRetentionPolicy,
+	ArchiveUsage,
+	ArchiveWhenFull,
+} from "./archive-retention.js";
 export type {
 	RoomHead,
 	RoomHeadScope,

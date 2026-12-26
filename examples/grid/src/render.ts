@@ -1,3 +1,4 @@
+import { showV3RoomNoDirectConnectionNotice, v3RoomNoDirectConnectionNotice } from "@ts-drp/example-v3-room";
 import type { DRPNode } from "@ts-drp/node";
 
 import type { ZoneSnapshot, ZoneTransientSnapshot } from "./v3-zone";
@@ -98,6 +99,8 @@ export interface NetworkInfo {
 	readonly peerId: string;
 	readonly peers: readonly string[];
 	readonly topics: readonly string[];
+	/** What to say while no direct connection to the other players can be made. */
+	readonly directNotice: string | null;
 }
 
 /**
@@ -110,6 +113,7 @@ export function networkInfo(node: DRPNode): NetworkInfo {
 		peerId: node.networkNode.peerId,
 		peers: node.networkNode.getAllPeers().sort(),
 		topics: node.networkNode.getSubscribedTopics().sort(),
+		directNotice: v3RoomNoDirectConnectionNotice(node.networkNode),
 	};
 }
 
@@ -121,6 +125,7 @@ export function renderNetworkInfo(info: NetworkInfo): void {
 	setText("peerId", info.peerId);
 	setText("peers", JSON.stringify(info.peers));
 	setText("discoveryPeers", JSON.stringify(info.topics));
+	showV3RoomNoDirectConnectionNotice(info.directNotice);
 }
 
 /**

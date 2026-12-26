@@ -101,6 +101,7 @@ export {
 	V3RoomKeptMoveRefused,
 	V3RoomKeptMoveSuperseded,
 	V3RoomMoveDeclined,
+	V3RoomStorageFull,
 	V3RoomSuccessorUnavailable,
 	type V3RoomSuccessorOffer,
 } from "./rollover.js";
@@ -125,6 +126,12 @@ export {
 	type V3RoomSuccessorDeliveryStats,
 	type V3RoomSuccessorNode,
 } from "./successor-delivery.js";
+export {
+	showV3RoomNoDirectConnectionNotice,
+	V3_ROOM_HOST_OUT_OF_REACH_NOTICE,
+	V3_ROOM_NO_DIRECT_CONNECTION_NOTICE,
+	v3RoomNoDirectConnectionNotice,
+} from "./direct-connection.js";
 export {
 	migrateV3RoomPlayerDatabase,
 	prepareV3RoomPlayerDatabase,
