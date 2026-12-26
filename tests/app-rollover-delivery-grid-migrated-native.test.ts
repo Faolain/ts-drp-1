@@ -18,8 +18,8 @@ import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-roo
 // Grid successor delivery after a zone migration: the shipped zone API (createV3ZoneApi, its policy
 // and successor delivery wiring) on three real DRPNodes over local libp2p. The creator migrates the
 // zone (rehearse + activate); one Writer is open through the migration and follows the redirect,
-// another joins afterwards with the creator's post-migration invite. The creator's page reopens (a
-// live-migrated source session cannot issue; a reopened one forwards issue to its target) and its
+// another joins afterwards with the creator's post-migration invite. The creator and the redirected
+// Writer play on without a reload, then the creator's page reopens and its
 // policy rolls the migrated room over; each Writer must install every offer through the zone's
 // delivery. No offer is passed by the test. Delivery used to stay bound to the source object id and source session, so
 // offers for the migrated room never reached its members.
@@ -195,6 +195,17 @@ it(`Grid Writers follow ${ROLLOVERS} rollovers of a migrated zone through the zo
 		90_000,
 		() => `redirected Writer zone ${redirectedZone.snapshot().zoneId} (target ${targetZoneId})`
 	);
+	// Everybody online plays on in the migrated room without a reload.
+	await place(creator, "moved-creator", 14);
+	await place(redirected, "moved-redirected", 15);
+	await until(
+		() =>
+			[creatorRoom, redirectedRoom].every((room) =>
+				["moved-creator", "moved-redirected"].every((id) => blocksOf(room).includes(id))
+			),
+		60_000,
+		() => `after the migration ${blocksOf(creatorRoom).join()} / ${blocksOf(redirectedRoom).join()}`
+	);
 	await creatorZone.close();
 	zones.delete(creatorZone);
 	const reopenedCreatorZone = zoneFor(creator);
@@ -213,6 +224,8 @@ it(`Grid Writers follow ${ROLLOVERS} rollovers of a migrated zone through the zo
 	while (epochOf(creatorRoom) < migratedEpoch + ROLLOVERS) {
 		await place(creator, `creator-${index}`, index);
 		if (index % 3 === 1) await place(joined, `joined-${index}`, index);
+		// Some of these are still unsettled when an epoch closes, so the Writer has to send them again.
+		await place(redirected, `redirected-${index}`, index);
 		index++;
 		if (index > ROLLOVERS * budget * 4 + 2) throw new Error("APP_ROLLOVER_MIGRATED_NO_PROGRESS");
 	}
