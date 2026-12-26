@@ -61,9 +61,13 @@ declare global {
  * Open the Chat room in a room worker, with the main-thread page as its fallback when this browser
  * cannot host the room in a worker.
  * @param fallback - Opens the room on the main thread (chat-main-thread.ts's main), on this page.
+ * @param page - Controls that consume the worker views.
+ * @returns Resolves once the page has started.
  */
-export async function mainWithRoomWorker(fallback: (page: ChatPage) => Promise<void>): Promise<void> {
-	const page = createChatPage();
+export async function mainWithRoomWorker(
+	fallback: (page: ChatPage) => Promise<void>,
+	page: ChatPage = createChatPage()
+): Promise<void> {
 	const identity = await acquireBrowserIdentity({
 		lockPrefix: "ts-drp:chat:v3:identity-slot",
 		seedKey: "ts-drp:chat:v3:identity-seed",
@@ -144,7 +148,7 @@ export async function mainWithRoomWorker(fallback: (page: ChatPage) => Promise<v
 		opening.onCrash((error) => {
 			console.error("Chat room worker stopped", error);
 			page.unload();
-			status("The chat stopped. Reload the page to reopen it.", "error");
+			status("The room stopped. Reload the page to reopen it.", "error");
 			void reservations.releaseAll();
 		});
 		return (await opening.ready) as ChatWorkerReady;
