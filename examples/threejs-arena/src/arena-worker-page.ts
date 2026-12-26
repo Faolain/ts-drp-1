@@ -28,9 +28,13 @@ import { getArenaNetworkConfigFromEnv } from "./network-config";
 /**
  * Starts the Arena in a dedicated room worker, falling back to `fallback` if unsupported.
  * @param fallback - Main-thread fallback entrypoint.
+ * @param mount - Page consuming the Arena transport.
  * @returns A promise that resolves after startup.
  */
-export async function mainWithRoomWorker(fallback: () => Promise<void>): Promise<void> {
+export async function mainWithRoomWorker(
+	fallback: () => Promise<void>,
+	mount: typeof mountArenaPage = mountArenaPage
+): Promise<void> {
 	const identity = await acquireBrowserIdentity({
 		lockPrefix: "ts-drp:threejs-arena:v3:identity-slot",
 		seedKey: "ts-drp:threejs-arena:v3:identity-seed",
@@ -112,7 +116,7 @@ export async function mainWithRoomWorker(fallback: () => Promise<void>): Promise
 		},
 	};
 
-	const unmount = mountArenaPage(bridge);
+	const unmount = mount(bridge);
 	handle.onCrash((error) => {
 		unmount();
 		console.error("Arena room worker crashed", error);
