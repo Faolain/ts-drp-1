@@ -158,7 +158,9 @@ export function createNodeV3RoomStorageHost(options: NodeV3RoomStorageHostOption
 			throw new TypeError("invalid native acquisition policy");
 		return { filename: selectedFilename, initialization };
 	};
-	const aheRoomName = (name: string): string => {
+	// The room an owner's store name belongs to: its AHE store is opened under `${room}--ahe`, and a moved room's
+	// issuance under `${room}--issuance`.
+	const roomName = (name: string, suffix: "--ahe" | "--issuance"): string => {
 		if (
 			typeof name !== "string" ||
 			!name ||
@@ -166,7 +168,7 @@ export function createNodeV3RoomStorageHost(options: NodeV3RoomStorageHostOption
 			Buffer.byteLength(name) > ROOM_HEAD_IMAGE_LIMITS.maxBytes
 		)
 			throw new TypeError("invalid local storage identity");
-		return name.endsWith("--ahe") && name.length > 5 ? name.slice(0, -5) : name;
+		return name.endsWith(suffix) && name.length > suffix.length ? name.slice(0, -suffix.length) : name;
 	};
 	const roomFilename = (room: string): string => filename(room, "room-database");
 	const legacyFilesForRoom = (room: string): readonly string[] => [
@@ -193,9 +195,11 @@ export function createNodeV3RoomStorageHost(options: NodeV3RoomStorageHostOption
 		storageLayout === "room-database"
 			? Object.freeze({
 					openAhe: async (name: string) =>
-						createNodeRoomAheDurableStore({ filename: prepareRoom(aheRoomName(name), name, "ahe") }),
+						createNodeRoomAheDurableStore({ filename: prepareRoom(roomName(name, "--ahe"), name, "ahe") }),
 					openIssuance: async (name: string) =>
-						createNodeRoomDurableIssuanceStore({ filename: prepareRoom(name, name, "issuance") }),
+						createNodeRoomDurableIssuanceStore({
+							filename: prepareRoom(roomName(name, "--issuance"), name, "issuance"),
+						}),
 					openJournal: async (name: string) =>
 						createNodeRoomLiveJournalStore({ filename: prepareRoom(name, name, "journal") }),
 					openSnapshots: async (name: string) =>

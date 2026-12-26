@@ -80,6 +80,16 @@ describe("Track X: a migrated Writer's settlement plan before its first target f
 		}
 	});
 
+	it("is accepted with nothing to settle: the plan of a Writer who never wrote in the source", () => {
+		const plan: SettlementPlan = { ...inheritedPlan(), entries: [] };
+		expect(issuanceRetirementImage(onlyPlans([plan]), TARGET)).toMatchObject({
+			issuedCount: 0,
+			lineageCount: 0,
+			outboxCount: 0,
+			planCount: 1,
+		});
+	});
+
 	it("still refuses a lineage-less plan that is not wholly external to this object", () => {
 		const local = {
 			disposition: "rebase" as const,
@@ -94,8 +104,8 @@ describe("Track X: a migrated Writer's settlement plan before its first target f
 			inheritedPlan({ fenceSequence: 0 }),
 			// a local source in this object needs its lineage
 			{ ...inheritedPlan(), entries: [...inheritedPlan().entries, local] },
-			// nothing to settle
-			{ ...inheritedPlan(), entries: [] },
+			// nothing to settle, but a fence is already recorded, so a lineage must exist
+			{ ...inheritedPlan({ fenceSequence: 0 }), entries: [] },
 		];
 		for (const plan of refusals)
 			expect(() => issuanceRetirementImage(onlyPlans([plan]), TARGET)).toThrow(
