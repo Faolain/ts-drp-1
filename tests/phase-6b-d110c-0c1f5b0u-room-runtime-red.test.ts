@@ -13,6 +13,7 @@ import type { V3PlaneHandle } from "@ts-drp/node/v3-live";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { readFixtureSnapshotDeclaration } from "./fixtures/grid-snapshot-content-delivery.js";
+import { withChatMigration } from "./fixtures/phase-3h/migration-rehearsal-fixture.js";
 import { fakeNetwork } from "./fixtures/phase-4b-v3/live-snapshot.js";
 import { createTransientPayloadApplication } from "./fixtures/phase-6b-d110c-0c1f5b/transient-payload-application.js";
 import { microtaskTurns, observeResult } from "./fixtures/phase-6b-d110c-0c1f5b0w/manual-review-probe.js";
@@ -314,7 +315,7 @@ async function openRebasePair(
 	const creatorSeed = writer ? new Uint8Array(32).fill(90) : authorSeed;
 	const creatorKey = ed25519.getPublicKey(creatorSeed);
 	const creator = Buffer.from(creatorKey).toString("hex");
-	const base = writer ? createTransientPayloadApplication() : createV3ChatApplication("alice");
+	const base = writer ? createTransientPayloadApplication() : withChatMigration(createV3ChatApplication("alice"));
 	const application = Object.freeze({
 		...base,
 		displacementPolicies: Object.freeze({

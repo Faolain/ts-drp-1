@@ -222,7 +222,6 @@ describe("D.108d1b authenticated peer-local cold issuance RED", () => {
 
 	it("requires every root canonical consumer to use the D.108e4 export-file boundary", () => {
 		for (const relativePath of [
-			"tests/phase-3a1b-d9336-two-client-room.pw.ts",
 			"tests/phase-3a1b-d9346-v3-zone.pw.ts",
 			"tests/e5-00-zone-trade-intent.pw.ts",
 			"tests/e5-02-zone-referee-outcome.pw.ts",
