@@ -1204,7 +1204,7 @@ function extractedTokenConsumer(source: ts.SourceFile): ExtractedTokenConsumer {
 			}
 		}
 	}
-	expect(owners, "private WeakMap owners in v3-live").toHaveLength(42);
+	expect(owners, "private WeakMap owners in v3-live").toHaveLength(43);
 	// Index all owner calls in one traversal of the full live implementation.
 	const callsByOwner = new Map<string, ts.CallExpression[]>();
 	for (const { name } of owners) callsByOwner.set(name, []);
@@ -2126,7 +2126,7 @@ describe.sequential("Phase 3a-1A-c preservation, CAS/reopen and token RED", () =
 	describe("private token and Seam-3 registration ownership", () => {
 		const source = readFileSync(IMPLEMENTATION, "utf8");
 		const expected: TokenSourceAudit = {
-			privateWeakMapCount: 42,
+			privateWeakMapCount: 43,
 			hasPrivateRegistrationOwner: true,
 			setsOnSuccessPath: true,
 			consumesByGetAndDelete: true,
