@@ -9654,6 +9654,12 @@ function hasInstalledDependencies(index: CausalityIndex, vertex: AuthenticatedRe
 	return true;
 }
 
+function dependsOnOwnRow(registration: V3PlaneRegistration, vertex: AuthenticatedRecoveryVertex): boolean {
+	return vertex.vertex.dependencies.some(
+		(dependency) => registration.closeAuthors.get(dependency)?.author === registration.issuanceScope.author
+	);
+}
+
 function nextEpochBytes(current: number, byteCharge: number, maximum: number): number | undefined {
 	if (
 		!NumberIsSafeInteger(current) ||
@@ -10641,6 +10647,16 @@ async function handleV3IngressScoped(
 		}
 		if (own !== null && lowerHexDigest(own.envelope.digest) === evidence.authenticated.digest) {
 			return admitAdoptedOwnVertex(registration, evidence, signedAdmission);
+		}
+	}
+	// An own change is sent before it is saved. A row that builds on one is journaled after it: the journal is
+	// replayed in its order, and a row before its dependency ends every later opening of the room.
+	if (hasPendingWriteBehindWork(registration) && dependsOnOwnRow(registration, evidence.authenticated)) {
+		try {
+			await flushWriteBehindPrefix(registration);
+		} catch {
+			ingressFailureLog("journal-rejected");
+			return false;
 		}
 	}
 	// The creator's close shut application admission (its stage set blueprintClosing after
