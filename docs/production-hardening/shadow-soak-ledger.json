@@ -150,5 +150,100 @@
     "sha": "ac59770810da6709ea13868b05645bbe486714c4",
     "shards": 100,
     "tier": "nightly"
+  },
+  {
+    "appliedVertices": 30000,
+    "browsers": [],
+    "completedEpochs": 10000,
+    "completedShards": 100,
+    "date": "2026-12-22",
+    "epochs": 10000,
+    "mismatches": [],
+    "nonemptyStates": 10000,
+    "referenceSamples": 1000,
+    "runtimes": [
+      "node-22"
+    ],
+    "schemaVersion": 1,
+    "seed": 2502777425,
+    "sha": "754fb5a5578d2866ef553134d23ac3950caf73a1",
+    "shards": 100,
+    "tier": "nightly"
+  },
+  {
+    "appliedVertices": 30000,
+    "browsers": [],
+    "completedEpochs": 10000,
+    "completedShards": 100,
+    "date": "2026-12-23",
+    "epochs": 10000,
+    "mismatches": [],
+    "nonemptyStates": 10000,
+    "referenceSamples": 1000,
+    "runtimes": [
+      "node-22"
+    ],
+    "schemaVersion": 1,
+    "seed": 2979389481,
+    "sha": "5194fa8bdb6babaf09977f7189f10c6556bd22c0",
+    "shards": 100,
+    "tier": "nightly"
+  },
+  {
+    "appliedVertices": 30000,
+    "browsers": [],
+    "completedEpochs": 10000,
+    "completedShards": 100,
+    "date": "2026-12-24",
+    "epochs": 10000,
+    "mismatches": [],
+    "nonemptyStates": 10000,
+    "referenceSamples": 1000,
+    "runtimes": [
+      "node-22"
+    ],
+    "schemaVersion": 1,
+    "seed": 38130171,
+    "sha": "e3a7851f359f2383f9d4fd2d476a8ba3c956d8ff",
+    "shards": 100,
+    "tier": "nightly"
+  },
+  {
+    "appliedVertices": 30000,
+    "browsers": [],
+    "completedEpochs": 10000,
+    "completedShards": 100,
+    "date": "2026-12-25",
+    "epochs": 10000,
+    "mismatches": [],
+    "nonemptyStates": 10000,
+    "referenceSamples": 1000,
+    "runtimes": [
+      "node-22"
+    ],
+    "schemaVersion": 1,
+    "seed": 2170104425,
+    "sha": "a7598fffeffc07b2f64499a0361a6d621a1a6ca1",
+    "shards": 100,
+    "tier": "nightly"
+  },
+  {
+    "appliedVertices": 30000,
+    "browsers": [],
+    "completedEpochs": 10000,
+    "completedShards": 100,
+    "date": "2026-12-26",
+    "epochs": 10000,
+    "mismatches": [],
+    "nonemptyStates": 10000,
+    "referenceSamples": 1000,
+    "runtimes": [
+      "node-22"
+    ],
+    "schemaVersion": 1,
+    "seed": 3346811279,
+    "sha": "aca68c6660d53cfd655d583f135d3d3a8b58b4e6",
+    "shards": 100,
+    "tier": "nightly"
   }
 ]
