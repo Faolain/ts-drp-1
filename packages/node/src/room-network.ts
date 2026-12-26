@@ -135,6 +135,11 @@ const SELECTION_REQUEST_PREFIX = new TextEncoder().encode("ts-drp-room-settlemen
 const SELECTION_RESPONSE_PREFIX = new TextEncoder().encode("ts-drp-room-settlement-selection-response-v1\u0000");
 const ARCHIVE_REQUEST_DEADLINE_MS = 10_000;
 const MAX_ARCHIVE_CONTROL_TASKS = 16;
+/** What a room member that keeps no archive answers: silence would cost the asking peer its whole deadline. */
+const NO_ARCHIVE: ArchiveSegmentWireHandler = Object.freeze({
+	getManifest: () => Promise.resolve(null),
+	getSegment: () => Promise.resolve(Object.freeze({ status: "unavailable" as const })),
+});
 const MAX_SV_V2_INFLIGHT_JOBS = 16;
 const MAX_SV_DELTA_UNPACK_INFLIGHT = 8;
 const MAX_SV_DELTA_QUEUED_ENVELOPES = 256;
@@ -1685,8 +1690,7 @@ export class NodeRoomNetworkAdapter {
 		}
 		const decoded = decodeArchiveWireRequest(payloadBytes.subarray(ARCHIVE_WIRE_REQUEST_PREFIX.byteLength));
 		if (decoded === null || decoded.objectId !== registration.objectId) return true;
-		const handler = registration.archiveHandler;
-		if (handler === undefined) return true;
+		const handler = registration.archiveHandler ?? NO_ARCHIVE;
 		let release: (() => void) | undefined;
 		try {
 			release = this.#reserveArchiveTask(registration);

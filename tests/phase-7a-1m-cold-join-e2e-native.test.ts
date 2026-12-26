@@ -362,6 +362,25 @@ async function commitArchiveEpoch(input: {
 }
 
 describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-Join E2E Gate", () => {
+	it("answers for a room member that keeps no archive, instead of leaving the reader to its deadline", async () => {
+		const linked = createLinkedRoomNetworkPair("reader", "member");
+		const [reader] = [linked.adapterA, linked.adapterB].map((adapter) =>
+			adapter.open(
+				"creator:room-without-archive",
+				"creator",
+				() => Promise.resolve(),
+				() => undefined
+			)
+		);
+		const segment = await reader?.requestArchiveSegment?.("member", {
+			archiveRootDigest: EMPTY_ROOT_HEX,
+			archiveIndexSize: 1,
+			leafIndex: 0,
+		});
+		// The member's own answer: a reader that gave up at its deadline gives a reason.
+		expect(segment).toEqual({ status: "unavailable" });
+	});
+
 	it("produces live multi-epoch v3-room archives, serves cold-joining peers over room-network + mirror failover, and overlays hot edits/tombstones", async () => {
 		const directory = mkdtempSync(join(tmpdir(), "phase7a-live-v3-room-"));
 		directories.add(directory);
@@ -742,6 +761,32 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 		expect(pagedIds).toContain("e0-m2");
 		expect(pagedIds).toContain("e1-m0");
 		expect(pagedIds).toContain("e1-m1");
+
+		// Asked for a root the creator has already moved on from, it says so. The relay both are connected to is not asked:
+		// it knows no room, and waiting for its answer used up the time in which the reader would have asked again.
+		const relay = "phase7a-relay";
+		let relayAsked = false;
+		const sendToRoomPeer = linked.netB.sendMessage.bind(linked.netB);
+		Reflect.set(linked.netB, "getAllPeers", () => [creatorPeerId, relay]);
+		Reflect.set(linked.netB, "sendMessage", (peerId: string, message: Message) => {
+			if (peerId !== relay) return sendToRoomPeer(peerId, message);
+			relayAsked = true;
+			return Promise.resolve();
+		});
+		const moved = await required(coldPeer.createArchiveSegmentTransport?.(), "room archive transport").getSegment({
+			objectId,
+			archiveRootDigest: rootAfterEpoch0,
+			archiveIndexSize: 1,
+			leafIndex: 0,
+		});
+		expect({ moved, relayAsked }).toEqual({
+			moved: {
+				status: "unavailable",
+				reason: "local archive store position does not match pinned archiveRootDigest",
+			},
+			relayAsked: false,
+		});
+		Reflect.set(linked.netB, "sendMessage", sendToRoomPeer);
 
 		// Merge with live epoch 2 window
 		const liveMessages: ShippingChatMessage[] = [
