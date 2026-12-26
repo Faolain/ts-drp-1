@@ -12,6 +12,8 @@ interface ImportMetaEnv {
 	readonly VITE_RENDEZVOUS_NAMESPACE?: string;
 	readonly VITE_ROUTING_ENDPOINTS?: string;
 	readonly VITE_RELAY_OPERATOR_GROUPS?: string;
+	readonly VITE_ICE_SERVERS?: string;
+	readonly VITE_ICE_TRANSPORT_POLICY?: string;
 	readonly VITE_MEMBERSHIP_INVITE?: string;
 	readonly VITE_RENDER_INFO_INTERVAL?: string;
 	readonly VITE_ROOM_WORKER?: string;

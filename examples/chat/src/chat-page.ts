@@ -5,6 +5,7 @@
  */
 import {
 	type PresencePort,
+	showV3RoomNoDirectConnectionNotice,
 	trackPresence,
 	V3RoomBusy,
 	V3RoomNotReachingHost,
@@ -437,6 +438,7 @@ export function createChatPage(): ChatPage {
 			render();
 		},
 		network(next): void {
+			showV3RoomNoDirectConnectionNotice(next.directNotice);
 			renderPeerList("peers", next.peers);
 			renderPeerList("discoveryPeers", next.discoveryPeers);
 			renderPeerList("objectPeers", next.objectPeers);

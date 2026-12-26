@@ -589,6 +589,9 @@ export interface DRPNetworkNode {
 	/** Sanitized live connection evidence for health aggregation. */
 	getControlPlaneConnections?(): readonly ControlPlaneConnectionEvidence[];
 
+	/** Peers that answer through a relay while every direct connection to them fails (a strict network). */
+	getPeersWithoutDirectPath?(): readonly string[];
+
 	/** Defensive snapshots of the relay policy's current live reservations. */
 	getActiveRelayReservations?(): readonly ControlPlaneRelayReservationEvidence[];
 

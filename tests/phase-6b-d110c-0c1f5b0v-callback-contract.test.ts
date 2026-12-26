@@ -104,7 +104,7 @@ describe("D.110c-0c1f5b0v replayable callback contract", () => {
 				callbacks: ["onAcceptedVertex: (vertex) => policy?.observe(vertex)"],
 			},
 			{ path: "examples/chat/src/chat-room.ts", callbacks: ["onAcceptedVertex: (vertex) => policy?.observe(vertex)"] },
-			{ path: "examples/grid/src/v3-zone.ts", callbacks: ["onAcceptedVertex: (vertex) => policy.observe(vertex)"] },
+			{ path: "examples/grid/src/v3-zone.ts", callbacks: ["onAcceptedVertex: (vertex) => rollover?.observe(vertex)"] },
 			{
 				path: "examples/richtext-editor/src/richtext-room.ts",
 				callbacks: ["onAcceptedVertex: (vertex) => policy.observe(vertex)"],
