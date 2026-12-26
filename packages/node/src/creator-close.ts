@@ -7084,8 +7084,14 @@ export async function bindCreatorLiveClose(
 									return captureCreatorOrdinarySourceWithoutForecast(registration, input, undefined, true, cooperate);
 								};
 								// Match the existing optional source-capture domain: unsupported
-								// readiness must not acquire new native prerequisites or effects.
-								if (input.promotionContext !== undefined && input.readOrdinaryApplicationResourceBound !== undefined) {
+								// readiness must not acquire new native prerequisites or effects. Unfinished
+								// recovery is no such prerequisite: an application that states no bound owes it
+								// too, and its halted plane refuses every change until it is discharged.
+								if (
+									input.promotionContext !== undefined &&
+									(input.readOrdinaryApplicationResourceBound !== undefined ||
+										registration.needsOrdinaryReadinessRecovery())
+								) {
 									// Unfinished recovery (e.g. a durable reopen after an early pool
 									// turnover at this epoch) is discharged here by the ORIGINAL
 									// reconstruction even without a finishing window; otherwise the
@@ -7140,6 +7146,7 @@ export async function bindCreatorLiveClose(
 										if (
 											required ||
 											source === undefined ||
+											input.readOrdinaryApplicationResourceBound === undefined ||
 											!creatorOrdinaryIssuanceSourceReadinessPrepared(
 												source,
 												input.readOrdinaryApplicationResourceBound,
@@ -7181,7 +7188,8 @@ export async function bindCreatorLiveClose(
 											);
 										}
 									}
-									if (!captured) await registration.prepareOrdinaryNativeMetadataForReadiness();
+									if (!captured && input.readOrdinaryApplicationResourceBound !== undefined)
+										await registration.prepareOrdinaryNativeMetadataForReadiness();
 								}
 								if (!available()) throw new TypeError("creator ordinary readiness admission was revoked");
 								if (!captured) {

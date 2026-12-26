@@ -23642,7 +23642,13 @@ export async function recoverV3PlaneSequenceBlockGap(
 	return enqueueRegistrationTask(
 		registration,
 		() => async () => {
-			if (!currentRegistration(registration) || registration.operationAdmissionHalted) {
+			if (
+				!currentRegistration(registration) ||
+				registration.operationAdmissionHalted ||
+				// The votes of an interrupted close may be signed: one more row would make its retry a different close, and
+				// the journal refuses that one for good. The first change after it repairs the gap.
+				registration.creatorInterruptedClose === true
+			) {
 				return ObjectFreeze({ issued: false });
 			}
 			return issueAuthorGapIfOwed(registration, input.signRegisteredVertexDigest, input.logicalTime);

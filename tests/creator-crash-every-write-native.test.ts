@@ -229,3 +229,53 @@ it("a creator that crashes after any write of its changes, the close or the adop
 	}
 	expect(failed, `of ${points.length} crashes`).toEqual([]);
 }, 3_600_000);
+
+// The snapshots' record of the clean-up: the epoch store has begun it, the other stores have not.
+const CLEAN_UP = /^\s*UPDATE snapshot_retirement_controls /iu;
+// The creator's own votes for the close: what it closes is fixed from here on.
+const VOTES = /^\s*INSERT INTO signing_rows\(/iu;
+
+it.each([
+	["rich text", "clears old epochs away", 4, CLEAN_UP],
+	["rich text", "signs its votes", 2, VOTES],
+] as const)(
+	"%s: a creator that crashes while it %s takes changes as soon as it is open again",
+	async (name, _what, from, write) => {
+		vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		Object.defineProperty(navigator, "locks", { configurable: true, value: undefined });
+		const app = APPS[name]();
+		const disk = directory();
+		const device = await start(disk, "creator");
+		const room = await app.create(device, await start(directory(), "member"));
+		const points: string[] = [];
+		let made = 0;
+		for (; epochOf(wiring, device) < from && made < 8 * app.perEpoch; made += 1) {
+			await room.change?.(made);
+			await sleep(40);
+		}
+		watchWrites((sql) => {
+			if (points.length === 3 || !write.test(sql)) return;
+			const copy = directory();
+			cpSync(disk, copy, { recursive: true });
+			points.push(copy);
+		});
+		for (; epochOf(wiring, device) < from + 2 && points.length < 3 && made < 12 * app.perEpoch; made += 1) {
+			await room.change?.(made);
+			await sleep(40);
+		}
+		watchWrites(undefined);
+		const { invite } = room;
+		await room.close();
+		await device.stop();
+		expect(points).toHaveLength(3);
+		for (const point of points) {
+			const next = await start(point, "creator");
+			const open = await app.join(next, invite, "creator");
+			await within(Promise.resolve(open.change?.(made)), 20_000, "the first change");
+			expect(open.shown()).toContain(app.id("creator", made));
+			await open.close();
+			await next.stop();
+		}
+	},
+	600_000
+);
