@@ -59,7 +59,7 @@ describe("the room's save recovery", () => {
 	it("tries again with a bounded backoff, lets changes through once it went on, and then says so", async () => {
 		let failing = true;
 		const recover = vi.fn(() => (failing ? Promise.reject(full()) : Promise.resolve()));
-		const recovery = createSaveRecovery(recover);
+		const recovery = createSaveRecovery(recover, () => undefined);
 		const said: string[] = [];
 		recovery.subscribe((status) => said.push(status.state));
 		recovery.planeFailed(full());
@@ -85,7 +85,10 @@ describe("the room's save recovery", () => {
 	});
 
 	it("a recovery finishes the epoch step the stores held half done", async () => {
-		const recovery = createSaveRecovery(() => Promise.resolve());
+		const recovery = createSaveRecovery(
+			() => Promise.resolve(),
+			() => undefined
+		);
 		recovery.stepFailed(full());
 		recovery.planeFailed(full());
 		await vi.advanceTimersByTimeAsync((SAVE_RETRY_MS[0] ?? 0) + SAVE_SETTLED_MS);
@@ -95,7 +98,7 @@ describe("the room's save recovery", () => {
 
 	it("lets changes through once the room rebuilt its plane by itself", async () => {
 		const recover = vi.fn(() => Promise.resolve());
-		const recovery = createSaveRecovery(recover);
+		const recovery = createSaveRecovery(recover, () => undefined);
 		recovery.planeFailed(full());
 		expect(recovery.refusal()).toBeDefined();
 		recovery.planeRebuilt();
@@ -108,7 +111,7 @@ describe("the room's save recovery", () => {
 
 	it("stops at a failure that cannot pass, and does not say that it goes on", async () => {
 		const recover = vi.fn(() => Promise.reject(new Error("write failed", { cause: sqlite(11) })));
-		const recovery = createSaveRecovery(recover);
+		const recovery = createSaveRecovery(recover, () => undefined);
 		recovery.planeFailed(full());
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(recover).toHaveBeenCalledTimes(1);
@@ -119,8 +122,22 @@ describe("the room's save recovery", () => {
 		recovery.close();
 	});
 
+	it("ends the room when going on fails for another reason than saving", async () => {
+		vi.useFakeTimers();
+		const damage = new Error("damaged");
+		const end = vi.fn();
+		const recovery = createSaveRecovery(() => Promise.reject(damage), end);
+		recovery.planeFailed(full());
+		await vi.runAllTimersAsync();
+		expect(end.mock.calls).toEqual([[damage]]);
+		expect(recovery.status().state).toBe("ready");
+	});
+
 	it("a room that is closed no longer says that it goes on", () => {
-		const recovery = createSaveRecovery(() => Promise.resolve());
+		const recovery = createSaveRecovery(
+			() => Promise.resolve(),
+			() => undefined
+		);
 		const said: V3RoomHistoryStorageStatus[] = [];
 		recovery.subscribe((status) => said.push(status));
 		recovery.planeFailed(full());
@@ -135,7 +152,7 @@ describe("the room's save recovery", () => {
 			recovery.planeFailed(full());
 			return Promise.reject(new TypeError("the plane is not available"));
 		});
-		const recovery = createSaveRecovery(recover);
+		const recovery = createSaveRecovery(recover, () => undefined);
 		recovery.planeFailed(full());
 		await vi.advanceTimersByTimeAsync(SAVE_RETRY_MS[0]);
 		expect(recover).toHaveBeenCalledTimes(1);
@@ -150,7 +167,10 @@ describe("the room's save recovery", () => {
 	it("an epoch step the archive could not take is over as soon as the archive says so", () => {
 		let archive: V3RoomHistoryStorageStatus = { state: "full", reason: "device-storage" };
 		let changed = (): void => undefined;
-		const recovery = createSaveRecovery(() => Promise.resolve());
+		const recovery = createSaveRecovery(
+			() => Promise.resolve(),
+			() => undefined
+		);
 		recovery.watchArchive({
 			status: () => archive,
 			subscribe: (listener) => {
@@ -167,7 +187,10 @@ describe("the room's save recovery", () => {
 	});
 
 	it("an epoch step that could not be saved is said until its owner's retry went through", () => {
-		const recovery = createSaveRecovery(() => Promise.resolve());
+		const recovery = createSaveRecovery(
+			() => Promise.resolve(),
+			() => undefined
+		);
 		recovery.stepFailed(new TypeError("not a failure of saving"));
 		expect(recovery.status().state).toBe("ready");
 		recovery.stepFailed(full());

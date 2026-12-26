@@ -12,8 +12,11 @@ import { holdNativeWriter } from "../../../packages/storage-node/src/internal/na
 // `sendNeedsNoCommit`) and packages/storage-node/formal/node-room-single-commit-coordinator.qnt
 // (`invOneTransactionPerStrictMove`).
 
-/** The product function that arms the timer: write-behind rows, or strict moves' publication marks. */
-type SaveTimerOwner = "scheduleWriteBehindFlush" | "schedulePendingPublishedFlush";
+/**
+ * The product function that arms the timer: write-behind rows, strict moves' publication marks, or the next attempt
+ * to go on after a full disk (internal/save-recovery.ts).
+ */
+type SaveTimerOwner = "scheduleWriteBehindFlush" | "schedulePendingPublishedFlush" | "scheduleSaveRecovery";
 
 /** Longer than any test; the timer stays a genuine Node timer, so the product can clear and unref it. */
 const NEVER_MS = 2 ** 31 - 1;

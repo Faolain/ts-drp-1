@@ -60,9 +60,10 @@ export interface SaveRecovery {
 /**
  * Creates the room's save recovery.
  * @param recover - One attempt to go on; it rejects with a save failure to be tried again.
+ * @param end - Called when an attempt failed for another reason: none follows.
  * @returns The recovery.
  */
-export function createSaveRecovery(recover: () => Promise<void>): SaveRecovery {
+export function createSaveRecovery(recover: () => Promise<void>, end: (error: unknown) => void): SaveRecovery {
 	const listeners = new Set<(status: V3RoomHistoryStorageStatus) => void>();
 	let fault: Readonly<{ error: unknown }> | undefined;
 	let settling = false;
@@ -90,7 +91,7 @@ export function createSaveRecovery(recover: () => Promise<void>): SaveRecovery {
 			}
 		}
 	};
-	const after = (milliseconds: number, callback: () => void): void => {
+	const scheduleSaveRecovery = (milliseconds: number, callback: () => void): void => {
 		if (timer !== undefined) clearTimeout(timer);
 		timer = setTimeout(() => {
 			timer = undefined;
@@ -101,7 +102,7 @@ export function createSaveRecovery(recover: () => Promise<void>): SaveRecovery {
 	// New changes are let through now: they are the proof that saving works.
 	const settle = (): void => {
 		settling = true;
-		after(SAVE_SETTLED_MS, () => {
+		scheduleSaveRecovery(SAVE_SETTLED_MS, () => {
 			settling = false;
 			fault = undefined;
 			attempts = 0;
@@ -109,7 +110,7 @@ export function createSaveRecovery(recover: () => Promise<void>): SaveRecovery {
 		});
 	};
 	const retry = (): void =>
-		after(SAVE_RETRY_MS[Math.min(attempts++, SAVE_RETRY_MS.length - 1)] ?? 10_000, () => void attempt());
+		scheduleSaveRecovery(SAVE_RETRY_MS[Math.min(attempts++, SAVE_RETRY_MS.length - 1)] ?? 10_000, () => void attempt());
 	const attempt = async (): Promise<void> => {
 		running = true;
 		failedAgain = false;
@@ -129,11 +130,12 @@ export function createSaveRecovery(recover: () => Promise<void>): SaveRecovery {
 			// Saving failed again meanwhile: whatever the attempt then ended with only follows from that.
 			retry();
 		else {
-			// Any other failure is not one of saving: the room stays stopped, and does not say that it goes on.
+			// Any other failure is not one of saving: the room ends, and does not say that it goes on.
 			stopped = true;
 			fault = undefined;
 			stepUnsaved = false;
 			report();
+			end(failure?.error);
 		}
 	};
 	return Object.freeze({

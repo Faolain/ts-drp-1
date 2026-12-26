@@ -3221,6 +3221,51 @@ function roomHeadFailure(code: string, options?: ErrorOptions): never {
 	throw new TypeError(code, options);
 }
 
+const ROOM_HEAD_METHODS = Object.freeze([
+	"read",
+	"create",
+	"migrate",
+	"begin",
+	"commit",
+	"acquireNativeReadReservation",
+	"readRetirementImage",
+] as const);
+
+/**
+ * Notes when the account's room-head service does not reply. The parts of the room that ask it report that as a
+ * failure of their own, or not at all.
+ * @param authority - The service.
+ * @param onSilent - Called when a call was not answered.
+ * @returns The same service, watched.
+ */
+function watchRoomHeadAuthority(authority: V3RoomHeadAuthority, onSilent: () => void): V3RoomHeadAuthority {
+	const watched = Object.create(authority) as V3RoomHeadAuthority;
+	for (const name of ROOM_HEAD_METHODS) {
+		const method: unknown = Reflect.get(authority, name);
+		if (typeof method !== "function") continue;
+		Object.defineProperty(watched, name, {
+			enumerable: true,
+			value: async (request: unknown): Promise<unknown> => {
+				try {
+					const result: unknown = await Reflect.apply(method, authority, [request]);
+					if (
+						typeof result === "object" &&
+						result !== null &&
+						Reflect.get(result, "ok") === false &&
+						Reflect.get(result, "reason") === "unavailable"
+					)
+						onSilent();
+					return result;
+				} catch (error) {
+					onSilent();
+					throw error;
+				}
+			},
+		});
+	}
+	return watched;
+}
+
 function captureRoomHead(value: unknown): V3RoomHead | undefined {
 	const record = exactRecord(value, ROOM_HEAD_KEYS);
 	return record !== undefined &&
@@ -4986,6 +5031,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		objectId: input.objectId,
 	});
 	let roomHeadAuthority: V3RoomHeadAuthority | undefined;
+	// The account's room-head service left a call unanswered since a rebuild of the plane began (rebuildPlane).
+	let roomHeadSilent = false;
 	let openedRoomHeadState: V3RoomHeadState | undefined;
 	if (!requireFreshTrust && !skipRoomHeadAuthority) {
 		const candidate = input.roomHeadAuthority;
@@ -4999,7 +5046,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		) {
 			return roomHeadFailure("D110C_FLOOR_MIGRATION_REQUIRED");
 		}
-		roomHeadAuthority = candidate;
+		roomHeadAuthority = watchRoomHeadAuthority(candidate, () => {
+			roomHeadSilent = true;
+		});
+		input = { ...input, roomHeadAuthority };
 		// Redirect creation already owns and initializes an independent target
 		// floor. Retain/read that actual owner for later healthy adoption; never
 		// reuse the source floor or create a replacement to bypass currency.
@@ -5153,10 +5203,19 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	let creatorArchiveTask: Promise<NonNullable<BindCreatorLiveCloseInput["archive"]>> | undefined;
 	let creatorArchiveKeeper: CreatorArchiveKeeper | undefined;
 	// Whether this device can save the room, and the retry that goes on once it can (recoverSaving below).
-	const saving = createSaveRecovery(() => recoverSaving());
+	const saving = createSaveRecovery(
+		() => recoverSaving(),
+		(error) => {
+			// Nothing tries again now: the room ends, which also answers every change still open.
+			terminalFailure ??= error;
+			void shutdown().catch(() => undefined);
+		}
+	);
 	let recoverSaving = (): Promise<void> => Promise.resolve();
 	// The live plane must be rebuilt from its stores: a failed save left it unknown, half replaced or gone.
 	let planeRebuildOwed = false;
+	// It is being rebuilt now (rebuildPlane).
+	let rebuildingPlane = false;
 	let localArchiveProvider: ArchiveSegmentTransport | undefined;
 	const genesisArchiveRootDigest = ((): string => {
 		try {
@@ -6856,7 +6915,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		cancelSuccessorServingHolds();
 	};
 	// Local changes whose write failed without saying whether it left them saved: recovery finds out.
-	const undecidedIssues: Readonly<{ logicalTime: number; reject(reason: unknown): void; resolve(): void }>[] = [];
+	const undecidedIssues: PendingIssue[] = [];
 	let unbindSaveFault: (() => void) | undefined;
 	let creatorCloseRebindFailure: TypeError | undefined;
 	let cancelRedirectCreation!: () => void;
@@ -10286,16 +10345,23 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	 * @returns False when the failure is any other one; the room ends with it as before.
 	 */
 	const oweRebuild = (error: unknown): boolean => {
-		const unsaved = isPassingSaveFailure(error)
-			? error
-			: activeHandle === undefined
-				? undefined
-				: v3PlaneSaveFault(activeHandle)?.error;
+		// A rebuild asks the account's room-head service too: one that does not reply now is asked again.
+		const unsaved =
+			isPassingSaveFailure(error) || (rebuildingPlane && roomHeadSilent)
+				? error
+				: activeHandle === undefined
+					? undefined
+					: v3PlaneSaveFault(activeHandle)?.error;
 		if (closed || unsaved === undefined) return false;
 		planeRebuildOwed = true;
 		terminalFailure = error;
 		saving.planeFailed(unsaved);
 		return true;
+	};
+	const planeRebuilt = (): void => {
+		planeRebuildOwed = false;
+		// Changes nobody could answer yet still need the recovery itself.
+		if (undecidedIssues.length === 0) saving.planeRebuilt();
 	};
 	const recoverSettlementOwner = async (receivedRetry = false): Promise<void> => {
 		const predecessor = activeHandle;
@@ -10334,9 +10400,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			// Decision row 125: a seal-time row of the same epoch and anchor is re-offered to the recovered plane.
 			if (predecessor !== undefined) handV3SealIngress(predecessor, activeHandle);
 			if (receivedRetry) terminalFailure = undefined;
-			planeRebuildOwed = false;
-			// Changes nobody could answer yet still need the recovery itself.
-			if (undecidedIssues.length === 0) saving.planeRebuilt();
+			if (!rebuildingPlane) planeRebuilt();
 		} catch (error) {
 			if (carried !== undefined) releaseV3CarriedPendingIngress(carried);
 			if (oweRebuild(error)) throw error;
@@ -13217,6 +13281,69 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			return throwAfterJoinedCleanup(error, [shutdown]);
 		}
 	};
+	/**
+	 * Answers the changes whose failed write did not say whether it left them saved. The signed rows on this device
+	 * know it, in whatever epoch the room is by now: a change refused although it was saved would be made twice.
+	 * @param final - Whether everything the failure left open is finished, so that what is not saved now never will be.
+	 */
+	const answerUndecidedIssues = async (final: boolean): Promise<void> => {
+		let after: readonly [string, string, number] | null = null;
+		while (undecidedIssues.length > 0) {
+			const page: Awaited<ReturnType<typeof issuanceStore.readOutboxPage>> = await issuanceStore.readOutboxPage({
+				afterKey: after,
+				limit: 128,
+				scope: settlementScope,
+			});
+			for (const { commit } of page) {
+				after = [input.objectId, input.author, commit.authorSequence];
+				const { logicalTime: signedAt, operation } = decodeCanonical(commit.envelope.canonicalPreimageBytes) as {
+					logicalTime: number;
+					operation: Readonly<Record<string, unknown>>;
+				};
+				const rows = acceptedOperationsForVertex(input.application, {
+					author: input.author,
+					authorSequence: commit.authorSequence,
+					digest: commit.envelope.digest,
+					logicalTime: signedAt,
+					operation,
+				} as V3RoomAcceptedVertex);
+				for (const row of rows ?? []) {
+					const at = undecidedIssues.findIndex(
+						(request) =>
+							request.logicalTime === row.logicalTime && canonicalValuesEqual(request.operation, row.operation)
+					);
+					if (at !== -1) undecidedIssues.splice(at, 1)[0]?.resolve();
+				}
+			}
+			if (page.length < 128) break;
+		}
+		if (final) for (const request of undecidedIssues.splice(0)) request.reject(new V3RoomSavingFailed());
+	};
+	/**
+	 * Rebuilds the plane from its stores and finishes what it was left with. The rebuild is owed until all of that
+	 * went through: before, the plane takes no new change.
+	 * @param finishes - Whether this session may finish it; asked once the plane is rebuilt.
+	 */
+	const rebuildPlane = async (finishes: () => boolean | Promise<boolean>): Promise<void> => {
+		rebuildingPlane = true;
+		roomHeadSilent = false;
+		try {
+			await recoverSettlementOwner(true);
+			await answerUndecidedIssues(false);
+			await refreshRoomHeadState();
+			await resumeRecoveredRecipientRetirement();
+			if (await finishes()) {
+				await finishRebuiltPlane();
+				await answerUndecidedIssues(true);
+			}
+			planeRebuilt();
+		} catch (error) {
+			oweRebuild(error);
+			throw error;
+		} finally {
+			rebuildingPlane = false;
+		}
+	};
 	// One attempt to go on after this device could not save, in the lifetime FIFO: accepted rows still in
 	// memory are saved first, then a plane whose stores are ahead of it is rebuilt from them, and what the
 	// failure left open is finished: publications, displaced work, and changes nobody could answer.
@@ -13228,10 +13355,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				planeRebuildOwed || (activeHandle !== undefined && v3PlaneSaveFault(activeHandle)?.reopen === true);
 			if (rebuild) {
 				planeRebuildOwed = true;
-				await recoverSettlementOwner(true);
-				await refreshRoomHeadState();
-				await resumeRecoveredRecipientRetirement();
-				await finishRebuiltPlane();
+				await rebuildPlane(() => true);
 			} else if (activeHandle !== undefined) {
 				await flushV3PlaneWriteBehind(activeHandle);
 				clearV3PlaneSaveFault(activeHandle);
@@ -13245,15 +13369,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				terminalFailure = error;
 				return throwAfterJoinedCleanup(error, [shutdown]);
 			}
-			for (const request of undecidedIssues.splice(0)) {
-				const saved = [...acceptedVertices.values()].some(
-					(vertex) =>
-						vertex.author === input.author &&
-						(expand(vertex) ?? []).some((row) => row.logicalTime === request.logicalTime)
-				);
-				if (saved) request.resolve();
-				else request.reject(new V3RoomSavingFailed());
-			}
+			await answerUndecidedIssues(true);
 		}).then(() => {
 			if (closed) return;
 			interruptedCloseRetry?.kick();
@@ -13355,13 +13471,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			};
 			if (creatorRecipientRecoveryRequired) {
 				const previous = openedRoomHeadState?.stable;
-				await recoverSettlementOwner(true);
-				await refreshRoomHeadState();
-				await resumeRecoveredRecipientRetirement();
-				const installed = await matchesInstalledOffer();
-				// The rebuild may land in the next epoch although a newer one is offered by now. A session not yet
-				// current signs nothing here, and takes no change either.
-				if (installed || localIssueCurrent) await finishRebuiltPlane();
+				let installed = false;
+				await rebuildPlane(async () => {
+					installed = await matchesInstalledOffer();
+					// The rebuild may land in the next epoch although a newer one is offered by now. A session not yet
+					// current signs nothing here, and takes no change either.
+					return installed || localIssueCurrent;
+				});
 				if (installed) {
 					creatorRecipientRecoveryRequired = false;
 					return;

@@ -96,6 +96,8 @@ export interface ChatSharesRoomOptions {
 	/** Fault injection after an actual durable floor write. */
 	afterFloorWrite?(peer: number, phase: "begin" | "commit"): void | Promise<void>;
 	beforeFloorWrite?(peer: number, phase: "begin" | "commit"): void | Promise<void>;
+	/** Before the floor answers a read. */
+	beforeFloorRead?(peer: number): void;
 	/**
 	 * Peers (by index, never the creator) opened through a genuine owned local
 	 * session: the host generates and keeps the key, and the room signs only
@@ -340,10 +342,16 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 			initialization: { kind: reopening ? "reopen" : "create" },
 		});
 		const floor =
-			options.afterFloorWrite === undefined && options.beforeFloorWrite === undefined
+			options.afterFloorWrite === undefined &&
+			options.beforeFloorWrite === undefined &&
+			options.beforeFloorRead === undefined
 				? nativeFloor
 				: Object.freeze({
 						...nativeFloor,
+						async read(input: Parameters<typeof nativeFloor.read>[0]) {
+							options.beforeFloorRead?.(index);
+							return nativeFloor.read(input);
+						},
 						async begin(input: Parameters<typeof nativeFloor.begin>[0]) {
 							await options.beforeFloorWrite?.(index, "begin");
 							const result = await nativeFloor.begin(input);
