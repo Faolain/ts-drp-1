@@ -2035,7 +2035,8 @@ async function createCreatorNativeActor(
 				return Object.freeze({
 					evidenceRevision: owned.voter?.status().revision ?? owned.evidenceRecord?.revision ?? 0,
 					phase: owned.stopped ? "stopped" : owned.phase,
-					terminal: owned.terminalReason !== null,
+					// A voter that does not know whether its last vote was saved never votes again.
+					terminal: owned.terminalReason !== null || owned.voter?.status().terminal === true,
 				});
 			},
 			async stop(this: CreatorActor) {

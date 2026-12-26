@@ -88,6 +88,43 @@ describe.each(Object.keys(APPS) as (keyof typeof APPS)[])("%s", (name) => {
 	}, 240_000);
 });
 
+it.each([
+	...[0, 1, 2, 3, 4, 5, 6, 7].map((passing) => ({
+		what: `saves only ${passing} rows of a close's votes`,
+		from: 0,
+		writes: /^\s*INSERT INTO signing_rows/iu,
+		passing,
+	})),
+	{
+		what: "can neither finish its recovery nor the snapshot of a close",
+		from: 1,
+		writes: /^\s*INSERT INTO (?:issuance_outbox|snapshot_chunks_v2)/iu,
+		passing: 0,
+	},
+])(
+	"Grid: goes on by itself after the creator $what",
+	async ({ from, writes, passing }) => {
+		vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		const app = APPS.grid();
+		const pair = await openPair(wiring, app, `grid-close-${from}-${passing}`);
+		const { devices, changes } = pair;
+		await vi.waitFor(
+			async () => {
+				await changes.make();
+				expect(epochOf(wiring, devices.creator)).toBeGreaterThanOrEqual(from);
+			},
+			{ timeout: 60_000, interval: 20 }
+		);
+		refuseWrites(devices.creator.directory, /./u, writes, passing);
+		await useUntilUnsaved(pair, "creator");
+		// The recovery and the close are both tried again meanwhile.
+		await sleep(8_000);
+		freeDisk(devices.creator.directory);
+		await expectWorking(wiring, app, pair);
+	},
+	240_000
+);
+
 it.each([false, true])(
 	"Chat: a member writes on while only the host cannot save and a checkpoint is due (its page reopened: %s)",
 	async (reopened) => {

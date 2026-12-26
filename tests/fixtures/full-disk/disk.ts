@@ -14,6 +14,8 @@ interface Fault {
 	readonly kind: "full" | "refusing" | "corrupt";
 	/** What a "refusing" and a "corrupt" fault fail at. */
 	readonly writes: RegExp;
+	/** How many of them still go through first. */
+	passing: number;
 }
 
 const UNBOUNDED_PAGES = 1_073_741_823;
@@ -41,7 +43,7 @@ function bound(database: DatabaseSync, full: boolean): void {
 	native.exec.call(database, `PRAGMA max_page_count=${full ? pages : UNBOUNDED_PAGES}`);
 }
 
-function observe(database: DatabaseSync, sql: string): void {
+function observe(database: DatabaseSync, sql: string, runs = true): void {
 	let path = databases.get(database);
 	if (path === undefined) {
 		path = database.location() ?? "";
@@ -50,6 +52,10 @@ function observe(database: DatabaseSync, sql: string): void {
 	}
 	const fault = faultOf(path);
 	if (fault === undefined || fault.kind === "full" || !fault.writes.test(sql)) return;
+	if (fault.passing > 0) {
+		if (runs) fault.passing -= 1;
+		return;
+	}
 	const { errcode, message } = FAILURES[fault.kind];
 	throw Object.assign(new Error(message), { code: "ERR_SQLITE_ERROR", errcode, errstr: message });
 }
@@ -75,7 +81,7 @@ function gateWorker(): void {
 export function installDisk(): void {
 	enableDurableHostTestControls();
 	DatabaseSync.prototype.prepare = function (this: DatabaseSync, ...input): StatementSync {
-		observe(this, input[0]);
+		observe(this, input[0], false);
 		const statement = native.prepare.apply(this, input);
 		statements.set(statement, this);
 		return statement;
@@ -106,7 +112,7 @@ function apply(directory: string): void {
  * @param directory - The device's directory.
  */
 export function fillDisk(directory: string): void {
-	faults = [...faults, { directory, files: /./u, kind: "full", writes: WRITES }];
+	faults = [...faults, { directory, files: /./u, kind: "full", writes: WRITES, passing: 0 }];
 	apply(directory);
 	gateWorker();
 }
@@ -116,9 +122,10 @@ export function fillDisk(directory: string): void {
  * @param directory - The device's directory.
  * @param files - The store's files.
  * @param writes - Only these statements.
+ * @param passing - How many of them still go through first.
  */
-export function refuseWrites(directory: string, files: RegExp, writes = WRITES): void {
-	faults = [...faults, { directory, files, kind: "refusing", writes }];
+export function refuseWrites(directory: string, files: RegExp, writes = WRITES, passing = 0): void {
+	faults = [...faults, { directory, files, kind: "refusing", writes, passing }];
 	gateWorker();
 }
 
@@ -127,7 +134,7 @@ export function refuseWrites(directory: string, files: RegExp, writes = WRITES):
  * @param directory - The device's directory.
  */
 export function damageDisk(directory: string): void {
-	faults = [...faults, { directory, files: /./u, kind: "corrupt", writes: WRITES }];
+	faults = [...faults, { directory, files: /./u, kind: "corrupt", writes: WRITES, passing: 0 }];
 }
 
 /**

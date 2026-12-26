@@ -10358,6 +10358,15 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		saving.planeFailed(unsaved);
 		return true;
 	};
+	/**
+	 * What nothing may build on until the recovery rebuilt the plane: a close would end the epoch without what the
+	 * recovery still writes in it, and a clean-up would count rows that are not all there.
+	 * @returns The failure that left it, or undefined when no rebuild is owed.
+	 */
+	const owedRebuild = (): unknown => {
+		const fault = activeHandle === undefined ? undefined : v3PlaneSaveFault(activeHandle);
+		return planeRebuildOwed ? (terminalFailure ?? new V3RoomSavingFailed()) : fault?.reopen ? fault.error : undefined;
+	};
 	const planeRebuilt = (): void => {
 		planeRebuildOwed = false;
 		// Changes nobody could answer yet still need the recovery itself.
@@ -13890,6 +13899,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					// plane can still publish it. Historical replay is not an ACK.
 					await publishCurrentGenesisBootstrap();
 					assertSessionOpen();
+					const owed = owedRebuild();
+					if (owed !== undefined) throw owed;
 					// The close registers itself once it joins this creator's own maintenance.
 					const handle = creatorCloseHandle;
 					sealed = { result: await handle.close(), served: false };
@@ -15004,7 +15015,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						// Creator maintenance signs retirements: deferred while a restore currency check runs or after a refusal.
 						if (
 							(creatorRestoreGate !== undefined && creatorRestoreGate.state() !== "current") ||
-							supersessionRefusal() !== undefined
+							supersessionRefusal() !== undefined ||
+							owedRebuild() !== undefined
 						)
 							return Object.freeze({ kind: "deferred" as const, reason: "busy" as const });
 						await rebasePromise;
