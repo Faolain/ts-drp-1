@@ -3,6 +3,7 @@
  */
 import { acquireBrowserIdentity } from "@ts-drp/example-browser-network";
 import { createModularBrowserNetwork } from "@ts-drp/example-browser-network/session";
+import { v3RoomNoDirectConnectionNotice } from "@ts-drp/example-v3-room";
 import { DRPNode } from "@ts-drp/node";
 
 import { env } from "./env";
@@ -35,12 +36,14 @@ export async function mainOnMainThread(): Promise<void> {
 	latestSnap = editorRoom.snapshot();
 
 	let dialable = false;
+	const networkInfo = (): RichTextWorkerNetwork => ({
+		peerId: node.networkNode.peerId,
+		peers: node.networkNode.getAllPeers(),
+		dialable,
+		directNotice: v3RoomNoDirectConnectionNotice(node.networkNode),
+	});
 	const pushNetwork = (): void => {
-		const info: RichTextWorkerNetwork = {
-			peerId: node.networkNode.peerId,
-			peers: node.networkNode.getAllPeers(),
-			dialable,
-		};
+		const info = networkInfo();
 		for (const listener of networkListeners) listener(info);
 	};
 	const networkTimer = setInterval(pushNetwork, env.renderInfoInterval);
@@ -108,7 +111,7 @@ export async function mainOnMainThread(): Promise<void> {
 		},
 		onNetwork: (listener) => {
 			networkListeners.add(listener);
-			listener({ peerId: node.networkNode.peerId, peers: node.networkNode.getAllPeers(), dialable });
+			listener(networkInfo());
 			return () => networkListeners.delete(listener);
 		},
 	};

@@ -5,6 +5,7 @@
  */
 import {
 	type PresencePort,
+	showV3RoomNoDirectConnectionNotice,
 	trackPresence,
 	V3RoomBusy,
 	V3RoomNotReachingHost,
@@ -213,6 +214,7 @@ export function createCanvasPage(): CanvasPage {
 			render();
 		},
 		network(next): void {
+			showV3RoomNoDirectConnectionNotice(next.directNotice);
 			(document.getElementById("peers") as HTMLElement).textContent = `[${next.peers.join(", ")}]`;
 			(document.getElementById("discovery_peers") as HTMLElement).textContent = `[${next.discoveryPeers.join(", ")}]`;
 			(document.getElementById("object_peers") as HTMLElement).textContent = `[${next.objectPeers.join(", ")}]`;

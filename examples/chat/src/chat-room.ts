@@ -16,6 +16,7 @@ import {
 	V3RoomBusy,
 	type V3RoomCreatorInviteMaterial,
 	type V3RoomHeadAuthority,
+	v3RoomNoDirectConnectionNotice,
 	V3RoomNotReachingHost,
 	V3RoomReadOnly,
 	type V3RoomRolloverHooks,
@@ -137,6 +138,8 @@ export interface ChatNetworkView {
 	readonly peers: readonly string[];
 	readonly discoveryPeers: readonly string[];
 	readonly objectPeers: readonly string[];
+	/** What to say while no direct connection to the other players can be made. */
+	readonly directNotice: string | null;
 }
 
 export type ChatStatusState = "joining" | "ready" | "error";
@@ -980,6 +983,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 			peers: started.networkNode.getAllPeers(),
 			discoveryPeers: started.networkNode.getGroupPeers(DRP_DISCOVERY_TOPIC),
 			objectPeers: room?.connectedPeers() ?? [],
+			directNotice: v3RoomNoDirectConnectionNotice(started.networkNode),
 		}),
 		refresh(): void {
 			render();

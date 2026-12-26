@@ -114,6 +114,37 @@ function retainedBroadcastGate() {
 	};
 }
 
+/**
+ * Changes a room's database from a second connection. The room may hold its lock at that moment, and lets
+ * go only once this thread has served it: so wait between attempts, never inside SQLite.
+ * @param change - The statement to run; "database is locked" means it did nothing.
+ */
+async function whenUnlocked(change: () => unknown): Promise<void> {
+	const deadline = performance.now() + 5_000;
+	for (;;) {
+		try {
+			change();
+			return;
+		} catch (error) {
+			if (!String(error).includes("database is locked") || performance.now() > deadline) throw error;
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+	}
+}
+
+/**
+ * Expects these counters back at zero. The last job's bookkeeping ends just after its caller's promise.
+ * @param census - The sender's counters.
+ * @param names - The counters.
+ */
+async function expectReleased<Name extends string>(
+	census: () => Readonly<Record<Name, unknown>>,
+	...names: readonly Name[]
+): Promise<void> {
+	await eventually(() => names.every((name) => census()[name] === 0), 5_000);
+	expect(census()).toMatchObject(Object.fromEntries(names.map((name) => [name, 0])));
+}
+
 afterEach(async () => {
 	planes.clear();
 	expect(await closeFixtures()).toEqual([]);
@@ -226,7 +257,7 @@ it("duplicate targeted requests join the native active replay instead of reservi
 		sender.release();
 		await Promise.all(jobs);
 	}
-	expect(sender.census()).toMatchObject({ admittedEgressControlJobs: 0, replayableEgressKeys: 0 });
+	await expectReleased(sender.census, "admittedEgressControlJobs", "replayableEgressKeys");
 }, 30_000);
 
 it.each(["targeted", "requested"])(
@@ -313,11 +344,12 @@ it("a slow target cannot hold another target's ordered replay or grow its captur
 		sender.release();
 		await Promise.all([slow, healthyReplay]);
 	}
-	expect(sender.census()).toMatchObject({
-		retainedReplayBufferedRows: 0,
-		retainedReplayNativeSends: 0,
-		retainedReplayReadJobs: 0,
-	});
+	await expectReleased(
+		sender.census,
+		"retainedReplayBufferedRows",
+		"retainedReplayNativeSends",
+		"retainedReplayReadJobs"
+	);
 }, 30_000);
 
 // Track 46: the replay paces itself by awaiting each row. A direct session send resolves on the local
@@ -373,7 +405,7 @@ it("retirement aborts the shared replay but keeps its native slot charged until 
 		await Promise.all([...jobs, teardown]);
 	}
 	expect(sender.signals, "no later row is sent after revocation").toHaveLength(1);
-	expect(sender.census()).toMatchObject({ admittedEgressControlJobs: 0, replayableEgressKeys: 0 });
+	await expectReleased(sender.census, "admittedEgressControlJobs", "replayableEgressKeys");
 }, 30_000);
 
 it("32 held target sends bound buffers and native work without filling the durable input pool", async () => {
@@ -426,12 +458,13 @@ it("32 held target sends bound buffers and native work without filling the durab
 		await Promise.all(jobs);
 	}
 	expect(signals).toHaveLength(32);
-	expect(sender.census()).toMatchObject({
-		admittedEgressControlJobs: 0,
-		retainedReplayBufferedRows: 0,
-		retainedReplayBufferedBytes: 0,
-		retainedReplayNativeSends: 0,
-	});
+	await expectReleased(
+		sender.census,
+		"admittedEgressControlJobs",
+		"retainedReplayBufferedRows",
+		"retainedReplayBufferedBytes",
+		"retainedReplayNativeSends"
+	);
 }, 30_000);
 
 it("a held broadcast replay releases durable issue and joins later prefix demand without another stream", async () => {
@@ -509,7 +542,7 @@ it.each(["qc", "ancestry", "head"])(
 		}
 		const foreign = required(selected);
 		const replay = republishV3RetainedTo(sender.plane, sender.receiver.peerId);
-		let restore: (() => void) | undefined;
+		let restore: (() => unknown) | undefined;
 		try {
 			expect(await eventually(() => sender.signals.length === 1, 5_000)).toBe(true);
 			const rawHead = foreign
@@ -521,10 +554,10 @@ it.each(["qc", "ancestry", "head"])(
 			if (mutation === "qc") {
 				const raw = foreign.prepare("SELECT bytes FROM blobs WHERE digest=?").get(sealed.commitQcRef.digest)?.bytes;
 				if (!(raw instanceof Uint8Array)) throw new Error("native QC missing");
-				restore = () => {
-					foreign.prepare("UPDATE blobs SET bytes=? WHERE digest=?").run(raw, sealed.commitQcRef.digest);
-				};
-				foreign.prepare("UPDATE blobs SET bytes=? WHERE digest=?").run(Uint8Array.of(0), sealed.commitQcRef.digest);
+				const write = (bytes: Uint8Array) => () =>
+					foreign.prepare("UPDATE blobs SET bytes=? WHERE digest=?").run(bytes, sealed.commitQcRef.digest);
+				restore = write(raw);
+				await whenUnlocked(write(Uint8Array.of(0)));
 			} else if (mutation === "ancestry") {
 				const raw = foreign
 					.prepare("SELECT record FROM generations WHERE object_id=? AND generation_id=?")
@@ -536,32 +569,34 @@ it.each(["qc", "ancestry", "head"])(
 					...generation.value,
 					baseExpectedHead: { kind: "none", objectId: generation.value.objectId },
 				});
-				restore = () => {
+				const { generationId } = head.value;
+				const write = (record: Uint8Array) => () =>
 					foreign
 						.prepare("UPDATE generations SET record=? WHERE object_id=? AND generation_id=?")
-						.run(raw, sender.fixture.objectId, head.value.generationId);
-				};
-				foreign
-					.prepare("UPDATE generations SET record=? WHERE object_id=? AND generation_id=?")
-					.run(mutated, sender.fixture.objectId, head.value.generationId);
+						.run(record, sender.fixture.objectId, generationId);
+				restore = write(raw);
+				await whenUnlocked(write(mutated));
 			} else {
 				const mutated = encodeHeadRecordV1({
 					...head.value,
 					revision: (head.value.revision + 1) as typeof head.value.revision,
 				});
-				restore = () => {
-					foreign.prepare("UPDATE objects SET head_record=? WHERE object_id=?").run(rawHead, sender.fixture.objectId);
-				};
-				foreign.prepare("UPDATE objects SET head_record=? WHERE object_id=?").run(mutated, sender.fixture.objectId);
+				const write = (record: Uint8Array) => () =>
+					foreign.prepare("UPDATE objects SET head_record=? WHERE object_id=?").run(record, sender.fixture.objectId);
+				restore = write(rawHead);
+				await whenUnlocked(write(mutated));
 			}
 			sender.release();
 			expect(await replay).toMatchObject({ ok: false });
 			expect(sender.signals).toHaveLength(1);
 		} finally {
-			restore?.();
-			foreign.close();
-			sender.release();
-			await replay;
+			try {
+				if (restore !== undefined) await whenUnlocked(restore);
+			} finally {
+				foreign.close();
+				sender.release();
+				await replay;
+			}
 		}
 	},
 	30_000
@@ -762,8 +797,11 @@ it("a failed suffix capture preserves only the prior validated prefix", async ()
 		const name = required(readdirSync(directory).find((name) => name.endsWith(".drp-live-journal-v1.sqlite")));
 		foreign = new DatabaseSync(join(directory, name));
 		foreign.function("journal_retirement_allows", (_objectId, _epoch, _anchorDigest) => 1);
-		foreign.exec(
-			"UPDATE accepted_entries SET local_author_sequence=local_author_sequence+100 WHERE journal_sequence=2"
+		const journal = foreign;
+		await whenUnlocked(() =>
+			journal.exec(
+				"UPDATE accepted_entries SET local_author_sequence=local_author_sequence+100 WHERE journal_sequence=2"
+			)
 		);
 		expect(await republishV3RetainedTo(sender.plane, healthy.peerId)).toMatchObject({
 			ok: false,
@@ -848,7 +886,10 @@ it("foreign journal mutation cannot alter captured rows and is rejected by the n
 		const name = required(readdirSync(directory).find((name) => name.endsWith(".drp-live-journal-v1.sqlite")));
 		foreign = new DatabaseSync(join(directory, name));
 		foreign.function("journal_retirement_allows", (_objectId, _epoch, _anchorDigest) => 1);
-		foreign.exec("UPDATE accepted_entries SET vertex_digest='malformed' WHERE journal_sequence=2");
+		const journal = foreign;
+		await whenUnlocked(() =>
+			journal.exec("UPDATE accepted_entries SET vertex_digest='malformed' WHERE journal_sequence=2")
+		);
 		sender.release();
 		expect(await replay).toMatchObject({ ok: true });
 		await sender.fixture.network.idle();
