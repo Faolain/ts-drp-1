@@ -36,7 +36,9 @@ import { DRP_DISCOVERY_TOPIC } from "@ts-drp/types";
 import {
 	type ChatArchiveHistoryClient,
 	chatArchiveMessageKey,
+	type ChatHistoryPolicy,
 	createChatArchiveHistoryClient,
+	loadOlderChatPage,
 	mergeChatArchiveWithLiveWindow,
 	openChatCreatorArchive,
 } from "./archive-history";
@@ -105,6 +107,8 @@ export interface ChatRoomHost {
 	openCreatorArchive?():
 		| Parameters<typeof createV3RoomSession<ShippingChatProjection>>[0]["openCreatorArchive"]
 		| undefined;
+	/** Optional: what the browser says this site uses and may use (default `navigator.storage.estimate()`). */
+	storageEstimate?(): Promise<Readonly<{ usage?: number; quota?: number }>>;
 	/** Optional (Phase 7a): pluggable archive mirror transport for on-demand cold-join paging. */
 	archiveMirror?(): ArchiveSegmentTransport | undefined;
 }
@@ -121,6 +125,8 @@ export interface ChatView extends ChatShareTelemetry {
 	readonly messages: readonly (ShippingChatHistoryMessage & { verifiedEpoch?: number })[];
 	/** `undefined` when sending is open, else the reason shown beside the message box. */
 	readonly sendBlocked: string | undefined;
+	/** `undefined`, or why new messages cannot be saved now (or soon), here or at the room's creator. */
+	readonly storageNotice: string | undefined;
 	readonly admin: boolean;
 }
 
@@ -138,6 +144,12 @@ export interface ChatNetworkView {
 
 export type ChatStatusState = "joining" | "ready" | "error";
 
+/** Choices of the person who creates a room. */
+export interface ChatOpenOptions {
+	/** How much of the room's history its archive on this device keeps (default: the newest, within a budget). */
+	readonly history?: ChatHistoryPolicy | undefined;
+}
+
 /** How the room opened. */
 export type ChatOpenRole = "observer" | "enrolledWriter" | "writer";
 
@@ -151,7 +163,11 @@ export type ChatSendOutcome = "sent" | "superseded" | "skipped";
 export interface ChatRoom {
 	readonly presence: ReturnType<typeof createRoomPresence>;
 	/** Creates a chat or joins one by signed invite; rejects (after cleaning up) when it cannot. */
-	open(operation: "create" | "join", invite: string): Promise<Readonly<{ view: ChatView; role: ChatOpenRole }>>;
+	open(
+		operation: "create" | "join",
+		invite: string,
+		options?: ChatOpenOptions
+	): Promise<Readonly<{ view: ChatView; role: ChatOpenRole }>>;
 	/**
 	 * Sends a message. A joiner's first Send in a shares room reopens it as a Writer first. Offering the
 	 * same text again after a refusal reuses the same operation (its identity and display time).
@@ -193,6 +209,7 @@ interface ChatOpenContext {
 	readonly shareVersion: ShippingChatSharesStateVersion | undefined;
 	readonly databaseName: string;
 	readonly archive: ShippingChatLocalArchive | undefined;
+	readonly history: ChatHistoryPolicy | undefined;
 }
 
 // The module's one chat room and its node, as module bindings (a page or a worker hosts one chat):
@@ -201,6 +218,10 @@ interface ChatOpenContext {
 // `room`; TRACK_X_NET_PROBE reads `node`).
 let room: V3RoomSession<ShippingChatProjection> | undefined;
 let node: DRPNode | undefined;
+
+/** How often a creator that keeps everything asks how much storage is left, and how little it warns at. */
+const STORAGE_CHECK_MS = 60_000;
+const STORAGE_LOW_BYTES = 64 * 1024 * 1024;
 
 const hex = (value: Uint8Array): string => Array.from(value, (byte) => byte.toString(16).padStart(2, "0")).join("");
 function bytes(value: string): Uint8Array {
@@ -295,6 +316,8 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 	// The share update this room last issued (`epoch:aclDigest`), and when a failed one may retry.
 	let shareIssued: string | undefined;
 	let shareRetryAt = 0;
+	let storageLow: string | undefined;
+	let storageCheckAt = 0;
 	let closing = false;
 	let observer = true;
 	let vault: ChatKeys | undefined;
@@ -359,6 +382,39 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 		if (row[2] > epoch) return `You are a Writer; you can send from checkpoint ${row[2]} (now ${epoch}).`;
 		return undefined;
 	};
+	/**
+	 * What the page says while messages cannot be saved: on the creator's page about its own device, on a member's
+	 * about the creator. It goes away by itself, as the room does once there is room again.
+	 * @returns The notice, or undefined.
+	 */
+	const storageNotice = (): string | undefined => {
+		if (room === undefined) return undefined;
+		const own = room.historyStorage?.() ?? { state: "ready" as const };
+		if (own.state === "full")
+			return own.reason === "device-storage"
+				? "This device has no storage left for the chat, so nobody can send messages now. Free some space: the chat then continues by itself, and nothing sent so far is lost."
+				: "The chat's saved history has reached its limit on this device, so nobody can send messages now.";
+		if (deliveries.get(room)?.creatorStorage().state === "full")
+			return "The room's creator has no storage left for new messages, so nothing can be sent now. This notice goes away once they have space again.";
+		return storageLow;
+	};
+	// Warns a creator that keeps everything before the disk is full: nothing is ever deleted for it.
+	const checkStorage = async (): Promise<void> => {
+		if (closing || Date.now() < storageCheckAt || openContext?.history?.keep !== "everything") return;
+		storageCheckAt = Date.now() + STORAGE_CHECK_MS;
+		try {
+			const { usage, quota } = await (host.storageEstimate?.() ?? navigator.storage.estimate());
+			const next =
+				usage !== undefined && quota !== undefined && quota - usage < Math.max(quota / 10, STORAGE_LOW_BYTES)
+					? `Storage for this site is almost full (${Math.floor((100 * usage) / quota)}% used). This chat keeps everything, so it stops taking messages once it is.`
+					: undefined;
+			if (next === storageLow) return;
+			storageLow = next;
+			render();
+		} catch {
+			// A browser that cannot tell: the refusal itself still says so.
+		}
+	};
 	const isAdmin = (): boolean => !observer && inGroup(currentAcl(), author, "admin");
 
 	const view = (): ChatView => {
@@ -390,6 +446,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 			observer,
 			messages,
 			sendBlocked: sendBlocked(acl, shares),
+			storageNotice: storageNotice(),
 			admin: room !== undefined && isAdmin(),
 		};
 	};
@@ -500,6 +557,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 			onRefused: (error) => console.warn("Chat successor offer was refused", error),
 			// A successor the room adopted outside the policy (its own close retry) is published on a member's pull.
 			onMemberBehind: () => void policy?.publishCurrent(),
+			onCreatorStorage: () => render(),
 		});
 		// Only the creator holds the finality signer, so only it seals: also after it reloaded the page and
 		// joined its own room again. An observer issues nothing and needs no policy; its delivery still
@@ -518,6 +576,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 						publishSuccessor: publishSuccessor ?? ((offer, epoch): Promise<void> => successors.publish(offer, epoch)),
 						requestSuccessor: () => successors.request(),
 						creatorReachable: () => successors.creatorReachable(),
+						creatorStorageFull: () => successors.creatorStorage().state === "full",
 						clearedByRollover: shippingChatRefusalClearedByRollover,
 						// A given-back message the room refused again for good (its state limit or admission policy).
 						onDeclined: (declined) =>
@@ -528,7 +587,10 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 						onError: (error) => console.warn("Chat rollover failed; it is retried", error),
 					},
 				});
-		const openCreatorArchive = host.openCreatorArchive?.() ?? openChatCreatorArchive;
+		const openCreatorArchive =
+			host.openCreatorArchive?.() ??
+			((scope: Parameters<typeof openChatCreatorArchive>[0]): ReturnType<typeof openChatCreatorArchive> =>
+				openChatCreatorArchive(scope, context.history));
 		let session: V3RoomSession<ShippingChatProjection>;
 		try {
 			session = await createV3RoomSession<ShippingChatProjection>({
@@ -577,6 +639,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 			rollovers.set(session, policy);
 		}
 		successors.bind(session);
+		session.onHistoryStorage?.(() => render());
 		deliveries.set(session, successors);
 		presence.bind(session);
 		return session;
@@ -646,7 +709,8 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 
 	const open = async (
 		operation: "create" | "join",
-		creatorInvite: string
+		creatorInvite: string,
+		options: ChatOpenOptions = {}
 	): Promise<Readonly<{ view: ChatView; role: ChatOpenRole }>> => {
 		if (closing || room !== undefined) throw new TypeError("Chat is already open");
 		let opened: V3RoomSession<ShippingChatProjection> | undefined;
@@ -759,6 +823,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 					format === catalogs.v7 ? 7 : format === catalogs.shared ? 6 : format === catalogs.shares ? 5 : undefined,
 				databaseName,
 				archive: openedArchive,
+				history: options.history,
 			});
 			// Signed genesis membership selects acquisition, not portable Writer
 			// authority. Recovery and each ordinary operation recheck the native ACL.
@@ -872,23 +937,24 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 			return "Archive unavailable";
 		}
 		const mirror = host.archiveMirror?.();
-		const currentRoot = selected.archiveRootDigest?.();
-		const stats = history.inspect();
-		if (!stats.bootstrapped || (currentRoot !== undefined && stats.pin?.archiveIndexRoot !== currentRoot)) {
-			const boot = await history.bootstrapFromSession(selected, mirror === undefined ? {} : { mirror });
-			if (!boot.ok) {
-				return boot.detail;
-			}
-		}
-		const loaded = await history.loadOlderPage();
-		if (!loaded.ok) return loaded.code === "ARCHIVE_NO_OLDER_PAGES" ? "No older pages" : loaded.detail;
+		const loaded = await loadOlderChatPage(history, selected, {
+			...(mirror === undefined ? {} : { mirror }),
+			mayStillCome: () =>
+				room === selected && !closing && (isAdmin() || mirror !== undefined || selected.connectedPeers().length > 0),
+		});
+		if (!loaded.ok)
+			return loaded.code === "ARCHIVE_NO_OLDER_PAGES"
+				? "No older pages"
+				: loaded.code === "ARCHIVE_NO_LONGER_KEPT"
+					? "Older messages are no longer kept: the room keeps its newest history only."
+					: loaded.detail;
 		if (room !== selected || closing) return "Room closed";
 		await publish();
 		return "Merkle verified · page " + loaded.leafIndex;
 	};
 	return {
 		presence,
-		open: (operation, invite) => track(open(operation, invite)),
+		open: (operation, invite, options) => track(open(operation, invite, options)),
 		send: (text, encrypted) => track(send(text, encrypted)),
 		privacy: (action) =>
 			track(
@@ -921,6 +987,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 		refresh(): void {
 			render();
 			updateShares();
+			void checkStorage();
 		},
 		loadOlderArchivePage: () => track(loadOlderArchivePage()),
 		archiveHistory(): ChatArchiveHistoryClient<VerifiedArchiveContentPage> | undefined {

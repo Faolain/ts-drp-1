@@ -2,6 +2,8 @@ import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical"
 import type { SnapshotQuarantineDeclaration } from "@ts-drp/storage/snapshot-transfer";
 import { createBrowserSnapshotQuarantineStore } from "@ts-drp/storage-browser/snapshot-transfer";
 
+import { withChatMigration } from "../../../../tests/fixtures/phase-3h/migration-rehearsal-fixture.js";
+
 export interface NativeMemoryInput {
 	readonly name: string;
 	readonly action:
@@ -89,6 +91,7 @@ interface DirectRoomDependencies {
 	createV3ChatApplication(clientId: "alice" | "bob" | "carol" | "dave"): Readonly<{
 		readonly bootstrapOperation: PlainRecord;
 		readonly catalog: Readonly<{ readonly blueprintDigests: readonly string[] }>;
+		readonly migration: Readonly<{ canonicalStateBytes(projection: unknown): Uint8Array }>;
 	}>;
 	createV3ZoneApplication(
 		members: readonly PlainRecord[],
@@ -160,12 +163,10 @@ interface SuccessorCarrier {
 }
 
 interface ProductApi {
-	activateMigration(receipt: unknown): Promise<unknown>;
 	adoptSuccessor?(): Promise<void>;
 	close(): Promise<void>;
 	create(input: unknown): Promise<string>;
 	join(input: unknown): Promise<void>;
-	rehearseMigration(): Promise<unknown>;
 	sealEpoch(): Promise<PlainRecord>;
 	send(text: string): Promise<void>;
 	snapshot(): PlainRecord;
@@ -188,7 +189,6 @@ interface TransitionInstrumentationSnapshot extends LifetimeInstrumentationSnaps
 	readonly issueThrowCount: number;
 	readonly migrationRecordIssueCount: number;
 	readonly nestedPredecessorDeactivateCount: number;
-	readonly terminalTransitionCount: number;
 }
 
 interface LifetimeInstrumentation {
@@ -221,12 +221,10 @@ interface LifetimeInstrumentation {
 			readonly pauseAfterPredecessorDeactivation?: boolean;
 			readonly pauseMigrationRecord?: boolean;
 			readonly pauseRedirectRecovery?: boolean;
-			readonly pauseTerminalTransition?: boolean;
 			readonly pauseVerification?: boolean;
 			readonly rejectPredecessorDeactivate?: boolean;
 			readonly rejectCloseBind?: boolean;
 			readonly rejectReplacementDeactivate?: boolean;
-			readonly retainTarget?: boolean;
 			readonly throwIssueLocal?: boolean;
 		}>
 	): void;
@@ -236,7 +234,6 @@ interface LifetimeInstrumentation {
 	releaseRedirectRecovery(): void;
 	releasePostActivation(): void;
 	releasePostPredecessorDeactivation(): void;
-	releaseTerminalTransition(): void;
 	releaseVerification(): void;
 	snapshot(): LifetimeInstrumentationSnapshot;
 	transitionSnapshot(): TransitionInstrumentationSnapshot;
@@ -261,10 +258,7 @@ declare global {
 			nativeMemory(input: NativeMemoryInput): Promise<unknown>;
 			adoptSuccessor(): Promise<void>;
 			beginAdoption(): void;
-			beginActivation(): void;
 			beginClose(): void;
-			beginOverlappingRehearsal(): void;
-			beginRehearsal(): void;
 			beginSend(text: string): void;
 			boot(realmId: string, options?: Readonly<{ nativeStorage: boolean }>): Promise<void>;
 			close(): Promise<void>;
@@ -280,12 +274,10 @@ declare global {
 					readonly pauseAfterPredecessorDeactivation?: boolean;
 					readonly pauseMigrationRecord?: boolean;
 					readonly pauseRedirectRecovery?: boolean;
-					readonly pauseTerminalTransition?: boolean;
 					readonly pauseVerification?: boolean;
 					readonly rejectCloseBind?: boolean;
 					readonly rejectPredecessorDeactivate?: boolean;
 					readonly rejectReplacementDeactivate?: boolean;
-					readonly retainTarget?: boolean;
 					readonly throwIssueLocal?: boolean;
 				}>
 			): void;
@@ -331,7 +323,6 @@ declare global {
 				Readonly<{ readonly adoptionSettled: boolean; readonly closeSettled: boolean }>;
 			openDirectCreator(name: string): Promise<void>;
 			relayAudit(): RelayAudit;
-			prepareRehearsal(): Promise<void>;
 			prepareDirectRehearsal(name: string): Promise<void>;
 			migrationBoundObservations(name: string): Promise<Readonly<Record<string, unknown>>>;
 			releaseAcceptedVertexFailure(): void;
@@ -340,7 +331,6 @@ declare global {
 			releaseRedirectRecovery(): void;
 			releasePostActivation(): void;
 			releasePostPredecessorDeactivation(): void;
-			releaseTerminalTransition(): void;
 			releaseVerification(): void;
 			sealEpoch(): Promise<PlainRecord>;
 			sealDirectCreator(name: string): Promise<void>;
@@ -348,21 +338,17 @@ declare global {
 			snapshot(): PlainRecord;
 			transitionSnapshot(): TransitionInstrumentationSnapshot &
 				Readonly<{
-					readonly activationSettled: boolean;
 					readonly adoptionSettled: boolean;
 					readonly closeSettled: boolean;
 					readonly rehearsalSettled: boolean;
 					readonly sendSettled: boolean;
 				}>;
 			waitForAdoption(): Promise<ObservedSettlement>;
-			waitForActivation(): Promise<ObservedSettlement>;
 			waitForClose(): Promise<ObservedSettlement>;
 			waitForDirectAdoption(name: string): Promise<ObservedSettlement>;
 			waitForD108e5DirectOperation(observation: string): Promise<ObservedSettlement>;
 			waitForDirectClose(name: string): Promise<ObservedSettlement>;
 			waitForDirectRehearsal(name: string): Promise<ObservedSettlement>;
-			waitForOverlappingRehearsal(): Promise<ObservedSettlement>;
-			waitForRehearsal(): Promise<ObservedSettlement>;
 			waitForSend(): Promise<ObservedSettlement>;
 		}>;
 	}
@@ -378,18 +364,13 @@ let relaySequence = 0;
 let realmId = "";
 let booted = false;
 let adoptionSettled = false;
-let activationSettled = false;
 let closeSettled = false;
 let rehearsalSettled = false;
 let sendSettled = false;
 let settlementSequence = 0;
 let pendingAdoption: Promise<ObservedSettlement> | undefined;
-let pendingActivation: Promise<ObservedSettlement> | undefined;
 let pendingClose: Promise<ObservedSettlement> | undefined;
-let pendingOverlappingRehearsal: Promise<ObservedSettlement> | undefined;
-let pendingRehearsal: Promise<ObservedSettlement> | undefined;
 let pendingSend: Promise<ObservedSettlement> | undefined;
-let migrationReceipt: unknown;
 const directRooms = new Map<string, DirectRoomSession>();
 const directCreatorInvites = new Map<string, unknown>();
 const directRoomHeadControls = new Map<string, DirectRoomHeadControl>();
@@ -1319,7 +1300,7 @@ async function createDirectRoom(name: string, options: DirectRoomOpenOptions = {
 					authorKeychain.localAuthorId
 				)
 			: undefined;
-	const application = gridApplication ?? dependencies.createV3ChatApplication("alice");
+	const application = gridApplication ?? withChatMigration(dependencies.createV3ChatApplication("alice"));
 	const blueprintDigest = application.catalog.blueprintDigests[0];
 	if (blueprintDigest === undefined) throw new TypeError("D.108e3 direct-room blueprint is absent");
 	const signerSet = Object.freeze([Object.freeze({ publicKey: finalityKeychain.localAuthorId, signerId: "creator" })]);
@@ -2613,20 +2594,6 @@ const api = Object.freeze({
 			true
 		);
 	},
-	beginActivation(): void {
-		if (pendingActivation !== undefined) throw new TypeError("D.108e3 activation observation is already active");
-		if (migrationReceipt === undefined) throw new TypeError("D.108e3 migration receipt is absent");
-		activationSettled = false;
-		pendingActivation = observe(
-			productApi()
-				.activateMigration(migrationReceipt)
-				.then(() => undefined),
-			() => {
-				activationSettled = true;
-			},
-			true
-		);
-	},
 	beginClose(): void {
 		if (pendingClose !== undefined) throw new TypeError("D.108e2b close observation is already active");
 		closeSettled = false;
@@ -2728,33 +2695,6 @@ const api = Object.freeze({
 			true
 		);
 	},
-	beginRehearsal(): void {
-		if (pendingRehearsal !== undefined) throw new TypeError("D.108e3 rehearsal observation is already active");
-		rehearsalSettled = false;
-		pendingRehearsal = observe(
-			productApi()
-				.rehearseMigration()
-				.then((receipt) => {
-					migrationReceipt = receipt;
-				}),
-			() => {
-				rehearsalSettled = true;
-			},
-			true
-		);
-	},
-	beginOverlappingRehearsal(): void {
-		if (pendingOverlappingRehearsal !== undefined) {
-			throw new TypeError("D.108e3 overlapping rehearsal observation is already active");
-		}
-		pendingOverlappingRehearsal = observe(
-			productApi()
-				.rehearseMigration()
-				.then(() => undefined),
-			() => undefined,
-			true
-		);
-	},
 	beginSend(text: string): void {
 		if (pendingSend !== undefined) throw new TypeError("D.108e3 send observation is already active");
 		sendSettled = false;
@@ -2817,24 +2757,18 @@ const api = Object.freeze({
 			readonly pauseActivationFailure?: boolean;
 			readonly pauseAfterPredecessorDeactivation?: boolean;
 			readonly pauseMigrationRecord?: boolean;
-			readonly pauseTerminalTransition?: boolean;
 			readonly pauseVerification?: boolean;
 			readonly rejectPredecessorDeactivate?: boolean;
 			readonly rejectReplacementDeactivate?: boolean;
-			readonly retainTarget?: boolean;
 			readonly throwIssueLocal?: boolean;
 		}>
 	): void {
 		adoptionSettled = false;
-		activationSettled = false;
 		closeSettled = false;
 		rehearsalSettled = false;
 		sendSettled = false;
 		pendingAdoption = undefined;
-		pendingActivation = undefined;
 		pendingClose = undefined;
-		pendingOverlappingRehearsal = undefined;
-		pendingRehearsal = undefined;
 		pendingSend = undefined;
 		settlementSequence = 0;
 		instrumentation().configure(input);
@@ -2986,9 +2920,6 @@ const api = Object.freeze({
 	async openDirectCreator(name: string): Promise<void> {
 		directRooms.set(name, await createDirectRoom(name));
 	},
-	async prepareRehearsal(): Promise<void> {
-		migrationReceipt = await productApi().rehearseMigration();
-	},
 	async prepareDirectRehearsal(name: string): Promise<void> {
 		const room = directRooms.get(name);
 		const input = directRehearsalInputs.get(name);
@@ -3080,9 +3011,6 @@ const api = Object.freeze({
 	releasePostPredecessorDeactivation(): void {
 		instrumentation().releasePostPredecessorDeactivation();
 	},
-	releaseTerminalTransition(): void {
-		instrumentation().releaseTerminalTransition();
-	},
 	releaseVerification(): void {
 		instrumentation().releaseVerification();
 	},
@@ -3102,7 +3030,6 @@ const api = Object.freeze({
 	},
 	transitionSnapshot(): TransitionInstrumentationSnapshot &
 		Readonly<{
-			readonly activationSettled: boolean;
 			readonly adoptionSettled: boolean;
 			readonly closeSettled: boolean;
 			readonly rehearsalSettled: boolean;
@@ -3110,7 +3037,6 @@ const api = Object.freeze({
 		}> {
 		return Object.freeze({
 			...instrumentation().transitionSnapshot(),
-			activationSettled,
 			adoptionSettled,
 			closeSettled,
 			rehearsalSettled,
@@ -3121,12 +3047,6 @@ const api = Object.freeze({
 		if (pendingAdoption === undefined) throw new TypeError("D.108e2b adoption observation is absent");
 		const selected = await pendingAdoption;
 		pendingAdoption = undefined;
-		return selected;
-	},
-	async waitForActivation(): Promise<ObservedSettlement> {
-		if (pendingActivation === undefined) throw new TypeError("D.108e3 activation observation is absent");
-		const selected = await pendingActivation;
-		pendingActivation = undefined;
 		return selected;
 	},
 	async waitForClose(): Promise<ObservedSettlement> {
@@ -3161,20 +3081,6 @@ const api = Object.freeze({
 		if (pending === undefined) throw new TypeError("D.108e3 direct rehearsal observation is absent");
 		const selected = await pending;
 		pendingDirectRehearsals.delete(name);
-		return selected;
-	},
-	async waitForOverlappingRehearsal(): Promise<ObservedSettlement> {
-		if (pendingOverlappingRehearsal === undefined) {
-			throw new TypeError("D.108e3 overlapping rehearsal observation is absent");
-		}
-		const selected = await pendingOverlappingRehearsal;
-		pendingOverlappingRehearsal = undefined;
-		return selected;
-	},
-	async waitForRehearsal(): Promise<ObservedSettlement> {
-		if (pendingRehearsal === undefined) throw new TypeError("D.108e3 rehearsal observation is absent");
-		const selected = await pendingRehearsal;
-		pendingRehearsal = undefined;
 		return selected;
 	},
 	async waitForSend(): Promise<ObservedSettlement> {

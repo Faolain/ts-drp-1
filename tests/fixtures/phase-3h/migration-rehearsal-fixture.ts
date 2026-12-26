@@ -208,6 +208,20 @@ export function prepareChatMigration(accepted: readonly V3RoomAcceptedOperation[
 	});
 }
 
+/**
+ * The v3-chat demo does not move rooms; the library's move tests give its application a preparation.
+ * @param application - The demo's application.
+ * @returns The same application with `prepareChatMigration`.
+ */
+export function withChatMigration<Application extends Readonly<{ readonly migration?: object }>>(
+	application: Application
+): Application {
+	return Object.freeze({
+		...application,
+		migration: Object.freeze({ ...application.migration, prepare: prepareChatMigration }),
+	});
+}
+
 export function prepareZoneMigration(accepted: readonly V3RoomAcceptedOperation[]): ExpectedMigrationProjection {
 	const blocks = new Map<
 		string,

@@ -38,7 +38,6 @@ export function mirror(options: OperatorOptions, identity: Identity): Service {
 	if (
 		!Number.isSafeInteger(archiveIndexSize) ||
 		archiveIndexSize < 1 ||
-		archiveIndexSize > limits.maxSegments ||
 		!Number.isSafeInteger(ttlMs) ||
 		ttlMs < 1 ||
 		!Number.isSafeInteger(fromEpoch) ||
@@ -61,10 +60,19 @@ export function mirror(options: OperatorOptions, identity: Identity): Service {
 	};
 	const controller = new AbortController();
 	let ready = false;
+	/** The oldest segment of the unbroken range held here, up to the newest. */
+	let firstKept = archiveIndexSize;
+	// Newest first: an archive that keeps to a storage budget deletes its oldest segments, perhaps during the copy.
 	const sync = async (): Promise<void> => {
 		ready = false;
-		for (let leafIndex = 0; leafIndex < archiveIndexSize; leafIndex++) {
-			if (read(leafIndex)) continue;
+		for (let leafIndex = archiveIndexSize - 1; leafIndex >= 0; leafIndex--) {
+			// A long archive is checked in turns, so that requests are answered meanwhile.
+			if (leafIndex % 64 === 0) await new Promise((resolve) => setImmediate(resolve));
+			if (controller.signal.aborted) return;
+			if (read(leafIndex)) {
+				firstKept = leafIndex;
+				continue;
+			}
 			const result = await source.getSegment({
 				objectId,
 				archiveRootDigest,
@@ -72,21 +80,24 @@ export function mirror(options: OperatorOptions, identity: Identity): Service {
 				leafIndex,
 				signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
 			});
+			if (result.status === "no-longer-kept" && leafIndex < archiveIndexSize - 1) break;
 			if (!verifiedSegmentBytes(manifest, leafIndex, result, limits)) return;
 			const wire = encodeArchiveWireResponse({ kind: "segment", requestId, result });
 			db.prepare("INSERT OR REPLACE INTO segments VALUES(?,?,?)").run(archiveRootDigest, leafIndex, wire);
+			firstKept = leafIndex;
 		}
 		ready = true;
 	};
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let pending: Promise<void>;
 	const poll = (): void => {
+		const startedAt = performance.now();
 		pending = sync()
 			.catch(() => {
 				ready = false;
 			})
 			.finally(() => {
-				if (!controller.signal.aborted) timer = setTimeout(poll, 5000);
+				if (!controller.signal.aborted) timer = setTimeout(poll, Math.max(5000, 10 * (performance.now() - startedAt)));
 			});
 	};
 	poll();
@@ -94,8 +105,9 @@ export function mirror(options: OperatorOptions, identity: Identity): Service {
 		status: () => ({ ready, objectId, archiveRootDigest, mirrorPeerId: identity.peerId }),
 		async handle(method, url, body): Promise<object | undefined> {
 			if (method === "POST" && url.pathname === "/receipt") {
+				if (!ready) throw new Error("archive incomplete");
 				let totalBytes = 0;
-				for (let i = 0; i < archiveIndexSize; i++) {
+				for (let i = firstKept; i < archiveIndexSize; i++) {
 					const segment = read(i);
 					if (!segment) throw new Error("archive incomplete");
 					totalBytes += segment.size;
@@ -111,7 +123,7 @@ export function mirror(options: OperatorOptions, identity: Identity): Service {
 						archiveRootDigest,
 						fromEpoch,
 						toEpoch: epoch,
-						segmentCount: archiveIndexSize,
+						segmentCount: archiveIndexSize - firstKept,
 						totalBytes,
 						issuedAtMs,
 						expiresAtMs: issuedAtMs + ttlMs,
@@ -144,9 +156,15 @@ export function mirror(options: OperatorOptions, identity: Identity): Service {
 				return encodeArchiveWireResponse({
 					kind: "manifest",
 					requestId: request.requestId,
-					manifest: ready ? manifest : null,
+					manifest: ready ? { ...manifest, ...(firstKept === 0 ? {} : { firstKeptLeafIndex: firstKept }) } : null,
 				}).subarray(offset);
 			if (request.archiveRootDigest !== archiveRootDigest || request.archiveIndexSize !== archiveIndexSize) return;
+			if (ready && request.leafIndex < firstKept)
+				return encodeArchiveWireResponse({
+					kind: "segment",
+					requestId: request.requestId,
+					result: { status: "no-longer-kept", reason: `this mirror keeps leaf ${firstKept} and later` },
+				}).subarray(offset);
 			const segment = read(request.leafIndex);
 			if (!segment || (request.expectedSegmentDigest && segment.result.segmentDigest !== request.expectedSegmentDigest))
 				return;

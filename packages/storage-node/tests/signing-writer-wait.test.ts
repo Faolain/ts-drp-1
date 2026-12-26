@@ -794,11 +794,15 @@ describe("an archive write during a read reservation", () => {
 		for (const { capacityPromise } of await Promise.all(inspected)) expect(capacityPromise).not.toBeNull();
 	});
 
-	test("fails busy at the budget's end without a freeze", async () => {
+	test("fails busy without a freeze when a reader is never released", async () => {
 		const { archive, own, reserve } = await openArchive();
 		await own((await archive.inspect()).position);
-		await expectBusyAtBudget(reserve);
-	});
+		const longestFreeze = watchThread();
+		const started = performance.now();
+		expect(await outcomeOf(reserve())).toBe("ARCHIVE_BUSY");
+		expect(performance.now() - started).toBeGreaterThanOrEqual(9_900);
+		expect(longestFreeze()).toBeLessThan(900);
+	}, 30_000);
 
 	test.each(["own", "foreign"] as const)(
 		"is refused as closed at once, and joined, when its archive closes behind a reader of its %s",

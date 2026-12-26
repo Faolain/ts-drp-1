@@ -5,6 +5,7 @@ import {
 	createArchiveStorageSegmentProvider,
 	createVerifiedArchivePageSource,
 	fetchVerifiedArchiveContentPage,
+	type V3RoomSession,
 } from "@ts-drp/node/v3-room";
 import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -55,7 +56,8 @@ const archiveFile = (directory: string) => join(directory, "creator-archive.sqli
 export const openNodeArchive = (
 	directory: string,
 	scope: Omit<Scope, "databaseName">,
-	capacity: Parameters<typeof createNodeArchiveStorage>[0]["capacity"] = CAPACITY
+	capacity: Parameters<typeof createNodeArchiveStorage>[0]["capacity"] = CAPACITY,
+	whenFull?: "refuse" | "delete-oldest"
 ) =>
 	createNodeArchiveStorage({
 		filename: archiveFile(directory),
@@ -63,9 +65,13 @@ export const openNodeArchive = (
 		objectId: scope.objectId,
 		pinnedGenesisAnchorDigest: scope.pinnedGenesisAnchorDigest,
 		capacity,
+		...(whenFull === undefined ? {} : { whenFull }),
 	});
 
-/** Every message in the archive, each page verified against the archive's own Merkle root. */
+/**
+ * Every message the archive keeps, each page verified against the archive's own Merkle root. A page it deleted on
+ * purpose must say exactly that.
+ */
 export async function archivedMessages(store: Store, objectId: string, limits: typeof LIMITS = LIMITS) {
 	const provider = createArchiveStorageSegmentProvider({ store, objectId, limits, readEpoch: () => 0 });
 	const manifest = await provider.getManifest({ objectId });
@@ -73,7 +79,8 @@ export async function archivedMessages(store: Store, objectId: string, limits: t
 	const pin = archiveManifestToColdJoinPin(manifest);
 	const messages: string[] = [];
 	const epochs = new Set<number>();
-	let next = 0;
+	const deleted = manifest.firstKeptLeafIndex ?? 0;
+	let next = deleted === 0 ? 0 : undefined;
 	for (let leafIndex = 0; leafIndex < manifest.archiveIndexSize; leafIndex++) {
 		const read = await fetchVerifiedArchiveContentPage({
 			pin,
@@ -81,9 +88,14 @@ export async function archivedMessages(store: Store, objectId: string, limits: t
 			limits,
 			source: createVerifiedArchivePageSource(provider),
 		});
+		if (leafIndex < deleted) {
+			expect(read).toMatchObject({ ok: false, code: "ARCHIVE_NO_LONGER_KEPT" });
+			continue;
+		}
 		if (!read.ok) throw new TypeError(`archive leaf ${leafIndex}: ${read.code} ${read.detail}`);
 		for (const row of read.page.records) {
-			expect(row.ordinal, "the archive has no gap").toBe(next++);
+			expect(row.ordinal, "the archive has no gap").toBe((next ??= row.ordinal));
+			next++;
 			const vertex = decodeCanonical(row.exactCanonicalPreimageBytes) as { epoch: number };
 			epochs.add(vertex.epoch);
 			messages.push(
@@ -94,7 +106,7 @@ export async function archivedMessages(store: Store, objectId: string, limits: t
 		}
 	}
 	expect(next).toBe(manifest.lastArchivedOrdinal + 1);
-	return { messages: messages.sort(), epochs: [...epochs].sort((left, right) => left - right) };
+	return { messages: messages.sort(), epochs: [...epochs].sort((left, right) => left - right), deleted };
 }
 
 /** A room's archive policy where it differs from the shipped one. */
@@ -102,6 +114,8 @@ export interface ArchivePolicy {
 	readonly limits?: typeof LIMITS;
 	readonly schemaVersion?: 1 | 2;
 	readonly capacity?: Parameters<typeof createNodeArchiveStorage>[0]["capacity"];
+	/** What the archive does when it is full (default: refuse). */
+	readonly whenFull?: "refuse" | "delete-oldest";
 }
 
 /** Copies what a process killed now would leave: every SQLite file and its write-ahead log. */
@@ -117,16 +131,24 @@ export function preserveArchive(directory: string): string {
 export async function creatorRoom(
 	directory: string,
 	hooks: Readonly<{
+		/** Another archive store than the SQLite one. */
+		archive?(scope: Scope): Promise<Store>;
 		wrap?(store: Store): Store;
 		event?(event: Readonly<Record<string, unknown>>): void;
 		chatText?: Parameters<typeof openRole>[2]["chatText"];
 	}> = {},
-	policy: ArchivePolicy & Pick<LongRoomOptions, "chatFormat"> = {}
+	policy: ArchivePolicy &
+		Pick<LongRoomOptions, "chatFormat"> & {
+			/** Opens the room without any archive (a control run). */
+			readonly noArchive?: boolean;
+			/** Enrols a second author; its rows are pushed in by hand (openMember). */
+			readonly writer?: boolean;
+		} = {}
 ) {
 	const reopen = existsSync(join(directory, "creator-external-floor.sqlite"));
 	const storage = () =>
 		createNodeV3RoomStorageHost({ directory, initialization: () => (reopen ? "reopen" : "create") });
-	const track = { rooms: new Set<never>(), heads: new Set<never>(), ports: new Set<never>() };
+	const track = { rooms: new Set<unknown>(), heads: new Set<never>(), ports: new Set<never>() };
 	const previous = Reflect.get(globalThis, "__warmProofEvent") as unknown;
 	Reflect.set(globalThis, "__warmProofEvent", (event: Readonly<Record<string, unknown>>) => hooks.event?.(event));
 	let scope: Scope | undefined;
@@ -135,7 +157,7 @@ export async function creatorRoom(
 			app: "chat",
 			...(policy.chatFormat === undefined ? {} : { chatFormat: policy.chatFormat }),
 			host: "node",
-			recipient: "receive-only",
+			recipient: policy.writer === true ? "writer" : "receive-only",
 			bound: "shipped",
 			epochs: 0,
 			moves: 0,
@@ -150,18 +172,23 @@ export async function creatorRoom(
 					filename: join(directory, `${name}-external-floor.sqlite`),
 					initialization: { kind: reopen ? "reopen" : "create" },
 				}),
-			track,
+			track: track as never,
 			scheduledLull: false,
 			...(hooks.chatText === undefined ? {} : { chatText: hooks.chatText }),
-			openCreatorArchive: (input) => {
-				scope = input;
-				const store = openNodeArchive(directory, input, policy.capacity);
-				return Promise.resolve({
-					store: hooks.wrap?.(store) ?? store,
-					limits: policy.limits ?? LIMITS,
-					schemaVersion: policy.schemaVersion ?? 2,
-				});
-			},
+			...(policy.noArchive === true
+				? {}
+				: {
+						openCreatorArchive: async (input: Scope) => {
+							scope = input;
+							const store =
+								(await hooks.archive?.(input)) ?? openNodeArchive(directory, input, policy.capacity, policy.whenFull);
+							return {
+								store: hooks.wrap?.(store) ?? store,
+								limits: policy.limits ?? LIMITS,
+								schemaVersion: policy.schemaVersion ?? (2 as const),
+							};
+						},
+					}),
 		}
 	);
 	const close = async () => {
@@ -172,6 +199,8 @@ export async function creatorRoom(
 	openCreators.add(close);
 	return {
 		role,
+		/** The session itself, for a rollover policy or a delivery to drive. */
+		room: [...track.rooms][0] as V3RoomSession,
 		close,
 		scope: () => {
 			if (scope === undefined) throw new TypeError("the creator never opened its archive");
@@ -193,10 +222,46 @@ export async function rollover(role: Role, epoch: number) {
 }
 /** The archive, reopened from disk after its room closed. */
 export async function readArchive(directory: string, scope: Scope, policy: ArchivePolicy = {}) {
-	const store = openNodeArchive(directory, scope, policy.capacity);
+	const store = openNodeArchive(directory, scope, policy.capacity, policy.whenFull);
 	try {
 		return await archivedMessages(store, scope.objectId, policy.limits);
 	} finally {
 		await store.close();
 	}
+}
+
+/** The second author of a `writer` room, on its own files, never connected: its rows are handed over by hand. */
+export async function openMember(directory: string) {
+	const storage = () => createNodeV3RoomStorageHost({ directory, initialization: () => "create" });
+	const track = { rooms: new Set<unknown>(), heads: new Set<never>(), ports: new Set<never>() };
+	const role = await openRole(
+		{
+			app: "chat",
+			chatFormat: "v7",
+			host: "node",
+			recipient: "writer",
+			bound: "shipped",
+			epochs: 0,
+			moves: 0,
+			lullMoves: 0,
+		},
+		1,
+		{
+			host: { storageHost: storage(), observe: storage() as never, census: () => Promise.resolve({}) },
+			unique: "chat-archive-background-cleanup",
+			openFloor: (name) =>
+				createNodeRoomHeadAuthority({
+					filename: join(directory, `${name}-external-floor.sqlite`),
+					initialization: { kind: "create" },
+				}),
+			track: track as never,
+			scheduledLull: false,
+		}
+	);
+	const close = async () => {
+		openCreators.delete(close);
+		await role.close();
+	};
+	openCreators.add(close);
+	return { role, room: [...track.rooms][0] as V3RoomSession, close };
 }
