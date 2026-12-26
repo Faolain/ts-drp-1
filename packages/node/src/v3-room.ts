@@ -7512,6 +7512,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		/** The room of an external source row (a migration's source room); absent for an own row. */
 		sourceObjectId?: string;
 		sourceStanding?: V3MovedRowStanding;
+		sourceProof?: "committed" | "never-admitted";
 		intents: readonly Readonly<{
 			logicalTime: number;
 			operation: Readonly<Record<string, unknown>>;
@@ -9773,8 +9774,16 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				if (entry.replacementSequence !== null) return "settled";
 				if (entry.disposition === "expire") return givenBack.has(source.authorSequence) ? "owed" : "settled";
 				if (entry.disposition === "committed" || entry.disposition === "inherited") return "settled";
-				// Retained as unknown work, or sent again only in part.
-				if (entry.sourceContextDigest !== undefined || entry.replacementProgress !== undefined) return "unproven";
+				// Sent again only in part.
+				if ((entry.replacementProgress?.chunks.length ?? 0) !== 0) return "unproven";
+				// Retained by an install that skipped epochs. The source room resolves it from its signed frontier in a
+				// later step, which the move may precede: the same proof decides here.
+				if (entry.sourceContextDigest !== undefined)
+					return source.sourceProof === undefined
+						? "unproven"
+						: source.sourceProof === "committed"
+							? "settled"
+							: "owed";
 				// Any other entry is a row whose epoch the creator closed without it.
 				return "owed";
 			}

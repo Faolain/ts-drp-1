@@ -1064,6 +1064,8 @@ type V3RebaseSource = Readonly<{
 	readonly sourceObjectId?: string;
 	/** With sourceObjectId: what that room's signed frontier says about the row (movedRowStanding). */
 	readonly sourceStanding?: V3MovedRowStanding;
+	/** With sourceObjectId: what that room's signed frontier and the author's fences there prove (provenByFrontier). */
+	readonly sourceProof?: "committed" | "never-admitted";
 	issueReplacement(
 		input: V3LocalIssueInput & Readonly<{ planEffect: NonNullable<DurableIssueCommit["planEffect"]> }>
 	): Promise<V3LocalIssueResult>;
@@ -20600,10 +20602,36 @@ async function frontierRetainedResolution(
 	sourceEpoch: number,
 	scan?: () => ReturnType<typeof scanOwnFences>
 ): Promise<"committed" | "never-admitted" | undefined> {
-	const frontier = settlementFrontierFromHistory(registration.historicalIssuance);
+	return provenByFrontier(
+		registration.payload,
+		settlementFrontierFromHistory(registration.historicalIssuance),
+		sourceSequence,
+		sourceEpoch,
+		scan ??
+			((): ReturnType<typeof scanOwnFences> =>
+				scanOwnFences(creatorOriginalIssuanceStore(registration), registration.issuanceScope))
+	);
+}
+
+/**
+ * The proof of frontierRetainedResolution from its parts, for a plane or for the source room of a migration.
+ * @param payload - The prepared epoch the frontier is installed in.
+ * @param frontier - The installed frontier for this author, if any.
+ * @param sourceSequence - The row's author sequence.
+ * @param sourceEpoch - The row's own signed epoch.
+ * @param scan - The author's own-fence scan of that room.
+ * @returns The proven outcome, or undefined.
+ */
+async function provenByFrontier(
+	payload: PreparedV3LivePayload,
+	frontier: SettlementFrontierContext | undefined,
+	sourceSequence: number,
+	sourceEpoch: number,
+	scan: () => ReturnType<typeof scanOwnFences>
+): Promise<"committed" | "never-admitted" | undefined> {
 	if (
 		frontier === undefined ||
-		!validSettlementFrontierContext(registration.payload, frontier) ||
+		!validSettlementFrontierContext(payload, frontier) ||
 		!NumberIsSafeInteger(sourceEpoch) ||
 		sourceEpoch >= frontier.currentEpoch
 	)
@@ -20615,11 +20643,7 @@ async function frontierRetainedResolution(
 		frontier.admissionEpoch,
 		frontier.terminalThrough
 	);
-	const fences = await (
-		scan ??
-		((): ReturnType<typeof scanOwnFences> =>
-			scanOwnFences(creatorOriginalIssuanceStore(registration), registration.issuanceScope))
-	)();
+	const fences = await scan();
 	if (
 		rowClass === "displaced" &&
 		settlementOwnRowFenceGuarded(fences.lowest, sourceEpoch, sourceSequence, frontier.terminalThrough)
@@ -20698,18 +20722,51 @@ async function frontierRetainedUnproven(
 	);
 }
 
-/** One own-fence scan per rebase snapshot (the scan the settlement window classifies against). */
-const rebaseSnapshotFenceScans = new WeakMap<object, Promise<ReadonlyMap<number, number>>>();
+/** One own-fence scan of each room per rebase snapshot: this one's (the settlement window classifies against it)
+ * and, in a migration's target, the source room's. */
+interface RebaseSnapshotFenceScans {
+	own?: Promise<ReadonlyMap<number, number>>;
+	moved?: ReturnType<typeof scanOwnFences>;
+}
+const rebaseSnapshotFenceScans = new WeakMap<object, RebaseSnapshotFenceScans>();
+function fenceScansOf(snapshot: object): RebaseSnapshotFenceScans {
+	let scans = rebaseSnapshotFenceScans.get(snapshot);
+	if (scans === undefined) rebaseSnapshotFenceScans.set(snapshot, (scans = {}));
+	return scans;
+}
 function rebaseSnapshotFences(
 	registration: V3PlaneRegistration,
 	snapshot: object
 ): Promise<ReadonlyMap<number, number>> {
-	let scan = rebaseSnapshotFenceScans.get(snapshot);
-	if (scan === undefined) {
-		scan = ownEpochFences(creatorOriginalIssuanceStore(registration), registration.issuanceScope);
-		rebaseSnapshotFenceScans.set(snapshot, scan);
-	}
-	return scan;
+	return (fenceScansOf(snapshot).own ??= ownEpochFences(
+		creatorOriginalIssuanceStore(registration),
+		registration.issuanceScope
+	));
+}
+
+/**
+ * What a migration's source room proves about one of this author's rows of an earlier epoch there.
+ * @param source - The displaced source of the target plane.
+ * @param snapshot - The rebase snapshot being read.
+ * @param epoch - The row's own signed epoch.
+ * @param authorSequence - The row's author sequence.
+ * @returns The proven outcome, or undefined.
+ */
+async function movedRowProof(
+	source: V3DisplacedSourceAuthority | undefined,
+	snapshot: object,
+	epoch: number,
+	authorSequence: number
+): Promise<"committed" | "never-admitted" | undefined> {
+	const { issuanceScope: scope, issuanceStore: store } = source ?? {};
+	if (source === undefined || scope === undefined || store === undefined) return undefined;
+	return provenByFrontier(
+		source.prepared,
+		settlementFrontierFromHistory(source.historicalIssuance),
+		authorSequence,
+		epoch,
+		() => (fenceScansOf(snapshot).moved ??= scanOwnFences(store, scope))
+	);
 }
 
 const settlementSourceByVertex = new WeakMap<EpochVertex, Readonly<Record<string, unknown>>>();
@@ -28064,6 +28121,10 @@ async function readRebaseOutbox(
 			ok: false as const,
 		});
 	}
+	const movedProof =
+		selected.row.scope.objectId === registration.issuanceScope.objectId
+			? undefined
+			: await movedRowProof(source, snapshot, selected.authenticated.admitted.epoch, selected.row.authorSequence);
 	const commonSource = {
 		author: selected.authenticated.author,
 		authorSequence: selected.row.authorSequence,
@@ -28094,6 +28155,7 @@ async function readRebaseOutbox(
 			: {
 					sourceObjectId: selected.row.scope.objectId,
 					sourceStanding: movedRowStanding(source, selected.authenticated.admitted.epoch, selected.row.authorSequence),
+					...(movedProof === undefined ? {} : { sourceProof: movedProof }),
 				}),
 	};
 	const heldSource = selected;

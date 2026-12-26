@@ -12,6 +12,7 @@ import {
 	type ReadinessHoldPeer,
 	type ReadinessHoldRoom,
 	readinessHoldRoom,
+	stackHere,
 } from "./fixtures/track-x/readiness-hold-room.js";
 import type { createV3ZoneApplication } from "../examples/grid/src/v3-zone.js";
 import { createV3ChatApplication } from "../examples/v3-chat/src/index.js";
@@ -371,6 +372,74 @@ it.each([1, 2])(
 	},
 	240_000
 );
+
+// A member that installs several epochs at once keeps its rows as undecided in its plan until its drain has
+// resolved them (which signs a receipt). The move can come first.
+describe.each([
+	["before the old room has resolved the member's rows", false, 0],
+	["after it", true, 0],
+	["one rollover after it", true, 1],
+] as const)("the move reaches a member that skipped epochs %s", (_name, resolves, more) => {
+	it.each([1, 2])(
+		"accepted rows stay, %i unsent ones are sent once, nothing is unproven",
+		async (unsent) => {
+			const room = await openRoom(grid);
+			await play(room, 1, "accepted", 3);
+			await play(room, 1, "accepted-too", 4);
+			const blocks = Array.from({ length: unsent }, (_, index) => `unsent-${index}`);
+			for (const [index, block] of blocks.entries()) await room.peers[1].room.issue(grid.operation(block, 6 + index));
+			await room.fixture.stop(room.peers[1].source);
+			for (let epoch = 0; epoch < 2; epoch++) {
+				await sealAndAdopt(room);
+				await room.peers[0].room.issue(grid.operation("accepted", 10 + epoch));
+			}
+			let refuse = !resolves;
+			let refused = 0;
+			const back = (): Promise<Peer> =>
+				openPeer(room.fixture, 1, {
+					reopen: true,
+					onNetwork: recordSends(room.sent[1]),
+					sign: (digest, _request, sign) => {
+						if (!refuse || !stackHere().includes("withOwnedCreatorSourceExpiryRequest")) return sign(digest);
+						refused++;
+						return Promise.reject(new Error("the drain has not come to it yet"));
+					},
+				});
+			let target: string;
+			if (more === 0) {
+				const currency = creatorCurrency(room.peers[0].room);
+				target = await activate(room);
+				room.peers[1] = await back();
+				await install(room, currency);
+				expect(refused > 0).toBe(!resolves);
+				refuse = false;
+				room.peers[1].injectRetained(await room.fixture.publishedAfter(0, null), 0);
+			} else {
+				room.peers[1] = await back();
+				await catchUp(room, creatorCurrency(room.peers[0].room));
+				// Its fence of this epoch reaches the creator, so the next frontier passes its unsent rows.
+				const rows = await room.fixture.publishedAfter(1, room.delivered[1]);
+				room.peers[0].inject(rows, 1);
+				room.delivered[1] = required(rows.at(-1)).commit.authorSequence;
+				await new Promise((resolve) => setTimeout(resolve, 1_000));
+				for (let epoch = 0; epoch < more; epoch++) await rollOver(room);
+				target = await activate(room);
+				await deliver(room, 0);
+			}
+			await follow(room, target);
+			const shown = [...blocks.map((block, index) => `${block}@${6 + index}`)];
+			const expected = ["accepted@11", "accepted-too@4", ...shown].sort();
+			await expect.poll(async () => (await exchange(room, target), grid.shown(room.peers[0]))).toEqual(expected);
+			// Each once, in the old room or in the new one, and never an accepted one again.
+			const sent = memberSent(room, target);
+			expect(new Set(sent).size).toBe(sent.length);
+			expect(sent.filter((each) => !shown.includes(each))).toEqual([]);
+			expect(room.peers[1].room.settlementStatus?.()?.unproven ?? []).toEqual([]);
+			await expectLive(room, target);
+		},
+		240_000
+	);
+});
 
 it("a member removed and let in again: what the old room cannot prove is not sent, and the member is told", async () => {
 	const room = await openRoom(grid);
