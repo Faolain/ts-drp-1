@@ -24,6 +24,7 @@ import {
 	openV3RoomSuccessorDelivery,
 	prepareV3RoomPlayerDatabase,
 	type V3RoomAcceptedOperation,
+	v3RoomCanSave,
 	type V3RoomCreatorInviteMaterial,
 	type V3RoomEphemeralManager,
 	type V3RoomHeadAuthority,
@@ -33,12 +34,15 @@ import {
 	type V3RoomProjectionInput,
 	type V3RoomRolloverPolicy,
 	type V3RoomSession,
+	V3RoomStorageFull,
+	v3RoomStorageNotice,
 	type V3RoomSuccessorDelivery,
 } from "@ts-drp/example-v3-room";
 import type { DRPNode } from "@ts-drp/node";
 import { detectOpfsSahpoolSupport } from "@ts-drp/storage-browser/maintenance";
 import { type BrowserRoomHeadAuthority, createBrowserRoomHeadAuthority } from "@ts-drp/storage-browser/room-head";
 
+import { newAuthorSeqFloor } from "./author-seq";
 import { RICHTEXT_GENESIS_PROFILE } from "./profile";
 import { type ArchivedEpochReadResult, RichTextArchiveManager, type RichTextArchiveSnapshot } from "./richtext-archive";
 import catalogMaterial from "./richtext-catalog-material.json" with { type: "json" };
@@ -87,6 +91,9 @@ export const RICHTEXT_EPHEMERAL_OPTIONS: EphemeralChannelOptions = Object.freeze
 		burstBytes: 16_384,
 	}),
 });
+
+/** The least pause before an edit refused for lack of storage is offered again. */
+const SAVE_RETRY_PAUSE_MS = 250;
 
 const RICHTEXT_INVITE_KEYS = ["docId", "kind", "roomInvite", "version"] as const;
 const descriptor = createV3RichTextDescriptor("");
@@ -190,6 +197,8 @@ export interface RichTextRoomSnapshot {
 	readonly role: "creator" | "member" | "idle";
 	readonly rollovers: number;
 	readonly rolloverStatus: string;
+	/** What to say while changes cannot be saved, here or by the host. */
+	readonly storageNotice: string | null;
 	readonly roster: readonly Readonly<{ readonly author: string; readonly order: number; readonly peerId: string }>[];
 }
 
@@ -370,10 +379,13 @@ export function createRichTextRoom(
 	let issueCount = 0;
 	let localEditCounter = 0;
 	let sessionNonce = randomHex(8);
+	/** The next number for this author's own characters: it never goes back while the document is open. */
+	let nextAuthorSeq = newAuthorSeqFloor();
 	let lastTombstonesBeforeCompaction: number | null = null;
 	const pendingArchives = new Map<number, RichTextBaseSnapshot>();
 	const committedArchiveEpochs = new Set<number>();
 	let closeRequested = false;
+	let closed = new AbortController();
 	let opening: Promise<RichTextRoomSnapshot> | undefined;
 	let closing: Promise<void> | undefined;
 	let manualRolloverInFlight:
@@ -533,6 +545,12 @@ export function createRichTextRoom(
 			role,
 			rollovers,
 			rolloverStatus,
+			storageNotice:
+				v3RoomStorageNotice(
+					room,
+					delivery,
+					"What you type stays on this page and is saved once it can: keep the page open."
+				) ?? null,
 			roster: projection.roster,
 		});
 	};
@@ -557,6 +575,7 @@ export function createRichTextRoom(
 		issueCount = 0;
 		localEditCounter = 0;
 		sessionNonce = randomHex(8);
+		nextAuthorSeq = newAuthorSeqFloor();
 		lastTombstonesBeforeCompaction = null;
 	};
 
@@ -603,6 +622,7 @@ export function createRichTextRoom(
 				onError: (error) => console.warn("Rich-text successor delivery error; retrying", error),
 				onRefused: (error) => console.warn("Rich-text successor offer refused", error),
 				onMemberBehind: () => void rollover?.publishCurrent(),
+				onCreatorStorage: () => emit(),
 				onInstalled: (installedEpoch) => {
 					recordEpochTransition(installedEpoch);
 				},
@@ -750,6 +770,7 @@ export function createRichTextRoom(
 				: boundSession;
 			policy.bind(autoRolloverSession);
 			delivery.bind(opened);
+			opened.onHistoryStorage?.(() => emit());
 			ephemeralManager.openEphemeralChannel(opened);
 			stopRoomAdopted = opened.onAdopted?.((adopted) => {
 				recordEpochTransition(adopted.epoch);
@@ -799,6 +820,7 @@ export function createRichTextRoom(
 			throw new TypeError("richtext room is already open or closing");
 		}
 		closeRequested = false;
+		closed = new AbortController();
 		const attempt = task().finally(() => {
 			if (opening === attempt) opening = undefined;
 		});
@@ -821,6 +843,32 @@ export function createRichTextRoom(
 					hostAuthor: entry.author,
 				})
 			);
+		}
+	};
+
+	/**
+	 * Issues one edit. One refused because this device cannot save now waits here and is offered again, as the same
+	 * edit, once it can: the page keeps showing the typed text, and later edits queue behind it.
+	 * @param selected - The open room.
+	 * @param operation - The edit.
+	 */
+	const issueOnceSaved = async (
+		selected: V3RoomSession<RichTextRoomProjection>,
+		operation: Readonly<Record<string, unknown>>
+	): Promise<void> => {
+		const { signal } = closed;
+		for (;;) {
+			try {
+				await (rollover ?? selected).issue(operation);
+				return;
+			} catch (error) {
+				if (!(error instanceof V3RoomStorageFull) || signal.aborted) throw error;
+				await Promise.all([
+					v3RoomCanSave(selected, signal),
+					new Promise((resolve) => setTimeout(resolve, SAVE_RETRY_PAUSE_MS)),
+				]);
+				if (signal.aborted) throw error;
+			}
 		}
 	};
 
@@ -881,7 +929,7 @@ export function createRichTextRoom(
 			const selected = room;
 			if (selected === undefined || closeRequested) throw new TypeError("richtext room is not open");
 			let workingState = projection.richTextState;
-			const seq = deriveNextAuthorSeq(workingState, localAuthor);
+			const seq = Math.max(nextAuthorSeq, deriveNextAuthorSeq(workingState, localAuthor));
 			const ops: RichTextEditOperation[] = [];
 
 			if (edit.kind === "precomputedOps") {
@@ -894,6 +942,7 @@ export function createRichTextRoom(
 				}
 			} else if (edit.kind === "proseMirrorSteps") {
 				const converted = prosemirrorStepsToRichTextOps(workingState, localAuthor, seq, edit.steps);
+				workingState = converted.nextState;
 				ops.push(...converted.ops);
 			} else if (edit.kind === "insert") {
 				if (edit.text.length > 0) {
@@ -947,6 +996,9 @@ export function createRichTextRoom(
 			if (ops.length === 0) {
 				return Object.freeze({ issueMs: 0, opCount: 0 });
 			}
+			// An epoch change takes the numbers out of the document again, while an edit made just before it can still
+			// be on its way into the new epoch: one with the same numbers would make it vanish.
+			nextAuthorSeq = Math.max(seq, deriveNextAuthorSeq(workingState, localAuthor));
 
 			const start = performance.now();
 			let hasMarkToggle = false;
@@ -954,7 +1006,7 @@ export function createRichTextRoom(
 				if (op.action === "addMark" || op.action === "removeMark") hasMarkToggle = true;
 				localEditCounter += 1;
 				const id = `${localAuthor.slice(0, 12)}:e${currentEpoch}:${sessionNonce}:${localEditCounter}`;
-				await (rollover ?? selected).issue(Object.freeze({ action: "rtEdit", id, op }));
+				await issueOnceSaved(selected, Object.freeze({ action: "rtEdit", id, op }));
 				void hostMigration?.recordOperation({
 					key: `rt:head:${localAuthor.slice(0, 12)}`,
 					type: "set",
@@ -962,7 +1014,10 @@ export function createRichTextRoom(
 				});
 			}
 			if (hasMarkToggle) {
-				await selected.flushWriteBehind?.();
+				// The marks are accepted already: a room that cannot save them now saves them once it can.
+				await selected.flushWriteBehind?.().catch((error: unknown) => {
+					if (selected.historyStorage?.().state !== "full") throw error;
+				});
 			}
 			const issueMs = Math.round((performance.now() - start) * 100) / 100;
 			lastIssueMs = issueMs;
@@ -1177,6 +1232,7 @@ export function createRichTextRoom(
 		close(): Promise<void> {
 			if (closing !== undefined) return closing;
 			closeRequested = true;
+			closed.abort();
 			const attempt = (async (): Promise<void> => {
 				await opening?.catch(() => undefined);
 				await manualRolloverInFlight?.catch(() => undefined);

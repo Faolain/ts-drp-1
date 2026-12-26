@@ -11,7 +11,7 @@ import {
 } from "./fixtures/canvas-chat-lull/creator-archive-room.js";
 import { refusalOf, ROLLING } from "./fixtures/rolling-archive/room.js";
 import { shippingChatRefusalClearedByRollover, shippingChatRolloverBudget } from "../examples/chat/src/rollover.js";
-import { createV3RoomRolloverPolicy, V3RoomStorageFull } from "../examples/v3-room/src/rollover.js";
+import { createV3RoomRolloverPolicy } from "../examples/v3-room/src/rollover.js";
 import {
 	createV3RoomSuccessorDelivery,
 	type V3RoomSuccessorChannel,
@@ -63,7 +63,7 @@ it.each(["same process", "after a reopen"])(
 		// Said at once, not after the two minutes a move waits for an ordinary close.
 		await vi.waitFor(() => expect(room.room.historyStorage?.().state).toBe("full"), 30_000);
 		const started = performance.now();
-		expect(await refusalOf(policy.issue(text))).toMatchObject({ name: "V3RoomStorageFull", where: "here" });
+		expect(await refusalOf(policy.issue(text))).toMatchObject({ name: "V3RoomStorageFull" });
 		expect(performance.now() - started).toBeLessThan(10_000);
 		disk.append = false;
 		await vi.waitFor(() => expect(room.room.authority()?.epoch).toBe(4), { timeout: 60_000, interval: 100 });
@@ -96,7 +96,7 @@ function channels() {
 	return { creator: side("creator", "member"), member: side("member", "creator") };
 }
 
-it("a member sees that the creator cannot save messages, keeps its text, and sees it end", async () => {
+it("a member sees that the creator cannot save messages, sends on, and sees it end", async () => {
 	const { disk, wrap } = fullDisk();
 	const creator = await creatorRoom(directoryFor("creator"), { wrap }, { ...ROLLING, writer: true });
 	const member = await openMember(directoryFor("member"));
@@ -123,10 +123,7 @@ it("a member sees that the creator cannot save messages, keeps its text, and see
 	const policy = createV3RoomRolloverPolicy({
 		role: "member",
 		budget: shippingChatRolloverBudget({ objectId, shares: true, version: 7 }),
-		hooks: {
-			clearedByRollover: shippingChatRefusalClearedByRollover,
-			creatorStorageFull: () => deliveries.member.creatorStorage().state === "full",
-		},
+		hooks: { clearedByRollover: shippingChatRefusalClearedByRollover },
 	});
 	policy.bind(member.room);
 	await member.role.issue(0, 0);
@@ -138,16 +135,12 @@ it("a member sees that the creator cannot save messages, keeps its text, and see
 	await vi.waitFor(() => expect(shown).toEqual(["full"]), 30_000);
 	expect((await creator.role.accepted(0)).length).toBe(before);
 	const next = { action: "message", clientOperationId: "m-1-0-7", displayTimeMs: 1_791_662_500_000, text: "next" };
-	const refused = await refusalOf(policy.issue(next));
-	expect(refused).toBeInstanceOf(V3RoomStorageFull);
-	expect(refused).toMatchObject({ where: "creator", operation: next });
-	expect(await member.role.published(null), "nothing was signed for it").toHaveLength(rows.length);
+	await policy.issue(next);
+	expect((await member.role.published(null)).length, "taken by the member").toBeGreaterThan(rows.length);
 	// There is room again: the creator notices by itself, takes the message it held, and the notice ends.
 	disk.reserve = false;
 	await vi.waitFor(() => expect(shown).toEqual(["full", "ready"]), 30_000);
 	await vi.waitFor(async () => expect((await creator.role.accepted(0)).length).toBeGreaterThan(before), 30_000);
-	await policy.issue(next);
-	expect((await member.role.published(null)).length).toBeGreaterThan(rows.length);
 	policy.close();
 	for (const delivery of Object.values(deliveries)) delivery.close();
 	await member.close();

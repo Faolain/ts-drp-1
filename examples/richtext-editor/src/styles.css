@@ -167,6 +167,12 @@ body {
 	display: none;
 }
 
+.storage-notice:not(:empty) {
+	padding: 7px 18px;
+	color: #fbbf24;
+	background: #2b2212;
+}
+
 .workspace-grid {
 	flex: 1;
 	display: grid;

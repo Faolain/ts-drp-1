@@ -459,6 +459,9 @@ describe("PR #15 Slice 15A — v3-room.ts review fixes", () => {
 				"consumeV3WriteBehindPublished",
 				"publishAccepted",
 				"assertIssueCurrent",
+				"saving",
+				"SAVE_REFUSALS",
+				"rejectUnsaved",
 				`"use strict";\n${js}`
 			) as (...args: unknown[]) => (owned: readonly unknown[]) => Promise<void>;
 
@@ -486,7 +489,10 @@ describe("PR #15 Slice 15A — v3-room.ts review fixes", () => {
 				undefined,
 				() => true,
 				() => Promise.resolve(),
-				() => undefined
+				() => undefined,
+				{ refusal: () => undefined },
+				new Set(),
+				() => false
 			);
 
 			const outcomes: (

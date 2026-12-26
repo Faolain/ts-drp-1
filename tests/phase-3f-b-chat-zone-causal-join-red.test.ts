@@ -34,7 +34,8 @@ vi.mock("../examples/v3-room/src/index.js", async (importOriginal) => {
 			role: string;
 			bind: ReturnType<typeof vi.fn>;
 			close: ReturnType<typeof vi.fn>;
-		} => ({ role: "creator", bind: vi.fn(), close: vi.fn() }),
+			creatorStorage(): Readonly<{ state: "ready" }>;
+		} => ({ role: "creator", bind: vi.fn(), close: vi.fn(), creatorStorage: () => ({ state: "ready" }) }),
 		prepareV3RoomPlayerDatabase: (): Promise<{ databaseName: string }> =>
 			Promise.resolve({ databaseName: "phase3f-player" }),
 		createV3RoomSession: vi.fn(

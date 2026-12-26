@@ -4855,8 +4855,9 @@ export async function stageCombinedGeneration(
 	const closureDigest = digestClosure(proposed);
 	if (!closureDigest.ok) throw new TypeError("creator close closure digest failed");
 	let existingCompleteGeneration: GenerationRecord | undefined;
-	if (archive !== undefined) {
-		await archive.checkSourceCurrency();
+	{
+		const charge = (bytes: Uint8Array): boolean => archive === undefined || archive.accounting.charge(bytes);
+		await archive?.checkSourceCurrency();
 		// The original close owner has already authenticated proposed/newBlobs. A matching
 		// native label alone cannot authorize retry: bind the complete base, whole closure
 		// and every exact new proof byte before selecting the same durable close intent.
@@ -4864,8 +4865,8 @@ export async function stageCombinedGeneration(
 			objectId: current.head.objectId,
 			limit: AHE_BOUNDED_READ_LIMITS.maxObjectGenerations,
 		});
-		if (!census.ok || census.value.nextCursor !== null || !archive.accounting.charge(encodeCanonical(census.value)))
-			throw new TypeError("archive same-intent close recovery census is unavailable or exhausted");
+		if (!census.ok || census.value.nextCursor !== null || !charge(encodeCanonical(census.value)))
+			throw new TypeError("same-intent close recovery census is unavailable or exhausted");
 		const matches = census.value.generations.filter(
 			(row) =>
 				row.state === "Complete" &&
@@ -4874,7 +4875,7 @@ export async function stageCombinedGeneration(
 				row.closureDigest === closureDigest.value &&
 				canonicalValuesEqual(row.closure, proposed)
 		);
-		if (matches.length > 1) throw new TypeError("archive same-intent close recovery is ambiguous");
+		if (matches.length > 1) throw new TypeError("same-intent close recovery is ambiguous");
 		existingCompleteGeneration = matches[0];
 		if (existingCompleteGeneration !== undefined) {
 			for (const blob of newBlobs) {
@@ -4883,18 +4884,18 @@ export async function stageCombinedGeneration(
 					!read.ok ||
 					!(read.value instanceof Uint8Array) ||
 					compareBytes(read.value, blob.bytes) !== 0 ||
-					!archive.accounting.charge(read.value)
+					!charge(read.value)
 				)
-					throw new TypeError("archive same-intent close recovery proof bytes differ or exhaust their full charge");
+					throw new TypeError("same-intent close recovery proof bytes differ or exhaust their full charge");
 			}
 			const source = await store.readHead(current.head.objectId);
 			if (
 				!source.ok ||
 				source.value.kind !== "present" ||
 				!sameHead(source.value, current.head) ||
-				!archive.accounting.charge(encodeCanonical(source.value))
+				!charge(encodeCanonical(source.value))
 			)
-				throw new TypeError("archive same-intent close recovery source is stale or exhausted");
+				throw new TypeError("same-intent close recovery source is stale or exhausted");
 		}
 	}
 	const selectedGenerationId = existingCompleteGeneration?.generationId ?? generationId();
@@ -4961,7 +4962,8 @@ export async function stageCombinedGeneration(
 						phase === "stage"
 							? await acquired.value.stageNominatedFutureGeneration(capability)
 							: await acquired.value.publishNominatedFutureGeneration(capability);
-					if (!result.ok) throw new TypeError(`creator close native future ${phase} failed:${result.reason}`);
+					if (!result.ok)
+						throw new TypeError(`creator close native future ${phase} failed:${result.reason}`, { cause: result });
 				} catch (cause) {
 					failed = true;
 					primary = cause;
@@ -4981,39 +4983,61 @@ export async function stageCombinedGeneration(
 		}
 	}
 	if (existingCompleteGeneration === undefined) {
-		const begun = successfulValue<Readonly<{ readonly closureDigest: string }>>(
-			await store.beginGeneration({
+		const stageWhole: unknown = Reflect.get(store, Symbol.for("ts-drp.storage-browser.aheCommitStagedGenerationBatch"));
+		if (typeof stageWhole === "function") {
+			// One transaction: a crash never leaves a half staged close, which no later proof could read.
+			const staged: unknown = await Reflect.apply(stageWhole, store, [
+				{
+					baseExpectedHead: current.head,
+					blobs: newBlobs.map(({ bytes, ref }) => ({ bytes, digest: ref.digest })),
+					closure: proposed,
+					generationId: selectedGenerationId,
+					objectId: current.head.objectId,
+					promotedDigests: proposed.map(({ digest }) => digest),
+				},
+			]);
+			if (
+				successfulValue<Readonly<{ readonly generation: GenerationRecord }>>(staged)?.generation.closureDigest !==
+				closureDigest.value
+			)
+				throw new TypeError("creator close generation staging failed", { cause: staged });
+		} else {
+			const begun = await store.beginGeneration({
 				baseExpectedHead: current.head,
 				closure: proposed,
 				generationId: selectedGenerationId,
 				objectId: current.head.objectId,
-			})
-		);
-		if (begun?.closureDigest !== closureDigest.value) throw new TypeError("creator close generation staging failed");
-		for (const blob of newBlobs) {
-			const cached = successfulValue<Readonly<{ readonly inserted: boolean }>>(
-				await store.putCachedBlob({
+			});
+			if (successfulValue<Readonly<{ readonly closureDigest: string }>>(begun)?.closureDigest !== closureDigest.value)
+				throw new TypeError("creator close generation staging failed", { cause: begun });
+			for (const blob of newBlobs) {
+				const cached = await store.putCachedBlob({
 					bytes: blob.bytes,
 					digest: blob.ref.digest,
 					generationId: selectedGenerationId,
 					objectId: current.head.objectId,
-				})
-			);
-			if (cached === undefined) throw new TypeError("creator close blob staging failed");
-		}
-		for (const ref of proposed) {
-			const promoted = await store.promoteReference({
-				digest: ref.digest,
+				});
+				if (successfulValue<Readonly<{ readonly inserted: boolean }>>(cached) === undefined)
+					throw new TypeError("creator close blob staging failed", { cause: cached });
+			}
+			for (const ref of proposed) {
+				const promoted = await store.promoteReference({
+					digest: ref.digest,
+					generationId: selectedGenerationId,
+					objectId: current.head.objectId,
+				});
+				if (!successfulUndefined(promoted))
+					throw new TypeError("creator close reference promotion failed", { cause: promoted });
+			}
+			const completed = await store.completeGeneration({
 				generationId: selectedGenerationId,
 				objectId: current.head.objectId,
 			});
-			if (!successfulUndefined(promoted)) throw new TypeError("creator close reference promotion failed");
+			if (
+				successfulValue<Readonly<{ readonly closureDigest: string }>>(completed)?.closureDigest !== closureDigest.value
+			)
+				throw new TypeError("creator close generation completion failed", { cause: completed });
 		}
-		const completed = successfulValue<Readonly<{ readonly closureDigest: string }>>(
-			await store.completeGeneration({ generationId: selectedGenerationId, objectId: current.head.objectId })
-		);
-		if (completed?.closureDigest !== closureDigest.value)
-			throw new TypeError("creator close generation completion failed");
 	}
 	await commitArchiveBeforePublish();
 	let swapped: PresentHead | undefined;
@@ -6294,7 +6318,7 @@ export async function bindCreatorLiveClose(
 					!(finalized.exactCanonicalCommitQcBytes instanceof Uint8Array) ||
 					!(finalized.exactCanonicalTrustStateRecordBytes instanceof Uint8Array)
 				)
-					throw new TypeError(`creator close actor failed: ${String(finalized.reason)}`);
+					throw new TypeError(`creator close actor failed: ${String(finalized.reason)}`, { cause: finalized });
 				const successor = (
 					forwardPromotion === undefined ? openCreatorSuccessorTrust : openCreatorForwardPromotionSuccessorTrust
 				)({
@@ -7064,8 +7088,14 @@ export async function bindCreatorLiveClose(
 									return captureCreatorOrdinarySourceWithoutForecast(registration, input, undefined, true, cooperate);
 								};
 								// Match the existing optional source-capture domain: unsupported
-								// readiness must not acquire new native prerequisites or effects.
-								if (input.promotionContext !== undefined && input.readOrdinaryApplicationResourceBound !== undefined) {
+								// readiness must not acquire new native prerequisites or effects. Unfinished
+								// recovery is no such prerequisite: an application that states no bound owes it
+								// too, and its halted plane refuses every change until it is discharged.
+								if (
+									input.promotionContext !== undefined &&
+									(input.readOrdinaryApplicationResourceBound !== undefined ||
+										registration.needsOrdinaryReadinessRecovery())
+								) {
 									// Unfinished recovery (e.g. a durable reopen after an early pool
 									// turnover at this epoch) is discharged here by the ORIGINAL
 									// reconstruction even without a finishing window; otherwise the
@@ -7120,6 +7150,7 @@ export async function bindCreatorLiveClose(
 										if (
 											required ||
 											source === undefined ||
+											input.readOrdinaryApplicationResourceBound === undefined ||
 											!creatorOrdinaryIssuanceSourceReadinessPrepared(
 												source,
 												input.readOrdinaryApplicationResourceBound,
@@ -7161,7 +7192,8 @@ export async function bindCreatorLiveClose(
 											);
 										}
 									}
-									if (!captured) await registration.prepareOrdinaryNativeMetadataForReadiness();
+									if (!captured && input.readOrdinaryApplicationResourceBound !== undefined)
+										await registration.prepareOrdinaryNativeMetadataForReadiness();
 								}
 								if (!available()) throw new TypeError("creator ordinary readiness admission was revoked");
 								if (!captured) {

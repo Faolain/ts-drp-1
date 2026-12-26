@@ -55,7 +55,13 @@ type FailureKind =
 	| "storage-failed"
 	| "internal-invariant";
 
-type CommitFailure = Readonly<{ readonly detail: string; readonly kind: FailureKind; readonly ok: false }>;
+type CommitFailure = Readonly<{
+	/** The store's own failure behind it, where there is one. */
+	readonly cause?: unknown;
+	readonly detail: string;
+	readonly kind: FailureKind;
+	readonly ok: false;
+}>;
 type CommitSuccess = Readonly<{
 	readonly capability: PreparedCreatorSuccessorAdoption;
 	readonly descriptor: Readonly<Record<string, unknown>>;
@@ -666,19 +672,20 @@ async function authenticatedStaged(
 }
 
 function successfulMutation(result: unknown, accounting?: CreatorClosedRollbackProofAccounting): boolean {
+	if (!record(result) || result.ok !== true) return false;
 	if (accounting !== undefined) {
 		// A void native acknowledgement has no encoded value. Preserve every
 		// other observed field; the original value-presence check below remains.
 		// Rich native replies and independently reopened postimages stay whole.
-		let observation = result;
-		if (record(result) && Object.hasOwn(result, "value") && result.value === undefined) {
+		let observation: Record<string, unknown> = result;
+		if (Object.hasOwn(result, "value") && result.value === undefined) {
 			const fields: Record<string, unknown> = { ...result };
 			delete fields.value;
 			observation = fields;
 		}
 		if (!accounting.charge(encodeCanonical(observation))) return false;
 	}
-	return record(result) && result.ok === true && Object.hasOwn(result, "value");
+	return Object.hasOwn(result, "value");
 }
 
 async function stageCandidate(
@@ -698,8 +705,25 @@ async function stageCandidate(
 	}
 	const native = await nominatedFuture(facts, material, "stage");
 	if (native) return native;
-	const scope = Object.freeze({ generationId: material.generationId, objectId: facts.objectId });
 	let existing: GenerationRecord | undefined;
+	if (facts.origin === "local-close") {
+		// An earlier attempt may have stopped half way (a full disk, a crash). Its generation is taken up again: one
+		// left behind belongs to no lineage, and the clean-up of closed epochs refuses such a store.
+		existing = (await readLineage(facts.store, facts.objectId, false, facts.proofAccounting))?.find(
+			({ baseExpectedHead, closure, state }) =>
+				(state === "Staged" || state === "Complete") &&
+				baseExpectedHead.kind === "present" &&
+				sameHead(baseExpectedHead, material.pendingHead) &&
+				sameClosure(closure, material.candidateReferences)
+		);
+		if (existing !== undefined) {
+			const rebound = rebindCreatorAdoptionNativeNominee(material, facts.store, existing.generationId);
+			if (rebound === undefined) throw new TypeError("creator successor retry custody refused");
+			material = rebound;
+			if (existing.state === "Complete") return material;
+		}
+	}
+	const scope = Object.freeze({ generationId: material.generationId, objectId: facts.objectId });
 	if (facts.origin === "received") {
 		const lineage = await readLineage(facts.store, facts.objectId, true, facts.proofAccounting);
 		if (lineage === undefined) throw new TypeError("creator successor bounded retry census failed");
@@ -750,16 +774,21 @@ async function stageCandidate(
 		if (batchRecord === undefined || batchRecord.ok !== true || stepResults === undefined) {
 			const failedKind = batchRecord?.failedStepKind;
 			const failedIndex = batchRecord?.failedStepIndex;
-			if (failedKind === "beginGeneration") throw new TypeError("creator successor begin failed");
+			if (failedKind === "beginGeneration")
+				throw new TypeError("creator successor begin failed", { cause: batchRecord });
 			if (failedKind === "putCachedBlob") {
 				throw new TypeError(
-					failedIndex === 0 ? "creator successor projection cache failed" : "creator authenticated ACL cache failed"
+					failedIndex === 0 ? "creator successor projection cache failed" : "creator authenticated ACL cache failed",
+					{ cause: batchRecord }
 				);
 			}
-			if (failedKind === "promoteReference") throw new TypeError("creator successor promotion failed");
-			if (failedKind === "completeGeneration") throw new TypeError("creator successor completion failed");
+			if (failedKind === "promoteReference")
+				throw new TypeError("creator successor promotion failed", { cause: batchRecord });
+			if (failedKind === "completeGeneration")
+				throw new TypeError("creator successor completion failed", { cause: batchRecord });
 			throw new TypeError(
-				existing === undefined ? "creator successor begin failed" : "creator successor projection cache failed"
+				existing === undefined ? "creator successor begin failed" : "creator successor projection cache failed",
+				{ cause: batchRecord }
 			);
 		}
 		const expectedSteps = (existing === undefined ? 1 : 0) + blobs.length + material.candidateReferences.length + 1;
@@ -790,75 +819,55 @@ async function stageCandidate(
 		}
 		return material;
 	}
-	if (
-		existing === undefined &&
-		!successfulMutation(
-			await facts.store.beginGeneration({
+	const step = async (message: string, mutation: Promise<unknown>): Promise<void> => {
+		const result = await mutation;
+		if (!successfulMutation(result, facts.proofAccounting)) throw new TypeError(message, { cause: result });
+	};
+	if (existing === undefined)
+		await step(
+			"creator successor begin failed",
+			facts.store.beginGeneration({
 				...scope,
 				baseExpectedHead: material.pendingHead,
 				closure: material.candidateReferences,
-			}),
-			facts.proofAccounting
-		)
-	) {
-		throw new TypeError("creator successor begin failed");
-	}
+			})
+		);
 	const projectionDigest = digestBlob(material.exactCanonicalProjectionBytes);
-	if (
-		!projectionDigest.ok ||
-		!successfulMutation(
-			await facts.store.putCachedBlob({
-				...scope,
-				bytes: material.exactCanonicalProjectionBytes,
-				digest: projectionDigest.value,
-			}),
-			facts.proofAccounting
-		)
-	) {
-		throw new TypeError("creator successor projection cache failed");
-	}
+	if (!projectionDigest.ok) throw new TypeError("creator successor projection cache failed");
+	await step(
+		"creator successor projection cache failed",
+		facts.store.putCachedBlob({
+			...scope,
+			bytes: material.exactCanonicalProjectionBytes,
+			digest: projectionDigest.value,
+		})
+	);
 	for (const bytes of [
 		closedAclBytes(material),
 		...(facts.origin === "received" ? material.activation.successor.candidates.map(({ bytes }) => bytes) : []),
 	]) {
 		const digest = digestBlob(bytes);
-		if (
-			!digest.ok ||
-			!successfulMutation(
-				await facts.store.putCachedBlob({ ...scope, bytes, digest: digest.value }),
-				facts.proofAccounting
-			)
-		) {
-			throw new TypeError("creator authenticated ACL cache failed");
-		}
+		if (!digest.ok) throw new TypeError("creator authenticated ACL cache failed");
+		await step(
+			"creator authenticated ACL cache failed",
+			facts.store.putCachedBlob({ ...scope, bytes, digest: digest.value })
+		);
 	}
-	for (const ref of material.candidateReferences) {
-		if (
-			!successfulMutation(await facts.store.promoteReference({ ...scope, digest: ref.digest }), facts.proofAccounting)
-		) {
-			throw new TypeError("creator successor promotion failed");
-		}
-	}
-	if (!successfulMutation(await facts.store.completeGeneration(scope), facts.proofAccounting)) {
-		throw new TypeError("creator successor completion failed");
-	}
+	for (const ref of material.candidateReferences)
+		await step("creator successor promotion failed", facts.store.promoteReference({ ...scope, digest: ref.digest }));
+	await step("creator successor completion failed", facts.store.completeGeneration(scope));
 	return material;
 }
 
 async function publishCandidate(facts: SealedAdoptionFacts, material: CreatorAdoptionIntentMaterial): Promise<void> {
 	if (await nominatedFuture(facts, material, "publish")) return;
 	const scope = Object.freeze({ generationId: material.generationId, objectId: facts.objectId });
-	if (
-		!successfulMutation(
-			await facts.store.swapHead({
-				...scope,
-				expectedHead: material.pendingHead,
-			}),
-			facts.proofAccounting
-		)
-	) {
-		throw new TypeError("creator successor head swap failed");
-	}
+	const swapped = await facts.store.swapHead({
+		...scope,
+		expectedHead: material.pendingHead,
+	});
+	if (!successfulMutation(swapped, facts.proofAccounting))
+		throw new TypeError("creator successor head swap failed", { cause: swapped });
 }
 
 /**
@@ -914,9 +923,10 @@ async function nominatedFuture(
 			phase === "stage"
 				? await current.value.stageNominatedFutureGeneration(material.nativeIntent)
 				: await current.value.publishNominatedFutureGeneration(material.nativeIntent);
+		// Before the charge: a refusal carries the store's own error, which has no canonical encoding.
+		if (!result.ok) throw new TypeError(`creator native future ${phase} refused:${result.reason}`, { cause: result });
 		if (facts.proofAccounting !== undefined && !facts.proofAccounting.charge(encodeCanonical(result)))
 			throw new TypeError("creator native stage/publication full proof charge is exhausted");
-		if (!result.ok) throw new TypeError(`creator native future ${phase} refused:${result.reason}`);
 		return material;
 	} catch (error) {
 		primary = error;
@@ -999,7 +1009,7 @@ async function stageCreatorSuccessorAdoptionKernel(input: unknown): Promise<Comm
 	const staged = await authenticatedStaged(facts, material);
 	if (staged.kind === "staged") return stagedSuccess(captured.handle, material, descriptor);
 	const stageFailure = (kind: FailureKind, detail: string): CommitFailure =>
-		facts.origin === "received" && stageRequestFailed
+		stageRequestFailed
 			? Object.freeze({ ...failure(kind, detail), cause: stageRequestFailure })
 			: failure(kind, detail);
 	if (staged.kind === "stale-head") return stageFailure("stale-head", "creator successor head is stale");
@@ -1029,14 +1039,20 @@ async function publishStagedCreatorSuccessorAdoptionKernel(input: unknown): Prom
 				? failure("stale-head", "creator successor head is stale")
 				: failure("chain-invalid", "creator successor staged generation is invalid");
 	}
+	let publishFailure: unknown;
 	try {
 		await publishCandidate(facts, staged.intent);
-	} catch {
+	} catch (error) {
+		publishFailure = error;
 		// A fresh authenticated reopen below is the only authority after an ambiguous CAS.
 	}
 	terminal = await authenticatedTerminal(facts, staged.intent);
 	if (terminal.kind === "active-new") return success(captured.handle, staged.intent, staged.descriptor, terminal.head);
-	if (terminal.kind === "pending-old") return failure("pending-old", "creator successor remains safely pending");
+	if (terminal.kind === "pending-old")
+		return Object.freeze({
+			...failure("pending-old", "creator successor remains safely pending"),
+			...(publishFailure === undefined ? {} : { cause: publishFailure }),
+		});
 	if (terminal.kind === "stale-head") return failure("stale-head", "creator successor head is stale");
 	if (terminal.kind === "chain-invalid") return failure("chain-invalid", "creator successor chain is invalid");
 	if (terminal.kind === "recovery-failed") return failure("recovery-failed", "creator successor recovery failed");

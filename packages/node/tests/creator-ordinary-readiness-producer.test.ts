@@ -1137,9 +1137,11 @@ function readinessMaintenanceBoundary(): {
 				state.completion?.();
 				return [];
 			}),
+		// None of these failures is a device that cannot save.
+		noteSaveFault: (): boolean => false,
 	};
 	const js = transpileBody(
-		`${declaration("creatorRetirementResumeRequested")}\n${declaration("runCreatorOrdinaryReadinessMaintenance")}\nreturn runCreatorOrdinaryReadinessMaintenance;`
+		`${declaration("creatorRetirementResumeRequested")}\n${declaration("haltAdmission")}\n${declaration("runCreatorOrdinaryReadinessMaintenance")}\nreturn runCreatorOrdinaryReadinessMaintenance;`
 	);
 	const run = new Function(
 		"createWorkCheckpoint",

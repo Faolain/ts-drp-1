@@ -86,16 +86,12 @@ export interface V3RoomRolloverHooks {
 	 */
 	creatorReachable?(): boolean;
 	/**
-	 * Member: whether the creator said that it cannot save new messages now (the successor delivery's
-	 * `creatorStorage`). Until it says otherwise a new move is refused (V3RoomStorageFull), not issued, and kept
-	 * moves wait.
-	 */
-	creatorStorageFull?(): boolean;
-	/**
 	 * Member: a move the room gave back was offered again and refused for a lasting reason (the room's
 	 * application state limit, or its admission policy): the policy declined it (the room drops its
 	 * record, so it holds no backlog slot and is never offered again). The page tells the user the move
 	 * did not happen. Called once per declined move.
+	 * Also for a move of the old room after the room moved, when the old room cannot prove whether it had
+	 * accepted it (settlementStatus().unproven): it is not sent in the new room.
 	 */
 	onDeclined?(declined: V3RoomMoveDeclined): void;
 	/**
@@ -172,31 +168,26 @@ export class V3RoomReadOnly extends Error {
 }
 
 /**
- * A move refused because nothing more can be saved: on this device (`where: "here"`), or on the creator's
- * (`where: "creator"`, a member's move). It was not accepted and the policy does not keep it: the page keeps the
- * text, and the same move is accepted once there is room again.
+ * A move refused because nothing more can be saved on this device. It was not accepted and the policy does not
+ * keep it: the page keeps the text, and the same move is accepted once there is room again.
  */
 export class V3RoomStorageFull extends Error {
 	/**
 	 * @param operation - The refused move, still the caller's.
 	 * @param epoch - The epoch it was refused in.
-	 * @param where - Whose storage is full.
 	 * @param reason - What is full: the device's storage, or this room's own history limit.
 	 * @param options - The store's refusal, as the cause.
 	 */
 	constructor(
 		readonly operation: Readonly<Record<string, unknown>>,
 		readonly epoch: number,
-		readonly where: "here" | "creator",
 		readonly reason: V3RoomStorageFullReason,
 		options?: ErrorOptions
 	) {
 		super(
-			where === "creator"
-				? "the room's creator has no storage left for new messages; the move was not sent"
-				: reason === "history-limit"
-					? "this room's saved history has reached its limit; the move was not sent"
-					: "this device has no storage left; the move was not sent",
+			reason === "history-limit"
+				? "this room's saved history has reached its limit; the move was not sent"
+				: "this device has no storage left; the move was not sent",
 			options
 		);
 		this.name = "V3RoomStorageFull";
@@ -348,7 +339,7 @@ export class V3RoomAwaitingFence extends Error {
  * room refused for a lasting reason (`reason`: "application-state-limit" or "admission-rejected"; the
  * room's V3RoomHandBackRefused is the `cause`). Offering it again would be refused again, so the policy
  * declined it (V3RoomSession.declineHandBack): it is not kept and never sent. The page tells the user
- * (hooks.onDeclined).
+ * (hooks.onDeclined). "moved-unproven": a move of the room this one moved from (settlementStatus().unproven).
  */
 export class V3RoomMoveDeclined extends Error {
 	/**
@@ -360,13 +351,15 @@ export class V3RoomMoveDeclined extends Error {
 	constructor(
 		readonly operation: Readonly<Record<string, unknown>>,
 		readonly epoch: number,
-		readonly reason: "application-state-limit" | "admission-rejected",
+		readonly reason: "application-state-limit" | "admission-rejected" | "moved-unproven",
 		options?: ErrorOptions
 	) {
 		super(
 			reason === "application-state-limit"
 				? "the room's state limit refused this given-back move; it was declined and is not sent"
-				: "the room's admission policy refused this given-back move; it was declined and is not sent",
+				: reason === "admission-rejected"
+					? "the room's admission policy refused this given-back move; it was declined and is not sent"
+					: "the room moved, and the old room cannot tell whether it had accepted this move; it is not sent again",
 			options
 		);
 		this.name = "V3RoomMoveDeclined";
@@ -532,7 +525,11 @@ function sameMove(left: unknown, right: unknown): boolean {
 
 function message(error: unknown): string {
 	if (error instanceof Error) return `${error.message} ${message(error.cause)}`;
-	return error === undefined ? "" : String(error);
+	if (error === undefined) return "";
+	if (typeof error !== "object" || error === null) return String(error);
+	// A store's or a plane's refusal record: it need not have a prototype, so it cannot be made a string.
+	const { kind, detail } = error as { kind?: unknown; detail?: unknown };
+	return [kind, detail].filter((part) => typeof part === "string").join(": ");
 }
 
 /**
@@ -673,6 +670,8 @@ export function createV3RoomRolloverPolicy(
 	// is offered again with its record, whose consumption is part of the new row's own issuance
 	// transaction: after a crash the room lists it again only if that row was never issued.
 	let settlement: V3RoomSettlementStatus | undefined;
+	// The unproven moves of the old room the page was told about.
+	const toldUnproven = new Set<string>();
 	const takenBack = new Set<string>();
 	const handBackOf = new WeakMap<object, V3RoomHandBack>();
 	// The room's durable author order for a given-back move (its listing's supersededBy): the author's
@@ -715,13 +714,12 @@ export function createV3RoomRolloverPolicy(
 	}
 	// Member only: the creator is unreachable now (read-only), or its moves are not reaching it.
 	const readOnly = (): boolean => role === "member" && hooks.creatorReachable?.() === false;
-	// Member only: the creator cannot save new messages now, so a move offered now could only wait there.
-	const creatorFull = (): boolean => role === "member" && hooks.creatorStorageFull?.() === true;
 	// Why this device cannot save a move it was refused, if that is why: the refusal says so itself, or the
 	// creator's room says so for one that only reports the close it could not finish.
 	const storageFull = (error: unknown): V3RoomStorageFullReason | undefined => {
 		const own = storageFullReason(error);
-		if (own !== undefined || role !== "creator") return own;
+		// A room that closed says nothing about the move: it may be saved.
+		if (own !== undefined || role !== "creator" || SESSION_CLOSED.test(message(error))) return own;
 		const status = room?.historyStorage?.();
 		return status?.state === "full" ? status.reason : undefined;
 	};
@@ -1064,12 +1062,11 @@ export function createV3RoomRolloverPolicy(
 				return;
 			}
 			const now = currentEpoch();
-			const givenBack =
-				!readOnly() && !creatorFull()
-					? kept.filter((operation) => handBackOf.has(operation) && now > (givenBackWait.get(operation) ?? 0))
-					: [];
+			const givenBack = !readOnly()
+				? kept.filter((operation) => handBackOf.has(operation) && now > (givenBackWait.get(operation) ?? 0))
+				: [];
 			const fresh =
-				now > keptEpoch && !readOnly() && !creatorFull() && !notReachingHost()
+				now > keptEpoch && !readOnly() && !notReachingHost()
 					? kept.filter((operation) => !handBackOf.has(operation))
 					: [];
 			if (givenBack.length + fresh.length === 0) {
@@ -1291,6 +1288,12 @@ export function createV3RoomRolloverPolicy(
 				const next = room?.settlementStatus?.();
 				if (next !== undefined) {
 					settlement = next;
+					for (const move of next.unproven ?? []) {
+						if (toldUnproven.has(move.vertexDigest)) continue;
+						toldUnproven.add(move.vertexDigest);
+						for (const operation of move.operations)
+							hooks.onDeclined?.(new V3RoomMoveDeclined(operation, move.epoch, "moved-unproven"));
+					}
 					const listed = new Set<string>();
 					for (const given of next.undelivered) {
 						const key = handBackKey(given.handBack);
@@ -1350,7 +1353,6 @@ export function createV3RoomRolloverPolicy(
 			keep(operation, currentEpoch());
 			throw new V3RoomReadOnly(operation, currentEpoch());
 		}
-		if (creatorFull()) throw new V3RoomStorageFull(operation, currentEpoch(), "creator", "device-storage");
 		let closingSince: number | undefined;
 		let busySince: number | undefined;
 		let busyRetries = 0;
@@ -1379,7 +1381,7 @@ export function createV3RoomRolloverPolicy(
 				if (closed) throw error;
 				const full = storageFull(error);
 				// No rollover clears this, and no wait: the page tells the user, whose text it keeps.
-				if (full !== undefined) throw new V3RoomStorageFull(operation, attempted, "here", full, { cause: error });
+				if (full !== undefined) throw new V3RoomStorageFull(operation, attempted, full, { cause: error });
 				const refused = handBackRefusal(error);
 				if (refused?.reason !== undefined) {
 					// A given-back move refused for a lasting reason: offering it again would be refused again,

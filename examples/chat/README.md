@@ -10,9 +10,9 @@ The room runs in a dedicated room worker (`@ts-drp/room-worker`), so the page's 
 
 ## How much history a room keeps
 
-The creator's device keeps the archive of all closed epochs, which "Load older" reads. By default it may use 128 MiB (`CHAT_ARCHIVE_DEFAULT_BUDGET_BYTES` in `src/archive-history.ts`). When that is nearly used up, or the browser has no storage left, the oldest epochs are deleted in the background and the room goes on. "Load older" then ends with "Older messages are no longer kept".
+The creator's device keeps the archive of all closed epochs, which "Load older" reads. By default it may use 128 MiB (`CHAT_ARCHIVE_DEFAULT_BUDGET_BYTES` in `src/archive-history.ts`). When that is nearly used up, or the browser has no storage left, the oldest epochs are deleted in the background and the room goes on. "Load older" then ends with "Older messages are no longer kept". Someone who is reading old messages while the room archives another epoch keeps the pages and the place: "Load older" first loads what was added since, then goes on with older pages.
 
-"Keep all history on this device" (a checkbox for new rooms) never deletes anything and has no limit but the device's. The page warns when storage runs low. When the storage is full, the room refuses new messages, for the creator and the members alike, says so on every page, and goes on by itself once there is room again.
+"Keep all history on this device" (a checkbox for new rooms) never deletes anything and has no limit but the device's. The page warns when storage runs low. When the storage is full, the creator's own new messages are refused and every page says so. Members can go on writing: their messages stay on their devices and are delivered once there is room again, when the room goes on by itself.
 
 The mechanism is `rollingArchivePolicy` and `keepEverythingArchivePolicy` in `@ts-drp/storage`; any app that opens a creator archive can choose between them.
 

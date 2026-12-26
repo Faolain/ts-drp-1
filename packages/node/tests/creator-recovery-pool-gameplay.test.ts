@@ -129,7 +129,9 @@ function boundaryFixture(): {
 		pendingIngressBytes: 0,
 	};
 	const state = { slotOpen: false, sealFails: false };
-	const run = load(["creatorRetirementResumeRequested", "runCreatorOrdinaryReadinessMaintenance"], {
+	const run = load(["creatorRetirementResumeRequested", "haltAdmission", "runCreatorOrdinaryReadinessMaintenance"], {
+		// None of these failures is a device that cannot save.
+		noteSaveFault: (): boolean => false,
 		ObjectFreeze: Object.freeze,
 		sameHead: () => true,
 		sameCreatorRoomHead: () => true,

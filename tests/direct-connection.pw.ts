@@ -1,4 +1,5 @@
 import { type Browser, type BrowserContext, chromium, expect, type Page, test } from "@playwright/test";
+import { fileURLToPath } from "node:url";
 
 import { installGridRoomHeadAuthority } from "./fixtures/phase-3a1b/grid-room-head-authority";
 
@@ -17,6 +18,9 @@ import { installGridRoomHeadAuthority } from "./fixtures/phase-3a1b/grid-room-he
 const STRICT_NETWORK = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp";
 const NOTICE = /no direct connection to the other players is possible/iu;
 const HOST_GONE = /the host has left/iu;
+const DIRECT_CONNECTION_MODULE = `/@fs${fileURLToPath(
+	new URL("../examples/v3-room/src/direct-connection.ts", import.meta.url)
+)}`;
 const TURN = (process.env.VITE_ICE_SERVERS ?? "") !== "";
 
 interface Zone {
@@ -266,6 +270,34 @@ test.describe("on a strict network", () => {
 
 test.describe("the notice", () => {
 	test.skip(TURN, "needs a run without a TURN server");
+
+	for (const app of APPS) {
+		test(`leaves the notice that changes cannot be saved visible in ${app.name}`, async ({ browser }) => {
+			const { context, page } = await openPlayer(browser, app);
+			try {
+				const boxes = await page.evaluate(async (module) => {
+					const { showV3RoomNoDirectConnectionNotice } = (await import(module)) as {
+						showV3RoomNoDirectConnectionNotice(notice: string | null): void;
+					};
+					const storage = document.getElementById("storageNotice");
+					if (storage === null) throw new Error("no storage notice on this page");
+					// Set and measured in one step: the page's own next update would clear both.
+					document.getElementById("lobbyPanel")?.classList.add("collapsed");
+					storage.textContent = "This device cannot save changes right now.";
+					showV3RoomNoDirectConnectionNotice("No direct connection to the other players is possible.");
+					const banner = document.getElementById("noDirectConnection")?.getBoundingClientRect();
+					const { top, bottom, width } = storage.getBoundingClientRect();
+					return { bannerBottom: banner?.bottom ?? 0, top, bottom, width, page: window.innerHeight };
+				}, DIRECT_CONNECTION_MODULE);
+				expect(boxes.bannerBottom).toBeGreaterThan(0);
+				expect(boxes.width).toBeGreaterThan(0);
+				expect(boxes.top).toBeGreaterThanOrEqual(boxes.bannerBottom);
+				expect(boxes.bottom).toBeLessThanOrEqual(boxes.page);
+			} finally {
+				await context.close();
+			}
+		});
+	}
 
 	test("disappears once a direct connection works", async ({ browser }) => {
 		const { creator, member } = await openRoom(browser, CHAT, blockDirect);

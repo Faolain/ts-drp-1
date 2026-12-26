@@ -54,6 +54,7 @@ describe("v3 room errors across the room worker boundary", () => {
 			[new nodeRoom.V3RoomAdoptionHoldExpired(1_200), { heldMs: 1_200 }],
 			[new nodeRoom.V3RoomSuccessorInstallExpired(120_000), { deadlineMs: 120_000, stage: "material" }],
 			[new nodeRoom.V3RoomAwaitingAuthorFence(3), { epoch: 3 }],
+			[new nodeRoom.V3RoomSavingFailed(), { reason: "device-storage", code: "V3_ROOM_SAVING_FAILED" }],
 			[new room.V3RoomReadOnly({ action: "m" }, 2), { epoch: 2 }],
 			[new room.V3RoomSuccessorUnavailable({ action: "m" }, 5, 30_000), { epoch: 5, waitedMs: 30_000 }],
 			[new room.V3RoomAwaitingFence({ action: "m" }, 6), { epoch: 6 }],

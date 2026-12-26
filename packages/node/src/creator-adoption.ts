@@ -475,6 +475,8 @@ interface LocalClosedAdoptionEvidence {
 async function readCreatorSuccessorExportMaterial(
 	input: CreatorSuccessorExportInput,
 	selection?: Readonly<{
+		/** Whether the close appends to an archive; its certified Cut must say the same. */
+		archive: boolean;
 		generationId: GenerationId;
 		expectedHead: PresentHead;
 		accounting: CreatorClosedRollbackProofAccounting;
@@ -558,8 +560,15 @@ async function readCreatorSuccessorExportMaterial(
 			});
 			const trust = uniqueCandidateByKind(current.candidates, "drp-anchor-trust-state");
 			const cut = uniqueCandidateByKind(current.candidates, "drp-hard-epoch-cut");
-			if (selection !== undefined && (cut === undefined || !Object.hasOwn(cut.record, "archiveAppend")))
-				throw new TypeError("archive Complete close has no certified append binding");
+			if (
+				selection !== undefined &&
+				(cut === undefined || Object.hasOwn(cut.record, "archiveAppend") !== selection.archive)
+			)
+				throw new TypeError(
+					selection.archive
+						? "archive Complete close has no certified append binding"
+						: "creator complete close needs its room's archive"
+				);
 			const qc = uniqueCandidateByKind(current.candidates, "drp-seal-qc");
 			const successorProjection = uniqueCandidateByKind(current.candidates, "v3-live-generation-2");
 			const retainedHistory = uniqueCandidateByKind(current.candidates, "creator-close-history-1");
@@ -1066,6 +1075,7 @@ async function recoverCreatorArchiveCloseExport(
 	for (const generationId of discovery.generationIds) {
 		let facts: ArchiveCloseExportFacts | undefined;
 		await readCreatorSuccessorExportMaterial(input, {
+			archive: true,
 			generationId,
 			expectedHead: discovery.head,
 			accounting,
@@ -1123,6 +1133,7 @@ async function recoverCreatorArchiveCloseExport(
 			throw new TypeError("archive Complete recovery native whole floor changed");
 		let fresh: ArchiveCloseExportFacts | undefined;
 		await readCreatorSuccessorExportMaterial(input, {
+			archive: true,
 			generationId: original.generation.generationId,
 			expectedHead: original.actualHead,
 			accounting,
@@ -6332,9 +6343,31 @@ export async function selectRetainedCreatorSuccessorAdoption(
 		const custody =
 			reader.head.kind === "present" ? await readReceivedCustodyForNativeHead(custodyInput, reader.head) : null;
 		const complete: Readonly<{ candidate: AuthenticatedPendingCandidate; next: CreatorAdoptionRoomHead }>[] = [];
+		const { head } = reader;
+		const active =
+			head.kind === "present" ? reader.generations.find((row) => row.generationId === head.generationId) : undefined;
+		const activeProjection = uniqueCandidateByKind(
+			(active === undefined ? undefined : await readClosure(active.closure)) ?? [],
+			currentProjectionKind(previous.epoch)
+		);
 		for (const generation of reader.generations) {
 			if (generation.state !== "Complete") continue;
 			const closure = await readClosure(generation.closure);
+			// A successor brings its own live projection. This one still holds the current epoch's: it is that epoch's
+			// close, which a crash kept from its publication. Rooms with an archive have finished theirs above.
+			if (
+				input.archiveRecovery === undefined &&
+				head.kind === "present" &&
+				generation.baseExpectedHead.kind === "present" &&
+				sameHead(generation.baseExpectedHead, head) &&
+				activeProjection !== undefined &&
+				closure?.some(({ ref }) => sameRef(ref, activeProjection.ref))
+			) {
+				await reader.release();
+				readerReleased = true;
+				await publishCompleteCreatorClose(input, parsed.value, previous, head, generation.generationId);
+				return await selectRetainedCreatorSuccessorAdoption(input);
+			}
 			const trust = closure === undefined ? undefined : uniqueCandidateByKind(closure, "drp-anchor-trust-state");
 			if (typeof trust?.record.currentEpoch !== "number" || trust.record.currentEpoch <= previous.epoch) continue;
 			const next = exactRoomHead({
@@ -6926,6 +6959,68 @@ export async function selectRetainedCreatorSuccessorAdoption(
 	return restoration;
 }
 
+/**
+ * Finishes the creator's close whose process died after its generation was complete and before it was published. The
+ * original export authentication decides it, as for a room with an archive (recoverCreatorArchiveCloseExport).
+ * @param input - The room's original owners and genesis carriers.
+ * @param objectId - The room.
+ * @param previous - The head the account's floor holds.
+ * @param head - The native head the close replaces.
+ * @param generationId - The complete generation of the close.
+ */
+async function publishCompleteCreatorClose(
+	input: Parameters<typeof selectRetainedCreatorSuccessorAdoption>[0],
+	objectId: StorageObjectId,
+	previous: CreatorAdoptionRoomHead,
+	head: PresentHead,
+	generationId: GenerationId
+): Promise<void> {
+	let close: ArchiveCloseExportFacts | undefined;
+	await readCreatorSuccessorExportMaterial(
+		{
+			store: input.store,
+			snapshotStore: input.snapshotStore,
+			objectId,
+			pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest,
+			exactCanonicalGenesisAnchorPreimageBytes: input.exactCanonicalAnchorPreimageBytes,
+			detachedGenesisSignature: input.detachedSignature,
+			catalog: input.catalog,
+		},
+		{
+			archive: false,
+			generationId,
+			expectedHead: head,
+			accounting: createCreatorClosedRollbackProofAccounting([], true),
+			checkFloor: () => Promise.resolve(),
+			capture: (facts) => {
+				close = facts;
+			},
+		}
+	);
+	if (close === undefined || !sameCreatorRoomHead(previous, close.predecessorTrust))
+		throw new TypeError("creator complete close differs from the original floor");
+	const native = input.store as AheBoundedRecoveryRoleStore;
+	const control = await native.readRetirementControl?.(objectId);
+	if (control?.ok === false) throw new TypeError("creator complete close native floor is unavailable");
+	if (control?.value?.completed != null) {
+		const future = createCreatorAuthenticatedNativeFuture({
+			owner: close,
+			store: input.store,
+			successorTrust: close.successorTrust,
+			currentHead: head,
+			generationId,
+			acceptedClosure: close.generation.closure,
+			newBlobs: [],
+			existingCompleteGeneration: close.generation,
+		});
+		for (const phase of ["stage", "publish"] as const)
+			await applyCreatorPendingNativeFuture(native, input.snapshotStore, objectId, future, phase);
+	} else await input.store.swapHead({ objectId, expectedHead: head, generationId });
+	const published = await input.store.readHead(objectId);
+	if (!published.ok || published.value.kind !== "present" || !sameHead(published.value, close.selectedHead))
+		throw new TypeError("creator complete close remains unpublished");
+}
+
 async function applyCreatorPendingNativeFuture(
 	store: AheBoundedRecoveryRoleStore,
 	snapshotStore: Pick<SnapshotRecoveryStore<SnapshotVerificationReceipt>, "recoveryStatus">,
@@ -7320,6 +7415,7 @@ async function recoverPendingCreatorSuccessorMaterial(
 				"snapshot-migration-required",
 				"creator pending publication requires ready inherited custody"
 			);
+		let publishFailure: unknown;
 		try {
 			if (nativeFuture !== undefined) {
 				await applyCreatorPendingNativeFuture(
@@ -7336,6 +7432,7 @@ async function recoverPendingCreatorSuccessorMaterial(
 					generationId: selected.generation.generationId,
 					objectId,
 				});
+				if (!swapped.ok) publishFailure = swapped;
 				if (
 					swapped.ok &&
 					input.proofAccounting !== undefined &&
@@ -7345,6 +7442,7 @@ async function recoverPendingCreatorSuccessorMaterial(
 			}
 		} catch (error) {
 			if (nativeFuture !== undefined && error instanceof AggregateError) throw error;
+			publishFailure = error;
 			// The authenticated reread below is the only authority after an ambiguous CAS.
 		}
 		const published = await acquireCreatorRecoveryCensus(input.store, objectId, input.proofAccounting);
@@ -7371,7 +7469,10 @@ async function recoverPendingCreatorSuccessorMaterial(
 				!sameHead(selected.head, published.head) ||
 				!(await published.checkCurrency()).ok
 			)
-				return pendingRecoveryFailure("pending-old", "creator pending successor remains unpublished");
+				return Object.freeze({
+					...pendingRecoveryFailure("pending-old", "creator pending successor remains unpublished"),
+					...(publishFailure === undefined ? {} : { cause: publishFailure }),
+				});
 			await authenticateReceivedCandidateCustody(
 				input,
 				await readReceivedCustody(input, expectedPrevious),

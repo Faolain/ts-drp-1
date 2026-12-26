@@ -569,13 +569,18 @@ describe("readiness ingress hold: no FIFO task can await it", () => {
 		// The only other entry is the same-epoch carry's re-offer, awaited outside the FIFO too.
 		// And the seal keep's hand-over to a same-epoch recovered plane (row 125), not awaited either.
 		// And a member install's window carry, re-offered to its successor (row 158), not awaited either.
+		// And the rows a plane that reopened with a retirement to finish held before the hold, not awaited either.
 		expect(holders(liveTree, "enqueueCapturedV3Ingress")).toEqual([
 			"enqueueCapturedV3Ingress",
 			"enqueueV3Ingress",
 			"handV3SealIngress",
 			"reofferCarriedRow",
 			"reofferInstallCarryRow",
+			"requeueIngressBeforeReconstruction",
 		]);
+		expect(declaration(liveTree, "requeueIngressBeforeReconstruction")).toContain(
+			'void enqueueCapturedV3Ingress(registration, "retained", sender, (custody) => {'
+		);
 		expect(declaration(liveTree, "handV3SealIngress")).toContain("void enqueueCapturedV3Ingress(to,");
 		expect(declaration(liveTree, "reofferInstallCarryRow")).toContain(
 			"void enqueueCapturedV3Ingress(successor, row.transport, row.sender, (custody) => {"

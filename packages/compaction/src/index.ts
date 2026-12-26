@@ -66,6 +66,9 @@ export {
 } from "./archive-paging.js";
 export type {
 	ArchivePageReadMode,
+	ArchivePagerBootstrapOptions,
+	ArchivePagerGetOptions,
+	ArchivePrefixRoots,
 	ColdJoinArchivePin,
 	ColdJoinPinFloor,
 	ColdJoinPinErrorCode,

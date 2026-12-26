@@ -40,6 +40,7 @@ import {
 	createChatArchiveHistoryClient,
 	loadOlderChatPage,
 	mergeChatArchiveWithLiveWindow,
+	olderChatPageNotice,
 	openChatCreatorArchive,
 } from "./archive-history";
 import { openShippingChatCatalogs, type ShippingChatCatalog } from "./chat-catalogs";
@@ -347,17 +348,20 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 		await session.close();
 	};
 
+	let latched: Readonly<{ room: object; acl: unknown }> | undefined;
 	/**
-	 * The open room's current latched ACL.
+	 * The open room's current latched ACL. While the room rebuilds its live plane it has none to show, and the one
+	 * it showed last still holds.
 	 * @returns The ACL, or undefined while no room is open.
 	 */
 	const currentAcl = (): unknown => {
 		if (room === undefined) return undefined;
 		try {
-			return Reflect.get(room.previewLatchedAcl(), "current");
+			latched = { room, acl: Reflect.get(room.previewLatchedAcl(), "current") };
 		} catch {
-			return undefined;
+			// The last one.
 		}
+		return latched?.room === room ? latched.acl : undefined;
 	};
 	const telemetry = (acl: unknown): ChatShareTelemetry =>
 		chatShareTelemetry(openContext?.shares ? (projection?.capacity as ShippingChatShares | undefined) : undefined, acl);
@@ -383,8 +387,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 		return undefined;
 	};
 	/**
-	 * What the page says while messages cannot be saved: on the creator's page about its own device, on a member's
-	 * about the creator. It goes away by itself, as the room does once there is room again.
+	 * What the page says while messages cannot be saved, on this device or on the creator's. It goes away by itself, as the room does once there is room again.
 	 * @returns The notice, or undefined.
 	 */
 	const storageNotice = (): string | undefined => {
@@ -392,10 +395,10 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 		const own = room.historyStorage?.() ?? { state: "ready" as const };
 		if (own.state === "full")
 			return own.reason === "device-storage"
-				? "This device has no storage left for the chat, so nobody can send messages now. Free some space: the chat then continues by itself, and nothing sent so far is lost."
+				? `This device has no storage left for the chat, so ${rollovers.get(room)?.role === "creator" ? "nobody" : "it"} can send messages now. Free some space: the chat then continues by itself, and nothing sent so far is lost.`
 				: "The chat's saved history has reached its limit on this device, so nobody can send messages now.";
 		if (deliveries.get(room)?.creatorStorage().state === "full")
-			return "The room's creator has no storage left for new messages, so nothing can be sent now. This notice goes away once they have space again.";
+			return "The room's creator has no storage left right now. Messages sent here are kept and delivered once they have space again; this notice then goes away.";
 		return storageLow;
 	};
 	// Warns a creator that keeps everything before the disk is full: nothing is ever deleted for it.
@@ -576,7 +579,6 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 						publishSuccessor: publishSuccessor ?? ((offer, epoch): Promise<void> => successors.publish(offer, epoch)),
 						requestSuccessor: () => successors.request(),
 						creatorReachable: () => successors.creatorReachable(),
-						creatorStorageFull: () => successors.creatorStorage().state === "full",
 						clearedByRollover: shippingChatRefusalClearedByRollover,
 						// A given-back message the room refused again for good (its state limit or admission policy).
 						onDeclined: (declined) =>
@@ -942,15 +944,10 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 			mayStillCome: () =>
 				room === selected && !closing && (isAdmin() || mirror !== undefined || selected.connectedPeers().length > 0),
 		});
-		if (!loaded.ok)
-			return loaded.code === "ARCHIVE_NO_OLDER_PAGES"
-				? "No older pages"
-				: loaded.code === "ARCHIVE_NO_LONGER_KEPT"
-					? "Older messages are no longer kept: the room keeps its newest history only."
-					: loaded.detail;
 		if (room !== selected || closing) return "Room closed";
+		// Also without an older page: newer ones may have been loaded before it.
 		await publish();
-		return "Merkle verified · page " + loaded.leafIndex;
+		return olderChatPageNotice(loaded);
 	};
 	return {
 		presence,

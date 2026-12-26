@@ -115,6 +115,7 @@ export {
 export {
 	createV3RoomSuccessorChannel,
 	createV3RoomSuccessorDelivery,
+	openV3RoomMigrationSourceDelivery,
 	openV3RoomSuccessorDelivery,
 	V3_ROOM_SUCCESSOR_OFFER_MAX_BYTES,
 	V3_ROOM_SUCCESSOR_POLL_MS,
@@ -689,4 +690,5 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 		recoveryPoolScheduledLull: input.recoveryPoolScheduledLull ?? true,
 	});
 }
+export { v3RoomCanSave, v3RoomStorageNotice } from "./storage-notice.js";
 export { createRoomPresence, trackPresence, type PresencePort } from "./presence.js";

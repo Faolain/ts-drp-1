@@ -175,6 +175,7 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 	const inviteShareRow = requiredEl<HTMLDivElement>("inviteShareRow");
 	const activeInviteOutput = requiredEl<HTMLInputElement>("activeInviteOutput");
 	const copyInviteBtn = requiredEl<HTMLButtonElement>("copyInviteBtn");
+	const storageNotice = requiredEl<HTMLDivElement>("storageNotice");
 	const statusToast = requiredEl<HTMLDivElement>("statusToast");
 	const readOnlyNotice = requiredEl<HTMLDivElement>("readOnlyNotice");
 	const blockPalette = requiredEl<HTMLDivElement>("blockPalette");
@@ -374,6 +375,7 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 					: "Joined 3D Arena! Move with WASD, click to build, F to fire pulse."
 			);
 		}
+		storageNotice.textContent = snap.storageNotice ?? "";
 		scene.syncDurableBlocks(snap.blocks);
 		updateHud(performance.now());
 	};

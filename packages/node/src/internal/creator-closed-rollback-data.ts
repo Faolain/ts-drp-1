@@ -1315,7 +1315,14 @@ const closedJournalDrainIdentity = (
 
 class Refusal {
 	readonly diagnosticStack = new Error().stack;
-	constructor(readonly result: Failure) {}
+	/**
+	 * @param result - The typed refusal.
+	 * @param native - The store's own failure behind it: it tells a full disk from a damaged room.
+	 */
+	constructor(
+		readonly result: Failure,
+		readonly native?: unknown
+	) {}
 	/** A Refusal is typed data, not an Error. Wherever one surfaces through
 	 * string conversion it must still name its refusal kind, not `[object Object]`. */
 	toString(): string {
@@ -1352,7 +1359,17 @@ function nativeReadReservationBusy(error: unknown): boolean {
 	const busy = (value: unknown): boolean => value instanceof Error && value.message === "NATIVE_READ_RESERVATION_BUSY";
 	return busy(error) || (error instanceof AggregateError && busy(error.cause));
 }
-function requireLaw(value: unknown, kind: CreatorClosedRollbackDataFailureKind = "chain-invalid"): asserts value {
+/**
+ * Refuses the step unless a condition holds.
+ * @param value - The condition.
+ * @param kind - The refusal.
+ * @param answer - What the store answered, when the condition is that it did not refuse.
+ */
+function requireLaw(
+	value: unknown,
+	kind: CreatorClosedRollbackDataFailureKind = "chain-invalid",
+	answer?: unknown
+): asserts value {
 	if (!value) {
 		try {
 			const observer = Reflect.get(globalThis, "__warmProofEvent");
@@ -1361,7 +1378,7 @@ function requireLaw(value: unknown, kind: CreatorClosedRollbackDataFailureKind =
 		} catch {
 			/* Failure observation cannot change the original typed refusal. */
 		}
-		throw new Refusal(failure(kind));
+		throw new Refusal(failure(kind), answer);
 	}
 }
 const abortedGetter = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")?.get;
@@ -1544,7 +1561,7 @@ function snapshotFailure(error: unknown): Failure {
 }
 function snapshotCall<T>(call: () => Promise<T>): Promise<T> {
 	return call().catch((error) => {
-		throw new Refusal(snapshotFailure(error));
+		throw new Refusal(snapshotFailure(error), error);
 	});
 }
 function view(reader: Pick<AheBoundedActiveRead, "generations" | "blobs">, index: number): CreatorTransitionClosure {
@@ -2997,7 +3014,7 @@ async function acquireRecoveryRoleCertificate(
 			"acquireBoundedRecoveryRoleRead"
 		);
 		const acquired = await acquire({ objectId: expectedHead.objectId, limits: AHE_BOUNDED_READ_LIMITS });
-		requireLaw(acquired.ok, "ahe-rejected");
+		requireLaw(acquired.ok, "ahe-rejected", acquired);
 		reader = acquired.value;
 	} else reader = borrowedReader;
 	const parentAvailable =
@@ -4183,7 +4200,7 @@ async function acquireInstalledPromotion(
 		}) as TrustedBlueprintCatalog,
 	});
 	const acquired = await acquire({ objectId: input.expectedHead.objectId, limits: AHE_BOUNDED_READ_LIMITS });
-	requireLaw(acquired.ok, "ahe-rejected");
+	requireLaw(acquired.ok, "ahe-rejected", acquired);
 	const reader = acquired.value;
 	const held: HeldTarget[] = [];
 	let released = false;
@@ -5642,7 +5659,8 @@ async function authenticate(
 					currency.reason === "READ_BUDGET_EXCEEDED" ? "proof-budget-exceeded" : "ahe-rejected",
 					"ahe",
 					currency.reason
-				)
+				),
+				currency
 			);
 	}
 	frame.recoveryTrusts.add(currentTrust);
@@ -10634,17 +10652,17 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(
 		]);
 		if (aheOutcome.status === "rejected") throw aheOutcome.reason;
 		const { acquired } = aheOutcome.value;
-		requireLaw(acquired.ok, "ahe-rejected");
+		requireLaw(acquired.ok, "ahe-rejected", acquired);
 		if ("kind" in acquired.value && acquired.value.kind === "empty") throw unavailable;
 		reader = aheOutcome.value.actual;
 		if (reader === undefined || aheOutcome.value.image === undefined) throw unavailable; // Changed head, generations or blobs.
 		const journal = await journalSource;
-		requireLaw(journal.ok, "anchor-unavailable");
+		requireLaw(journal.ok, "anchor-unavailable", journal);
 		const snapshot = await snapshotSource;
 		const aheImage = aheOutcome.value.image;
 		if (aheImage.status === "rejected") throw aheImage.reason;
 		const ahe = aheImage.value;
-		requireLaw(ahe.ok, "ahe-rejected");
+		requireLaw(ahe.ok, "ahe-rejected", ahe);
 		const { read: readFloor, image: floorImage } = await floorSource;
 		const inventory = await inventorySource;
 		if (
@@ -11138,7 +11156,7 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(
 						"checkCurrent" in capturedReader
 							? await capturedReader.checkCurrent()
 							: await capturedReader.checkCurrency();
-					requireLaw(currency.ok, "ahe-rejected");
+					requireLaw(currency.ok, "ahe-rejected", currency);
 				},
 				async (): Promise<void> => {
 					// Genuine facade methods remain required after facade close.
@@ -11739,7 +11757,7 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 			input.liveJournalStore,
 			"readRetirementImage"
 		)({ objectId: input.objectId });
-		requireLaw(journal.ok, "anchor-unavailable");
+		requireLaw(journal.ok, "anchor-unavailable", journal);
 		const snapshot = await bindMethod<
 			NonNullable<SnapshotRecoveryStore<SnapshotVerificationReceipt>["readRetirementAdmissionImage"]>
 		>(
@@ -11750,7 +11768,7 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 			input.store,
 			"readRetirementAdmissionImage"
 		)(nativeObjectId.value);
-		requireLaw(ahe.ok, "ahe-rejected");
+		requireLaw(ahe.ok, "ahe-rejected", ahe);
 		const floorImage = await bindMethod<
 			(
 				arg: Readonly<{ scope: Readonly<{ objectId: string; pinnedGenesisAnchorDigest: string }> }>
@@ -12731,7 +12749,8 @@ async function acquireClosedData(
 					acquired.reason === "READ_BUDGET_EXCEEDED" ? "proof-budget-exceeded" : "ahe-rejected",
 					"ahe",
 					acquired.reason
-				)
+				),
+				acquired
 			);
 		if ("kind" in acquired.value && acquired.value.kind === "empty") throw new Refusal(failure("ahe-empty"));
 		const admitted =
@@ -12775,7 +12794,7 @@ async function acquireClosedData(
 				state: "Complete",
 			};
 			const completeRecord = digestBlob(encodeGenerationRecordV1(completeGeneration));
-			requireLaw(completeRecord.ok, "ahe-rejected");
+			requireLaw(completeRecord.ok, "ahe-rejected", completeRecord);
 			const previousControl = captureAheRetirementControl(ownedNomination.priorControl);
 			const expectedControl = captureAheRetirementControl({
 				...previousControl,
@@ -13878,7 +13897,7 @@ export function resolveCreatorForwardPromotionSource(
 				);
 			}
 		const current = await forward.checkCurrent();
-		requireLaw(current.ok, "ahe-rejected");
+		requireLaw(current.ok, "ahe-rejected", current);
 		if (forward.wholeFloor === undefined) {
 			const floor = captureCreatorRoomFloor(
 				await input.floorRead({
@@ -32912,7 +32931,7 @@ async function installClosedRetirementSource(
 		}
 		const result = await acquireAhe(objectId);
 		if (!result.ok)
-			throw new Refusal(failure("ahe-rejected", "ahe", `RETIREMENT_COORDINATOR_ACQUIRE:${result.reason}`));
+			throw new Refusal(failure("ahe-rejected", "ahe", `RETIREMENT_COORDINATOR_ACQUIRE:${result.reason}`), result);
 		try {
 			requireLaw(accounting.charge(encodeAheRetirementControl(result.value.control)), "proof-budget-exceeded");
 		} catch (primary) {
@@ -32937,7 +32956,7 @@ async function installClosedRetirementSource(
 			: ordinaryAcquireJournal(request);
 	const journalRead = async (): Promise<LiveJournalRetirementControlRead> => {
 		const result = await acquireJournal({ objectId: input.objectId });
-		requireLaw(result.ok, "anchor-unavailable");
+		requireLaw(result.ok, "anchor-unavailable", result);
 		return result.value;
 	};
 	const acquireFloor = bindMethod<
@@ -33954,7 +33973,7 @@ async function installClosedRetirementSource(
 					"floor-stale"
 				);
 				const result = await read.reclaimBoundedGeneration();
-				requireLaw(result.ok, "ahe-rejected");
+				requireLaw(result.ok, "ahe-rejected", result);
 			});
 		} catch (error) {
 			failed = true;
@@ -34419,7 +34438,7 @@ async function reconcileInheritedSnapshotRecoveryRoles(
 				input.store,
 				"readRetirementControl"
 			)(object.value);
-			requireLaw(control.ok, "ahe-rejected");
+			requireLaw(control.ok, "ahe-rejected", control);
 			const coordinator = control.value?.active?.preparation ?? control.value?.completed;
 			if (pending !== undefined)
 				requireLaw(
@@ -36537,7 +36556,7 @@ async function planRoomRetentionFromLedger(
 			input.liveJournalStore,
 			"readRetirementImage"
 		)({ objectId: input.objectId });
-		requireLaw(journal.ok, "anchor-unavailable");
+		requireLaw(journal.ok, "anchor-unavailable", journal);
 		const snapshotImage = await snapshotCall(() =>
 			bindMethod<NonNullable<SnapshotRecoveryStore<SnapshotVerificationReceipt>["readRetirementImage"]>>(
 				input.snapshotStore,
@@ -36549,7 +36568,7 @@ async function planRoomRetentionFromLedger(
 			"readRetirementControl"
 		)(nativeObject.value);
 		if (!aheControl.ok)
-			throw new Refusal(failure("ahe-rejected", "ahe", `RETIREMENT_SOURCE_CONTROL:${aheControl.reason}`));
+			throw new Refusal(failure("ahe-rejected", "ahe", `RETIREMENT_SOURCE_CONTROL:${aheControl.reason}`), aheControl);
 		const floorImage = await bindMethod<
 			(arg: Readonly<{ scope: typeof floorScope }>) => Promise<ClosedRetirementSource["floorImage"]>
 		>(
@@ -36583,7 +36602,8 @@ async function planRoomRetentionFromLedger(
 					acquired.reason === "READ_BUDGET_EXCEEDED" ? "proof-budget-exceeded" : "ahe-rejected",
 					"ahe",
 					acquired.reason
-				)
+				),
+				acquired
 			);
 		if ("kind" in acquired.value && acquired.value.kind === "empty") throw new Refusal(failure("ahe-empty"));
 		const admitted = (
@@ -37728,7 +37748,7 @@ async function reconcileSnapshotRecoveryRoles(
 				"readRetirementControl"
 			);
 			const control = await readAheControl(nativeObject.value);
-			requireLaw(control.ok, "ahe-rejected");
+			requireLaw(control.ok, "ahe-rejected", control);
 			// A born control carries the actual native incarnation. A pristine
 			// control-less birth retains the original safe held path rather than
 			// replacing incarnation qualification with logical head equality.
@@ -37751,10 +37771,10 @@ async function reconcileSnapshotRecoveryRoles(
 				};
 				const captureImages = async (): Promise<CreatorRetirementImages> => {
 					const journal = await readJournal({ objectId: input.objectId });
-					requireLaw(journal.ok, "anchor-unavailable");
+					requireLaw(journal.ok, "anchor-unavailable", journal);
 					const snapshot = await snapshotCall(() => readSnapshot({ objectId: input.objectId }));
 					const ahe = await readAheControl(nativeObject.value);
-					requireLaw(ahe.ok, "ahe-rejected");
+					requireLaw(ahe.ok, "ahe-rejected", ahe);
 					const floorImage = await readFloor(floorRequest);
 					const inventory = await snapshotCall(() =>
 						inventoryRead({ objectId: input.objectId }, { signal: input.signal })
@@ -38069,7 +38089,7 @@ async function reconcileSnapshotRecoveryRoles(
 					input.store,
 					"readRetirementControl"
 				)(nativeObject.value);
-				if (!ahe.ok) throw new Refusal(failure("ahe-rejected", "ahe", `RETIREMENT_SOURCE_CONTROL:${ahe.reason}`));
+				if (!ahe.ok) throw new Refusal(failure("ahe-rejected", "ahe", `RETIREMENT_SOURCE_CONTROL:${ahe.reason}`), ahe);
 				requireLaw(
 					schedulingFrame.accounting.charge(
 						ahe.value === null ? closedRetirementBytes(null) : encodeAheRetirementControl(ahe.value)
@@ -38159,12 +38179,12 @@ async function reconcileSnapshotRecoveryRoles(
 				input.store,
 				"readRetirementControl"
 			)(nativeObject.value);
-			requireLaw(aheNow.ok, "ahe-rejected");
+			requireLaw(aheNow.ok, "ahe-rejected", aheNow);
 			const journalNow = await bindMethod<NonNullable<DurableLiveJournalStore["readRetirementImage"]>>(
 				input.liveJournalStore,
 				"readRetirementImage"
 			)({ objectId: input.objectId });
-			requireLaw(journalNow.ok, "anchor-unavailable");
+			requireLaw(journalNow.ok, "anchor-unavailable", journalNow);
 			const snapshotNow = await snapshotCall(() =>
 				bindMethod<NonNullable<SnapshotRecoveryStore<SnapshotVerificationReceipt>["readRetirementImage"]>>(
 					input.snapshotStore,
@@ -38257,7 +38277,7 @@ async function reconcileSnapshotRecoveryRoles(
 					"acquireBoundedRecoveryRoleRead"
 				);
 				const complete = await acquire({ objectId: roles.head.objectId, limits: AHE_BOUNDED_READ_LIMITS });
-				requireLaw(complete.ok, "ahe-rejected");
+				requireLaw(complete.ok, "ahe-rejected", complete);
 				let proofFailure: unknown;
 				try {
 					requireLaw(
@@ -38453,7 +38473,8 @@ async function reconcileSnapshotRecoveryRoles(
 							refused.kind,
 							"snapshot",
 							`RECOVERY_NATIVE_RECONCILE:${refused.cause?.reason ?? "unknown"}:${error instanceof Error ? error.message : "native failure"}`
-						)
+						),
+						error
 					);
 				});
 		} catch (error) {
@@ -38593,7 +38614,7 @@ async function reconcileSnapshotRecoveryRoles(
 			input.liveJournalStore,
 			"readRetirementImage"
 		)({ objectId: input.objectId });
-		requireLaw(journal.ok, "anchor-unavailable");
+		requireLaw(journal.ok, "anchor-unavailable", journal);
 		// Native reconstruction is mechanical and remains distinct from the
 		// residual capture. The classifier below authenticates EVERY descriptor.
 		let journalProof: LiveJournalRetirementImageObservation = journal.value;
@@ -38629,7 +38650,7 @@ async function reconcileSnapshotRecoveryRoles(
 			"readRetirementControl"
 		)(summary.head.objectId);
 		if (!aheControl.ok)
-			throw new Refusal(failure("ahe-rejected", "ahe", `RETIREMENT_SOURCE_CONTROL:${aheControl.reason}`));
+			throw new Refusal(failure("ahe-rejected", "ahe", `RETIREMENT_SOURCE_CONTROL:${aheControl.reason}`), aheControl);
 		const journalPlan = journal.value.control?.drain?.plan;
 		const originalJournalP = journalPlan?.baseControl.completed;
 		const coordinatorP = aheControl.value?.active?.preparation ?? aheControl.value?.completed;
@@ -39365,10 +39386,11 @@ export async function reconcileCreatorReceivedSnapshotRecoveryRoles(
 
 function throwCreatorSnapshotRecoveryFailure(error: unknown): never {
 	if (error instanceof Refusal || error instanceof RoleRefusal) {
-		const refusal = new TypeError(
-			`creator snapshot role reconciliation refused: ${error.result.kind}; ${JSON.stringify(error.result)}`,
-			{ cause: error.result }
-		);
+		const message = `creator snapshot role reconciliation refused: ${error.result.kind}; ${JSON.stringify(error.result)}`;
+		const refusal = new TypeError(message, { cause: error.result });
+		// Not an AggregateError: to the owner of the maintenance that is a release that failed, for good.
+		if (error instanceof Refusal && error.native !== undefined)
+			Object.defineProperty(refusal, "errors", { enumerable: false, value: Object.freeze([error.native]) });
 		// Keep the same typed cause and originating callsite for both the public
 		// one-shot request and the finite live maintenance job.
 		if (error instanceof Refusal && error.diagnosticStack !== undefined)
@@ -39573,10 +39595,10 @@ async function prepareSpeculativeSnapshotRecoveryRoles(
 		};
 		const captureImages = async (): Promise<CreatorRetirementImages> => {
 			const journal = await readJournal({ objectId: input.objectId });
-			requireLaw(journal.ok, "anchor-unavailable");
+			requireLaw(journal.ok, "anchor-unavailable", journal);
 			const snapshot = await snapshotCall(() => readSnapshot({ objectId: input.objectId }));
 			const ahe = await readAheControl(nativeObject.value);
-			requireLaw(ahe.ok, "ahe-rejected");
+			requireLaw(ahe.ok, "ahe-rejected", ahe);
 			const floorImage = await readFloor(floorRequest);
 			const inventory = await snapshotCall(() => inventoryRead({ objectId: input.objectId }, { signal: input.signal }));
 			return { journal: journal.value, snapshot, ahe: ahe.value, floorImage, inventory };
@@ -40709,7 +40731,8 @@ async function commitSpeculativeSnapshotRecoveryRoles(
 								refused.kind,
 								"snapshot",
 								`RECOVERY_NATIVE_RECONCILE:${refused.cause?.reason ?? "unknown"}:${error instanceof Error ? error.message : "native failure"}`
-							)
+							),
+							error
 						);
 					});
 				} catch (error) {

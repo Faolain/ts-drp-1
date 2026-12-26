@@ -86,6 +86,7 @@ import { hasExpectedPhysicalSchema, SCHEMA } from "./schema-sqlite.js";
 import { sqliteFilename } from "./sqlite-filename.js";
 import { connectionRevision, HeldRevision, RevisionReadMemo, sameReadResult } from "./sqlite-revision.js";
 import { cachedStatement } from "./sqlite-statement-cache.js";
+import { enterWalMode } from "./sqlite-wal.js";
 
 export type SqliteMutationOperation = Exclude<
 	StorageAdapterCommand["kind"],
@@ -129,6 +130,30 @@ const STRICT_CAPABILITIES: Readonly<StoreCapabilities> = Object.freeze({
 });
 
 type DatabaseRow = Record<string, unknown>;
+
+// The capability by which every durable store stages a whole generation in one transaction.
+const AHE_STAGED_GENERATION_BATCH_SYMBOL: unique symbol = Symbol.for(
+	"ts-drp.storage-browser.aheCommitStagedGenerationBatch"
+);
+
+type AheStagedGenerationStep = "beginGeneration" | "putCachedBlob" | "promoteReference" | "completeGeneration";
+
+interface AheStagedGenerationBatchInput {
+	readonly objectId: StorageObjectId;
+	readonly generationId: GenerationId;
+	readonly baseExpectedHead?: ExpectedHead;
+	readonly closure?: readonly GenerationRef[];
+	readonly blobs: readonly Readonly<{ digest: BlobDigest; bytes: Uint8Array }>[];
+	readonly promotedDigests: readonly BlobDigest[];
+}
+
+type AheStagedGenerationBatchResult =
+	| Readonly<{
+			ok: true;
+			value: Readonly<{ generation: GenerationRecord; stepResults: readonly StoreResult<unknown>[] }>;
+	  }>
+	| (Extract<StoreResult<never>, { ok: false }> &
+			Readonly<{ failedStepKind?: AheStagedGenerationStep; failedStepIndex?: number }>);
 
 type HeldAheRetirementAdmissionImage = Readonly<{
 	lease: NonNullable<ReturnType<SqliteNativeReadReservationOwner["current"]>>;
@@ -1071,11 +1096,80 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 		return this.#afterWriterFree(() => this.execute(value));
 	}
 
+	/**
+	 * Stages one whole generation in a single transaction, as the browser stores do: a crash leaves either nothing of
+	 * it or the Complete generation, never a half staged one.
+	 * @param input - The generation's scope, its base head and closure (left out when it is staged already), its new
+	 * blobs and the digests to promote.
+	 * @returns The completed generation and each step's result, or the failing step's refusal.
+	 */
+	[AHE_STAGED_GENERATION_BATCH_SYMBOL](input: AheStagedGenerationBatchInput): Promise<AheStagedGenerationBatchResult> {
+		const scope = { objectId: input.objectId, generationId: input.generationId };
+		const steps: { kind: AheStagedGenerationStep; index: number; prepared: PreparedStorageAdapterCommand }[] = [];
+		const commands: (readonly [AheStagedGenerationStep, number, object])[] = [
+			...(input.baseExpectedHead === undefined && input.closure === undefined
+				? []
+				: [
+						[
+							"beginGeneration",
+							0,
+							{ ...scope, baseExpectedHead: input.baseExpectedHead, closure: input.closure },
+						] as const,
+					]),
+			...input.blobs.map(({ digest, bytes }, index) => ["putCachedBlob", index, { ...scope, digest, bytes }] as const),
+			...input.promotedDigests.map((digest, index) => ["promoteReference", index, { ...scope, digest }] as const),
+			["completeGeneration", 0, scope],
+		];
+		for (const [kind, index, command] of commands) {
+			const prepared = prepareStorageAdapterCommand(commandWithKind(kind, command));
+			if (!prepared.ok) return Promise.resolve({ ...prepared, failedStepKind: kind, failedStepIndex: index });
+			steps.push({ kind, index, prepared: prepared.value });
+		}
+		return afterBackgroundSlice(() => {
+			if (this.closed) return Promise.resolve({ ok: false, reason: "STORE_CLOSED" } as const);
+			if (this.poisoned) return Promise.resolve({ ok: false, reason: "STORE_POISONED" } as const);
+			let failed: (typeof steps)[number] | undefined;
+			return this.#afterWriterFree(() => {
+				const result = this.executeAll(
+					steps.map(({ prepared }) => prepared),
+					(index) => (failed = steps[index])
+				);
+				if (!result.ok) return result;
+				return {
+					ok: true,
+					value: Object.freeze({
+						generation: result.value.at(-1)?.value as GenerationRecord,
+						stepResults: Object.freeze(result.value),
+					}),
+				};
+			}).then((result) =>
+				result.ok || failed === undefined
+					? result
+					: { ...result, failedStepKind: failed.kind, failedStepIndex: failed.index }
+			);
+		});
+	}
+
 	private execute(prepared: PreparedStorageAdapterCommand): StoreResult<unknown> {
-		const operation = prepared.command.kind;
-		const mutation = isMutation(operation);
+		const result = this.executeAll([prepared]);
+		return result.ok ? (result.value[0] as StoreResult<unknown>) : result;
+	}
+
+	/**
+	 * Runs commands of one object in one transaction: all of them, or none.
+	 * @param commands - The commands, in order.
+	 * @param onRefused - Told which command was refused.
+	 * @returns Each command's result, or the first refusal.
+	 */
+	private executeAll(
+		commands: readonly PreparedStorageAdapterCommand[],
+		onRefused?: (index: number) => void
+	): StoreResult<Extract<StoreResult<unknown>, { ok: true }>[]> {
+		const prepared = commands[0] as PreparedStorageAdapterCommand;
+		const operations = commands.map(({ command }) => command.kind as SqliteMutationOperation);
+		const mutation = operations.some(isMutation);
 		let transactionActive = false;
-		let result: StoreResult<unknown>;
+		const results: Extract<StoreResult<unknown>, { ok: true }>[] = [];
 		try {
 			if (mutation) {
 				this.#heldRevision.drop();
@@ -1105,7 +1199,7 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 				}
 				const recovered = this.ensureCertificate(
 					prepared.command.objectId,
-					operation === "completeGeneration" || operation === "swapHead"
+					operations.some((operation) => operation === "completeGeneration" || operation === "swapHead")
 				);
 				if (!recovered.ok) {
 					this.poisoned = true;
@@ -1114,31 +1208,33 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 					return recovered;
 				}
 			}
-			const facts = this.loadFacts(prepared);
-			let evaluation = evaluateStorageAdapterCommand(prepared, facts);
-			if (prepared.command.kind === "completeGeneration" || prepared.command.kind === "swapHead") {
-				if (!evaluation.result.ok && evaluation.result.reason !== "INVALID_ARGUMENT") {
-					this.connection.exec("ROLLBACK");
-					transactionActive = false;
-					return evaluation.result;
+			for (const [index, step] of commands.entries()) {
+				const { command } = step;
+				const facts = this.loadFacts(step);
+				let evaluation = evaluateStorageAdapterCommand(step, facts);
+				let refused: Extract<StoreResult<unknown>, { ok: false }> | undefined;
+				if (command.kind === "completeGeneration" || command.kind === "swapHead") {
+					if (!evaluation.result.ok && evaluation.result.reason !== "INVALID_ARGUMENT") refused = evaluation.result;
+					else {
+						const authorization = this.verifyCandidate(command.objectId, command.generationId, facts);
+						if (authorization?.ok === true)
+							evaluation = evaluateStorageAdapterCommand(step, facts, authorization.value);
+						else refused = authorization ?? { ok: false, reason: "INVALID_ARGUMENT" };
+					}
 				}
-				const authorization = this.verifyCandidate(prepared.command.objectId, prepared.command.generationId, facts);
-				if (authorization === undefined || !authorization.ok) {
-					this.connection.exec("ROLLBACK");
-					transactionActive = false;
-					return authorization ?? { ok: false, reason: "INVALID_ARGUMENT" };
+				if (refused === undefined && !evaluation.result.ok) refused = evaluation.result;
+				if (refused !== undefined || !evaluation.result.ok) {
+					if (transactionActive) {
+						this.connection.exec("ROLLBACK");
+						transactionActive = false;
+					}
+					onRefused?.(index);
+					return refused as Extract<StoreResult<unknown>, { ok: false }>;
 				}
-				evaluation = evaluateStorageAdapterCommand(prepared, facts, authorization.value);
-			}
-			if (!evaluation.result.ok) {
-				if (transactionActive) {
-					this.connection.exec("ROLLBACK");
-					transactionActive = false;
-				}
-				return evaluation.result;
+				if (mutation) this.applyWrites(evaluation, command.kind as SqliteMutationOperation);
+				results.push(evaluation.result);
 			}
 			if (mutation) {
-				this.applyWrites(evaluation, operation);
 				if (!("objectId" in prepared.command)) throw new Error("mutation command lacks object scope");
 				const control = this.readControl(prepared.command.objectId);
 				const advanced = advanceNodeRetirementControl(this.connection, control);
@@ -1148,19 +1244,16 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 					this.latchBoundedFailure(advanced);
 					return advanced;
 				}
-				if (this.crashObserver === undefined) {
-					if (operation === "beginGeneration") this.fault?.({ operation, edge: "before-commit" });
-				} else {
-					this.crashObserver({ operation, edge: "before-commit" });
-				}
+				for (const operation of operations)
+					if (this.crashObserver !== undefined) this.crashObserver({ operation, edge: "before-commit" });
+					else if (operation === "beginGeneration") this.fault?.({ operation, edge: "before-commit" });
 			}
 			if (transactionActive) {
 				this.connection.exec("COMMIT");
 				transactionActive = false;
 			}
-			result = evaluation.result;
-			if (mutation && operation === "swapHead" && result.ok) {
-				const swap = result.value as Readonly<{ head: PresentHead }>;
+			if (prepared.command.kind === "swapHead") {
+				const swap = results[0]?.value as Readonly<{ head: PresentHead }>;
 				this.recoveryCertificates.set(prepared.command.objectId, headFingerprint(swap.head));
 			}
 		} catch (cause) {
@@ -1178,8 +1271,8 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 				? { ok: false, reason: "SUBSTRATE_FAILURE", cause }
 				: { ok: false, reason: persistedReason };
 		}
-		if (mutation) this.crashObserver?.({ operation, edge: "after-commit" });
-		return result;
+		if (mutation) for (const operation of operations) this.crashObserver?.({ operation, edge: "after-commit" });
+		return { ok: true, value: results };
 	}
 
 	private loadFacts(prepared: PreparedStorageAdapterCommand): readonly StorageAdapterFact[] {
@@ -1605,7 +1698,6 @@ function requireOneChange(changes: number | bigint, label: string): void {
 }
 
 function configureConnection(connection: DatabaseSync, initialization: "create" | "reopen" = "create"): void {
-	connection.exec("PRAGMA busy_timeout = 1000");
 	connection.exec("PRAGMA foreign_keys = ON");
 	if (initialization === "reopen") {
 		if (
@@ -1624,22 +1716,20 @@ function configureConnection(connection: DatabaseSync, initialization: "create" 
 		).get() as DatabaseRow
 	).count;
 	if (Number(tableCount) - nativeLocalSessionSchemaExtraRows(connection) === 0) {
-		if (Number(Object.values(cachedStatement(connection, "PRAGMA user_version").get() ?? {})[0]) !== 0)
-			throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
 		connection.exec("BEGIN IMMEDIATE");
 		try {
 			const nativeTableCount = cachedStatement(
 				connection,
 				"SELECT count(*) AS count FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
 			).get() as DatabaseRow;
-			if (
-				Number(nativeTableCount.count) - nativeLocalSessionSchemaExtraRows(connection) !== 0 ||
-				Number(Object.values(cachedStatement(connection, "PRAGMA user_version").get() ?? {})[0]) !== 0
-			)
-				throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
-			connection.exec(SCHEMA);
-			connection.exec("PRAGMA user_version = 2");
-			if (!hasExpectedPhysicalSchema(connection)) throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
+			// Another process may have created the schema first; the checks below cover its result.
+			if (Number(nativeTableCount.count) - nativeLocalSessionSchemaExtraRows(connection) === 0) {
+				if (Number(Object.values(cachedStatement(connection, "PRAGMA user_version").get() ?? {})[0]) !== 0)
+					throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
+				connection.exec(SCHEMA);
+				connection.exec("PRAGMA user_version = 2");
+				if (!hasExpectedPhysicalSchema(connection)) throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
+			}
 			connection.exec("COMMIT");
 		} catch (error) {
 			try {
@@ -1654,15 +1744,15 @@ function configureConnection(connection: DatabaseSync, initialization: "create" 
 	if (version === 0 && hasExpectedPhysicalSchema(connection, 0)) {
 		connection.exec("BEGIN IMMEDIATE");
 		try {
-			if (
-				!hasExpectedPhysicalSchema(connection, 0) ||
-				Number(Object.values(cachedStatement(connection, "PRAGMA user_version").get() ?? {})[0]) !== 0
-			)
-				throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
-			connection.exec(
-				"CREATE TABLE retirement_controls(object_id TEXT PRIMARY KEY, record BLOB NOT NULL) WITHOUT ROWID"
-			);
-			connection.exec("PRAGMA user_version = 2");
+			const lockedVersion = Number(Object.values(cachedStatement(connection, "PRAGMA user_version").get() ?? {})[0]);
+			if (lockedVersion !== 2) {
+				if (lockedVersion !== 0 || !hasExpectedPhysicalSchema(connection, 0))
+					throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
+				connection.exec(
+					"CREATE TABLE retirement_controls(object_id TEXT PRIMARY KEY, record BLOB NOT NULL) WITHOUT ROWID"
+				);
+				connection.exec("PRAGMA user_version = 2");
+			}
 			if (!hasExpectedPhysicalSchema(connection)) throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
 			connection.exec("COMMIT");
 		} catch (cause) {
@@ -1677,12 +1767,14 @@ function configureConnection(connection: DatabaseSync, initialization: "create" 
 	if (version === 1) {
 		connection.exec("BEGIN IMMEDIATE");
 		try {
-			if (
-				!hasExpectedPhysicalSchema(connection, 1) ||
-				cachedStatement(connection, "SELECT 1 FROM retirement_controls LIMIT 1").get() !== undefined
-			)
-				throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
-			connection.exec("PRAGMA user_version = 2");
+			if (Number(Object.values(cachedStatement(connection, "PRAGMA user_version").get() ?? {})[0]) !== 2) {
+				if (
+					!hasExpectedPhysicalSchema(connection, 1) ||
+					cachedStatement(connection, "SELECT 1 FROM retirement_controls LIMIT 1").get() !== undefined
+				)
+					throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
+				connection.exec("PRAGMA user_version = 2");
+			}
 			if (!hasExpectedPhysicalSchema(connection)) throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
 			connection.exec("COMMIT");
 		} catch (cause) {
@@ -1697,7 +1789,7 @@ function configureConnection(connection: DatabaseSync, initialization: "create" 
 	if (Number(Object.values(cachedStatement(connection, "PRAGMA user_version").get() ?? {})[0]) !== 2)
 		throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
 	if (!hasExpectedPhysicalSchema(connection)) throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
-	connection.exec("PRAGMA journal_mode = WAL");
+	enterWalMode(connection);
 	connection.exec("PRAGMA synchronous = FULL");
 }
 
@@ -1752,6 +1844,8 @@ export function createInstrumentedSqliteScaffold(
 	session?.assertCurrent();
 	const connection = new DatabaseSync(sqliteFilename(options.filename, options.initialization));
 	try {
+		// Before the first statement that reads the file: another process may be opening it for the first time.
+		connection.exec("PRAGMA busy_timeout = 1000");
 		enforceNativeLocalSessionFile(connection, options.filename, session, options.initialization !== "reopen");
 		configureConnection(connection, options.initialization);
 	} catch (error) {

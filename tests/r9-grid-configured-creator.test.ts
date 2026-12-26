@@ -212,7 +212,15 @@ it("reports close failure only after all retained source work has joined", async
 	} as unknown as V3RoomSession;
 	const redirect = probe.inputs[0]?.onMigrationTarget;
 	if (redirect === undefined) throw new Error("migration target callback is absent");
-	redirect(target, `close-creator:${"e".repeat(32)}`);
+	redirect(target, `close-creator:${"e".repeat(32)}`, {
+		objectId: sender.snapshot().zoneId,
+		authority: () => null,
+		connectedPeers: () => [],
+		currencyStatement: () => {
+			throw new Error("a zone moved in its first epoch is not served");
+		},
+		exportCreatorSuccessor: () => Promise.reject(new Error("a zone moved in its first epoch is not served")),
+	});
 	let finished = false;
 	const closing = sender.close();
 	const outcome = closing.catch((error) => {

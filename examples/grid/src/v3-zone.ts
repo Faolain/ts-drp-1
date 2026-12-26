@@ -9,6 +9,7 @@ import {
 	emptyHostMigrationState,
 	type HostMigrationState,
 	openV3RoomHostMigration,
+	openV3RoomMigrationSourceDelivery,
 	openV3RoomSuccessorDelivery,
 	prepareV3RoomPlayerDatabase,
 	type V3RoomAcceptedOperation,
@@ -23,6 +24,7 @@ import {
 	type V3RoomRolloverHooks,
 	type V3RoomRolloverPolicy,
 	type V3RoomSession,
+	v3RoomStorageNotice,
 	type V3RoomSuccessorDelivery,
 } from "@ts-drp/example-v3-room";
 import type { DRPNode } from "@ts-drp/node";
@@ -298,6 +300,8 @@ export interface ZoneSnapshot {
 	/** The trades the zone still keeps (its latest GRID_ZONE_TRADES_KEPT), not every trade ever made. */
 	readonly outcomeCount: number;
 	readonly outcomeContext: OutcomeContext | null;
+	/** What to say while changes cannot be saved, here or by the host. */
+	readonly storageNotice: string | null;
 	readonly ready: boolean;
 	readonly rawTransport: Readonly<{
 		readonly authenticatedConnectionLosses: number;
@@ -575,6 +579,12 @@ export function createV3ZoneApi(
 	let closing: Promise<void> | undefined;
 	let opening: Promise<void> | undefined;
 	const retainedSourceBridges = new Set<Awaited<ReturnType<typeof createV3RoomSession<ZoneProjection>>>>();
+	// The creator's deliveries of the zones it moved on from.
+	const sourceDeliveries = new Set<V3RoomSuccessorDelivery>();
+	const closeSourceDeliveries = (): void => {
+		for (const served of sourceDeliveries) served.close();
+		sourceDeliveries.clear();
+	};
 	const clearAoiProjection = (): void => {
 		for (const state of aoiReceivers.values()) clearTimeout(state.expiryTimer);
 		aoiPopulations.clear();
@@ -784,6 +794,7 @@ export function createV3ZoneApi(
 			localRoles: aclView.localRoles,
 			outcomeCount: projection.outcomes.length,
 			outcomeContext,
+			storageNotice: v3RoomStorageNotice(room, delivery) ?? null,
 			ready: isReady(),
 			rawTransport: Object.freeze({
 				authenticatedConnectionLosses: raw?.authenticatedConnectionLosses ?? 0,
@@ -968,6 +979,7 @@ export function createV3ZoneApi(
 					onRefused: (error) => console.warn("v3 zone successor offer was refused", error),
 					// A successor the room adopted outside the policy (its own close retry) is published on a member's pull.
 					onMemberBehind: () => void rollover?.publishCurrent(),
+					onCreatorStorage: () => emit(),
 				});
 			delivery = openDelivery(selectedZoneId);
 			// Only the creator, which holds the finality signer, seals.
@@ -1057,12 +1069,19 @@ export function createV3ZoneApi(
 				onAcceptedVertex: (vertex) => rollover?.observe(vertex),
 				// A hot Writer's move refused at the creator's capacity: seal now, it lands in the successor.
 				onIngressCapacityRefusal: (reason) => rollover?.refused(reason),
-				onMigrationTarget: (target, targetObjectId): void => {
+				onMigrationTarget: (target, targetObjectId, source): void => {
 					redirectedDuringOpen = target;
 					if (sourceRoom !== undefined) retainedSourceBridges.add(sourceRoom);
 					room = target;
 					zoneId = targetObjectId;
 					delivery?.close();
+					// Members still behind the source's last epoch are led to its end, where the move is.
+					if (creatorFinalitySigner !== undefined) {
+						const served = openV3RoomMigrationSourceDelivery(node, source, (error) =>
+							console.warn("v3 zone could not serve the moved zone's last epoch; it is retried", error)
+						);
+						if (served !== undefined) sourceDeliveries.add(served);
+					}
 					const followed = openDelivery(targetObjectId);
 					delivery = followed;
 					followed.bind(target);
@@ -1078,6 +1097,7 @@ export function createV3ZoneApi(
 						policyBound = true;
 					}
 					for (const operation of kept) void policy.issue(operation).catch(() => undefined);
+					target.onHistoryStorage?.(() => emit());
 					tradeIntent = undefined;
 					recoveredTradeIntent = false;
 					ephemeral?.close();
@@ -1134,6 +1154,7 @@ export function createV3ZoneApi(
 			sourceRoom = opened;
 			// A redirect during the open bound these to the target instead.
 			if (!policyBound) rollover.bind(opened);
+			opened.onHistoryStorage?.(() => emit());
 			if (redirectedDuringOpen === undefined) delivery?.bind(opened);
 			if (redirectedDuringOpen !== undefined) retainedSourceBridges.add(opened);
 			if (closeRequested) throw new Error("v3 zone closed during open");
@@ -1170,6 +1191,7 @@ export function createV3ZoneApi(
 			rollover = undefined;
 			delivery?.close();
 			delivery = undefined;
+			closeSourceDeliveries();
 			await Promise.allSettled([opened?.close(), redirectedDuringOpen?.close()]);
 			resetZoneState();
 			throw error;
@@ -1408,6 +1430,7 @@ export function createV3ZoneApi(
 				rollover = undefined;
 				delivery?.close();
 				delivery = undefined;
+				closeSourceDeliveries();
 				room = undefined;
 				ephemeral = undefined;
 				resetZoneState();

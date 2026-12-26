@@ -576,8 +576,11 @@ export function readCreatorCloseSigningFramesForSizing(
 	}
 }
 
-function failure(reason: string): Readonly<{ ok: false; reason: string }> {
-	return Object.freeze({ ok: false as const, reason });
+function failure(reason: string, cause?: unknown): Readonly<{ ok: false; reason: string }> {
+	const refusal = { ok: false as const, reason };
+	// The store's own failure stays reachable for diagnosis; the refusal's shape is unchanged.
+	if (cause !== undefined) Object.defineProperty(refusal, "cause", { enumerable: false, value: cause });
+	return Object.freeze(refusal);
 }
 
 function plainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -1389,19 +1392,19 @@ async function persistEvidence(
 	state: ActorState,
 	record: CreatorCloseEvidenceRecord,
 	expectedPhase: CreatorCloseEvidencePhase | null
-): Promise<string | undefined> {
+): Promise<Readonly<{ ok: false; reason: string }> | undefined> {
 	try {
 		const result = await state.evidence.put(record, expectedPhase);
 		if (!result.ok) {
 			state.terminalReason = result.reason;
-			return result.reason;
+			return failure(result.reason, result);
 		}
 		state.evidenceRecord = copyCreatorCloseEvidenceRecord(record);
 		state.phase = record.phase;
 		return undefined;
-	} catch {
+	} catch (error) {
 		state.terminalReason = "AMBIGUOUS_OUTCOME";
-		return "AMBIGUOUS_OUTCOME";
+		return failure("AMBIGUOUS_OUTCOME", error);
 	}
 }
 
@@ -1537,7 +1540,10 @@ async function runClose(
 						state.terminalReason =
 							batched.reason === "AMBIGUOUS_STORAGE_OUTCOME" ? "AMBIGUOUS_OUTCOME" : batched.reason;
 					}
-					return failure(batched.reason === "AMBIGUOUS_STORAGE_OUTCOME" ? "AMBIGUOUS_OUTCOME" : batched.reason);
+					return failure(
+						batched.reason === "AMBIGUOUS_STORAGE_OUTCOME" ? "AMBIGUOUS_OUTCOME" : batched.reason,
+						batched
+					);
 				}
 				state.evidenceRecord = copyCreatorCloseEvidenceRecord(batched.evidenceRecord);
 				state.phase = "finalized";
@@ -1573,7 +1579,7 @@ async function runClose(
 				valueDigest: preparedClose.valueDigest,
 			});
 			const evidenceFailure = await persistEvidence(state, record, null);
-			if (evidenceFailure !== undefined) return failure(evidenceFailure);
+			if (evidenceFailure !== undefined) return evidenceFailure;
 			emit(state, "close_evidence_committed");
 			await closePhaseBoundary();
 		} else if (
@@ -1606,12 +1612,12 @@ async function runClose(
 				phase: "prepare",
 				round: 0,
 			});
-			if (!voted.ok) return failure(voted.reason);
+			if (!voted.ok) return failure(voted.reason, voted);
 			prepareCarrier = voted.stored;
 			voterStatus = voter.status();
 			record = nextRecord(record, { phase: "prepare-voted", revision: 1 });
 			const evidenceFailure = await persistEvidence(state, record, state.evidenceRecord?.phase ?? null);
-			if (evidenceFailure !== undefined) return failure(evidenceFailure);
+			if (evidenceFailure !== undefined) return evidenceFailure;
 			emit(state, "prepare_vote_committed");
 			await closePhaseBoundary();
 		}
@@ -1626,12 +1632,15 @@ async function runClose(
 			prepareQcBytes = q1QcBytes(prepareCarrier);
 			const persisted = await voter.persistQc({ exactCanonicalQcBytes: prepareQcBytes });
 			if (!plainRecord(persisted) || persisted.ok !== true) {
-				return failure(plainRecord(persisted) && typeof persisted.reason === "string" ? persisted.reason : "QC_FAILED");
+				return failure(
+					plainRecord(persisted) && typeof persisted.reason === "string" ? persisted.reason : "QC_FAILED",
+					persisted
+				);
 			}
 			voterStatus = voter.status();
 			record = nextRecord(record, { phase: "prepared", prepareQcBytes, revision: 2 });
 			const evidenceFailure = await persistEvidence(state, record, state.evidenceRecord?.phase ?? null);
-			if (evidenceFailure !== undefined) return failure(evidenceFailure);
+			if (evidenceFailure !== undefined) return evidenceFailure;
 			emit(state, "prepare_qc_committed");
 			await closePhaseBoundary();
 		} else {
@@ -1647,12 +1656,12 @@ async function runClose(
 				phase: "commit",
 				round: 0,
 			});
-			if (!voted.ok) return failure(voted.reason);
+			if (!voted.ok) return failure(voted.reason, voted);
 			commitCarrier = voted.stored;
 			voterStatus = voter.status();
 			record = nextRecord(record, { phase: "commit-voted", prepareQcBytes, revision: 3 });
 			const evidenceFailure = await persistEvidence(state, record, state.evidenceRecord?.phase ?? null);
-			if (evidenceFailure !== undefined) return failure(evidenceFailure);
+			if (evidenceFailure !== undefined) return evidenceFailure;
 			emit(state, "commit_vote_committed");
 			await closePhaseBoundary();
 		}
@@ -1667,12 +1676,15 @@ async function runClose(
 			commitQcBytes = q1QcBytes(commitCarrier);
 			const persisted = await voter.persistQc({ exactCanonicalQcBytes: commitQcBytes });
 			if (!plainRecord(persisted) || persisted.ok !== true) {
-				return failure(plainRecord(persisted) && typeof persisted.reason === "string" ? persisted.reason : "QC_FAILED");
+				return failure(
+					plainRecord(persisted) && typeof persisted.reason === "string" ? persisted.reason : "QC_FAILED",
+					persisted
+				);
 			}
 			voterStatus = voter.status();
 			record = nextRecord(record, { commitQcBytes, phase: "commit-qc-committed", revision: 4 });
 			const evidenceFailure = await persistEvidence(state, record, state.evidenceRecord?.phase ?? null);
-			if (evidenceFailure !== undefined) return failure(evidenceFailure);
+			if (evidenceFailure !== undefined) return evidenceFailure;
 			emit(state, "commit_qc_committed");
 			await closePhaseBoundary();
 		} else if (commitQcBytes === null) {
@@ -1716,7 +1728,7 @@ async function runClose(
 			trustBytes = completed.exactCanonicalTrustStateRecordBytes;
 			record = nextRecord(record, { commitQcBytes, phase: "finalized", prepareQcBytes, revision: 4, trustBytes });
 			const evidenceFailure = await persistEvidence(state, record, state.evidenceRecord?.phase ?? null);
-			if (evidenceFailure !== undefined) return failure(evidenceFailure);
+			if (evidenceFailure !== undefined) return evidenceFailure;
 			emit(state, "successor_completed");
 			await closePhaseBoundary();
 		}
@@ -1739,7 +1751,7 @@ async function runClose(
 	} catch (cause) {
 		if (cause instanceof SigningAdmissionRefusal) return failure(cause.reason);
 		state.terminalReason = "AMBIGUOUS_OUTCOME";
-		return failure("AMBIGUOUS_OUTCOME");
+		return failure("AMBIGUOUS_OUTCOME", cause);
 	}
 }
 
@@ -2023,7 +2035,8 @@ async function createCreatorNativeActor(
 				return Object.freeze({
 					evidenceRevision: owned.voter?.status().revision ?? owned.evidenceRecord?.revision ?? 0,
 					phase: owned.stopped ? "stopped" : owned.phase,
-					terminal: owned.terminalReason !== null,
+					// A voter that does not know whether its last vote was saved never votes again.
+					terminal: owned.terminalReason !== null || owned.voter?.status().terminal === true,
 				});
 			},
 			async stop(this: CreatorActor) {

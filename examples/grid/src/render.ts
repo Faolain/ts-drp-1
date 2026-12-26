@@ -139,6 +139,7 @@ export function renderZone(snapshot: ZoneSnapshot): void {
 		"objectPeers",
 		snapshot.ready ? `Members: ${JSON.stringify(snapshot.transportPeerAuthors.map(({ peerId }) => peerId))}` : ""
 	);
+	setText("storageNotice", snapshot.storageNotice ?? "");
 	const copy = document.getElementById("copyGridId");
 	if (copy instanceof HTMLButtonElement) copy.style.display = snapshot.ready ? "inline" : "none";
 	renderFabric(snapshot);

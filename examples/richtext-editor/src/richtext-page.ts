@@ -10,6 +10,7 @@
 import { type HostMigrationState, showV3RoomNoDirectConnectionNotice } from "@ts-drp/example-v3-room";
 import type { RoomWorkerEphemeralFrame, RoomWorkerEphemeralPublishInput } from "@ts-drp/room-worker";
 
+import { newAuthorSeqFloor } from "./author-seq";
 import { codeMirrorSurface, prosemirrorSurface } from "./native-editors";
 import type { ArchivedEpochReadResult } from "./richtext-archive";
 import { createRichTextSurface, type LocalSelectionRange } from "./richtext-editor-surface";
@@ -219,6 +220,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	const copyInviteBtn = requiredEl<HTMLButtonElement>("copyInviteBtn");
 	const joinInviteInput = requiredEl<HTMLTextAreaElement>("joinInviteInput");
 	const joinRoomBtn = requiredEl<HTMLButtonElement>("joinRoomBtn");
+	const storageNotice = requiredEl<HTMLDivElement>("storageNotice");
 	const statusBanner = requiredEl<HTMLDivElement>("statusBanner");
 
 	const editorEl = requiredEl<HTMLDivElement>("editorSurface");
@@ -347,12 +349,11 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	};
 
 	let optimisticState = currentSnap.richTextState;
-	let optimisticEpoch = currentSnap.epoch;
-	let optimisticSeq = deriveNextAuthorSeq(optimisticState, currentSnap.localAuthor);
+	const authorSeqFloor = newAuthorSeqFloor();
+	// Never goes back, also not when an epoch change takes the numbers out of the document (richtext-room.ts).
+	let optimisticSeq = authorSeqFloor;
 
 	const syncOptimisticState = (snap: RichTextRoomSnapshot): void => {
-		const sameEpoch = snap.epoch === optimisticEpoch;
-		optimisticEpoch = snap.epoch;
 		let nextState = snap.richTextState;
 		if (pendingOptimisticBatches.size > 0) {
 			for (const batch of pendingOptimisticBatches) {
@@ -369,7 +370,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 			}
 		}
 		optimisticState = nextState;
-		optimisticSeq = Math.max(sameEpoch ? optimisticSeq : 0, deriveNextAuthorSeq(nextState, snap.localAuthor));
+		optimisticSeq = Math.max(optimisticSeq, deriveNextAuthorSeq(nextState, snap.localAuthor));
 	};
 
 	const renderEditorView = (): void => {
@@ -437,6 +438,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 		? native({
 				editorEl,
 				author: currentSnap.localAuthor,
+				initialSeq: authorSeqFloor,
 				ready: writable,
 				onSelectionChange: publishSelectionCursor,
 				commit(ops, state, nextSeq) {
@@ -575,6 +577,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	};
 
 	const renderHud = (): void => {
+		storageNotice.textContent = currentSnap.storageNotice ?? "";
 		roleBadge.textContent = currentSnap.role.toUpperCase();
 		storageBadge.textContent = currentSnap.storageBackend;
 		peerIdValue.textContent = shortId(currentSnap.localPeerId);
