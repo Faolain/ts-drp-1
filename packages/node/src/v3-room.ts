@@ -11637,26 +11637,36 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (terminalFailure !== undefined) throw terminalFailure;
 		if (closed || activeHandle !== plane) throw new TypeError("v3 room ordinary readiness owner changed");
 	};
+	const recipientRetirementResumeRequested = (): boolean =>
+		input.creatorFinalitySigner === undefined &&
+		activeHandle !== undefined &&
+		creatorRecipientRetirementResumeRequested(activeHandle);
+	// A member's plane that opened with a retirement to resume refuses every new row until that is done, the
+	// drain's own (an author fence, a replacement) too: the resume below comes first then, and drains after it.
+	const drainAfterResume = input.receiveOnly !== true && recipientRetirementResumeRequested();
+	const drainAtStartup = async (): Promise<void> => {
+		if (!(settlementProfile === "none" && sourceMaterial === undefined && selectRoomStartup() !== "successor")) {
+			await waitForRetainedBootstrap();
+			if (terminalFailure !== undefined) throw terminalFailure;
+			if (settlementProfile !== "v1") {
+				await publishAccepted();
+			}
+			await drainRebaseOutbox(settlementProfile === "v1" ? "after-readiness" : "immediate");
+		}
+		await prepareCurrentCreatorOrdinaryReadiness();
+		// Settlement (decision row 51): every publication waits for a subscriber
+		// on the topic inside the plane's FIFO (network node.ts waitForSubscriber), so
+		// readiness is prepared on the local drain's postimage first. Then every accepted
+		// row is published in author-sequence order before the barrier resolves.
+		if (settlementProfile === "v1") {
+			await publishAccepted();
+		}
+	};
 	const rebasePromise = input.receiveOnly
 		? Promise.resolve()
 		: enqueueLifetimeTransition(async () => {
 				try {
-					if (!(settlementProfile === "none" && sourceMaterial === undefined && selectRoomStartup() !== "successor")) {
-						await waitForRetainedBootstrap();
-						if (terminalFailure !== undefined) throw terminalFailure;
-						if (settlementProfile !== "v1") {
-							await publishAccepted();
-						}
-						await drainRebaseOutbox(settlementProfile === "v1" ? "after-readiness" : "immediate");
-					}
-					await prepareCurrentCreatorOrdinaryReadiness();
-					// Settlement (decision row 51): every publication waits for a subscriber
-					// on the topic inside the plane's FIFO (network node.ts waitForSubscriber), so
-					// readiness is prepared on the local drain's postimage first. Then every accepted
-					// row is published in author-sequence order before the barrier resolves.
-					if (settlementProfile === "v1") {
-						await publishAccepted();
-					}
+					if (!drainAfterResume) await drainAtStartup();
 				} catch (error) {
 					terminalFailure = error;
 					try {
@@ -13037,10 +13047,6 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (result.kind === "maintained" && !closed && activeHandle === plane && transport === roomTransport)
 			roomTransport.requestRetainedHistory();
 	};
-	const recipientRetirementResumeRequested = (): boolean =>
-		input.creatorFinalitySigner === undefined &&
-		activeHandle !== undefined &&
-		creatorRecipientRetirementResumeRequested(activeHandle);
 	// The same discharge for a plane an install's recovery just reopened, inside that
 	// install's lifecycle transition. It must leave the plane admitted for the install:
 	// a halt it could not discharge is the session's explicit terminal failure, never
@@ -13070,7 +13076,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		}
 	};
 	let recipientRetirementResume: Promise<void> = Promise.resolve();
-	if (recipientRetirementResumeRequested()) {
+	if (drainAfterResume || recipientRetirementResumeRequested()) {
 		let open!: () => void;
 		const barrier = new Promise<void>((resolve) => {
 			open = resolve;
@@ -13083,7 +13089,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		try {
 			recipientRetirementResume = enqueueLifetimeTransition(async () => {
 				try {
-					await resumeRecipientRetirement();
+					if (recipientRetirementResumeRequested()) await resumeRecipientRetirement();
+					if (drainAfterResume) await drainAtStartup();
 				} catch (error) {
 					terminalFailure = error;
 					try {
@@ -13104,6 +13111,23 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			terminalFailure = error;
 		});
 	}
+	/**
+	 * Finishes what a rebuilt plane was left with, before it takes a new row: a rebuild may land in the next
+	 * epoch, where this author's displaced work and its fence are still owed. A row without its epoch's fence is
+	 * lost once the member is two epochs behind.
+	 */
+	const finishRebuiltPlane = async (): Promise<void> => {
+		if (input.receiveOnly || settlementProfile !== "v1") return;
+		try {
+			await publishAccepted();
+			await drainRebaseOutbox();
+			await prepareCurrentCreatorOrdinaryReadiness();
+			await publishAccepted();
+		} catch (error) {
+			terminalFailure = error;
+			return throwAfterJoinedCleanup(error, [shutdown]);
+		}
+	};
 	const installCreatorSuccessor = (request: V3RoomCreatorSuccessorInstallRequest): Promise<void> => {
 		let offer: CreatorSuccessorOffer;
 		let peers: readonly string[];
@@ -13201,7 +13225,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				await recoverSettlementOwner(true);
 				await refreshRoomHeadState();
 				await resumeRecoveredRecipientRetirement();
-				if (await matchesInstalledOffer()) {
+				const installed = await matchesInstalledOffer();
+				// The rebuild may land in the next epoch although a newer one is offered by now. A session not yet
+				// current signs nothing here, and takes no change either.
+				if (installed || localIssueCurrent) await finishRebuiltPlane();
+				if (installed) {
 					creatorRecipientRecoveryRequired = false;
 					return;
 				}
