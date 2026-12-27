@@ -111,6 +111,7 @@ import {
 	joinIssuanceNativeSign,
 	SEQUENCE_BLOCK_DEFAULT_MAX_ROW_BYTES,
 	SEQUENCE_BLOCK_DEFAULT_SIZE,
+	SEQUENCE_BLOCK_GAP_ROW_CHARGE_BYTES,
 	SEQUENCE_BLOCK_MAX_ROW_BYTES,
 	SEQUENCE_BLOCK_MAX_SIZE,
 	SEQUENCE_BLOCK_MAX_UNSAVED_ROWS,
@@ -3680,7 +3681,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			const chargeBytes = sequenceBlockCapacityChargeBytes(blockSize, maxRowBytes, true);
 			const usage = computeObjectUsageInTx(db, scope.objectId, scope);
 			if (
-				usage.totalRows + blockSize * 2 + 2 > ISSUANCE_RETIREMENT_LIMITS.maxRows ||
+				usage.totalRows + (lineage.present ? 0 : 1) + blockSize * 2 + 2 > ISSUANCE_RETIREMENT_LIMITS.maxRows ||
 				usage.totalBytes + chargeBytes > ISSUANCE_RETIREMENT_LIMITS.maxBytes
 			) {
 				throw createDurableIssuanceFailure(
@@ -3948,14 +3949,17 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				throw failure("ISSUANCE_RETRY_REQUIRED", "sequence block lineage changed before gap commit");
 			}
 			const gapMaxRowBytes = liveSb?.reservedMaxRowBytes ?? maxRowBytes;
-			const abandonedChargeBytes = sequenceBlockCapacityChargeBytes(gapTo - gapFrom, gapMaxRowBytes, true);
+			const abandonedChargeBytes = sequenceBlockCapacityChargeBytes(gapTo - gapFrom, gapMaxRowBytes, false);
 			const gapRecordBytes =
 				validatedGap.envelope.canonicalPreimageBytes.byteLength +
 				validatedGap.envelope.digest.length +
 				validatedGap.envelope.signature.byteLength;
 			const usage = computeObjectUsageInTx(db, scope.objectId, scope);
-			const addedRows = 2 + nextBlockSize * 2 + 2;
-			const addedBytes = gapRecordBytes + abandonedChargeBytes + chargeBytes;
+			// The census excludes this open tail. Replace it with the slots that can still be
+			// adopted, one issued/outbox pair for the gap, and the optional next reservation.
+			const addedRows = (gapTo - gapFrom) * 2 + 2 + (nextBlockSize > 0 ? nextBlockSize * 2 + 2 : 0);
+			const addedBytes =
+				Math.max(SEQUENCE_BLOCK_GAP_ROW_CHARGE_BYTES, gapRecordBytes) + abandonedChargeBytes + chargeBytes;
 			if (
 				usage.totalRows + addedRows > ISSUANCE_RETIREMENT_LIMITS.maxRows ||
 				usage.totalBytes + addedBytes > ISSUANCE_RETIREMENT_LIMITS.maxBytes

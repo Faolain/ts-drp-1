@@ -232,6 +232,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	const hmRolePill = requiredEl<HTMLSpanElement>("hmRolePill");
 	const hmFailoverBadge = requiredEl<HTMLSpanElement>("hmFailoverBadge");
 
+	const storageNotice = requiredEl<HTMLDivElement>("storageNotice");
 	const readOnlyNotice = requiredEl<HTMLDivElement>("readOnlyNotice");
 	const archiveRootValue = requiredEl<HTMLSpanElement>("archiveRootValue");
 	const archiveListEl = requiredEl<HTMLDivElement>("archiveList");
@@ -240,7 +241,8 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	const markButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-mark-type]"));
 
 	let currentSnap = bridge.snapshot();
-	const writable = (): boolean => currentSnap.ready && currentSnap.hostMigration.readOnlyNotice === null;
+	const writable = (): boolean =>
+		currentSnap.ready && currentSnap.hostMigration.readOnlyNotice === null && currentSnap.storageNotice === null;
 	let latestNetwork: RichTextWorkerNetwork = {
 		peerId: currentSnap.localPeerId,
 		peers: [],
@@ -577,6 +579,8 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	const renderHud = (): void => {
 		roleBadge.textContent = currentSnap.role.toUpperCase();
 		storageBadge.textContent = currentSnap.storageBackend;
+		storageNotice.hidden = currentSnap.storageNotice === null;
+		storageNotice.textContent = currentSnap.storageNotice ?? "";
 		peerIdValue.textContent = shortId(currentSnap.localPeerId);
 		peersCountValue.textContent = `${currentSnap.connectedRoomPeers.length} room / ${latestNetwork.peers.length} net`;
 		epochValue.textContent = String(currentSnap.epoch);

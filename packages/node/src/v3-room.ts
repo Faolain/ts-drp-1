@@ -5137,6 +5137,24 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	if (browserWriterLock !== undefined) creatorCloseStoreClosers.push(() => browserWriterLock.release());
 	let creatorArchiveTask: Promise<NonNullable<BindCreatorLiveCloseInput["archive"]>> | undefined;
 	let creatorArchiveKeeper: CreatorArchiveKeeper | undefined;
+	let writeBehindFull = false;
+	const storageListeners = new Set<(status: V3RoomHistoryStorageStatus) => void>();
+	const historyStorage = (): V3RoomHistoryStorageStatus =>
+		writeBehindFull
+			? Object.freeze({ state: "full", reason: "device-storage" })
+			: (creatorArchiveKeeper?.status() ?? Object.freeze({ state: "ready" }));
+	const reportWriteBehindStorage = (full: boolean): void => {
+		if (full === writeBehindFull) return;
+		writeBehindFull = full;
+		const status = historyStorage();
+		for (const listener of storageListeners) {
+			try {
+				listener(status);
+			} catch {
+				// A UI listener cannot change the result of a storage operation.
+			}
+		}
+	};
 	let localArchiveProvider: ArchiveSegmentTransport | undefined;
 	const genesisArchiveRootDigest = ((): string => {
 		try {
@@ -7869,7 +7887,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 							input.application.writeBehindOperationActions !== undefined &&
 							input.application.writeBehindOperationActions.length > 0
 						) {
-							bindV3PlaneWriteBehindPolicy(activeHandle, input.application.writeBehindOperationActions);
+							bindV3PlaneWriteBehindPolicy(activeHandle, input.application.writeBehindOperationActions, {
+								onStorage: reportWriteBehindStorage,
+							});
 						}
 					} else {
 						if (roomHeadAuthority === undefined || openedRoomHeadState === undefined) {
@@ -7992,7 +8012,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 							input.application.writeBehindOperationActions !== undefined &&
 							input.application.writeBehindOperationActions.length > 0
 						) {
-							bindV3PlaneWriteBehindPolicy(activeHandle, input.application.writeBehindOperationActions);
+							bindV3PlaneWriteBehindPolicy(activeHandle, input.application.writeBehindOperationActions, {
+								onStorage: reportWriteBehindStorage,
+							});
 						}
 						successorProjectionAuthority = successorAuthority(reopened.trust, activeHandle);
 						installSuccessorProjectionBase(activeHandle, successorProjectionAuthority);
@@ -12558,7 +12580,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				input.application.writeBehindOperationActions !== undefined &&
 				input.application.writeBehindOperationActions.length > 0
 			) {
-				bindV3PlaneWriteBehindPolicy(replacement, input.application.writeBehindOperationActions);
+				bindV3PlaneWriteBehindPolicy(replacement, input.application.writeBehindOperationActions, {
+					onStorage: reportWriteBehindStorage,
+				});
 			}
 			activeHandle = replacement;
 			replacementOwned = false;
@@ -14733,10 +14757,15 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				adoptionListeners.delete(listener);
 			};
 		},
-		historyStorage: (): V3RoomHistoryStorageStatus =>
-			redirectedSession?.historyStorage?.() ?? creatorArchiveKeeper?.status() ?? Object.freeze({ state: "ready" }),
-		onHistoryStorage: (listener: (status: V3RoomHistoryStorageStatus) => void): (() => void) =>
-			creatorArchiveKeeper?.subscribe(listener) ?? ((): void => undefined),
+		historyStorage: (): V3RoomHistoryStorageStatus => redirectedSession?.historyStorage?.() ?? historyStorage(),
+		onHistoryStorage: (listener: (status: V3RoomHistoryStorageStatus) => void): (() => void) => {
+			storageListeners.add(listener);
+			const stop = creatorArchiveKeeper?.subscribe(() => listener(historyStorage()));
+			return () => {
+				storageListeners.delete(listener);
+				stop?.();
+			};
+		},
 		sealEpoch(): Promise<CreatorLiveCloseResult> {
 			if (input.receiveOnly) return Promise.reject(new TypeError("v3 room is receive-only"));
 			// The session's own retry of an interrupted close is in flight: this is

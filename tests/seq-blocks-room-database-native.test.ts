@@ -351,6 +351,45 @@ async function recoverAfterSigkill(savedBeforeCrash: 0 | 1 | 2) {
 }
 
 describe.runIf(!INNER)("Cross-feature: Slice 14b room-database x Reserved Sequence Blocks SB1-SB10", () => {
+	it("bounds unpruned abandoned slots across restarts and does not reserve on idle reopen", async () => {
+		const fixture = await readinessHoldRoom({
+			writers: 0,
+			storageLayout: "room-database",
+			parameters: { authorSequenceBlocks: 1 } as never,
+			wrapApplication: (zone) =>
+				Object.freeze({
+					...zone,
+					writeBehindOperationActions: Object.freeze(["placeBlock"]),
+				}) as typeof zone,
+		});
+		const scope = { objectId: fixture.objectId, author: required(fixture.identities[0]).author };
+		const state = async () => {
+			const store = await fixture.openIssuance(0);
+			try {
+				return await required(durableIssuanceSequenceBlocksForStore(store)).inspectSequenceBlockState(scope);
+			} finally {
+				await store.close();
+			}
+		};
+		for (let i = 0; i < 8; i++) {
+			const writer = await fixture.open(0, { reopen: i > 0 });
+			await writer.room.issue(placeBlock("restart", i));
+			await fixture.stop(writer);
+			const idle = await fixture.open(0, { reopen: true });
+			expect(idle.room.projection().blocks).toHaveLength(i + 1);
+			await fixture.stop(idle);
+			const snapshot = await state();
+			expect(snapshot.owedRange).toBeNull();
+			expect(snapshot.abandonedRanges.length).toBeGreaterThan(0);
+			expect(snapshot.abandonedRanges.reduce((n, gap) => n + gap.to - gap.from, 0)).toBeLessThanOrEqual(
+				2 * SEQUENCE_BLOCK_SIZE
+			);
+			const again = await fixture.open(0, { reopen: true });
+			await fixture.stop(again);
+			expect(await state()).toEqual(snapshot);
+		}
+	}, 90_000);
+
 	it("single-DB room-database store supports reserveBlock, signFromBlock, flushIssued, reopen gap recovery, and G5 adoptIssued", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "c16-roomdb-sb-store-"));
 		directories.add(dir);

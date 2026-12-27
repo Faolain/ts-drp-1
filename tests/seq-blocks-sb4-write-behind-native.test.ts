@@ -49,6 +49,75 @@ function decodeEnvelopeAction(message: Message): { action: string; authorSequenc
 }
 
 describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch flush", () => {
+	it.each(["retry", "hard failure"] as const)(
+		"atomic quota halt: %s",
+		async (outcome) => {
+			const fixture = await readinessHoldRoom({
+				writers: 0,
+				storageLayout: "room-database",
+				parameters: { authorSequenceBlocks: 1 } as never,
+				wrapApplication: (zone) =>
+					Object.freeze({
+						...zone,
+						writeBehindOperationActions: Object.freeze(["placeBlock"]),
+					}) as typeof zone,
+			});
+			controlSaveTimer("scheduleWriteBehindFlush");
+			const { room } = await fixture.open(0);
+			const initial = (await fixture.publishedAfter(0, null)).length;
+			if (room.flushWriteBehind === undefined) throw new Error("missing flushWriteBehind");
+			const events: string[] = [];
+			room.onHistoryStorage?.((status) => events.push(status.state));
+			await room.issue(placeBlock("creator", 0));
+			await room.issue(placeBlock("creator", 1));
+
+			// Refuse the atomic commit, not reservation or signing. A non-quota failure
+			// during the retry must keep admission halted even after a later flush.
+			const original = DatabaseSync.prototype.exec;
+			let code = "ENOSPC";
+			DatabaseSync.prototype.exec = function (sql: string): void {
+				if (/^\s*COMMIT\b/iu.test(sql)) throw Object.assign(new Error(code), { code });
+				return original.call(this, sql);
+			};
+			try {
+				await expect(room.flushWriteBehind()).rejects.toThrow();
+				expect(room.historyStorage?.()).toEqual({ state: "full", reason: "device-storage" });
+				await expect(room.issue(placeBlock("creator", 2))).rejects.toThrow(/halted/u);
+				if (outcome === "hard failure") code = "EIO";
+				await expect(room.flushWriteBehind()).rejects.toThrow();
+				expect(events).toEqual(["full"]);
+			} finally {
+				DatabaseSync.prototype.exec = original;
+			}
+			await room.flushWriteBehind();
+			if (outcome === "hard failure") {
+				await expect(room.issue(placeBlock("creator", 2))).rejects.toThrow(/halted/u);
+				expect(events).toEqual(["full"]);
+				return;
+			}
+			expect(events).toEqual(["full", "ready"]);
+			await room.issue(placeBlock("creator", 2));
+			await room.flushWriteBehind();
+			const rows = (await fixture.publishedAfter(0, null)).slice(initial);
+			const operations = rows.map(
+				({ commit }) => (decodeCanonical(commit.envelope.canonicalPreimageBytes) as { operation: unknown }).operation
+			);
+			// The native coordinator abandons the unused tail on rollback. After replaying
+			// the exact prefix, the next issue covers that tail once and continues.
+			expect(operations).toEqual([
+				placeBlock("creator", 0),
+				placeBlock("creator", 1),
+				expect.objectContaining({
+					action: "$drp.author-gap.v1",
+					from: initial + 2,
+					to: rows[2]?.commit.authorSequence,
+				}),
+				placeBlock("creator", 2),
+			]);
+		},
+		60_000
+	);
+
 	it("normal moves with authorSequenceBlocks: 1 + writeBehindOperationActions make 0 pre-send commits, converge 100%, and flush cleanly on close", async () => {
 		const fixture = await readinessHoldRoom({
 			writers: 1,
