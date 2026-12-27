@@ -1,5 +1,6 @@
 """Render received controls in a pinned Crimson session. Stdout is the fixture protocol."""
 
+import gc
 import hashlib
 import json
 import os
@@ -256,4 +257,18 @@ if __name__ == "__main__":
     with ExitStack() as stack:
         stream = stack.enter_context(open(os.environ["CRIMSON_GRAPHICS_LOG"], "wb"))
         client = Client(stack, int(os.environ["CRIMSON_SEAT"]), Path(os.environ["CRIMSON_ASSETS_DIR"]), stream)
+        # Reclaim startup objects before timing. Keep cyclic collection enabled
+        # throughout play and record long pauses on the same clock as frame logs.
+        gc.collect()
+        def observe_gc(phase, info):
+            global started_gc
+            if phase == "start":
+                started_gc = now()
+            elif phase == "stop":
+                elapsed = now() - started_gc
+                if elapsed >= 1 or info["generation"] == 2:
+                    client.write("gc", info["generation"], started_gc, elapsed)
+
+        gc.callbacks.append(observe_gc)
+        stack.callback(gc.callbacks.remove, observe_gc)
         serve_client(client)

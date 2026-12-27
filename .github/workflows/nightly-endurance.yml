@@ -50,6 +50,8 @@ jobs:
 
   crimson-replay:
     name: Crimson co-op on WebRTC
+    env:
+      CRIMSON_SOFTWARE_HUD: "1"
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

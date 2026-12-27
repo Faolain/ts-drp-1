@@ -5,6 +5,21 @@ import arena from "./examples/threejs-arena/playwright.config";
 // Raw per-tick measurements are saved by the test for both passes and failures.
 export default defineConfig({
 	...arena,
+	// On a CPU-only machine keep Chromium's HUD off the SwiftShader compositing path.
+	// This setting has no effect on the native game's renderer or its readbacks.
+	projects:
+		process.env.CRIMSON_SOFTWARE_HUD === "1"
+			? arena.projects?.map((project) => ({
+					...project,
+					use: {
+						...project.use,
+						launchOptions: {
+							...project.use?.launchOptions,
+							args: [...(project.use?.launchOptions?.args ?? []), "--disable-gpu-compositing"],
+						},
+					},
+				}))
+			: arena.projects,
 	use: { ...arena.use, trace: "off" },
 	testDir: "./tests",
 	testMatch: /crimson\.pw\.ts$/u,
