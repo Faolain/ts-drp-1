@@ -39,3 +39,34 @@ it("refuses conflicting duplicates and acknowledgements of uncaptured controls",
 	frame[4] = 1;
 	expect(() => b.receive(frame, 2)).toThrow("Invalid input range");
 });
+
+it("preserves 25 recordings of typed input views through reordering and bounded gap repairs", () => {
+	const ticks = 2050 * 25;
+	const a = new ControlStream(ticks);
+	const b = new ControlStream(ticks);
+	const backing = new Uint8Array(width + 2);
+	const frame = backing.subarray(1, width + 1);
+	let largest = 0;
+	let delayed: Uint8Array | undefined;
+	for (let i = 0; i < ticks; i++) {
+		frame.fill(i);
+		a.capture(frame);
+		frame.fill(255 - i);
+		b.capture(frame);
+		const packet = a.packet();
+		largest = Math.max(largest, packet.length);
+		if (i % 2050 >= 130) {
+			b.receive(packet, i);
+			if (delayed) b.receive(delayed, i);
+			delayed = i % 2050 === 130 ? packet : undefined;
+		}
+		a.receive(b.packet(), i);
+	}
+	b.receive(a.packet(), ticks);
+	expect(largest).toBeLessThanOrEqual(1024);
+	expect(a.complete && b.complete).toBe(true);
+	expect(b.arrived[0]).toBe(130);
+	expect(b.arrived[2050]).toBe(2180);
+	expect(b.controls.every((v, i) => v === (Math.floor(i / width) & 255))).toBe(true);
+	expect(a.controls.every((v, i) => v === 255 - (Math.floor(i / width) & 255))).toBe(true);
+});
