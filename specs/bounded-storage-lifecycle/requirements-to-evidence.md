@@ -510,10 +510,12 @@ Later Phase-6 endurance/release/device gates remain open.
 | R9 real shipped lifecycle; original 06d focused quality | Real app entry and existing native browser/network launchers; shared live/room owner | **CLOSED at recorded scopes.** Genuine catalogs/configured hosts and native/browser/local-network counterparts are linked above. Current `affectedQualityVerification` binds MAIN focused strict build, error-level lint/format and only affected native retained-read/RPC regressions. Earlier unchanged tests were not rerun. No all-repository release-quality claim follows. |
 
 Portable source authorization has one owner. Certified membership, exact local
-custody and explicit current creator selection are distinct. Otherwise
-uncertified work remains protected until the creator approves exact original
-signed anchor, hash-bound ACL, source, full dependencies/intents and immutable
-target. Selection is current authorization, not proof of private pre-revocation
+custody and explicit current creator selection are distinct. A Writer of the
+target issues its own uncertified work again there without that selection, also
+work from the room the target was migrated from: it may place the same move by
+hand. Any other author's uncertified work remains protected until the creator
+approves exact original signed anchor, hash-bound ACL, source, full
+dependencies/intents and immutable target. Selection is current authorization, not proof of private pre-revocation
 timing. Rehearsal can use local custody; recipients, reopen and remote replay need
 portable authenticated authority. Snapshot inheritance never becomes ordinary
 target-operation authority. Different source genesis roots/floors remain
