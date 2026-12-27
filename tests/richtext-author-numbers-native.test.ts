@@ -1,10 +1,13 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import "fake-indexeddb/auto";
+import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
+import { AUTHOR_SEQ_COUNT, reserveAuthorSeqFloor } from "../examples/richtext-editor/src/author-seq.js";
 import { createRichTextRoom } from "../examples/richtext-editor/src/richtext-room.js";
 import type { createV3RoomSession } from "../examples/v3-room/src/index.js";
+import { createV3RichTextDescriptor } from "../packages/blueprints/src/richtext/index.js";
 import { DRPNode } from "../packages/node/src/index.js";
 import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-head.js";
 import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
@@ -34,7 +37,8 @@ afterEach(async () => {
 
 async function openPeer(
 	root: string,
-	name: string
+	name: string,
+	stale?: string
 ): Promise<Readonly<{ node: DRPNode; room: ReturnType<typeof createRichTextRoom> }>> {
 	const node = new DRPNode({
 		keychain_config: { private_key_seed: `richtext-author-numbers-${name}` },
@@ -48,7 +52,8 @@ async function openPeer(
 	await node.start();
 	closers.push(() => node.stop());
 	const directory = join(root, name);
-	mkdirSync(directory);
+	if (stale === undefined) mkdirSync(directory);
+	else cpSync(join(stale, name), directory, { recursive: true });
 	const created = new Set<string>();
 	wiring.hosts.set(
 		node.keychain.localAuthorId,
@@ -56,7 +61,7 @@ async function openPeer(
 			directory,
 			initialization: ({ name: store, family }) => {
 				const key = `${store}/${family}`;
-				if (created.has(key)) return "reopen";
+				if (stale !== undefined || created.has(key)) return "reopen";
 				created.add(key);
 				return "create";
 			},
@@ -68,7 +73,7 @@ async function openPeer(
 		() => {
 			const floor = createNodeRoomHeadAuthority({
 				filename: join(directory, "external-floor.sqlite"),
-				initialization: { kind: "create" },
+				initialization: { kind: stale === undefined ? "create" : "reopen" },
 			});
 			closers.push(() => floor.close());
 			return floor;
@@ -106,13 +111,50 @@ it("a new epoch does not start an author's numbers again", async () => {
 	expect(await numberOf(author, "b")).toBeGreaterThan(before);
 }, 120_000);
 
-it("an author whose disk lacks the last edits does not use their numbers again", async () => {
-	const lost = await openPeer(disk(), "author");
-	await lost.room.create([]);
-	const before = await numberOf(lost, "a");
+it("reopening the same document with stale storage cannot reuse a character range, even when the clock stalls or goes back", async () => {
+	const stale = disk();
+	const original = await openPeer(stale, "author");
+	const { invite, docId } = await original.room.create([]);
+	await original.room.close();
+
+	// Restore the same pre-edit SQLite image each time. The independent sequence reservation survives.
+	const open = async (now: number): ReturnType<typeof openPeer> => {
+		const peer = await openPeer(disk(), "author", stale);
+		const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+		try {
+			const snap = await peer.room.join(invite);
+			expect(snap.docId).toBe(docId);
+			expect(snap.visibleText).toBe("");
+		} finally {
+			clock.mockRestore();
+		}
+		return peer;
+	};
+	const lost = await open(1_800_000_000_000);
+	const before = await numberOf(lost, "abc");
 	await lost.room.close();
-	// Nothing of it is left: the same author starts from an empty disk.
-	const next = await openPeer(disk(), "author");
-	await next.room.create([]);
-	expect(await numberOf(next, "b")).toBeGreaterThan(before);
+	const next = await open(1_800_000_000_000);
+	const after = await numberOf(next, "def");
+	expect(after).toBeGreaterThanOrEqual(before + 3);
+	await next.room.close();
+
+	const again = await open(1_799_999_990_000);
+	expect(await numberOf(again, "g")).toBeGreaterThanOrEqual(after + 3);
+}, 120_000);
+
+it("concurrent openings reserve disjoint ranges in a single author database", async () => {
+	const floors = await Promise.all(Array.from({ length: 4 }, () => reserveAuthorSeqFloor("same-author")));
+	floors.sort((a, b) => a - b);
+	expect(floors).toEqual(floors.map((_, index) => floors[0] + index * AUTHOR_SEQ_COUNT));
+});
+
+it("a precomputed paste cannot straddle two openings' ranges", async () => {
+	const author = await openPeer(disk(), "author");
+	const { authorSeqFloor, localAuthor, richTextState } = await author.room.create([]);
+	const last = authorSeqFloor + AUTHOR_SEQ_COUNT - 1;
+	const descriptor = createV3RichTextDescriptor("");
+	const op = descriptor.createInsertOp(richTextState, localAuthor, last, 0, "ab");
+	await expect(author.room.applyEdit({ kind: "precomputedOps", ops: [op] })).rejects.toThrow("sequence exhausted");
+	expect(author.room.snapshot().visibleText).toBe("");
+	expect(await numberOf(author, "c")).toBe(authorSeqFloor);
 }, 120_000);

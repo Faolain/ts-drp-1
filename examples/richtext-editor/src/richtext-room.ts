@@ -39,7 +39,7 @@ import type { DRPNode } from "@ts-drp/node";
 import { detectOpfsSahpoolSupport } from "@ts-drp/storage-browser/maintenance";
 import { type BrowserRoomHeadAuthority, createBrowserRoomHeadAuthority } from "@ts-drp/storage-browser/room-head";
 
-import { newAuthorSeqFloor } from "./author-seq";
+import { AUTHOR_SEQ_COUNT, reserveAuthorSeqFloor } from "./author-seq";
 import { RICHTEXT_GENESIS_PROFILE } from "./profile";
 import { type ArchivedEpochReadResult, RichTextArchiveManager, type RichTextArchiveSnapshot } from "./richtext-archive";
 import catalogMaterial from "./richtext-catalog-material.json" with { type: "json" };
@@ -186,6 +186,7 @@ export interface RichTextRoomSnapshot {
 	readonly issueCount: number;
 	readonly lastIssueMs: number | null;
 	readonly localAuthor: string;
+	readonly authorSeqFloor: number;
 	readonly localPeerId: string;
 	readonly ready: boolean;
 	readonly role: "creator" | "member" | "idle";
@@ -371,8 +372,9 @@ export function createRichTextRoom(
 	let issueCount = 0;
 	let localEditCounter = 0;
 	let sessionNonce = randomHex(8);
-	/** The next number for this author's own characters: it never goes back while the document is open. */
-	let nextAuthorSeq = newAuthorSeqFloor();
+	// The page and this room issue from the same reservation, even across epoch changes.
+	let authorSeqFloor = 0;
+	let nextAuthorSeq = 0;
 	let lastTombstonesBeforeCompaction: number | null = null;
 	const pendingArchives = new Map<number, RichTextBaseSnapshot>();
 	const committedArchiveEpochs = new Set<number>();
@@ -531,6 +533,7 @@ export function createRichTextRoom(
 			issueCount,
 			lastIssueMs,
 			localAuthor,
+			authorSeqFloor,
 			localPeerId,
 			ready: room !== undefined,
 			role,
@@ -560,7 +563,8 @@ export function createRichTextRoom(
 		issueCount = 0;
 		localEditCounter = 0;
 		sessionNonce = randomHex(8);
-		nextAuthorSeq = newAuthorSeqFloor();
+		authorSeqFloor = 0;
+		nextAuthorSeq = 0;
 		lastTombstonesBeforeCompaction = null;
 	};
 
@@ -571,6 +575,8 @@ export function createRichTextRoom(
 		operation: "create" | "join"
 	): Promise<RichTextRoomSnapshot> => {
 		resetState();
+		authorSeqFloor = await reserveAuthorSeqFloor(localAuthor);
+		nextAuthorSeq = authorSeqFloor;
 		docId = selectedDocId;
 		archiveManager = new RichTextArchiveManager(selectedDocId, selectedDocId, localAuthor, (digestBytes) =>
 			node.keychain.signWithLocalAuthor(digestBytes)
@@ -952,9 +958,23 @@ export function createRichTextRoom(
 			if (ops.length === 0) {
 				return Object.freeze({ issueMs: 0, opCount: 0 });
 			}
-			// An epoch change takes the numbers out of the document again, while an edit made just before it can still
-			// be on its way into the new epoch: one with the same numbers would make it vanish.
-			nextAuthorSeq = Math.max(seq, deriveNextAuthorSeq(workingState, localAuthor));
+			// Check the whole batch before publishing any part. A displaced edit may now have an epoch-qualified
+			// author, so counting only the runs still under localAuthor can accidentally release its numbers.
+			let next = seq;
+			for (const op of ops) {
+				const insert = op.action === "insert" ? op : op.action === "replaceRange" ? op.insert : undefined;
+				// A pure deletion creates neither character IDs nor a mark in the state the page observes.
+				if (insert === undefined && (op.action === "delete" || op.action === "replaceRange")) continue;
+				const start = op.opId[2];
+				if (start < next || (insert !== undefined && insert.itemId[1] !== start)) {
+					throw new RangeError("Rich-text edit reuses an author sequence");
+				}
+				next = start + (insert?.text.length ?? 1);
+				if (!Number.isSafeInteger(next) || next > authorSeqFloor + AUTHOR_SEQ_COUNT) {
+					throw new RangeError("Rich-text author sequence exhausted. Reopen the room.");
+				}
+			}
+			nextAuthorSeq = next;
 
 			const start = performance.now();
 			let hasMarkToggle = false;

@@ -31,7 +31,7 @@ import {
 interface Host {
 	editorEl: HTMLElement;
 	author: string;
-	/** The first number for the author's own characters (newAuthorSeqFloor). */
+	/** The first number for the author's own characters. */
 	initialSeq: number;
 	ready(): boolean;
 	commit(ops: readonly RichTextEditOperation[], state: RichTextState, nextSeq: number): void;
