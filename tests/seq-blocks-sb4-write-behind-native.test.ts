@@ -3,8 +3,9 @@ import { type Message, MessageType, V3Envelope } from "@ts-drp/types";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { expectedTargetObjectId } from "./fixtures/phase-3h/migration-rehearsal-fixture.js";
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
-import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
+import { type HookPeer, readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
 import { controlSaveTimer } from "./fixtures/track-x/save-timers.js";
 
 // Track 2e SB4 (Owner #35, decision row 215):
@@ -49,6 +50,57 @@ function decodeEnvelopeAction(message: Message): { action: string; authorSequenc
 }
 
 describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch flush", () => {
+	it("reports the moved Grid room's quota failure and recovery through the original session", async () => {
+		const fixture = await readinessHoldRoom({
+			writers: 0,
+			storageLayout: "room-database",
+			parameters: { authorSequenceBlocks: 1 } as never,
+		});
+		controlSaveTimer("scheduleWriteBehindFlush");
+		let moved: Awaited<HookPeer["session"]> | undefined;
+		const { room } = await fixture.open(0, {
+			onMigrationTarget: (session) => {
+				moved = session;
+			},
+		});
+		const before: string[] = [];
+		const after: string[] = [];
+		const removed: string[] = [];
+		room.onHistoryStorage?.((status) => before.push(status.state));
+		const stop = room.onHistoryStorage?.((status) => removed.push(status.state));
+		const rehearsalNonce = new Uint8Array(32).fill(0x72);
+		const target = expectedTargetObjectId(fixture.objectId, rehearsalNonce);
+		const targetCreatorInvite = await fixture.material(target);
+		const rehearsal = await room.rehearseMigration({ rehearsalNonce, targetCreatorInvite });
+		await room.activateMigration({
+			exactCanonicalRecordBytes: rehearsal.exactCanonicalRecordBytes,
+			recordVertexDigest: rehearsal.recordVertexDigest,
+			targetCreatorInvite,
+		});
+		expect(room.objectId).toBe(target);
+		room.onHistoryStorage?.((status) => after.push(status.state));
+		if (room.flushWriteBehind === undefined) throw new Error("missing flushWriteBehind");
+		await required(moved).issue(placeBlock("target", 0));
+
+		const original = DatabaseSync.prototype.exec;
+		DatabaseSync.prototype.exec = function (sql: string): void {
+			if (/^\s*COMMIT\b/iu.test(sql)) throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+			return original.call(this, sql);
+		};
+		try {
+			await expect(room.flushWriteBehind()).rejects.toThrow();
+			expect(room.historyStorage?.()).toEqual({ state: "full", reason: "device-storage" });
+			stop?.();
+		} finally {
+			DatabaseSync.prototype.exec = original;
+		}
+		await room.flushWriteBehind();
+		expect(room.historyStorage?.()).toEqual({ state: "ready" });
+		expect(removed).toEqual(["full"]);
+		expect(before).toEqual(["full", "ready"]);
+		expect(after).toEqual(["full", "ready"]);
+	}, 60_000);
+
 	it.each(["retry", "hard failure"] as const)(
 		"atomic quota halt: %s",
 		async (outcome) => {

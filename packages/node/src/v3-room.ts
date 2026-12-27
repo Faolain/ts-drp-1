@@ -5187,22 +5187,14 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	let creatorArchiveTask: Promise<NonNullable<BindCreatorLiveCloseInput["archive"]>> | undefined;
 	let creatorArchiveKeeper: CreatorArchiveKeeper | undefined;
 	let writeBehindFull = false;
-	const storageListeners = new Set<(status: V3RoomHistoryStorageStatus) => void>();
-	const historyStorage = (): V3RoomHistoryStorageStatus =>
+	const localHistoryStorage = (): V3RoomHistoryStorageStatus =>
 		writeBehindFull
 			? Object.freeze({ state: "full", reason: "device-storage" })
 			: (creatorArchiveKeeper?.status() ?? Object.freeze({ state: "ready" }));
 	const reportWriteBehindStorage = (full: boolean): void => {
 		if (full === writeBehindFull) return;
 		writeBehindFull = full;
-		const status = historyStorage();
-		for (const listener of storageListeners) {
-			try {
-				listener(status);
-			} catch {
-				// A UI listener cannot change the result of a storage operation.
-			}
-		}
+		reportStorage();
 	};
 	let localArchiveProvider: ArchiveSegmentTransport | undefined;
 	const genesisArchiveRootDigest = ((): string => {
@@ -6929,6 +6921,40 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	let creatorSuccessorAdoptionTask: Promise<void> | undefined;
 	let creatorRecipientRecoveryRequired = false;
 	let redirectedSession: V3RoomSession<Projection> | undefined;
+	// Subscriptions on the original session follow the same room as the getter, including
+	// a move during open and a failed redirect that hands control back to the source.
+	const storageListeners = new Set<(status: V3RoomHistoryStorageStatus) => void>();
+	const historyStorage = (): V3RoomHistoryStorageStatus =>
+		redirectedSession?.historyStorage?.() ?? localHistoryStorage();
+	let reportedStorage: V3RoomHistoryStorageStatus | undefined;
+	let stopStorage: (() => void) | undefined;
+	const reportStorage = (): void => {
+		if (storageListeners.size === 0) return;
+		const status = historyStorage();
+		if (
+			status.state === reportedStorage?.state &&
+			(status.state === "ready" || (reportedStorage.state === "full" && status.reason === reportedStorage.reason))
+		)
+			return;
+		reportedStorage = status;
+		for (const listener of [...storageListeners]) {
+			try {
+				listener(status);
+			} catch {
+				// A listener cannot change the result of a save or a move.
+			}
+		}
+	};
+	const followHistoryStorage = (): void => {
+		stopStorage?.();
+		stopStorage = undefined;
+		if (storageListeners.size === 0) return;
+		stopStorage =
+			redirectedSession === undefined
+				? creatorArchiveKeeper?.subscribe(reportStorage)
+				: redirectedSession.onHistoryStorage?.(reportStorage);
+		reportStorage();
+	};
 	let redirectPromise: Promise<V3RoomSession<Projection>> | undefined;
 	let preparingMigrationTargetFloorScope: Readonly<{ objectId: string; pinnedGenesisAnchorDigest: string }> | undefined;
 	let preparingMigrationTargetFloorBorrow: (() => Promise<NativeReadReservation | undefined>) | undefined;
@@ -7044,6 +7070,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		closed = true;
 		endSessionWaits();
 		creatorRestoreGate?.close();
+		storageListeners.clear();
+		stopStorage?.();
+		stopStorage = undefined;
 		closePresentation();
 		revokeTransport();
 		cancelRedirectCreation();
@@ -7350,11 +7379,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				redirectPromise = undefined;
 				redirectedSession = session;
 				try {
+					followHistoryStorage();
 					input.onMigrationTarget?.(session, migrationTargetObjectId(), migrationSource);
 					activateMigrationTargetCallbacks();
 					await releaseCallbacks();
 				} catch (error) {
 					redirectedSession = undefined;
+					followHistoryStorage();
 					await session.close().catch(() => undefined);
 					throw error;
 				}
@@ -15012,13 +15043,17 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				adoptionListeners.delete(listener);
 			};
 		},
-		historyStorage: (): V3RoomHistoryStorageStatus => redirectedSession?.historyStorage?.() ?? historyStorage(),
+		historyStorage,
 		onHistoryStorage: (listener: (status: V3RoomHistoryStorageStatus) => void): (() => void) => {
+			if (closed) return () => undefined;
 			storageListeners.add(listener);
-			const stop = creatorArchiveKeeper?.subscribe(() => listener(historyStorage()));
+			if (storageListeners.size === 1) {
+				reportedStorage = historyStorage();
+				followHistoryStorage();
+			}
 			return () => {
 				storageListeners.delete(listener);
-				stop?.();
+				if (storageListeners.size === 0) followHistoryStorage();
 			};
 		},
 		sealEpoch(): Promise<CreatorLiveCloseResult> {
