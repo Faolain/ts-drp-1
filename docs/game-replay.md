@@ -67,6 +67,13 @@ CRIMSON_MATCHES=25 CRIMSON_SPLIT=1 pnpm exec playwright test -c playwright.crims
 
 Two browser contexts keep the same room workers, membership and input streams across 25 consecutive 2,050-tick matches. Only the game simulation resets between matches. The two players alternate 300 durable edits, one due every 2.6 seconds. Each edit uses the last verified remote aim, occupies a unique cell, and triggers a rollover. Both clients check the complete set of cells after every rollover. The test checks the same latency bounds for **each match** and for the session. It fails if an edit starts a full interval late or if a rollover still needs confirmation at the end of scheduled play. The log reports pending rollovers, start lag and storage estimates. The raw JSON includes the due time, start, seal duration and both confirmations. Split mode keeps time-sensitive controls off the world worker while that worker persists edits.
 
+On a Linux host with iproute2, netem and user network namespaces, add controlled UDP delay. All fixtures run inside a private namespace. The default is 5 ms with 1 ms of normally distributed jitter in each direction. Check the final netem packet counters to confirm the link was exercised. This measures a reproducible delay model on one clock. A direct Internet path requires separate testing.
+
+```sh
+CRIMSON_SPLIT=1 CRIMSON_MATCHES=25 bash scripts/test-crimson-delay.sh
+CRIMSON_DELAY_MS=20 CRIMSON_JITTER_MS=4 bash scripts/test-crimson-delay.sh --repeat-each=3
+```
+
 For full rendering, use a graphical desktop and a local, permitted installation containing `crimson.paq`. The adapter supplies no game assets and opens no audio device. Keep the pinned verifier environment from the setup above. The fixture opens two 800 × 600 Raylib windows and waits for the first draw before measuring interactive latency.
 
 ```sh
