@@ -66,7 +66,7 @@ describe("Phase 3h creator-owned migration record RED", () => {
 		]);
 	});
 
-	it("rejects every duplicate chat or zone application identity before target creation", () => {
+	it("rejects a duplicate chat identity before target creation, and moves a zone block placed twice where it was last", () => {
 		const operation = Object.freeze({ action: "message", clientOperationId: "stable", text: "same" });
 		for (const author of ["a".repeat(64), "b".repeat(64)]) {
 			expect(() =>
@@ -76,12 +76,14 @@ describe("Phase 3h creator-owned migration record RED", () => {
 				])
 			).toThrow(/identity conflicts/u);
 		}
-		expect(() =>
-			prepareZoneMigration([
-				acceptedOperation(Object.freeze({ action: "placeBlock", id: "same", kind: "stone", x: 1, y: 2 })),
-				acceptedOperation(Object.freeze({ action: "placeBlock", id: "same", kind: "wood", x: 3, y: 4 })),
-			])
-		).toThrow(/identity conflicts/u);
+		const zone = prepareZoneMigration([
+			acceptedOperation(Object.freeze({ action: "placeBlock", id: "same", kind: "stone", x: 1, y: 2 })),
+			acceptedOperation(Object.freeze({ action: "placeBlock", id: "same", kind: "wood", x: 3, y: 4 })),
+		]);
+		expect(decodeCanonical(zone.exactCanonicalApplicationStateBytes)).toEqual([
+			{ id: "same", kind: "wood", x: 3, y: 4 },
+		]);
+		expect(zone.importOperations).toEqual([{ action: "placeBlock", id: "same", kind: "wood", x: 3, y: 4 }]);
 	});
 
 	it("defines the exact closed migration record whose digest is content identity only", () => {

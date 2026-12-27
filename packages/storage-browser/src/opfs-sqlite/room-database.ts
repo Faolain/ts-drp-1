@@ -12,6 +12,39 @@ import {
 } from "./engine.js";
 import { captureNativeReadReservationInput } from "../internal/native-read-reservation.js";
 
+// Long chains of already-resolved OPFS promises can monopolize a room worker.
+// Yield only after a completed operation, never within a transaction. All callers
+// in the same slice share the next task, in registration order.
+const STORAGE_SLICE_MS = 2;
+let resume: (() => void) | undefined;
+let turn: Promise<void> | undefined;
+let channel: MessageChannel | undefined;
+let deadline = 0;
+function finishStorageStep<T>(result: T): T | Promise<T> {
+	if (
+		typeof Reflect.get(globalThis, "DedicatedWorkerGlobalScope") !== "function" ||
+		typeof MessageChannel === "undefined"
+	)
+		return result;
+	if (!turn && performance.now() < deadline) return result;
+	if (!channel) {
+		channel = new MessageChannel();
+		channel.port1.onmessage = (): void => {
+			deadline = performance.now() + STORAGE_SLICE_MS;
+			turn = undefined;
+			resume?.();
+			resume = undefined;
+		};
+	}
+	if (!turn) {
+		turn = new Promise<void>((resolve) => {
+			resume = resolve;
+		});
+		channel.port2.postMessage(null);
+	}
+	return turn.then(() => result);
+}
+
 export const OPFS_ROOM_DATABASE_VERSION = 1;
 export const OPFS_ROOM_AHE_SUFFIX = "--ahe";
 
@@ -493,6 +526,23 @@ export class OpfsRoomDatabaseSession {
 		return fn(this.db);
 	}
 
+	// Preserve the immediate read and its refusal semantics. Only the caller's
+	// continuation can wait, after the SQLite read has completed.
+	/**
+	 * @param fn - Synchronous read on the open database.
+	 * @returns Its value, possibly delivered on the next worker turn.
+	 */
+	readStep<T>(fn: (db: SqliteSyncDb) => T): T | Promise<T> {
+		return this.finishStep(this.runReadSync(fn));
+	}
+	/**
+	 * @param value - Result of a finished storage operation.
+	 * @returns The same result immediately inside a transaction or after a worker turn if due.
+	 */
+	finishStep<T>(value: T): T | Promise<T> {
+		return this.#inTransaction || this.db.backendKind !== "opfs-sahpool" ? value : finishStorageStep(value);
+	}
+
 	async runRead<T>(fn: (db: SqliteSyncDb) => T): Promise<T> {
 		while (this.#externalTxActive) {
 			await this.#externalTxTail;
@@ -527,7 +577,7 @@ export class OpfsRoomDatabaseSession {
 			// Synchronous re-check passed with zero intervening awaits before opening write tx.
 			break;
 		}
-		return this.runWriteSync(owners, fn);
+		return this.finishStep(this.runWriteSync(owners, fn));
 	}
 
 	async beginExclusiveWriteTransaction(owners: readonly OpfsRoomOwner[]): Promise<OpfsExclusiveWriteTx> {

@@ -837,37 +837,25 @@ describe("D.110c-0c1f5b0w durable manual-review hold semantics", () => {
 		expect({ ...holdEffects(), accepted: fixture.effects.accepted }).toEqual(fixture.effects);
 		expect(observation.planWrites).toEqual([fixture.plan]);
 	});
-	it("single-generation internal redirect pins target hold refusal and orderly source cleanup", async () => {
-		const admissionErrors: unknown[] = [];
-		observation.onAdmissionError = (error) => admissionErrors.push(error);
+	// A row the old room never accepted is still held there: tests/moved-rows-carried-once-native.test.ts.
+	it("a row the old room accepted is not held for review again when the room moves", async () => {
 		const fixture = await openRebasePair(1, 100, false, true, { singleGeneration: true, hold: true });
 		const receipt = await fixture.target.rehearseMigration(fixture.rehearsal);
-		const durable = observeHold(true);
-		const activation = fixture.target.activateMigration({
-			targetCreatorInvite: fixture.rehearsal.targetCreatorInvite,
-			// Only the three existing public fields cross the activation boundary.
-			exactCanonicalRecordBytes: receipt.exactCanonicalRecordBytes,
-			recordVertexDigest: receipt.recordVertexDigest,
-		} as Parameters<V3RoomSession["activateMigration"]>[0]);
-		const outcome = activation.then(
-			() => ({ error: undefined }),
-			(error: unknown) => ({ error })
-		);
-		const first = await Promise.race([durable, outcome]);
-		expect(first).toHaveProperty("plan");
-		const result = observeResult(activation);
-		// The redirect joins publication of its committed bootstrap and native store
-		// cleanup after the plan write. Both require IndexedDB event-loop turns.
-		await outcome;
-		expectPromptRefusal(result, "D110C_F5B0W_MANUAL_REVIEW_REDIRECT_HANG");
-		expect(admissionErrors).toContainEqual(new TypeError(manualReviewMessage));
-		expect(observation.migrations).toBe(0);
-		expect(() => fixture.target.projection()).toThrow();
+		observation.planWrites.length = 0;
 		await expect(
-			fixture.target.issue({ action: "message", clientOperationId: "after-terminal", text: "forbidden" })
-		).rejects.toThrow();
-		await fixture.target.close();
-		sessions.splice(sessions.indexOf(fixture.target), 1);
+			fixture.target.activateMigration({
+				targetCreatorInvite: fixture.rehearsal.targetCreatorInvite,
+				exactCanonicalRecordBytes: receipt.exactCanonicalRecordBytes,
+				recordVertexDigest: receipt.recordVertexDigest,
+			} as Parameters<V3RoomSession["activateMigration"]>[0])
+		).resolves.toMatchObject({ activated: true });
+		expect(observation.planWrites.flatMap((plan) => plan.entries.map((entry) => entry.disposition))).toContain(
+			"expire"
+		);
+		expect(observation.planWrites.flatMap((plan) => plan.entries).map((entry) => entry.disposition)).not.toContain(
+			"manual-review"
+		);
+		expect(() => fixture.target.projection()).not.toThrow();
 	});
 });
 afterEach(async (context) => {
