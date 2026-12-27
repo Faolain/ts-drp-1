@@ -86,6 +86,23 @@ const identityOf = (message: Readonly<{ author: string; clientOperationId: strin
 	`${message.author}\u0000${message.clientOperationId}`;
 const contentOf = (message: ShippingChatMessage): string =>
 	`${identityOf(message)}\u0000${message.displayTimeMs}\u0000${message.text}`;
+// Only rows frozen by this archive are cached. External history callers may supply mutable
+// rows, and an evicted row must not keep its content or display data alive.
+const cachedArchiveRows = new WeakMap<
+	ShippingChatArchiveRecord,
+	{ content: string; message: ShippingChatHistoryMessage }
+>();
+/**
+ * @param row - A stored Chat message.
+ * @returns Its content identity and immutable display value outside the shared window.
+ */
+function archiveView(row: ShippingChatArchiveRecord): { content: string; message: ShippingChatHistoryMessage } {
+	const { author, clientOperationId, displayTimeMs, text } = row;
+	return {
+		content: contentOf(row),
+		message: Object.freeze({ author, clientOperationId, displayTimeMs, text, inWindow: false }),
+	};
+}
 // The stored key: author (64 hex), identity (no "/") and record digest; text-safe in every store.
 const keyOf = (message: ShippingChatMessage, record: Uint8Array): string =>
 	`${message.author}/${message.clientOperationId}/${hex(hashDomain("ts-drp/chat-archive-record/v1", record))}`;
@@ -181,9 +198,14 @@ export async function openShippingChatLocalArchive(
 		stats.transactions++;
 		stats.transactionMs += performance.now() - started;
 	};
+	const indexRow = (record: ShippingChatArchiveRecord): void => {
+		const view = archiveView(record);
+		cachedArchiveRows.set(record, view);
+		byContent.set(view.content, record);
+	};
 	const add = (record: ShippingChatArchiveRecord): void => {
 		rows.push(record);
-		byContent.set(contentOf(record), record);
+		indexRow(record);
 		bytes += record.bytes;
 	};
 	/** Oldest first, until within the bound; returns the removed records. */
@@ -275,7 +297,7 @@ export async function openShippingChatLocalArchive(
 			const seq = slot.seq;
 			const moved = Object.freeze({ ...source, seq });
 			rows[position] = moved;
-			byContent.set(contentOf(moved), moved);
+			indexRow(moved);
 			// Both stores delete the old slots before inserting any of the replacements.
 			if (!append.has(seq)) remove.add(seq);
 			append.set(seq, { seq, key, epoch, record: encodeCanonical({ author, clientOperationId, displayTimeMs, text }) });
@@ -459,17 +481,10 @@ export function shippingChatHistory(
 	const seen = new Set<string>();
 	const admitted: ShippingChatHistoryMessage[] = [];
 	for (const record of archive) {
-		if (inWindow.has(contentOf(record)) || seen.has(contentOf(record))) continue;
-		seen.add(contentOf(record));
-		admitted.push(
-			Object.freeze({
-				author: record.author,
-				clientOperationId: record.clientOperationId,
-				displayTimeMs: record.displayTimeMs,
-				text: record.text,
-				inWindow: false,
-			})
-		);
+		const { content, message } = cachedArchiveRows.get(record) ?? archiveView(record);
+		if (inWindow.has(content) || seen.has(content)) continue;
+		seen.add(content);
+		admitted.push(message);
 	}
 	for (const message of window) {
 		admitted.push(

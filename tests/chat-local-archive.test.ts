@@ -368,6 +368,24 @@ describe("Track W: Chat's device archive", () => {
 		}
 	});
 
+	it("reuses immutable archive views but rereads a mutable external record", async () => {
+		const archive = await openShippingChatLocalArchive({
+			store: openNodeShippingChatArchiveStore(join(temporary(), "immutable.sqlite")),
+		});
+		archive.observe({ messages: [message(A, "a")] });
+		await archive.flush();
+		const rows = archive.records();
+		const [shown] = shippingChatHistory([], rows);
+		expect(Object.isFrozen(shown)).toBe(true);
+		expect(shippingChatHistory([], rows)[0]).toBe(shown);
+		const mutable = { ...required(rows[0]) };
+		expect(shippingChatHistory([], [mutable])[0]).toEqual(shown);
+		mutable.text = "edited";
+		expect(shippingChatHistory([], [mutable])[0].text).toBe("edited");
+		expect(shippingChatHistory(rows, rows)).toEqual([{ ...shown, inWindow: true }]);
+		await archive.close();
+	});
+
 	it("shows the window and the archive as one history, each message once, the window's copy first", () => {
 		const one = message(A, "one", "one", T + 1);
 		const two = message(B, "two", "two", T + 2);

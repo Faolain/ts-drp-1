@@ -52,6 +52,10 @@ describe("Chat private scrollback", () => {
 		const creator = await identity("creator");
 		const member = await identity("member");
 		const msg = { author: "creator", clientOperationId: "one", displayTimeMs: 1, text: "secret" };
+		const visible = [msg];
+		const displayed = await creator.display(visible);
+		expect(displayed).toEqual(visible);
+		expect(displayed).not.toBe(visible);
 		const sealed = { ...msg, text: await creator.seal(0, msg) };
 		const second = { ...msg, text: await creator.seal(1, msg) };
 		const read = async (vault: ChatKeys, m = sealed): Promise<string | undefined> =>
@@ -73,6 +77,7 @@ describe("Chat private scrollback", () => {
 		expect(await read(creator, second)).toBe("secret");
 		await creator.act({ kind: "hide", key: "creator/one" }, 1);
 		expect(await read(creator, second)).toBeUndefined();
+		expect(await creator.display(visible)).toEqual([]);
 		await expect(creator.seal(0, msg)).rejects.toThrow();
 	});
 });

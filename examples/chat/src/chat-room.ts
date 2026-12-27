@@ -432,12 +432,15 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 		const pagedArchived = verifiedArchiveHistory?.loadedMessages() ?? [];
 		const verified = new Map(pagedArchived.filter((m) => !m.edited).map((m) => [m.key, m]));
 		const combined = pagedArchived.length ? mergeChatArchiveWithLiveWindow(baseMessages, pagedArchived) : baseMessages;
-		const messages = combined.map((m) => {
-			const match = verified.get(chatArchiveMessageKey(m.author, m.clientOperationId));
-			return match && match.text === m.text && match.displayTimeMs === m.displayTimeMs
-				? { ...m, verifiedEpoch: match.epoch }
-				: m;
-		});
+		const messages =
+			verified.size === 0
+				? combined
+				: combined.map((m) => {
+						const match = verified.get(chatArchiveMessageKey(m.author, m.clientOperationId));
+						return match && match.text === m.text && match.displayTimeMs === m.displayTimeMs
+							? { ...m, verifiedEpoch: match.epoch }
+							: m;
+					});
 		const acl = currentAcl();
 		const shares = telemetry(acl);
 		return {

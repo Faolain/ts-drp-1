@@ -108,8 +108,11 @@ export class ChatKeys {
 		});
 	}
 	display<T extends ShippingChatMessage>(messages: readonly T[]): Promise<T[]> {
-		return this.access(false, async (state) =>
-			Promise.all(
+		return this.access(false, async (state) => {
+			// Still read this device's latest privacy state on every view, even for plain text.
+			if (state.hidden.size === 0 && !messages.some((message) => message.text.startsWith(prefix)))
+				return messages.slice();
+			return Promise.all(
 				messages
 					.filter((m) => !state.hidden.has(chatArchiveMessageKey(m.author, m.clientOperationId)))
 					.map(async (m) => {
@@ -137,8 +140,8 @@ export class ChatKeys {
 							return { ...m, text: "Encrypted · key unavailable or authentication failed" };
 						}
 					})
-			)
-		);
+			);
+		});
 	}
 	private async signed(t: Transfer): Promise<string> {
 		const body = JSON.stringify(t);
