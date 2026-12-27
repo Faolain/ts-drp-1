@@ -544,6 +544,10 @@ const CORE_SERVICE_NAMES = new Set(["ping", "dcutr", "identify", "identifyPush",
 const NODE_CLOSEST_PEERS_RELAY_TOTAL_DEADLINE_MS = 55_000;
 // Match the snapshot pull inactivity budget, including the wait for native write buffers to drain.
 const SNAPSHOT_STREAM_CLOSE_MS = 10_000;
+// A successor fetch opens several streams on an existing WebRTC connection. Give
+// a silent follow-up negotiation five times the slowest qualifying handshake.
+const FAST_SUCCESSOR_OPEN_MS = 100;
+const SUCCESSOR_REOPEN_MS = 5 * FAST_SUCCESSOR_OPEN_MS;
 
 const APP_SPECIFIC_WEIGHT = defaultPeerScoreParams.appSpecificWeight;
 const ACCEPT_PX_THRESHOLD = defaultPeerScoreThresholds.acceptPXThreshold;
@@ -856,6 +860,11 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 		}
 		const active = new Map<Stream, (reason?: Error) => void>();
 		const pending = new Set<Promise<void>>();
+		// One port per successor fetch. The first negotiation samples the link. The
+		// first failure, slow open or connection change restores the caller's full
+		// deadline for every subsequent attempt, including on a slow fallback peer.
+		let firstOpen = true;
+		let fastConnection: Connection | undefined;
 		let closeTask: Promise<void> | undefined;
 		let closed = false;
 		let selectedHandler: ((stream: SnapshotChunkProtocolStream) => Promise<void>) | undefined;
@@ -1063,15 +1072,28 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 					else this._snapshotOutboundCounts.set(selected, remaining);
 				};
 				let streamOpened = false;
+				let timer: ReturnType<typeof setTimeout> | undefined;
 				try {
-					const stream = await selected.newStream(protocol, { signal });
+					const sample =
+						firstOpen && protocol === CREATOR_SUCCESSOR_PROTOCOL && String(selected.remoteAddr).includes("/webrtc");
+					firstOpen = false;
+					const expedited = fastConnection === selected;
+					fastConnection = undefined;
+					const deadline = expedited ? new AbortController() : undefined;
+					if (deadline) timer = setTimeout(() => deadline.abort(), SUCCESSOR_REOPEN_MS);
+					const negotiation = deadline ? AbortSignal.any([signal, deadline.signal]) : signal;
+					const started = performance.now();
+					const stream = await selected.newStream(protocol, { signal: negotiation });
 					streamOpened = true;
-					if (closed || signal.aborted) {
-						stream.abort(failure("aborted", "snapshot protocol port closed during stream open", signal.reason));
+					if (closed || negotiation.aborted) {
+						const error = failure("aborted", "snapshot stream open was aborted", negotiation.reason);
+						stream.abort(error);
 						releaseOutbound();
-						throw failure("aborted", "snapshot stream open was aborted", signal.reason);
+						throw error;
 					}
-					return wrap(stream, selected, releaseOutbound);
+					const wrapped = wrap(stream, selected, releaseOutbound);
+					if ((sample || expedited) && performance.now() - started <= FAST_SUCCESSOR_OPEN_MS) fastConnection = selected;
+					return wrapped;
 				} catch (error) {
 					// Negotiation rejection owns no stream. A known stream with failed
 					// terminalization keeps its charge rather than claiming ambiguous release.
@@ -1081,6 +1103,8 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 						"snapshot stream open failed",
 						error
 					);
+				} finally {
+					clearTimeout(timer);
 				}
 			},
 			serve: (handler: (stream: SnapshotChunkProtocolStream) => Promise<void>): (() => void) => {
