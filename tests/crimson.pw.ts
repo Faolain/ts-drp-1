@@ -180,7 +180,7 @@ test("Crimson co-op inputs stay playable through WebRTC room rollovers", async (
 			);
 			expect(snapshot.epoch).toBe(epochs);
 			expect(snapshot.blocks).toHaveLength(epochs);
-			for (const change of changes) expect(snapshot.blocks).toContainEqual(expect.objectContaining(change.cell));
+			for (const change of changes) expect(snapshot.blocks).toContainEqual(expect.objectContaining({ ...change.cell }));
 			// Arena checkpoints idle rooms after 30 seconds, even with ephemeral traffic.
 			if (shared) expect(inputRoom.epoch).toBe(epochs);
 			else expect(inputRoom.blocks).toHaveLength(0);
