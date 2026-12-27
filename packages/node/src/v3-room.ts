@@ -13451,7 +13451,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			});
 			for (const { commit } of page) {
 				after = [input.objectId, input.author, commit.authorSequence];
-				const { logicalTime: signedAt, operation } = decodeCanonical(commit.envelope.canonicalPreimageBytes) as {
+				const {
+					epoch,
+					logicalTime: signedAt,
+					operation,
+				} = decodeCanonical(commit.envelope.canonicalPreimageBytes) as {
+					epoch: number;
 					logicalTime: number;
 					operation: Readonly<Record<string, unknown>>;
 				};
@@ -13467,7 +13472,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						(request) =>
 							request.logicalTime === row.logicalTime && canonicalValuesEqual(request.operation, row.operation)
 					);
-					if (at !== -1) undecidedIssues.splice(at, 1)[0]?.resolve();
+					// The same row identity as normal issuance lets a creator acknowledgement release
+					// this slot. A later epoch may already have counted the row in its settlement plan.
+					if (at !== -1) undecidedIssues.splice(at, 1)[0]?.resolve({ row: hex(commit.envelope.digest), epoch });
 				}
 			}
 			if (page.length < 128) break;

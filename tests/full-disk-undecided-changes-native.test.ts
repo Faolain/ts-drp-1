@@ -9,6 +9,7 @@ import { chatSharesRoomFixture, closeChatSharesRooms } from "./fixtures/chat-mem
 import { damageDisk, freeDisk, installDisk, refuseWrites } from "./fixtures/full-disk/disk.js";
 import { controlSaveTimer, eventually } from "./fixtures/track-x/save-timers.js";
 import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
+import { V3_ROOM_LOCAL_BACKLOG_LIMIT, V3RoomLocalBacklogFull } from "../packages/node/src/v3-room.js";
 
 // A member's message is signed and saved, but its disk is full before the room has noted it as accepted. The page's
 // call stays open until the room knows. It must then be told the truth, whatever happened meanwhile: a page that is
@@ -96,6 +97,26 @@ async function undecided(author = 1, beforeFloorRead?: (peer: number) => void): 
 	const texts = (peer: Peer): string[] => JSON.stringify(peer.room.projection()).match(/"text":"[^"]*"/gu) ?? [];
 	return { f, creator, member, room, roll, recovery, directory, texts, answer: () => answer };
 }
+
+it("releases the recovered change's backlog slot when a creator row reaches it", async () => {
+	const t = await undecided();
+	freeDisk(t.directory);
+	t.recovery.expire();
+	await eventually("the call is answered", () => t.answer() !== undefined);
+	expect(t.answer()).toBe("accepted");
+
+	const rows = await t.f.issuedAfter(1, null);
+	// The recovered message still occupies one slot until the creator confirms it.
+	for (let i = 1; i < V3_ROOM_LOCAL_BACKLOG_LIMIT; i++) await t.room.issue(message(`pending-${i}`));
+	await expect(t.room.issue(message("overflow"))).rejects.toBeInstanceOf(V3RoomLocalBacklogFull);
+
+	// Confirm only the recovered message, without installing a new epoch or confirming the later messages.
+	expect(await t.creator.receive(rows, 1)).toBe(true);
+	await t.creator.room.issue(message("ack"));
+	expect(await t.member.receive(await t.f.issuedAfter(0, null), 0)).toBe(true);
+	await t.room.issue(message("last-slot"));
+	await expect(t.room.issue(message("overflow-again"))).rejects.toBeInstanceOf(V3RoomLocalBacklogFull);
+}, 60_000);
 
 it.each([0, 1].flatMap((author) => [1, 2, 3, 4, 5].map((failing) => ({ author, failing }))))(
 	"peer $author goes on although its account's service does not reply to read $failing after there is room again",
