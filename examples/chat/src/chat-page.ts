@@ -258,12 +258,20 @@ export function createChatPage(): ChatPage {
 	const renderMessages = (roomChanged: boolean): void => {
 		const messages = current?.messages ?? [];
 		const reuse = !roomChanged && renderedAuthor !== undefined && renderedAuthor === current?.author;
-		if (
-			reuse &&
-			messages.length === rows.length &&
-			messages.every((message, index) => sameRow(message, rows[index].message))
-		)
-			return;
+		// Appends normally retain a long prefix, sometimes after the archive evicts its
+		// oldest row. Keep that run in place without hashing or walking its DOM nodes.
+		let start = 0;
+		let kept = 0;
+		if (reuse && messages.length > 0 && rows.length > 0) {
+			if (!sameRow(messages[0], rows[0].message) && rows.length > 1 && sameRow(messages[0], rows[1].message)) start = 1;
+			while (
+				kept < messages.length &&
+				start + kept < rows.length &&
+				sameRow(messages[kept], rows[start + kept].message)
+			)
+				kept++;
+		}
+		if (reuse && kept === messages.length && kept === rows.length) return;
 
 		const offset = chat.scrollHeight - chat.scrollTop;
 		const pinned = offset <= chat.clientHeight + 2;
@@ -281,25 +289,32 @@ export function createChatPage(): ChatPage {
 		// malformed view with duplicate identities must display every row, not silently coalesce it.
 		const available = new Map<string, Row>();
 		if (!reuse || rows.length === 0) chat.replaceChildren();
-		else
-			for (const row of rows) {
+		else {
+			// The leading row may have moved rather than expired.
+			if (start > 0) available.set(rows[0].key, rows[0]);
+			for (let index = start + kept; index < rows.length; index++) {
+				const row = rows[index];
 				available.get(row.key)?.element.remove();
 				available.set(row.key, row);
 			}
-		rows = messages.map((message) => {
+		}
+		const next = rows.slice(start, start + kept);
+		for (let index = kept; index < messages.length; index++) {
+			const message = messages[index];
 			const key = chatArchiveMessageKey(message.author, message.clientOperationId);
 			const row = available.get(key);
 			if (row && sameRow(message, row.message)) {
 				available.delete(key);
-				return row;
-			}
-			return { key, message, element: createRow(message) };
-		});
+				next.push(row);
+			} else next.push({ key, message, element: createRow(message) });
+		}
 		// Remove evictions before placing rows so a sliding archive leaves surviving rows in
 		// place. Iteration order comes from the room, including reorders and older pages.
 		for (const row of available.values()) row.element.remove();
-		let cursor = chat.firstElementChild;
-		for (const { element } of rows) {
+		rows = next;
+		let cursor = kept === 0 ? chat.firstElementChild : rows[kept - 1].element.nextElementSibling;
+		for (let index = kept; index < rows.length; index++) {
+			const { element } = rows[index];
 			if (cursor === element) cursor = cursor.nextElementSibling;
 			else chat.insertBefore(element, cursor);
 		}
