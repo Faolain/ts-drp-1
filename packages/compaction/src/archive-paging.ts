@@ -421,6 +421,8 @@ export async function fetchVerifiedArchivePage(
  * descriptor digest & metadata against the Merkle leaf, and authenticates ONLY `contentChunk`
  * (`chunks[0..K-1]`) for `schemaVersion: 2` segments — avoiding `signatureChunk` transfer during UI
  * scrollback while guaranteeing full content tamper refusal.
+ * @param input - The certified pin, requested leaf, page source and segment limits.
+ * @returns The verified content page and prefix roots, or a failure describing the unavailable or invalid page.
  */
 export async function fetchVerifiedArchiveContentPage(
 	input: Readonly<{
@@ -863,6 +865,8 @@ const ROOT_NOT_EXTENDED = Object.freeze({
  * Bounded LRU Merkle-verified content-only demand-paging client optimized for `schemaVersion: 2`
  * UI scrollback (transfers ONLY `contentChunk` without `signatureChunk`, verifying every leaf
  * against the certified `archiveIndexRoot` and resolving edits/tombstones via the hot overlay).
+ * @param options - The page source, limits, cache bound and record extractor.
+ * @returns A content pager for the selected archive.
  */
 export function createVerifiedArchiveContentPager<TValue = unknown>(
 	options: VerifiedArchiveContentPagerOptions<TValue>
