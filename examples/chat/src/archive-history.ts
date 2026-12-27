@@ -206,7 +206,7 @@ export interface ChatArchiveHistoryClient<
 
 /** How long an unavailable page is asked for again while nothing shows that the room is moving on. */
 const UNAVAILABLE_WAIT_MS = 10_000;
-/** The most one page is waited for while the room does move on: a slow device can need long, but not forever. */
+/** Limit retries for the entire click, even if it catches up on multiple pages. */
 const ROLLOVER_LIMIT_MS = 300_000;
 const ROLLOVER_POLL_MS = 250;
 
@@ -233,7 +233,7 @@ export async function loadOlderChatPage<TPage extends VerifiedArchivePage | Veri
 ): Promise<ChatArchivePageLoadResult<TPage> | Exclude<ColdJoinPinResult, { ok: true }>> {
 	const from = options.mirror === undefined ? {} : { mirror: options.mirror };
 	let deadline = Date.now() + UNAVAILABLE_WAIT_MS;
-	let limit = Date.now() + ROLLOVER_LIMIT_MS;
+	const limit = Date.now() + ROLLOVER_LIMIT_MS;
 	let added = 0;
 	const attempt = async (): Promise<Awaited<ReturnType<typeof loadOlderChatPage<TPage>>>> => {
 		const { bootstrapped, pin } = history.inspect();
@@ -258,9 +258,8 @@ export async function loadOlderChatPage<TPage extends VerifiedArchivePage | Veri
 	for (;;) {
 		const root = session.archiveRootDigest?.();
 		const result = await attempt();
-		if (result.ok && result.added && ++added < history.inspect().maxCachePages) {
+		if (result.ok && result.added && ++added < history.inspect().maxCachePages && Date.now() < limit) {
 			deadline = Date.now() + UNAVAILABLE_WAIT_MS;
-			limit = Date.now() + ROLLOVER_LIMIT_MS;
 			continue;
 		}
 		if (result.ok || (result.code !== "CERTIFIED_UNAVAILABLE" && result.code !== "ARCHIVE_PIN_INVALID")) return result;

@@ -3860,6 +3860,8 @@ function roomBoundary(
 	 let poolMaintenanceBarrier;
 	 const drainPendingIssues=async()=>{};
 	 ${roomVariable("prepareCurrentCreatorOrdinaryReadiness")}
+	 const drainAfterResume=false;
+	 ${roomVariable("drainAtStartup")}
 	 ${roomVariable("rebasePromise")}
 	 return {done:rebasePromise,swap:()=>{activeHandle={};},failure:()=>terminalFailure,issueBarrier:()=>poolMaintenanceBarrier};
 	`;

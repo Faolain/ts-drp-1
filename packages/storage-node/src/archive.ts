@@ -32,6 +32,7 @@ import { SqliteNativeReadReservationOwner } from "./internal/native-read-reserva
 import { nativeWriterWaits } from "./internal/native-writer-gate.js";
 import { sqliteFilename } from "./internal/sqlite-filename.js";
 import { cachedStatement } from "./internal/sqlite-statement-cache.js";
+import { enterWalMode } from "./internal/sqlite-wal.js";
 
 /** How much an archive keeps, and what it does when that is reached: the policies a host picks from. */
 export {
@@ -429,7 +430,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 				undefined
 			)
 				throw failure("ARCHIVE_CREATE_REQUIRES_EMPTY_STORE");
-			database.exec("PRAGMA journal_mode=WAL");
+			enterWalMode(database);
 			database.exec("PRAGMA synchronous=FULL");
 			transact(true, () => {
 				if (

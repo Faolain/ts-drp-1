@@ -62,6 +62,7 @@ import { sqliteFilename } from "./internal/sqlite-filename.js";
 import { iterateSqliteRows } from "./internal/sqlite-iterator.js";
 import { RevisionReadMemo } from "./internal/sqlite-revision.js";
 import { cachedStatement, iterationStatement } from "./internal/sqlite-statement-cache.js";
+import { enterWalMode } from "./internal/sqlite-wal.js";
 
 export interface NodeSnapshotQuarantineStoreOptions {
 	readonly primaryFilename: string;
@@ -594,6 +595,8 @@ export function createNodeSnapshotQuarantineStore(
 				sqliteFilename(`${primaryFilename}.drp-snapshot-quarantine-v1.sqlite`, initialization)
 			);
 			acquired = database;
+			// Before the first statement that reads the file: another process may be opening it for the first time.
+			database.exec("PRAGMA busy_timeout=1000");
 			enforceNativeLocalSessionFile(
 				database,
 				`${primaryFilename}.drp-snapshot-quarantine-v1.sqlite`,
@@ -606,9 +609,9 @@ export function createNodeSnapshotQuarantineStore(
 				String(cachedStatement(database, "PRAGMA journal_mode").get()?.journal_mode).toLowerCase() !== "wal"
 			)
 				throw failure("unsupported-schema", "snapshot reopen requires durable WAL storage");
-			database.exec(
-				"PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=1000;"
-			);
+			database.exec("PRAGMA foreign_keys=ON");
+			enterWalMode(database);
+			database.exec("PRAGMA synchronous=FULL");
 			admitSchema(database, recoveryLimits, initialization);
 		}
 	} catch (error) {
