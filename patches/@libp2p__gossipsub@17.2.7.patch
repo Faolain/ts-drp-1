@@ -1,0 +1,75 @@
+diff --git a/src/gossipsub.ts b/src/gossipsub.ts
+--- a/src/gossipsub.ts
++++ b/src/gossipsub.ts
+@@ -119,2 +119,3 @@
+   public readonly streamsInbound = new Map<PeerIdStr, InboundStream>()
++  private readonly streamConnections = new WeakMap<InboundStream | OutboundStream, Connection>()
+   public readonly streamsOutbound = new Map<PeerIdStr, OutboundStream>()
+@@ -632,3 +633,3 @@
+     // create inbound stream
+-    this.createInboundStream(peerId, stream)
++    this.createInboundStream(peerId, stream, connection)
+     // attempt to create outbound stream
+@@ -691,1 +692,2 @@
+       this.streamsOutbound.set(id, stream)
++      this.streamConnections.set(stream, connection)
+@@ -717,2 +719,2 @@
+-  private createInboundStream (peerId: PeerId, stream: Stream): void {
++  private createInboundStream (peerId: PeerId, stream: Stream, connection: Connection): void {
+     if (!this.isStarted()) {
+@@ -734,2 +736,13 @@
+       this.log('replacing existing inbound steam %s', id)
++      // A restarted peer can reconnect before its old transport detects the crash.
++      // Retire the paired outbound stream so the queued request resends subscriptions
++      // on the new connection. Preserve independent streams from simultaneous dials.
++      const prior = this.streamConnections.get(priorInboundStream)
++      const outbound = this.streamsOutbound.get(id)
++      if (outbound != null && prior != null && prior !== connection && this.streamConnections.get(outbound) === prior) {
++        this.streamsOutbound.delete(id)
++        this.floodsubPeers.delete(id)
++        this.metrics?.peersPerProtocol.inc({ protocol: outbound.protocol }, -1)
++        outbound.close().catch((err) => { this.log.error(err) })
++      }
+       priorInboundStream.close().catch((err) => { this.log.error(err) })
+@@ -741,1 +754,2 @@
+     this.streamsInbound.set(id, inboundStream)
++    this.streamConnections.set(inboundStream, connection)
+diff --git a/dist/src/gossipsub.js b/dist/src/gossipsub.js
+--- a/dist/src/gossipsub.js
++++ b/dist/src/gossipsub.js
+@@ -42,2 +42,3 @@
+     streamsInbound = new Map();
++    streamConnections = new WeakMap();
+     streamsOutbound = new Map();
+@@ -456,3 +457,3 @@
+         // create inbound stream
+-        this.createInboundStream(peerId, stream);
++        this.createInboundStream(peerId, stream, connection);
+         // attempt to create outbound stream
+@@ -501,2 +502,3 @@
+             this.streamsOutbound.set(id, stream);
++            this.streamConnections.set(stream, connection);
+             const protocol = stream.protocol;
+@@ -523,3 +525,3 @@
+     }
+-    createInboundStream(peerId, stream) {
++    createInboundStream(peerId, stream, connection) {
+         if (!this.isStarted()) {
+@@ -538,2 +540,13 @@
+             this.log('replacing existing inbound steam %s', id);
++            // A restarted peer can reconnect before its old transport detects the crash.
++            // Retire the paired outbound stream so the queued request resends subscriptions
++            // on the new connection. Preserve independent streams from simultaneous dials.
++            const prior = this.streamConnections.get(priorInboundStream);
++            const outbound = this.streamsOutbound.get(id);
++            if (outbound != null && prior != null && prior !== connection && this.streamConnections.get(outbound) === prior) {
++                this.streamsOutbound.delete(id);
++                this.floodsubPeers.delete(id);
++                this.metrics?.peersPerProtocol.inc({ protocol: outbound.protocol }, -1);
++                outbound.close().catch((err) => { this.log.error(err); });
++            }
+             priorInboundStream.close().catch((err) => { this.log.error(err); });
+@@ -543,2 +556,3 @@
+         this.streamsInbound.set(id, inboundStream);
++        this.streamConnections.set(inboundStream, connection);
+         this.pipePeerReadStream(peerId, inboundStream).catch((err) => { this.log(err); });
