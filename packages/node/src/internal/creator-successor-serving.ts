@@ -181,6 +181,59 @@ export function createCreatorSuccessorServingRouter(): CreatorSuccessorServingRo
 	});
 }
 
+interface NodeServing {
+	readonly router: CreatorSuccessorServingRouter;
+	/** Each open room's newest serving; the room that changed last is the last entry. */
+	readonly rooms: Map<object, string | undefined>;
+	/** Attaches run one at a time: each closes the port of the one before the last. */
+	attaching: Promise<void>;
+}
+const nodeServings = new WeakMap<object, NodeServing>();
+
+/**
+ * One room's part in its network node's successor-serving router. The node keeps one server per
+ * protocol, and a page can hold several rooms of one creator open: a migrated room and its source,
+ * whose members may still be an epoch behind. So the rooms share one router; the manifest each
+ * request names selects the room.
+ * @param networkNode - The network node whose protocol port the room attaches.
+ * @returns The room's router; `close` leaves the other rooms' servings in place.
+ */
+export function joinCreatorSuccessorServingRouter(networkNode: object): CreatorSuccessorServingRouter {
+	let selected = nodeServings.get(networkNode);
+	if (selected === undefined) {
+		selected = { router: createCreatorSuccessorServingRouter(), rooms: new Map(), attaching: Promise.resolve() };
+		nodeServings.set(networkNode, selected);
+	}
+	const serving = selected;
+	const room = {};
+	serving.rooms.set(room, undefined);
+	return Object.freeze({
+		port: (manifestDigest: string): SnapshotChunkProtocolPort => serving.router.port(manifestDigest),
+		attach(port: SnapshotChunkProtocolPort): Promise<void> {
+			if (!serving.rooms.has(room)) return Promise.reject(new TypeError("creator successor serving is closed"));
+			const attached = serving.attaching.then(() => serving.router.attach(port));
+			serving.attaching = attached.catch(() => undefined);
+			return attached;
+		},
+		setCurrent(manifestDigest: string): void {
+			if (!serving.rooms.delete(room)) return;
+			serving.rooms.set(room, manifestDigest);
+			serving.router.setCurrent(manifestDigest);
+		},
+		async close(): Promise<void> {
+			if (!serving.rooms.delete(room)) return;
+			if (serving.rooms.size === 0) {
+				if (nodeServings.get(networkNode) === serving) nodeServings.delete(networkNode);
+				await serving.attaching;
+				await serving.router.close();
+				return;
+			}
+			const current = [...serving.rooms.values()].findLast((digest) => digest !== undefined);
+			if (current !== undefined) serving.router.setCurrent(current);
+		},
+	});
+}
+
 /** What the creator's room reports when it answers a member's departed-carrier request. */
 export interface CreatorDepartedAdoptionState {
 	/** The room serves successors: open, not terminal, its startup serving ready. */

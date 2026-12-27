@@ -475,6 +475,8 @@ interface LocalClosedAdoptionEvidence {
 async function readCreatorSuccessorExportMaterial(
 	input: CreatorSuccessorExportInput,
 	selection?: Readonly<{
+		/** Whether the close appends to an archive; its certified Cut must say the same. */
+		archive: boolean;
 		generationId: GenerationId;
 		expectedHead: PresentHead;
 		accounting: CreatorClosedRollbackProofAccounting;
@@ -558,8 +560,15 @@ async function readCreatorSuccessorExportMaterial(
 			});
 			const trust = uniqueCandidateByKind(current.candidates, "drp-anchor-trust-state");
 			const cut = uniqueCandidateByKind(current.candidates, "drp-hard-epoch-cut");
-			if (selection !== undefined && (cut === undefined || !Object.hasOwn(cut.record, "archiveAppend")))
-				throw new TypeError("archive Complete close has no certified append binding");
+			if (
+				selection !== undefined &&
+				(cut === undefined || Object.hasOwn(cut.record, "archiveAppend") !== selection.archive)
+			)
+				throw new TypeError(
+					selection.archive
+						? "archive Complete close has no certified append binding"
+						: "creator complete close needs its room's archive"
+				);
 			const qc = uniqueCandidateByKind(current.candidates, "drp-seal-qc");
 			const successorProjection = uniqueCandidateByKind(current.candidates, "v3-live-generation-2");
 			const retainedHistory = uniqueCandidateByKind(current.candidates, "creator-close-history-1");
@@ -968,6 +977,49 @@ async function readCreatorSuccessorExportMaterial(
 }
 
 /**
+ * Reads the protected floor a recovery starts from. No lock covers the floor or the snapshot custody for the whole
+ * recovery, so its steps call `checkFloor`, which refuses a changed floor or held custody.
+ * @param input - The room and its snapshot store.
+ * @param authority - The room's floor.
+ * @param accounting - The recovery's proof budget.
+ * @param recovery - Names the recovery in errors.
+ * @returns The floor, and the check that it still is the same.
+ */
+async function holdCreatorFloor(
+	input: Pick<CreatorSuccessorExportInput, "objectId" | "pinnedGenesisAnchorDigest" | "snapshotStore">,
+	authority: CreatorClosedRollbackDataInput["roomHeadAuthority"],
+	accounting: CreatorClosedRollbackProofAccounting,
+	recovery: string
+): Promise<
+	Readonly<{
+		floor: Extract<ReturnType<typeof captureCreatorRoomHeadState>, { ok: true }>["state"];
+		checkFloor(): Promise<void>;
+	}>
+> {
+	const floorRead = authority.read.bind(authority);
+	const scope = Object.freeze({ objectId: input.objectId, pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest });
+	const read = async (): Promise<ReturnType<typeof captureCreatorRoomHeadState>> =>
+		captureCreatorRoomHeadState(await floorRead({ scope }), scope.objectId, scope.pinnedGenesisAnchorDigest);
+	const initial = await read();
+	if (!initial.ok || !accounting.charge(encodeCanonical(initial)))
+		throw new TypeError(`${recovery} whole floor is unavailable or exhausted`);
+	const floorBytes = encodeCanonical(initial.state);
+	const checkFloor = async (): Promise<void> => {
+		const fresh = await read();
+		if (
+			!fresh.ok ||
+			compareBytes(encodeCanonical(fresh.state), floorBytes) !== 0 ||
+			!accounting.charge(encodeCanonical(fresh))
+		)
+			throw new TypeError(`${recovery} whole floor changed or exhausted its full charge`);
+		const readiness = await input.snapshotStore.recoveryStatus();
+		if (readiness.migration !== "ready" || !accounting.charge(encodeCanonical(readiness)))
+			throw new TypeError(`${recovery} inherited snapshot custody is held or exhausted`);
+	};
+	return Object.freeze({ floor: initial.state, checkFloor });
+}
+
+/**
  * Finishes the SAME authenticated Complete close after process interruption. Complete is a
  * durable cross-store intent, not authority: original checkpoint/advance/snapshot/promotion
  * owners authenticate it before any archive or AHE write. Every proof/read lifetime joins
@@ -980,32 +1032,12 @@ async function recoverCreatorArchiveCloseExport(
 	const archiveStore = archive.store,
 		accounting = archive.accounting;
 	const native = input.store as AheBoundedRecoveryRoleStore;
-	const floorRead = archive.roomHeadAuthority.read.bind(archive.roomHeadAuthority);
-	const scope = Object.freeze({ objectId: input.objectId, pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest });
-	const initialFloor = captureCreatorRoomHeadState(
-		await floorRead({ scope }),
-		scope.objectId,
-		scope.pinnedGenesisAnchorDigest
+	const { floor: initialFloor, checkFloor } = await holdCreatorFloor(
+		input,
+		archive.roomHeadAuthority,
+		accounting,
+		"archive Complete recovery"
 	);
-	if (!initialFloor.ok || !accounting.charge(encodeCanonical(initialFloor)))
-		throw new TypeError("archive Complete recovery whole floor is unavailable or exhausted");
-	const floorBytes = encodeCanonical(initialFloor.state);
-	const checkFloor = async (): Promise<void> => {
-		const fresh = captureCreatorRoomHeadState(
-			await floorRead({ scope }),
-			scope.objectId,
-			scope.pinnedGenesisAnchorDigest
-		);
-		if (
-			!fresh.ok ||
-			compareBytes(encodeCanonical(fresh.state), floorBytes) !== 0 ||
-			!accounting.charge(encodeCanonical(fresh))
-		)
-			throw new TypeError("archive Complete recovery whole floor changed or exhausted its full charge");
-		const readiness = await input.snapshotStore.recoveryStatus();
-		if (readiness.migration !== "ready" || !accounting.charge(encodeCanonical(readiness)))
-			throw new TypeError("archive Complete recovery inherited snapshot custody is held or exhausted");
-	};
 	const discovery = await withCreatorRecoveryCensus(input.store, input.objectId, async (reader) => {
 		if (reader.head.kind !== "present") throw new TypeError("archive Complete recovery native source is unavailable");
 		await checkFloor();
@@ -1066,6 +1098,7 @@ async function recoverCreatorArchiveCloseExport(
 	for (const generationId of discovery.generationIds) {
 		let facts: ArchiveCloseExportFacts | undefined;
 		await readCreatorSuccessorExportMaterial(input, {
+			archive: true,
 			generationId,
 			expectedHead: discovery.head,
 			accounting,
@@ -1076,10 +1109,10 @@ async function recoverCreatorArchiveCloseExport(
 		});
 		if (
 			facts === undefined ||
-			!sameCreatorRoomHead(initialFloor.state.stable, facts.predecessorTrust) ||
-			(initialFloor.state.pending !== null &&
-				(!sameCreatorRoomHead(initialFloor.state.pending.previous, facts.predecessorTrust) ||
-					!sameCreatorRoomHead(initialFloor.state.pending.next, facts.successorTrust)))
+			!sameCreatorRoomHead(initialFloor.stable, facts.predecessorTrust) ||
+			(initialFloor.pending !== null &&
+				(!sameCreatorRoomHead(initialFloor.pending.previous, facts.predecessorTrust) ||
+					!sameCreatorRoomHead(initialFloor.pending.next, facts.successorTrust)))
 		)
 			throw new TypeError("archive Complete recovery certificate differs from the original source/target floor");
 		if (selected !== undefined) throw new TypeError("archive Complete recovery has ambiguous original close intents");
@@ -1123,6 +1156,7 @@ async function recoverCreatorArchiveCloseExport(
 			throw new TypeError("archive Complete recovery native whole floor changed");
 		let fresh: ArchiveCloseExportFacts | undefined;
 		await readCreatorSuccessorExportMaterial(input, {
+			archive: true,
 			generationId: original.generation.generationId,
 			expectedHead: original.actualHead,
 			accounting,
@@ -6332,9 +6366,31 @@ export async function selectRetainedCreatorSuccessorAdoption(
 		const custody =
 			reader.head.kind === "present" ? await readReceivedCustodyForNativeHead(custodyInput, reader.head) : null;
 		const complete: Readonly<{ candidate: AuthenticatedPendingCandidate; next: CreatorAdoptionRoomHead }>[] = [];
+		const { head } = reader;
+		const active =
+			head.kind === "present" ? reader.generations.find((row) => row.generationId === head.generationId) : undefined;
+		const activeProjection = uniqueCandidateByKind(
+			(active === undefined ? undefined : await readClosure(active.closure)) ?? [],
+			currentProjectionKind(previous.epoch)
+		);
 		for (const generation of reader.generations) {
 			if (generation.state !== "Complete") continue;
 			const closure = await readClosure(generation.closure);
+			// A successor brings its own live projection. This one still holds the current epoch's: it is that epoch's
+			// close, which a crash kept from its publication. Rooms with an archive have finished theirs above.
+			if (
+				input.archiveRecovery === undefined &&
+				head.kind === "present" &&
+				generation.baseExpectedHead.kind === "present" &&
+				sameHead(generation.baseExpectedHead, head) &&
+				activeProjection !== undefined &&
+				closure?.some(({ ref }) => sameRef(ref, activeProjection.ref))
+			) {
+				await reader.release();
+				readerReleased = true;
+				await publishCompleteCreatorClose(input, parsed.value, previous, head, generation.generationId);
+				return await selectRetainedCreatorSuccessorAdoption(input);
+			}
 			const trust = closure === undefined ? undefined : uniqueCandidateByKind(closure, "drp-anchor-trust-state");
 			if (typeof trust?.record.currentEpoch !== "number" || trust.record.currentEpoch <= previous.epoch) continue;
 			const next = exactRoomHead({
@@ -6924,6 +6980,87 @@ export async function selectRetainedCreatorSuccessorAdoption(
 		await releaseRetainedSources();
 	}
 	return restoration;
+}
+
+/**
+ * Finishes the creator's close whose process died after its generation was complete and before it was published. The
+ * original export authentication decides it, as for a room with an archive (recoverCreatorArchiveCloseExport).
+ * @param input - The room's original owners and genesis carriers.
+ * @param objectId - The room.
+ * @param previous - The head the account's floor holds.
+ * @param head - The native head the close replaces.
+ * @param generationId - The complete generation of the close.
+ */
+async function publishCompleteCreatorClose(
+	input: Parameters<typeof selectRetainedCreatorSuccessorAdoption>[0],
+	objectId: StorageObjectId,
+	previous: CreatorAdoptionRoomHead,
+	head: PresentHead,
+	generationId: GenerationId
+): Promise<void> {
+	if (input.roomHeadAuthority === undefined) throw new TypeError("creator complete close needs its room's floor");
+	const accounting = createCreatorClosedRollbackProofAccounting([], true);
+	const { floor, checkFloor } = await holdCreatorFloor(
+		{ objectId, pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest, snapshotStore: input.snapshotStore },
+		input.roomHeadAuthority,
+		accounting,
+		"creator complete close"
+	);
+	let close: ArchiveCloseExportFacts | undefined;
+	await readCreatorSuccessorExportMaterial(
+		{
+			store: input.store,
+			snapshotStore: input.snapshotStore,
+			objectId,
+			pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest,
+			exactCanonicalGenesisAnchorPreimageBytes: input.exactCanonicalAnchorPreimageBytes,
+			detachedGenesisSignature: input.detachedSignature,
+			catalog: input.catalog,
+		},
+		{
+			archive: false,
+			generationId,
+			expectedHead: head,
+			accounting,
+			checkFloor,
+			capture: (facts) => {
+				close = facts;
+			},
+		}
+	);
+	if (
+		close === undefined ||
+		floor.pending !== null ||
+		!sameCreatorRoomHead(floor.stable, close.predecessorTrust) ||
+		!sameCreatorRoomHead(previous, close.predecessorTrust)
+	)
+		throw new TypeError("creator complete close differs from the original floor");
+	const native = input.store as AheBoundedRecoveryRoleStore;
+	const control = await native.readRetirementControl?.(objectId);
+	if (control?.ok === false) throw new TypeError("creator complete close native floor is unavailable");
+	if (control?.value?.completed != null) {
+		const future = createCreatorAuthenticatedNativeFuture({
+			owner: close,
+			store: input.store,
+			successorTrust: close.successorTrust,
+			currentHead: head,
+			generationId,
+			acceptedClosure: close.generation.closure,
+			newBlobs: [],
+			existingCompleteGeneration: close.generation,
+		});
+		for (const phase of ["stage", "publish"] as const) {
+			await checkFloor();
+			await applyCreatorPendingNativeFuture(native, input.snapshotStore, objectId, future, phase);
+		}
+	} else {
+		await checkFloor();
+		await input.store.swapHead({ objectId, expectedHead: head, generationId });
+	}
+	await checkFloor();
+	const published = await input.store.readHead(objectId);
+	if (!published.ok || published.value.kind !== "present" || !sameHead(published.value, close.selectedHead))
+		throw new TypeError("creator complete close remains unpublished");
 }
 
 async function applyCreatorPendingNativeFuture(
