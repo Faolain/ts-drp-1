@@ -1,11 +1,16 @@
 import { expect, test } from "@playwright/test";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 
 import { crimson, latency, tickMs, ticks, width } from "./fixtures/crimson/driver";
+import { checkpointSession, intervalMs, target } from "./fixtures/crimson/endurance";
 import { simulation } from "./fixtures/crimson/live";
 import type {} from "../examples/threejs-arena/e2e/crimson";
 
 test("Crimson co-op inputs stay playable through WebRTC room rollovers", async ({ browser }, info) => {
+	const rounds = Number(process.env.CRIMSON_MATCHES ?? 1);
+	if (rounds !== 1 && rounds !== 25) throw new Error("Expected 1 or 25 Crimson matches");
+	const long = rounds === 25;
+	if (long) test.setTimeout(1200000);
 	const shared = process.env.CRIMSON_SPLIT !== "1";
 	const original = crimson("inputs");
 	expect(original.length).toBe(2 * ticks * width);
@@ -21,7 +26,7 @@ test("Crimson co-op inputs stay playable through WebRTC room rollovers", async (
 				page.on("console", (message) => {
 					if (message.type() === "error") console.log(message.text().slice(0, 300));
 				});
-				cleanup.push(await simulation(page, 1 - seat));
+				cleanup.push(await simulation(page, 1 - seat, info.outputPath(`graphics-${seat}.jsonl`)));
 				await page.goto("/e2e/crimson.html" + (shared ? "?shared" : ""));
 				await page.waitForFunction(() => window.coop?.dialable, undefined, { timeout: 45000 });
 			})
@@ -68,33 +73,53 @@ test("Crimson co-op inputs stay playable through WebRTC room rollovers", async (
 			expect(events[2].shots).toBe(1);
 			for (const event of events) expect.soft(event.ms).toBeLessThanOrEqual(200);
 		}
+		if (process.env.CRIMSON_FRESH === "1") {
+			if (long || process.env.CRIMSON_GRAPHICS !== "1") throw new Error("Fresh input requires one graphical match");
+			const { fresh } = await import("./fixtures/crimson/graphics/fresh");
+			await fresh(pages, info);
+			expect(errors).toEqual([]);
+			return;
+		}
 		const local = pages.map((_, seat) => original.filter((_, i) => Math.floor(i / width) % 2 === seat));
 		const start = await host.evaluate(() => performance.timeOrigin + performance.now() + 2000);
 		const playing = pages.map((page, seat) =>
-			page.evaluate(({ bytes, start, period, seat }) => window.coop.play(bytes, start, period, seat), {
-				bytes: Array.from(local[seat]),
-				start,
-				period: tickMs,
-				seat,
-			})
+			page.evaluate(
+				async ({ bytes, start, period, seat, rounds }) => {
+					const source = Array.from({ length: rounds }, () => bytes).flat();
+					const sample = await window.coop.play(source, start, period, seat);
+					const pieces: string[] = [];
+					for (let i = 0; i < sample.controls.length; i += 16000)
+						pieces.push(String.fromCharCode(...sample.controls.slice(i, i + 16000)));
+					return { ...sample, controls: btoa(pieces.join("")) };
+				},
+				{ bytes: Array.from(local[seat]), start, period: tickMs, seat, rounds }
+			)
 		);
-		const closing = host.evaluate(async (start) => {
-			const now = (): number => performance.timeOrigin + performance.now();
-			const changes = [];
-			for (let i = 1; i <= 4; i++) {
-				await new Promise((resolve) => setTimeout(resolve, start + 6400 * i - now()));
-				const before = now();
-				const z = window.coop.lastAimRow;
-				if (z < 0) throw new Error("No peer controls before checkpoint");
-				await window.coop.bridge.placeCell({ x: i, z, style: "cyan", height: 1 });
-				const result = await window.coop.bridge.triggerRollover();
-				changes.push({ ...result, z, before, after: now() });
-			}
-			return changes;
-		}, start);
+		const closing = long
+			? checkpointSession(pages, start)
+			: host.evaluate(async (start) => {
+					const now = (): number => performance.timeOrigin + performance.now();
+					const changes = [];
+					for (let i = 1; i <= 4; i++) {
+						await new Promise((resolve) => setTimeout(resolve, start + 6400 * i - now()));
+						const before = now();
+						const z = window.coop.lastAimRow;
+						if (z < 0) throw new Error("No peer controls before checkpoint");
+						await window.coop.bridge.placeCell({ x: i, z, style: "cyan", height: 1 });
+						const result = await window.coop.bridge.triggerRollover();
+						changes.push({ ...result, cell: { x: i, z }, due: start + 6400 * i, before, after: now() });
+					}
+					return changes;
+				}, start);
 		const [samples, changes] = await Promise.all([Promise.all(playing), closing]);
-		console.log("transitions", changes);
-		expect(changes.map((change) => change.epoch)).toEqual([1, 2, 3, 4]);
+		const epochs = long ? target : 4;
+		const end = start + rounds * ticks * tickMs;
+		const pending = changes.filter((c) => c.after >= end).length;
+		const lag = latency(changes.map((c) => c.before - c.due));
+		console.log("Checkpoints", { epochs, pending, lag, elapsed: changes[changes.length - 1].after - start });
+		expect.soft(pending, "rollovers still pending when play ended").toBe(0);
+		if (long) expect.soft(lag.max, "edit delayed by at least one entire interval").toBeLessThan(intervalMs);
+		expect(changes.map((change) => change.epoch)).toEqual(Array.from({ length: epochs }, (_, i) => i + 1));
 		await writeFile(
 			info.outputPath("input-timing.json"),
 			JSON.stringify({
@@ -106,6 +131,26 @@ test("Crimson co-op inputs stay playable through WebRTC room rollovers", async (
 				samples: samples.map(({ captured, arrived, ready }) => ({ captured, arrived, ready })),
 			})
 		);
+		if (process.env.CRIMSON_GRAPHICS === "1") {
+			// Readbacks happen inside present(), before the renderer acknowledges the tick.
+			// Compare the corresponding end-of-match frames, independent of frame batching.
+			const digests = await Promise.all(
+				pages.map(async (_, seat) => {
+					const log = await readFile(info.outputPath(`graphics-${seat}.jsonl`), "utf8");
+					const hashes: string[] = [];
+					for (const line of log.trim().split("\n")) {
+						const [kind, index, , digest] = JSON.parse(line) as unknown[];
+						if (kind !== "rgb" || typeof index !== "number" || index % ticks !== 0) continue;
+						expect(index).toBe((hashes.length + 1) * ticks);
+						if (typeof digest !== "string" || !/^[a-f0-9]{64}$/u.test(digest)) throw new Error("Missing frame digest");
+						hashes.push(digest);
+					}
+					expect(hashes).toHaveLength(rounds);
+					return hashes;
+				})
+			);
+			expect(digests[0]).toEqual(digests[1]);
+		}
 		for (const [seat, sample] of samples.entries()) {
 			const sent = samples[1 - seat].captured;
 			const delivery = latency(sample.arrived.map((at, i) => at - sent[i]));
@@ -133,21 +178,24 @@ test("Crimson co-op inputs stay playable through WebRTC room rollovers", async (
 					stats: inputRoom.ephemeral.stats,
 				})
 			);
-			expect(snapshot.epoch).toBe(4);
-			expect(snapshot.blocks).toHaveLength(4);
-			for (const change of changes)
-				expect(snapshot.blocks).toContainEqual(expect.objectContaining({ x: change.epoch, z: change.z }));
+			expect(snapshot.epoch).toBe(epochs);
+			expect(snapshot.blocks).toHaveLength(epochs);
+			for (const change of changes) expect(snapshot.blocks).toContainEqual(expect.objectContaining(change.cell));
 			// Arena checkpoints idle rooms after 30 seconds, even with ephemeral traffic.
-			if (shared) expect(inputRoom.epoch).toBe(4);
+			if (shared) expect(inputRoom.epoch).toBe(epochs);
 			else expect(inputRoom.blocks).toHaveLength(0);
-			const replay = Buffer.alloc(original.length);
-			for (let tick = 0; tick < ticks; tick++) {
-				const from = tick * width;
-				replay.set(local[seat].subarray(from, from + width), (tick * 2 + seat) * width);
-				replay.set(sample.controls.slice(from, from + width), (tick * 2 + 1 - seat) * width);
+			const expected = Buffer.concat(Array.from({ length: rounds }, () => local[1 - seat]));
+			expect(Buffer.from(sample.controls, "base64").equals(expected)).toBe(true);
+			expect(ages).toHaveLength(ticks * rounds);
+			if (long) {
+				for (let i = 0; i < rounds; i++) {
+					const match = latency(ages.slice(i * ticks, (i + 1) * ticks));
+					const label = "seat " + seat + " match " + (i + 1);
+					expect.soft(match.p95, label).toBeLessThanOrEqual(50);
+					expect.soft(match.p99, label).toBeLessThanOrEqual(100);
+					expect.soft(match.max, label).toBeLessThanOrEqual(200);
+				}
 			}
-			// Both engines checked every state and the final result before acknowledging the last tick.
-			expect(replay.equals(original)).toBe(true);
 			expect.soft(scheduled.p95).toBeLessThanOrEqual(50);
 			expect.soft(scheduled.p99).toBeLessThanOrEqual(100);
 			expect.soft(scheduled.max).toBeLessThanOrEqual(200);
