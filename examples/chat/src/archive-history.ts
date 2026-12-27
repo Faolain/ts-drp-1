@@ -194,13 +194,17 @@ export interface ChatArchiveHistoryClient<
 	inspect(): ChatArchiveHistoryStats;
 }
 
-/** A close is archived a moment before the room adopts it; a slow device needs seconds for that. */
-const ROLLOVER_WAIT_MS = 10_000;
+/** How long an unavailable page is asked for again while nothing shows that the room is moving on. */
+const UNAVAILABLE_WAIT_MS = 10_000;
+/** The most one page is waited for while the room does move on: a slow device can need long, but not forever. */
+const ROLLOVER_LIMIT_MS = 300_000;
 const ROLLOVER_POLL_MS = 250;
 
 /**
  * Loads the next older page, also while the room moves to its next checkpoint: until the room has adopted it, the
- * archive is one checkpoint ahead of the root the page must be verified against, and answers "unavailable".
+ * archive is one checkpoint ahead of the root the page must be verified against, and answers "unavailable". A busy
+ * archive may also come to a request only after the room has moved on. Both pass, so the page is asked for again as
+ * long as they last.
  * @param history - The history client.
  * @param session - The open room.
  * @param options - The mirror, and whether an unavailable page may still come: someone could still serve it.
@@ -208,25 +212,66 @@ const ROLLOVER_POLL_MS = 250;
  */
 export async function loadOlderChatPage<TPage extends VerifiedArchivePage | VerifiedArchiveContentPage>(
 	history: ChatArchiveHistoryClient<TPage>,
-	session: Pick<V3RoomSession, "objectId" | "archiveRootDigest" | "readArchiveManifest">,
+	session: Pick<
+		V3RoomSession,
+		"objectId" | "archiveRootDigest" | "readArchiveManifest" | "createArchiveSegmentTransport"
+	>,
 	options: Readonly<{ mirror?: ArchiveSegmentTransport; mayStillCome(): boolean }>
 ): Promise<ChatArchivePageLoadResult<TPage> | Exclude<ColdJoinPinResult, { ok: true }>> {
-	const { mirror } = options;
-	const deadline = Date.now() + ROLLOVER_WAIT_MS;
+	const from = options.mirror === undefined ? {} : { mirror: options.mirror };
+	let deadline = Date.now() + UNAVAILABLE_WAIT_MS;
+	const limit = Date.now() + ROLLOVER_LIMIT_MS;
 	const attempt = async (): Promise<Awaited<ReturnType<typeof loadOlderChatPage<TPage>>>> => {
 		const { bootstrapped, pin } = history.inspect();
 		const root = session.archiveRootDigest?.();
 		if (!bootstrapped || (root !== undefined && pin?.archiveIndexRoot !== root)) {
-			const pinned = await history.bootstrapFromSession(session, mirror === undefined ? {} : { mirror });
+			const pinned = await history.bootstrapFromSession(session, from);
 			if (!pinned.ok) return pinned;
 		}
 		return history.loadOlderPage();
 	};
+	// Whether the room has moved on since it had this root, or its archive has and the room is to follow.
+	const rolloverSince = async (root: string | undefined): Promise<"moved" | "ahead" | "none"> => {
+		if (session.archiveRootDigest?.() !== root) return "moved";
+		const manifest = await session
+			.createArchiveSegmentTransport?.(from)
+			.getManifest({ objectId: session.objectId })
+			.catch(() => null);
+		if (session.archiveRootDigest?.() !== root) return "moved";
+		const known = history.inspect().pin?.archiveIndexSize ?? 0;
+		return manifest && manifest.archiveRootDigest !== root && manifest.archiveIndexSize > known ? "ahead" : "none";
+	};
 	for (;;) {
+		const root = session.archiveRootDigest?.();
 		const result = await attempt();
 		if (result.ok || (result.code !== "CERTIFIED_UNAVAILABLE" && result.code !== "ARCHIVE_PIN_INVALID")) return result;
-		if (Date.now() >= deadline || !options.mayStillCome()) return result;
-		await new Promise((resolve) => setTimeout(resolve, ROLLOVER_POLL_MS));
+		for (let rollover: Awaited<ReturnType<typeof rolloverSince>> = "ahead"; rollover === "ahead"; ) {
+			if (!options.mayStillCome()) return result;
+			rollover = await rolloverSince(root);
+			if (rollover !== "none") deadline = Date.now() + UNAVAILABLE_WAIT_MS;
+			if (Date.now() >= Math.min(deadline, limit)) return result;
+			if (rollover !== "moved") await new Promise((resolve) => setTimeout(resolve, ROLLOVER_POLL_MS));
+		}
+	}
+}
+
+/**
+ * What a reader is told after "Load older".
+ * @param loaded - The outcome of loadOlderChatPage.
+ * @returns One sentence.
+ */
+export function olderChatPageNotice(loaded: Awaited<ReturnType<typeof loadOlderChatPage>>): string {
+	if (loaded.ok) return "Merkle verified · page " + loaded.leafIndex;
+	switch (loaded.code) {
+		case "ARCHIVE_NO_OLDER_PAGES":
+			return "No older pages";
+		case "ARCHIVE_NO_LONGER_KEPT":
+			return "Older messages are no longer kept: the room keeps its newest history only.";
+		case "CERTIFIED_UNAVAILABLE":
+		case "ARCHIVE_PIN_INVALID":
+			return "Older messages cannot be loaded right now. Please try again in a moment.";
+		default:
+			return loaded.detail;
 	}
 }
 

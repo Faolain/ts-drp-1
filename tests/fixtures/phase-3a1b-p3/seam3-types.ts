@@ -163,6 +163,8 @@ type ExpectedRebaseSource = Readonly<
 		readonly epoch: number;
 		readonly frontierDisplaced: boolean;
 		readonly sourceObjectId?: string;
+		readonly sourceStanding?: "last-epoch" | "within" | "beyond" | "unproven";
+		readonly sourceProof?: "committed" | "never-admitted";
 		readonly requiresCreatorSelection: boolean;
 		readonly author: string;
 		readonly authorSequence: number;
@@ -279,6 +281,7 @@ type ExpectedEgress =
 				| "publication-state-unknown"
 				| "admission-rejected";
 			detail: string;
+			cause?: unknown;
 	  }>;
 
 type _Input = Assert<Equal<V3PlaneActivationInput, ExpectedInput>>;
