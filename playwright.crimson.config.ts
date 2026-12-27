@@ -15,7 +15,13 @@ export default defineConfig({
 						...project.use,
 						launchOptions: {
 							...project.use?.launchOptions,
-							args: [...(project.use?.launchOptions?.args ?? []), "--disable-gpu-compositing"],
+							args: [
+								...(project.use?.launchOptions?.args ?? []).filter(
+									(arg) => !arg.startsWith("--use-gl=") && !arg.startsWith("--use-angle=") && arg !== "--enable-webgl"
+								),
+								"--disable-gpu",
+								"--disable-gpu-compositing",
+							],
 						},
 					},
 				}))

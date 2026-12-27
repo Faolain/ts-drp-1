@@ -6,6 +6,22 @@ import { checkpointSession, intervalMs, target } from "./fixtures/crimson/endura
 import { simulation } from "./fixtures/crimson/live";
 import type {} from "../examples/threejs-arena/e2e/crimson";
 
+function checkLatency(ages: number[], rounds: number, label: string): void {
+	const check = (values: number[], scope: string): void => {
+		const result = latency(values);
+		expect.soft(result.p95, scope).toBeLessThanOrEqual(50);
+		expect.soft(result.p99, scope).toBeLessThanOrEqual(100);
+		expect.soft(result.max, scope).toBeLessThanOrEqual(200);
+	};
+	expect(ages).toHaveLength(ticks * rounds);
+	check(ages, label);
+	if (rounds > 1) {
+		for (let i = 0; i < rounds; i++) {
+			check(ages.slice(i * ticks, (i + 1) * ticks), label + " match " + (i + 1));
+		}
+	}
+}
+
 test("Crimson co-op inputs stay playable through WebRTC room rollovers", async ({ browser }, info) => {
 	const rounds = Number(process.env.CRIMSON_MATCHES ?? 1);
 	if (rounds !== 1 && rounds !== 25) throw new Error("Expected 1 or 25 Crimson matches");
@@ -138,14 +154,29 @@ test("Crimson co-op inputs stay playable through WebRTC room rollovers", async (
 				pages.map(async (_, seat) => {
 					const log = await readFile(info.outputPath(`graphics-${seat}.jsonl`), "utf8");
 					const hashes: string[] = [];
+					const native: number[] = [];
 					for (const line of log.trim().split("\n")) {
-						const [kind, index, , digest] = JSON.parse(line) as unknown[];
+						const [kind, index, , value] = JSON.parse(line) as unknown[];
+						if (kind === "present" && typeof index === "number") {
+							if (
+								!Number.isSafeInteger(index) ||
+								index <= native.length ||
+								index > rounds * ticks ||
+								typeof value !== "number" ||
+								!Number.isFinite(value)
+							)
+								throw new Error("Invalid native presentation at " + index);
+							// A single draw may cover several ticks. Measure each from its own due time.
+							while (native.length < index) native.push(value - start - native.length * tickMs);
+						}
 						if (kind !== "rgb" || typeof index !== "number" || index % ticks !== 0) continue;
 						expect(index).toBe((hashes.length + 1) * ticks);
-						if (typeof digest !== "string" || !/^[a-f0-9]{64}$/u.test(digest)) throw new Error("Missing frame digest");
-						hashes.push(digest);
+						if (typeof value !== "string" || !/^[a-f0-9]{64}$/u.test(value)) throw new Error("Missing frame digest");
+						hashes.push(value);
 					}
 					expect(hashes).toHaveLength(rounds);
+					checkLatency(native, rounds, "native seat " + seat);
+					console.log("Native presentation", JSON.stringify({ seat, scheduled: latency(native) }));
 					return hashes;
 				})
 			);
@@ -186,19 +217,7 @@ test("Crimson co-op inputs stay playable through WebRTC room rollovers", async (
 			else expect(inputRoom.blocks).toHaveLength(0);
 			const expected = Buffer.concat(Array.from({ length: rounds }, () => local[1 - seat]));
 			expect(Buffer.from(sample.controls, "base64").equals(expected)).toBe(true);
-			expect(ages).toHaveLength(ticks * rounds);
-			if (long) {
-				for (let i = 0; i < rounds; i++) {
-					const match = latency(ages.slice(i * ticks, (i + 1) * ticks));
-					const label = "seat " + seat + " match " + (i + 1);
-					expect.soft(match.p95, label).toBeLessThanOrEqual(50);
-					expect.soft(match.p99, label).toBeLessThanOrEqual(100);
-					expect.soft(match.max, label).toBeLessThanOrEqual(200);
-				}
-			}
-			expect.soft(scheduled.p95).toBeLessThanOrEqual(50);
-			expect.soft(scheduled.p99).toBeLessThanOrEqual(100);
-			expect.soft(scheduled.max).toBeLessThanOrEqual(200);
+			checkLatency(ages, rounds, "browser seat " + seat);
 		}
 		expect(errors).toEqual([]);
 	} finally {

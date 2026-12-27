@@ -66,7 +66,7 @@ export CRIMSON_SOFTWARE_HUD=1
 CRIMSON_MATCHES=25 CRIMSON_SPLIT=1 pnpm exec playwright test -c playwright.crimson.config.ts --workers=1
 ```
 
-The nightly Linux runner sets `CRIMSON_SOFTWARE_HUD=1` to disable GPU compositing for the 2D browser status display. This avoids competing with the two game windows for software OpenGL. It keeps the animation-frame check and both native game renderers. Unset it to compare the default Arena browser configuration.
+On a CPU-only host, `CRIMSON_SOFTWARE_HUD=1` removes the Arena WebGL launch options and disables Chromium GPU acceleration for the 2D browser status display. The nightly Linux runner uses this setting. The browser still updates on every animation frame. The native game windows use their own OpenGL renderer. Unset it to compare the default Arena browser configuration.
 
 Two browser contexts keep the same room workers, membership and input streams across 25 consecutive 2,050-tick matches. Only the game simulation resets between matches. The two players alternate 300 durable edits, one due every 2.6 seconds. Each edit uses the last verified remote aim, occupies a unique cell, and triggers a rollover. Both clients check the complete set of cells after every rollover. The test checks the same latency bounds for **each match** and for the session. It fails if an edit starts a full interval late or if a rollover still needs confirmation at the end of scheduled play. The log reports pending rollovers, start lag and storage estimates. The raw JSON includes the due time, start, seal duration and both confirmations. Split mode keeps time-sensitive controls off the world worker while that worker persists edits.
 
@@ -82,13 +82,13 @@ For full rendering, use a graphical desktop and a local, permitted installation 
 ```sh
 export CRIMSON_ASSETS_DIR="/path/to/installed/graphics"
 export CRIMSON_GRAPHICS=1 CRIMSON_SPLIT=1 CRIMSON_SOFTWARE_HUD=1
-# On the eight-vCPU software OpenGL test host, allow three Mesa threads per game.
-export LP_NUM_THREADS=3
+# On the eight-vCPU software OpenGL test host, allow four Mesa threads per game.
+export LP_NUM_THREADS=4
 CRIMSON_FRESH=1 pnpm exec playwright test -c playwright.crimson.config.ts --workers=1 --output=test-results/fresh
 CRIMSON_MATCHES=25 pnpm exec playwright test -c playwright.crimson.config.ts --workers=1 --output=test-results/rendered
 ```
 
-The fresh-input session uses browser key, pointer and button events driven by Playwright for 32.8 seconds. A third driver independently replays the two captured streams. The audit verifies every simulated checkpoint, the result, aim and button transitions, and final framebuffer agreement. It applies the 50/100/200 ms budgets to key and button events through remote native render completion as well as to scheduled updates through the next browser frame. The 25-match session uses recorded inputs with separate checks against the reference game at every tick. Both runs save per-seat render timestamps and sampled framebuffer hashes. Physical input latency and monitor scanout require separate instrumentation.
+The fresh-input session uses browser key, pointer and button events driven by Playwright for 32.8 seconds. A third driver independently replays the two captured streams. The audit verifies every simulated checkpoint, the result, aim and button transitions, and final framebuffer agreement. It applies the 50/100/200 ms budgets to key and button events through remote native render completion as well as to scheduled updates through the next browser frame. The 25-match session uses recorded inputs with separate checks against the reference game at every tick. The recorded test applies the same limits separately to native render completion and to the browser frame that follows it, for both players and every match. When a draw covers several ticks, each one is measured from its original deadline. Both runs save per-seat render timestamps and sampled framebuffer hashes. Physical input latency and monitor scanout require separate instrumentation.
 
 ## Boat measurements, 2026-12-26
 
