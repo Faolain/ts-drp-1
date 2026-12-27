@@ -986,11 +986,14 @@ function chatDriver(): AppDriver {
 				}
 			}
 		},
-		conserve: async (creator, member): ReturnType<AppDriver["conserve"]> => {
+		async conserve(creator, member, meter): ReturnType<AppDriver["conserve"]> {
 			const deadline = Date.now() + 180_000;
 			const ours = (values: string[]): string[] => values.filter((text) => text.startsWith("fps ")).sort();
 			let pair: [string[], string[]];
 			for (;;) {
+				// A divergent pair can spend 180 s here, longer than the frame rings hold.
+				await meter.drain();
+				this.consume(meter);
 				pair = [ours(await texts(creator)), ours(await texts(member))];
 				if (JSON.stringify(pair[0]) === JSON.stringify(pair[1]) || Date.now() > deadline) break;
 				await sleep(500);
