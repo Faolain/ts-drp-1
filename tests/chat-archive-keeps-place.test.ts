@@ -262,6 +262,15 @@ describe.each(["content-only", "full"] as const)("Load older across checkpoints 
 		expect(seen).toEqual([7, 6, 5, 4, 8, 9, 10, 11, 3]);
 	});
 
+	it("keeps the new messages even when the older walk is already complete", async () => {
+		const { asked, click, shown } = await reader(readMode, 1);
+		expect(await click(1)).toBe(0);
+		expect(await click(3)).toBe("ARCHIVE_NO_OLDER_PAGES");
+		expect(shown()).toEqual([0, 1, 2]);
+		expect(await click(3)).toBe("ARCHIVE_NO_OLDER_PAGES");
+		expect(asked).toEqual([0, 1, 2]);
+	});
+
 	it("loads the added pages and then an older one with one click, but no more than fit at once", async () => {
 		const { asked, click, shown } = await reader(readMode, 4);
 		expect(await click(4)).toBe(3);

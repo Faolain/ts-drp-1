@@ -298,6 +298,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 	let archive: ShippingChatLocalArchive | undefined;
 	// Phase 7a: bounded Merkle-verified demand-paging client (0 bootstrap archive bytes on open).
 	let verifiedArchiveHistory: ChatArchiveHistoryClient<VerifiedArchiveContentPage> | undefined;
+	const archiveReads = new AbortController();
 	const bindHistory = (opened: V3RoomSession<ShippingChatProjection>): void => {
 		const mirror = host.archiveMirror?.();
 		const segmentTransport = opened.createArchiveSegmentTransport?.(mirror === undefined ? {} : { mirror });
@@ -306,7 +307,10 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 				? undefined
 				: createChatArchiveHistoryClient({
 						objectId: opened.objectId,
-						transport: segmentTransport,
+						transport: {
+							getManifest: (input) => segmentTransport.getManifest({ ...input, signal: archiveReads.signal }),
+							getSegment: (input) => segmentTransport.getSegment({ ...input, signal: archiveReads.signal }),
+						},
 						readMode: "content-only",
 					});
 	};
@@ -938,11 +942,18 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 			return "Archive unavailable";
 		}
 		const mirror = host.archiveMirror?.();
-		const loaded = await loadOlderChatPage(history, selected, {
-			...(mirror === undefined ? {} : { mirror }),
-			mayStillCome: () =>
-				room === selected && !closing && (isAdmin() || mirror !== undefined || selected.connectedPeers().length > 0),
-		});
+		let loaded;
+		try {
+			loaded = await loadOlderChatPage(history, selected, {
+				...(mirror === undefined ? {} : { mirror }),
+				signal: archiveReads.signal,
+				mayStillCome: () =>
+					room === selected && !closing && (isAdmin() || mirror !== undefined || selected.connectedPeers().length > 0),
+			});
+		} catch (error) {
+			if (room !== selected || closing) return "Room closed";
+			throw error;
+		}
 		if (room !== selected || closing) return "Room closed";
 		// Also without an older page: newer ones may have been loaded before it.
 		await publish();
@@ -992,6 +1003,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 		async close(): Promise<void> {
 			await presence.close();
 			closing = true;
+			archiveReads.abort();
 			await Promise.allSettled([...operations]);
 			await shareTask;
 			await closeSession(room);

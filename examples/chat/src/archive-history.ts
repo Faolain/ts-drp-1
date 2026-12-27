@@ -220,7 +220,7 @@ const ROLLOVER_POLL_MS = 250;
  * come to a request only after the room has moved on. Both pass, so the page is asked for again as long as they last.
  * @param history - The history client.
  * @param session - The open room.
- * @param options - The mirror, and whether an unavailable page may still come: someone could still serve it.
+ * @param options - The mirror, room lifetime and whether an unavailable page could still be served.
  * @returns The page, or why there is none.
  */
 export async function loadOlderChatPage<TPage extends VerifiedArchivePage | VerifiedArchiveContentPage>(
@@ -229,9 +229,10 @@ export async function loadOlderChatPage<TPage extends VerifiedArchivePage | Veri
 		V3RoomSession,
 		"objectId" | "archiveRootDigest" | "readArchiveManifest" | "createArchiveSegmentTransport"
 	>,
-	options: Readonly<{ mirror?: ArchiveSegmentTransport; mayStillCome(): boolean }>
+	options: Readonly<{ mirror?: ArchiveSegmentTransport; signal?: AbortSignal; mayStillCome(): boolean }>
 ): Promise<ChatArchivePageLoadResult<TPage> | Exclude<ColdJoinPinResult, { ok: true }>> {
 	const from = options.mirror === undefined ? {} : { mirror: options.mirror };
+	const { signal } = options;
 	let deadline = Date.now() + UNAVAILABLE_WAIT_MS;
 	const limit = Date.now() + ROLLOVER_LIMIT_MS;
 	let added = 0;
@@ -239,9 +240,10 @@ export async function loadOlderChatPage<TPage extends VerifiedArchivePage | Veri
 		const { bootstrapped, pin } = history.inspect();
 		const root = session.archiveRootDigest?.();
 		if (!bootstrapped || (root !== undefined && pin?.archiveIndexRoot !== root)) {
-			const pinned = await history.bootstrapFromSession(session, from);
+			const pinned = await history.bootstrapFromSession(session, signal === undefined ? from : { ...from, signal });
 			if (!pinned.ok) return pinned;
 		}
+		signal?.throwIfAborted();
 		return history.loadOlderPage();
 	};
 	// Whether the room has moved on since it had this root, or its archive has and the room is to follow.
@@ -249,15 +251,17 @@ export async function loadOlderChatPage<TPage extends VerifiedArchivePage | Veri
 		if (session.archiveRootDigest?.() !== root) return "moved";
 		const manifest = await session
 			.createArchiveSegmentTransport?.(from)
-			.getManifest({ objectId: session.objectId })
+			.getManifest({ objectId: session.objectId, signal })
 			.catch(() => null);
 		if (session.archiveRootDigest?.() !== root) return "moved";
 		const known = history.inspect().pin?.archiveIndexSize ?? 0;
 		return manifest && manifest.archiveRootDigest !== root && manifest.archiveIndexSize > known ? "ahead" : "none";
 	};
 	for (;;) {
+		signal?.throwIfAborted();
 		const root = session.archiveRootDigest?.();
 		const result = await attempt();
+		signal?.throwIfAborted();
 		if (result.ok && result.added && ++added < history.inspect().maxCachePages && Date.now() < limit) {
 			deadline = Date.now() + UNAVAILABLE_WAIT_MS;
 			continue;
@@ -266,6 +270,7 @@ export async function loadOlderChatPage<TPage extends VerifiedArchivePage | Veri
 		for (let rollover: Awaited<ReturnType<typeof rolloverSince>> = "ahead"; rollover === "ahead"; ) {
 			if (!options.mayStillCome()) return result;
 			rollover = await rolloverSince(root);
+			signal?.throwIfAborted();
 			if (rollover !== "none") deadline = Date.now() + UNAVAILABLE_WAIT_MS;
 			if (Date.now() >= Math.min(deadline, limit)) return result;
 			if (rollover !== "moved") await new Promise((resolve) => setTimeout(resolve, ROLLOVER_POLL_MS));
