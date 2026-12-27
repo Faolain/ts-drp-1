@@ -60,9 +60,16 @@ export interface ShippingChatArchiveStats {
 	readonly failures: number;
 }
 
+interface ArchiveProjection {
+	readonly messages: readonly ShippingChatMessage[];
+	readonly epoch?: number;
+	/** Present on v6/v7 projections, where messages are merged in application sequence order. */
+	readonly seq?: number;
+}
+
 export interface ShippingChatLocalArchive {
 	/** Keeps a reference to the projection and schedules one write in a later task. O(1). */
-	observe(projection: Readonly<{ messages: readonly ShippingChatMessage[]; epoch?: number }>): void;
+	observe(projection: ArchiveProjection): void;
 	/** Writes whatever was observed and not yet written; resolves when the store has committed. */
 	flush(): Promise<void>;
 	/** The archive, oldest first. */
@@ -235,10 +242,45 @@ export async function openShippingChatLocalArchive(
 		[...invalid, ...overBound.map((record) => record.seq)]
 	);
 
-	let pending: Readonly<{ messages: readonly ShippingChatMessage[]; epoch?: number }> | undefined;
+	let pending: ArchiveProjection | undefined;
 	let scheduled = false;
 	let closed = false;
 	let chain: Promise<void> = Promise.resolve();
+
+	// Concurrent writers can observe their own messages first. Once a v6/v7 window supplies
+	// the shared order, put its records into that order in their existing archive slots.
+	// Leave records outside the window alone. Neither a sender's clock nor the local arrival
+	// order should decide which of two reconciled messages survives a later eviction.
+	const alignWindow = (
+		window: ReadonlySet<string>,
+		append: Map<number, ShippingChatArchiveStoredRow>,
+		remove: Set<number>
+	): void => {
+		const ordered: ShippingChatArchiveRecord[] = [];
+		let changed = false;
+		for (const content of window) {
+			const record = byContent.get(content);
+			if (record === undefined) continue; // Already tombstoned.
+			if (record.seq < (ordered.at(-1)?.seq ?? 0)) changed = true;
+			ordered.push(record);
+		}
+		if (!changed) return;
+		const slots = new Set(ordered);
+		let index = 0;
+		for (const [position, slot] of rows.entries()) {
+			if (!slots.has(slot)) continue;
+			const source = ordered[index++] as ShippingChatArchiveRecord;
+			if (source === slot) continue;
+			const { author, clientOperationId, displayTimeMs, text, key, epoch } = source;
+			const seq = slot.seq;
+			const moved = Object.freeze({ ...source, seq });
+			rows[position] = moved;
+			byContent.set(contentOf(moved), moved);
+			// Both stores delete the old slots before inserting any of the replacements.
+			if (!append.has(seq)) remove.add(seq);
+			append.set(seq, { seq, key, epoch, record: encodeCanonical({ author, clientOperationId, displayTimeMs, text }) });
+		}
+	};
 
 	// Every window message the archive neither holds nor has a tombstone for is new to it: admitted
 	// since the last write, or while the archive was not writing (a crash between admission and
@@ -251,8 +293,10 @@ export async function openShippingChatLocalArchive(
 		const epoch = projection.epoch ?? 0;
 		const window = new Set<string>();
 		const shown = new Set<string>();
-		const append: ShippingChatArchiveStoredRow[] = [];
-		const appended = new Set<number>();
+		const append = new Map<number, ShippingChatArchiveStoredRow>();
+		const priorSeq = nextSeq;
+		const priorRows = rows.slice();
+		const priorTombstones = new Map(tombstones);
 		for (const value of projection.messages) {
 			const message: ShippingChatMessage = Object.freeze({
 				author: value.author,
@@ -276,27 +320,44 @@ export async function openShippingChatLocalArchive(
 				continue;
 			}
 			const stored = Object.freeze({ seq: nextSeq++, key, epoch, record });
-			append.push(stored);
-			appended.add(stored.seq);
+			append.set(stored.seq, stored);
 			add(Object.freeze({ ...message, key, seq: stored.seq, epoch, bytes: record.byteLength }));
 		}
-		const remove: number[] = [];
+		const remove = new Set<number>();
 		for (const [key, seq] of tombstones)
 			if (!shown.has(key)) {
 				tombstones.delete(key);
-				remove.push(seq);
+				remove.add(seq);
 			}
 		for (const [content, key] of tombstoneByContent) if (!tombstones.has(key)) tombstoneByContent.delete(content);
+		const appended = append.size;
+		if (projection.seq !== undefined) alignWindow(window, append, remove);
 		const evicted = evict();
-		const kept = new Set(rows.map((row) => row.seq));
-		const rowsToWrite: ShippingChatArchiveStoredRow[] = append.filter((row) => kept.has(row.seq));
 		for (const record of evicted) {
 			// A record appended and evicted in the same write is never stored.
-			if (!appended.has(record.seq)) remove.push(record.seq);
-			if (window.has(contentOf(record))) rowsToWrite.push(tombstone(record, record.epoch));
+			append.delete(record.seq);
+			if (record.seq < priorSeq) remove.add(record.seq);
+			if (window.has(contentOf(record))) {
+				const marker = tombstone(record, record.epoch);
+				append.set(marker.seq, marker);
+			}
 		}
-		await commit(rowsToWrite, remove);
-		stats.appended += append.length;
+		try {
+			await commit([...append.values()], [...remove]);
+		} catch (error) {
+			// A failed slot swap must not leave the next write deleting a different key on disk.
+			nextSeq = priorSeq;
+			rows.length = 0;
+			byContent.clear();
+			bytes = 0;
+			for (const record of priorRows) add(record);
+			tombstones.clear();
+			for (const [key, seq] of priorTombstones) tombstones.set(key, seq);
+			tombstoneByContent.clear();
+			pending ??= projection;
+			throw error;
+		}
+		stats.appended += appended;
 		stats.evicted += evicted.length;
 	};
 	const flush = (): Promise<void> => {
@@ -308,7 +369,7 @@ export async function openShippingChatLocalArchive(
 	};
 
 	return Object.freeze({
-		observe(projection: Readonly<{ messages: readonly ShippingChatMessage[]; epoch?: number }>): void {
+		observe(projection: ArchiveProjection): void {
 			if (closed) return;
 			pending = projection;
 			if (scheduled) return;
