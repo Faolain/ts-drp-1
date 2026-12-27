@@ -20,6 +20,35 @@ type EpochRecord = {
 	activity: { attempts: readonly Attempt[] };
 };
 
+type Resume = { readonly at: number; readonly forced: boolean };
+const { createWorkCheckpoint } = cooperativeWork;
+function measuredCheckpoint(resumes: Resume[]): ReturnType<typeof createWorkCheckpoint> {
+	return createWorkCheckpoint((reason) => {
+		// Only the idle window and hard bound excuse this turn. A cohort release still counts.
+		resumes.push({ at: performance.timeOrigin + performance.now(), forced: reason === "idle" || reason === "bound" });
+	});
+}
+
+it("an unrelated idle release between recipient turns excuses neither turn", async () => {
+	const recipient: Resume[] = [];
+	const unrelated: Resume[] = [];
+	const [checkpoint, other] = await cooperativeWork.runInBackgroundLane(() =>
+		Promise.resolve([measuredCheckpoint(recipient), measuredCheckpoint(unrelated)] as const)
+	);
+	// Let the checkpoint budgets expire. The unrelated turn then waits out an idle window.
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	await checkpoint();
+	const release = cooperativeWork.beginForegroundWork();
+	try {
+		await other();
+	} finally {
+		release();
+	}
+	await checkpoint();
+	expect(unrelated.map((turn) => turn.forced)).toEqual([true]);
+	expect(recipient.map((turn) => turn.forced)).toEqual([false, false]);
+});
+
 // Both Chat peers share one Node event loop, as several rooms do on one host.
 // In each maintenance-overlap phase the Writer runs its recovery-pool lull while
 // the creator issues. Every host turn the creator's issue yields lets whatever
@@ -35,7 +64,7 @@ it("co-located recovery-pool maintenance defers its host turns behind an in-flig
 	};
 	// Recipient pool maintenance host turns, by resume time. Test-only async context
 	// marks every checkpoint created inside the recipient pool maintenance call.
-	const resumes: { readonly at: number; readonly released: number }[] = [];
+	const resumes: Resume[] = [];
 	const walk = new AsyncLocalStorage<true>();
 	const maintain = creatorAdoption.maintainCreatorRecipientRecoveryPool;
 	vi.spyOn(creatorAdoption, "maintainCreatorRecipientRecoveryPool").mockImplementation((input) =>
@@ -49,23 +78,9 @@ it("co-located recovery-pool maintenance defers its host turns behind an in-flig
 	vi.spyOn(creatorAdoption, "prepareCreatorRecipientRecoveryPoolStep").mockImplementation((input) =>
 		walk.run(true, () => prepareStep(input))
 	);
-	// A turn that waited out the idle window or the hard bound runs on purpose: a slow machine has more of those.
-	const released = (): number => {
-		const { idle, bound } = cooperativeWork.readBackgroundLaneCounts();
-		return idle + bound;
-	};
-	const createCheckpoint = cooperativeWork.createWorkCheckpoint;
-	vi.spyOn(cooperativeWork, "createWorkCheckpoint").mockImplementation(() => {
-		const background = walk.getStore() === true;
-		const checkpoint = createCheckpoint();
-		return (): Promise<void> | undefined => {
-			const turn = checkpoint();
-			if (!background || turn === undefined) return turn;
-			return turn.then(() => {
-				resumes.push({ at: performance.timeOrigin + performance.now(), released: released() });
-			});
-		};
-	});
+	vi.spyOn(cooperativeWork, "createWorkCheckpoint").mockImplementation((onResume) =>
+		walk.getStore() === true ? measuredCheckpoint(resumes) : createWorkCheckpoint(onResume)
+	);
 	const records: EpochRecord[] = [];
 	const restore = await installEnvironment("node", () => undefined);
 	try {
@@ -124,12 +139,11 @@ it("co-located recovery-pool maintenance defers its host turns behind an in-flig
 			)
 			.map((attempt) => {
 				const during = resumes.filter(({ at }) => at > attempt.startedAt && at < attempt.completedAt);
-				const before = resumes.findLast(({ at }) => at <= attempt.startedAt)?.released ?? 0;
 				return {
 					epoch: record.epoch,
 					issueMs: Math.round(attempt.completedAt - attempt.startedAt),
 					backgroundTurns: during.length,
-					released: (during.at(-1)?.released ?? before) - before,
+					unforcedTurns: during.filter(({ forced }) => !forced).length,
 				};
 			});
 	});
@@ -140,6 +154,5 @@ it("co-located recovery-pool maintenance defers its host turns behind an in-flig
 	expect(measured.length).toBeGreaterThanOrEqual(2);
 	// One background span may already be runnable when the issue registers, and one more may start as it
 	// ends; besides those only the idle window and the hard bound release any, never a creator yield.
-	for (const issue of measured)
-		expect(issue.backgroundTurns - issue.released, `epoch ${issue.epoch}`).toBeLessThanOrEqual(2);
+	for (const issue of measured) expect(issue.unforcedTurns, `epoch ${issue.epoch}`).toBeLessThanOrEqual(2);
 }, 600_000);
