@@ -1,0 +1,149 @@
+body.chess {
+	background: #f6f1e5;
+	color: #213a32;
+	margin: 0;
+	padding: 0;
+	max-width: none;
+	display: block;
+	font:
+		16px/1.45 Georgia,
+		serif;
+}
+.chess [hidden] {
+	display: none;
+}
+.chess main {
+	max-width: 990px;
+	margin: auto;
+	padding: 3vw;
+}
+.chess header,
+.chess section {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	gap: 5%;
+}
+.chess header {
+	border-bottom: 2px solid;
+	margin-bottom: 3vw;
+	padding-bottom: 1rem;
+}
+.chess strong {
+	font:
+		italic 1.6rem Georgia,
+		serif;
+}
+.chess #checkpoint,
+.chess #fen {
+	font: 14px monospace;
+	overflow-wrap: anywhere;
+}
+.chess #board {
+	flex: 0 0 60%;
+	display: grid;
+	grid-template-columns: repeat(8, 1fr);
+	border: 5px solid #203b32;
+	box-sizing: border-box;
+}
+.chess aside {
+	flex: 1;
+	min-width: 0;
+}
+.chess h1 {
+	color: inherit;
+	text-align: left;
+	margin: 0 0 1rem;
+	font:
+		normal clamp(28px, 3vw, 44px) Georgia,
+		serif;
+}
+.chess button,
+.chess input,
+.chess select,
+.chess textarea {
+	border: 1px solid;
+	padding: 10px;
+	width: 100%;
+	box-sizing: border-box;
+	border-radius: 2px;
+	background: transparent;
+	color: inherit;
+	margin: 4px 0 12px;
+	font-size: 16px;
+}
+.chess button {
+	background: #213a32;
+	color: white;
+	cursor: pointer;
+}
+.chess button:disabled {
+	cursor: default;
+}
+.chess #board button {
+	position: relative;
+	display: grid;
+	place-items: center;
+	padding: 0;
+	margin: 0;
+	border: 0;
+	border-radius: 0;
+	aspect-ratio: 1;
+	opacity: 1;
+	font:
+		min(6vw, 60px) / 1 "DejaVu Sans",
+		"Apple Symbols",
+		serif;
+	color: #17251e;
+	transform: none;
+}
+.chess #board .w {
+	color: #fff9df;
+	-webkit-text-stroke: 1px #283931;
+	text-shadow: 0 2px #283931;
+}
+.chess #board .light {
+	background: #e7d8b8;
+}
+.chess #board .dark {
+	background: #719382;
+}
+.chess #board .target::after {
+	content: "";
+	position: absolute;
+	inset: 38%;
+	background: #bb4823;
+	border-radius: 50%;
+	box-shadow: 0 0 0 2px white;
+}
+.chess #board .picked,
+.chess #board button:enabled:hover {
+	background: #edb45a;
+}
+.chess #warning,
+.chess [data-state="error"] {
+	color: #ab3518;
+}
+.chess #chatStatus,
+.chess #hint {
+	overflow-wrap: anywhere;
+	font:
+		15px/1.5 Georgia,
+		serif;
+}
+.chess #moves {
+	max-height: 9rem;
+	overflow: auto;
+	font: 16px/1.6 monospace;
+}
+@media (max-width: 700px) {
+	.chess section {
+		display: block;
+	}
+	.chess #board button {
+		font-size: 9vw;
+	}
+	.chess aside {
+		margin-top: 1.5rem;
+	}
+}

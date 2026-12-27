@@ -51,22 +51,28 @@ export function shippingChatVertexCharge(vertex: Pick<V3RoomAcceptedVertex, "aut
  * @returns The budget.
  */
 export function shippingChatRolloverBudget(
-	input: Readonly<{ objectId: string; shares: boolean; version?: ShippingChatSharesStateVersion }>
+	input: Readonly<{
+		objectId: string;
+		shares: boolean;
+		version?: ShippingChatSharesStateVersion;
+		promptMembership?: boolean;
+	}>
 ): V3RoomRolloverBudget {
-	return Object.freeze({
-		movesPerAuthor: SHIPPING_CHAT_ROLLOVER_MOVES,
-		idleMs: SHIPPING_CHAT_ROLLOVER_IDLE_MS,
-		...(input.shares
-			? {
-					weight: Object.freeze({
-						perAuthor: Math.floor(
-							shippingChatSharesAllowanceBytes(input.objectId, input.version === 7 ? 6 : input.version) / 2
-						),
-						of: shippingChatVertexCharge,
-					}),
-				}
-			: {}),
-	});
+	const budget = { movesPerAuthor: SHIPPING_CHAT_ROLLOVER_MOVES, idleMs: SHIPPING_CHAT_ROLLOVER_IDLE_MS };
+	if (!input.shares) return Object.freeze(budget);
+	const perAuthor = Math.floor(
+		shippingChatSharesAllowanceBytes(input.objectId, input.version === 7 ? 6 : input.version) / 2
+	);
+	// Trigger the existing scheduler. Grants and share allocations take effect only in the next epoch.
+	const of = (vertex: V3RoomAcceptedVertex): number => {
+		if (
+			input.promptMembership &&
+			(vertex.operation.action === "acl" || vertex.operation.action === "capacityAllocation")
+		)
+			return perAuthor;
+		return shippingChatVertexCharge(vertex);
+	};
+	return Object.freeze({ ...budget, weight: Object.freeze({ perAuthor, of }) });
 }
 
 /**
