@@ -81,7 +81,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: blob-report-${{ matrix.shard }}
+          name: blob-report-${{ matrix.shard }}-${{ github.run_attempt }}
           path: .vitest-reports/*
           include-hidden-files: true
           if-no-files-found: error
@@ -115,13 +115,18 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          path: .vitest-reports
+          path: shard-reports
           pattern: blob-report-*
-          merge-multiple: true
 
+      # A rerun leaves the shard's earlier report in place: its newest attempt counts.
       - name: Every shard reported
         shell: bash
         run: |
+          mkdir .vitest-reports
+          for shard in $(seq 28); do
+            newest=$(ls shard-reports/blob-report-"$shard"-*/blob-*-28.json | sort -V | tail -1)
+            cp "$newest" .vitest-reports/
+          done
           test "$(find .vitest-reports -name 'blob-*-28.json' | wc -l)" -eq 28
 
       - name: Merge shard reports

@@ -1464,7 +1464,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 					readCommandCacheBytes += entryBytes;
 				}
 			}
-			return res;
+			return await session.finishStep(res);
 		} catch (cause) {
 			if (cause !== null && typeof cause === "object" && "__aheRefusal" in cause) {
 				return (cause as { __aheRefusal: StoreResult<unknown> }).__aheRefusal;
@@ -2090,7 +2090,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 					} else {
 						poisoned = true;
 					}
-					return res;
+					return session.finishStep(res);
 				} catch (cause) {
 					return { ok: false, reason: "SUBSTRATE_FAILURE", cause };
 				}
@@ -2102,7 +2102,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 				if (closed || session.closed) return { ok: false, reason: "STORE_CLOSED" };
 				if (poisoned) return { ok: false, reason: "STORE_POISONED" };
 				try {
-					return session.runReadSync((db) => {
+					return session.readStep((db) => {
 						const stmt = db.prepare(`SELECT 1 FROM ${OPFS_ROOM_TABLES.ahe.blobs} WHERE digest = ?`);
 						const out: boolean[] = [];
 						for (const digest of digests) {
@@ -2156,7 +2156,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 									if (closed || session.closed) return { ok: false, reason: "STORE_CLOSED" };
 									if (poisoned) return { ok: false, reason: "STORE_POISONED" };
 									try {
-										return session.runReadSync((db) => {
+										return session.readStep((db) => {
 											const steps = boundedHeadSteps(head.objectId);
 											let step = steps.next();
 											while (!step.done) step = steps.next(loadBoundedReadCached(db, step.value as BoundedReadRequest));
@@ -2209,7 +2209,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 								if (closed || session.closed) return { ok: false, reason: "STORE_CLOSED" };
 								if (poisoned) return { ok: false, reason: "STORE_POISONED" };
 								try {
-									return session.runReadSync((db) => {
+									return session.readStep((db) => {
 										let step = steps.next();
 										while (!step.done) step = steps.next(loadBoundedReadCached(db, step.value as BoundedReadRequest));
 										return step.value;

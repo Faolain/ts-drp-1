@@ -23,6 +23,7 @@ import {
 } from "./room-database.js";
 import { HeldRevision, RevisionReadMemo } from "./sqlite-revision.js";
 import { cachedStatement } from "./sqlite-statement-cache.js";
+import { enterWalMode } from "./sqlite-wal.js";
 
 export type SigningTable = "signerState" | "sealEvidence" | "voteSlots" | "voteOutbox";
 export type SigningKey = readonly [string, number, string] | readonly [string, number, number, string, string];
@@ -155,8 +156,9 @@ export class SqliteSigningDatabase {
 		}
 		try {
 			if (!roomMode) {
-				enforceNativeLocalSessionFile(database, filename, session, fields.initialization.value === "create");
+				// Before the first statement that reads the file: another process may be opening it for the first time.
 				database.exec("PRAGMA busy_timeout=1000");
+				enforceNativeLocalSessionFile(database, filename, session, fields.initialization.value === "create");
 				if (fields.initialization.value === "create") {
 					database.exec("BEGIN IMMEDIATE");
 					try {
@@ -194,7 +196,7 @@ export class SqliteSigningDatabase {
 					catalog[1]?.sql !== ROW_SCHEMA
 				)
 					throw new Error("SIGNING_UNSUPPORTED_SCHEMA");
-				if (fields.initialization.value === "create") database.exec("PRAGMA journal_mode=WAL");
+				if (fields.initialization.value === "create") enterWalMode(database);
 				if (cachedStatement(database, "PRAGMA journal_mode").get()?.journal_mode !== "wal")
 					throw new Error("SIGNING_UNSUPPORTED_DURABILITY");
 				database.exec("PRAGMA synchronous=FULL");

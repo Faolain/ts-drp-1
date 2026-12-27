@@ -20,6 +20,10 @@ async function run() {
 
 run().catch((error) => {
 	if (typeof process.send === "function")
-		process.send({ kind: "child-error", message: error instanceof Error ? error.message : String(error) });
+		process.send({
+			kind: "child-error",
+			message:
+				error instanceof Error ? [error.message, error.cause?.message].filter(Boolean).join(": ") : String(error),
+		});
 	process.exitCode = 1;
 });

@@ -339,6 +339,7 @@ import {
 	type VerifiedCreatorMemberFrontier,
 } from "./internal/creator-transition-advance.js";
 import { createDeferredSeedRunner } from "./internal/deferred-seed.js";
+import { enterMigrationSourceCustody, enterSourcePlaneTurn } from "./internal/migration-source-turns.js";
 import {
 	activeMoveTrace,
 	localMoveKey,
@@ -996,6 +997,8 @@ export type V3EgressResult =
 				| "publication-state-unknown"
 				| "admission-rejected";
 			readonly detail: string;
+			/** What was thrown inside, where the kind alone would hide it (not enumerable, like an Error's cause). */
+			readonly cause?: unknown;
 	  }>;
 
 /**
@@ -1038,6 +1041,15 @@ export type V3ReplacementBatchResult =
 	| Readonly<{ readonly ok: false; readonly kind: "batch-unavailable" | "batch-retry"; readonly detail: string }>
 	| Extract<V3LocalIssueResult, { readonly ok: false }>;
 
+/**
+ * What a migration's source room says about one of this author's own rows there.
+ * - "last-epoch": signed in the epoch the room moved in; the signed move decides what that epoch accepted.
+ * - "within": an earlier epoch, at or below the author's settled sequence in the creator-signed frontier.
+ * - "beyond": an earlier epoch the creator closed without it, so that room can never accept it.
+ * - "unproven": the frontier says nothing about it (a row from before the author was removed and let in again).
+ */
+export type V3MovedRowStanding = "last-epoch" | "within" | "beyond" | "unproven";
+
 type V3RebaseSource = Readonly<{
 	readonly author: string;
 	readonly authorSequence: number;
@@ -1050,6 +1062,10 @@ type V3RebaseSource = Readonly<{
 	 * row's scope names it. Absent for a row of this plane's own object. A settlement entry names exactly
 	 * this room (sourceObjectId), as the replacement owner requires. */
 	readonly sourceObjectId?: string;
+	/** With sourceObjectId: what that room's signed frontier says about the row (movedRowStanding). */
+	readonly sourceStanding?: V3MovedRowStanding;
+	/** With sourceObjectId: what that room's signed frontier and the author's fences there prove (provenByFrontier). */
+	readonly sourceProof?: "committed" | "never-admitted";
 	issueReplacement(
 		input: V3LocalIssueInput & Readonly<{ planEffect: NonNullable<DurableIssueCommit["planEffect"]> }>
 	): Promise<V3LocalIssueResult>;
@@ -1493,6 +1509,7 @@ const creatorTerminalMigrationSourceHandoffs = new WeakMap<
 		readonly historicalIssuance?: HistoricalIssuanceContext;
 		readonly bootstrapOperationBytes?: Uint8Array;
 		readonly migrationTarget: Readonly<{ objectId: string; epoch: 0; anchorDigest: string; blueprintDigest: string }>;
+		readonly olderAuthorities: ReadonlyMap<string, V3LiveAuthorization>;
 	}>
 >();
 const creatorSuccessorRecoveredDeliveries = new WeakMap<
@@ -3876,6 +3893,26 @@ export function bindV3IngressCopyRefusalObserver(sink: object, observer: () => v
 	ingressCopyRefusalObservers.set(sink, observer);
 }
 
+/** What a room does before a received move of the room is journaled, keyed by the plane's admitted sink. */
+const terminalPreparations = new WeakMap<
+	object,
+	(vertex: Parameters<V3TerminalVertexClassifier>[0]["vertex"]) => Promise<void>
+>();
+
+/**
+ * Prepares for a received terminal row before its journal append: a durable row then implies the preparation
+ * is durable too, whenever the process stops. The row is not admitted while its preparation fails; it stays
+ * pending ingress and is offered again.
+ * @param sink - The admitted-vertex sink the room activates its planes with.
+ * @param prepare - Called with the authenticated, authorized row; it may run again for the same row.
+ */
+export function bindV3TerminalPreparation(
+	sink: object,
+	prepare: (vertex: Parameters<V3TerminalVertexClassifier>[0]["vertex"]) => Promise<void>
+): void {
+	terminalPreparations.set(sink, prepare);
+}
+
 function observeIngressCopyRefused(registration: V3PlaneRegistration): void {
 	try {
 		ingressCopyRefusalObservers.get(registration.onAdmittedVertex)?.();
@@ -3963,6 +4000,9 @@ const v3CreatorSupersessionSinks = new WeakMap<
 	DRPNetworkNode,
 	Map<string, (vertex: V3CreatorSupersededVertex) => void>
 >();
+// A migration target waiting for its retained first epoch: the room session's sink for proof that the
+// creator has closed that epoch, per network node and stable room topic.
+const v3RetainedPrefixClosedSinks = new WeakMap<DRPNetworkNode, Map<string, () => void>>();
 const v3HandleRegistrations = new WeakMap<V3PlaneHandle, V3PlaneRegistration>();
 const preparedMigrationTargetFloors = new WeakMap<V3PlaneRegistration, Readonly<{ read(): Promise<Uint8Array> }>>();
 
@@ -7867,9 +7907,13 @@ function activationFailure(
 
 function egressFailure(
 	kind: Extract<V3EgressResult, { readonly ok: false }>["kind"],
-	detail: string
+	detail: string,
+	cause?: unknown
 ): Extract<V3EgressResult, { readonly ok: false }> {
-	return ObjectFreeze({ detail, kind, ok: false as const });
+	if (cause === undefined) return ObjectFreeze({ detail, kind, ok: false as const });
+	// Not enumerable: a copied or serialized result stays free of paths and bytes, which a thrown error may name.
+	const failure = { detail, kind, ok: false as const };
+	return ObjectFreeze(ObjectDefineProperty(failure, "cause", { enumerable: false, value: cause }));
 }
 
 function egressSuccess(kind: "empty" | "published"): Extract<V3EgressResult, { readonly ok: true }> {
@@ -9823,6 +9867,89 @@ export function bindV3CreatorSupersession(
 }
 
 /**
+ * Binds a migration target session's sink for the end of its retained bootstrap hold without the
+ * retained prefix: the creator has closed the target's first epoch, so nobody serves that prefix any
+ * more, and the room is reached by installing the creator's successor instead.
+ * @param networkNode - The room's network node.
+ * @param topic - The room's stable live topic.
+ * @param sink - The session's sink; it must not throw into ingress.
+ * @returns Unbind.
+ */
+export function bindV3RetainedPrefixClosed(networkNode: DRPNetworkNode, topic: string, sink: () => void): () => void {
+	if (typeof topic !== "string" || topic.length === 0 || typeof sink !== "function")
+		throw new TypeError("v3 retained prefix binding is invalid");
+	let byTopic = v3RetainedPrefixClosedSinks.get(networkNode);
+	if (byTopic === undefined) {
+		byTopic = new IntrinsicMap<string, () => void>();
+		v3RetainedPrefixClosedSinks.set(networkNode, byTopic);
+	}
+	const bound = byTopic;
+	ReflectApply(MapPrototypeSet, bound, [topic, sink]);
+	return (): void => {
+		if (ReflectApply(MapPrototypeGet, bound, [topic]) === sink) ReflectApply(MapPrototypeDelete, bound, [topic]);
+	};
+}
+
+/**
+ * Whether a vertex this held plane refused proves that the creator closed the plane's epoch: the
+ * creator's own signed vertex of this room in a later epoch.
+ * @param registration - The held plane.
+ * @param receivedCanonicalPreimageBytes - The refused vertex's exact preimage.
+ * @param signature - Its signature.
+ * @returns True when it does.
+ */
+function provesEpochClosed(
+	registration: V3PlaneRegistration,
+	receivedCanonicalPreimageBytes: Uint8Array,
+	signature: Uint8Array
+): boolean {
+	const creator = resolveCreatorSettlementAuthor(registration.payload.trust.trust);
+	if (creator === undefined || typeof V3_VERTEX_SUITE_ID !== "string") return false;
+	try {
+		const vertex = decodeCanonical(receivedCanonicalPreimageBytes);
+		if (!isObject(vertex)) return false;
+		const anchor = Reflect.get(vertex, "anchor");
+		const epoch = Reflect.get(vertex, "epoch");
+		return (
+			Reflect.get(vertex, "objectId") === registration.payload.provenance.objectId &&
+			Reflect.get(vertex, "author") === creator &&
+			typeof epoch === "number" &&
+			epoch > registration.payload.provenance.epoch &&
+			typeof anchor === "string" &&
+			verifyReceivedVertex({
+				domain: V3_VERTEX_DOMAIN,
+				expectedAnchor: anchor,
+				receivedCanonicalPreimageBytes,
+				resolveAuthorPublicKey: (author) => resolveV3AuthorizedAuthor(registration.authorization, author),
+				signature,
+				suiteId: V3_VERTEX_SUITE_ID,
+			}).accepted
+		);
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Ends a plane's retained bootstrap hold because its epoch is closed (see `bindV3RetainedPrefixClosed`).
+ * @param registration - The held plane.
+ */
+function releaseClosedRetainedPrefix(registration: V3PlaneRegistration): void {
+	const byTopic = v3RetainedPrefixClosedSinks.get(registration.networkNode);
+	const sink =
+		byTopic === undefined
+			? undefined
+			: (ReflectApply(MapPrototypeGet, byTopic, [registration.topic]) as (() => void) | undefined);
+	if (sink === undefined) return;
+	registration.retainedBootstrapHold = false;
+	try {
+		sink();
+	} catch {
+		// The sink must not throw into ingress.
+	}
+}
+
+/**
  * R1's synchronous screen, so the ingress hot path does not await for an ordinary member vertex: only
  * a vertex under the creator's own key, or one depending on a recorded other-incarnation vertex, can
  * be refused.
@@ -10914,6 +11041,27 @@ async function handleV3IngressWithSource(
 		ingressFailureLog("admission-rejected", "application-state-limit");
 		return false;
 	}
+	if (terminalClassification === "terminal-authorized") {
+		try {
+			await terminalPreparations.get(registration.onAdmittedVertex)?.(authenticated.admitted);
+		} catch (error) {
+			releaseOperationReservation(reservation);
+			retainPendingIngress(
+				registration,
+				evidence,
+				V3Envelope.encode({
+					canonicalPreimage: evidence.exactCanonicalPreimageBytes,
+					signature: evidence.signature,
+				}).finish().byteLength
+			);
+			ingressFailureLog(
+				"admission-rejected",
+				`terminal-preparation:${error instanceof Error ? error.message : "unavailable"}`
+			);
+			resumePendingIngress(registration);
+			return false;
+		}
+	}
 	let maintenanceAdmission: CreatorIssuanceMaintenanceAdmission | undefined;
 	if (!alreadyAccepted && registration.creatorMaintenanceBound) {
 		const consumer = registration.creatorMaintenanceAdmission;
@@ -11426,6 +11574,11 @@ async function authenticateV3Ingress(
 				extractReason: extracted.reason,
 				isAuthorizedAuthor: (author) => resolveV3AuthorizedAuthor(registration.authorization, author) !== undefined,
 			});
+			if (
+				registration.retainedBootstrapHold &&
+				provesEpochClosed(registration, receivedCanonicalPreimageBytes, signature)
+			)
+				releaseClosedRetainedPrefix(registration);
 			rememberFinalIngressVerdict(registration, verdictKey, extracted.reason, strikeReason);
 			if (strikeReason !== undefined) notePeerIngressStrike(registration, captured.sender, strikeReason);
 			ingressFailureLog(extracted.reason);
@@ -12927,6 +13080,11 @@ interface V3DisplacedSourceAuthority {
 	readonly issuanceScope?: DurableIssueScope;
 	readonly issuanceStore?: DurableIssuanceStore;
 	readonly liveJournalStore?: DurableLiveJournalStore;
+	/**
+	 * A migration source that had rolled over: the authority of each earlier source epoch its plane held,
+	 * by source epoch and anchor. An own row signed there and still owed moves with the author.
+	 */
+	readonly olderAuthorities?: ReadonlyMap<string, V3LiveAuthorization>;
 	readonly pinnedGenesisAnchorDigest: string;
 	readonly prepared: PreparedV3LivePayload;
 }
@@ -15712,6 +15870,9 @@ async function acquireCreatorDisplacedSourceDependencies(
 	let reader: AheBoundedActiveRead | undefined,
 		released = false;
 	let releaseTask: Promise<void> | undefined;
+	// Only a migration source has a plane of its own beside this one, reading the same stores.
+	const endTurn =
+		source.activationVertexDigest === undefined ? undefined : await enterMigrationSourceCustody(liveJournalStore);
 	const release = (): Promise<void> => {
 		if (releaseTask !== undefined) return releaseTask;
 		released = true;
@@ -15720,6 +15881,7 @@ async function acquireCreatorDisplacedSourceDependencies(
 			...reservations.map((value) => Promise.resolve().then(() => value.release())),
 			...(heldReader === undefined ? [] : [Promise.resolve().then(() => heldReader.release())]),
 		]).then((outcomes) => {
+			endTurn?.();
 			const errors = outcomes.flatMap((value) => (value.status === "rejected" ? [value.reason] : []));
 			if (errors.length) throw new AggregateError(errors, "migration source custody joined release");
 		}));
@@ -15979,11 +16141,23 @@ export async function prepareV3TerminalMigrationSource(
 	const capability = ObjectFreeze({}) as PreparedV3Live;
 	preparedV3LiveAuthority.set(capability, registration.payload);
 	const history = registration.historicalIssuance;
+	const olderAuthorities = new Map<string, V3LiveAuthorization>();
+	for (const [key, record] of registration.settlementSourceAuthorities ?? [])
+		olderAuthorities.set(key, record.authorization);
+	for (const older of [registration.displacedSource, ...(registration.olderDisplacedSources ?? [])]) {
+		if (older === undefined || older.prepared.provenance.objectId !== registration.payload.provenance.objectId)
+			continue;
+		olderAuthorities.set(
+			`${older.prepared.provenance.epoch}\n${older.prepared.provenance.anchorDigest}`,
+			older.authorization
+		);
+	}
 	if (migrationTarget === undefined) throw new TypeError("migration source authenticated target is unavailable");
 	creatorTerminalMigrationSourceHandoffs.set(
 		capability,
 		ObjectFreeze({
 			migrationTarget,
+			olderAuthorities,
 			...(history === undefined
 				? {}
 				: {
@@ -20029,6 +20203,39 @@ function authenticatedSettlementSourceRow(
 	}
 }
 
+/**
+ * Where a migration source's row stands in that room (V3MovedRowStanding), from the room's own prepared
+ * epoch and its installed creator-signed frontier, never from the target's.
+ * @param source - The displaced source of the target plane.
+ * @param epoch - The row's own signed epoch.
+ * @param authorSequence - The row's author sequence.
+ * @returns The standing.
+ */
+function movedRowStanding(
+	source: V3DisplacedSourceAuthority | undefined,
+	epoch: number,
+	authorSequence: number
+): V3MovedRowStanding {
+	if (source === undefined) return "unproven";
+	if (epoch === source.prepared.provenance.epoch) return "last-epoch";
+	const frontier = settlementFrontierFromHistory(source.historicalIssuance);
+	if (
+		frontier === undefined ||
+		!validSettlementFrontierContext(source.prepared, frontier) ||
+		epoch < frontier.admissionEpoch
+	)
+		return "unproven";
+	return settlementOwnRowClass(
+		epoch,
+		frontier.currentEpoch,
+		authorSequence,
+		frontier.admissionEpoch,
+		frontier.terminalThrough
+	) === "terminal"
+		? "within"
+		: "beyond";
+}
+
 function validSettlementFrontierContext(payload: PreparedV3LivePayload, frontier: SettlementFrontierContext): boolean {
 	return (
 		NumberIsSafeInteger(frontier.currentEpoch) &&
@@ -20308,12 +20515,22 @@ function authenticateOwnFenceRow(
 	scope: DurableIssueScope
 ): void {
 	v3SettlementWorkCounts.ownFenceAuthentications += 1;
+	const failure = ownRowAuthenticationFailure(row, preimage, scope);
+	if (failure !== undefined) throw new V3OwnFenceUnauthenticated(scope.author, row.authorSequence, failure);
+}
+
+/** What keeps a stored own row from authenticating (V3OwnFenceUnauthenticated's reasons), or undefined. */
+function ownRowAuthenticationFailure(
+	row: SnapshottedOutboxRow,
+	preimage: Readonly<Record<string, unknown>>,
+	scope: DurableIssueScope
+): V3OwnFenceUnauthenticated["reason"] | undefined {
 	if (
 		preimage.objectId !== scope.objectId ||
 		preimage.author !== scope.author ||
 		preimage.authorSequence !== row.authorSequence
 	)
-		throw new V3OwnFenceUnauthenticated(scope.author, row.authorSequence, "identity");
+		return "identity";
 	const anchor = preimage.anchor;
 	const key = publicKeyBytes(scope.author);
 	const verified =
@@ -20328,10 +20545,8 @@ function authenticateOwnFenceRow(
 					resolveAuthorPublicKey: (candidate) =>
 						candidate === scope.author ? ObjectFreeze({ bytes: key, format: "raw" as const }) : undefined,
 				});
-	if (verified?.accepted !== true || verified.digest === undefined)
-		throw new V3OwnFenceUnauthenticated(scope.author, row.authorSequence, "signature");
-	if (!sameBytes(verified.digest, row.digest))
-		throw new V3OwnFenceUnauthenticated(scope.author, row.authorSequence, "digest");
+	if (verified?.accepted !== true || verified.digest === undefined) return "signature";
+	return sameBytes(verified.digest, row.digest) ? undefined : "digest";
 }
 
 /**
@@ -20345,7 +20560,13 @@ export async function scanOwnFences(
 	store: DurableIssuanceStore,
 	scope: DurableIssueScope
 ): Promise<
-	Readonly<{ lowest: ReadonlyMap<number, number>; highest: number | undefined; highestEpoch: number | undefined }>
+	Readonly<{
+		lowest: ReadonlyMap<number, number>;
+		highest: number | undefined;
+		highestEpoch: number | undefined;
+		/** firstUnsettledOwnRun, walked at most once for this scan. */
+		unsettledRun(terminalThrough: number | null): Promise<OwnUnsettledRun | undefined>;
+	}>
 > {
 	v3SettlementWorkCounts.ownFenceScans += 1;
 	const fences = new Map<number, number>();
@@ -20358,7 +20579,19 @@ export async function scanOwnFences(
 			64
 		);
 		if (page === undefined) throw new TypeError("own fence scan page is invalid");
-		if (page.length === 0) return ObjectFreeze({ lowest: fences, highest, highestEpoch });
+		if (page.length === 0) {
+			let walked: Readonly<{ after: number | null; run: Promise<OwnUnsettledRun | undefined> }> | undefined;
+			return ObjectFreeze({
+				lowest: fences,
+				highest,
+				highestEpoch,
+				unsettledRun: (terminalThrough: number | null) => {
+					if (walked === undefined || walked.after !== terminalThrough)
+						walked = { after: terminalThrough, run: firstUnsettledOwnRun(store, scope, terminalThrough) };
+					return walked.run;
+				},
+			});
+		}
 		if (ed25519NeedsAsyncWebCryptoPrewarm()) {
 			const authorKey = publicKeyBytes(scope.author);
 			if (authorKey !== undefined) {
@@ -20425,13 +20658,54 @@ function settlementOwnRowFenceGuarded(
 	return sequence === (terminalThrough ?? -1) + 1 || (fence !== undefined && fence <= sequence);
 }
 
+interface OwnUnsettledRun {
+	readonly epoch: number;
+	readonly through: number;
+}
+
+/**
+ * The author's first unsettled run: its own rows from terminalThrough + 1 on, none missing, all of the
+ * first one's epoch and anchor. An epoch's own rows are causally closed (ownEpochFences), so a row of the
+ * run was admitted only with every row of the run before it, and then the creator's contiguous frontier
+ * would have reached it. With that epoch closed, no row of the run was admitted, fence or not.
+ * The run ends at the first row of another epoch: a row of an earlier epoch may be lost while a later
+ * epoch's row above it was admitted, so nothing is known about rows behind such a gap.
+ * @param store - The author's original issuance store.
+ * @param scope - The author's own scope.
+ * @param terminalThrough - The frontier's terminalThrough.
+ * @returns The run's epoch and last sequence, or undefined when its first row is not retained.
+ */
+async function firstUnsettledOwnRun(
+	store: DurableIssuanceStore,
+	scope: DurableIssueScope,
+	terminalThrough: number | null
+): Promise<OwnUnsettledRun | undefined> {
+	const from = (terminalThrough ?? -1) + 1;
+	let run: (OwnUnsettledRun & Readonly<{ anchor: unknown }>) | undefined;
+	for (let sequence = from; ; sequence++) {
+		const commit = await store.readIssued(scope, sequence);
+		const row = commit === null ? undefined : outboxRowSnapshot({ commit, publishState: "pending" }, scope);
+		if (row === undefined || row.authorSequence !== sequence) return run;
+		const preimage = decodeCanonical(row.canonicalPreimageBytes) as Record<string, unknown>;
+		const { anchor, epoch } = preimage;
+		if (
+			typeof epoch !== "number" ||
+			(run !== undefined && (run.epoch !== epoch || run.anchor !== anchor)) ||
+			ownRowAuthenticationFailure(row, preimage, scope) !== undefined
+		)
+			return run;
+		run = ObjectFreeze({ anchor, epoch, through: sequence });
+	}
+}
+
 /**
  * What the creator's signed settlement frontier (in the installed checkpoint) proves about one own
  * row retained as unknown accepted work by an install more than one epoch ahead. The row's epoch must
  * be closed in that frontier.
- * - "never-admitted": displaced and fence-guarded (see ownEpochFences): it is in no closed Cut and
- *   ingress admits only the current anchor, so it can never enter history; its move may be offered
- *   again exactly once.
+ * - "never-admitted": displaced, and fence-guarded (see ownEpochFences) or in the author's first
+ *   unsettled run (firstUnsettledOwnRun: a Writer has no fence in the epoch of its first moves): it is
+ *   in no closed Cut and ingress admits only the current anchor, so it can never enter history; its
+ *   move may be offered again exactly once.
  * - "committed": within terminalThrough while no own fence follows it: the frontier reached it only
  *   through contiguous admitted slots (a fence is the only other way to the boundary), so it is in a
  *   closed Cut. Or within terminalThrough and followed, in its own epoch, by the author's highest
@@ -20452,10 +20726,36 @@ async function frontierRetainedResolution(
 	sourceEpoch: number,
 	scan?: () => ReturnType<typeof scanOwnFences>
 ): Promise<"committed" | "never-admitted" | undefined> {
-	const frontier = settlementFrontierFromHistory(registration.historicalIssuance);
+	return provenByFrontier(
+		registration.payload,
+		settlementFrontierFromHistory(registration.historicalIssuance),
+		sourceSequence,
+		sourceEpoch,
+		scan ??
+			((): ReturnType<typeof scanOwnFences> =>
+				scanOwnFences(creatorOriginalIssuanceStore(registration), registration.issuanceScope))
+	);
+}
+
+/**
+ * The proof of frontierRetainedResolution from its parts, for a plane or for the source room of a migration.
+ * @param payload - The prepared epoch the frontier is installed in.
+ * @param frontier - The installed frontier for this author, if any.
+ * @param sourceSequence - The row's author sequence.
+ * @param sourceEpoch - The row's own signed epoch.
+ * @param scan - The author's own-fence scan of that room.
+ * @returns The proven outcome, or undefined.
+ */
+async function provenByFrontier(
+	payload: PreparedV3LivePayload,
+	frontier: SettlementFrontierContext | undefined,
+	sourceSequence: number,
+	sourceEpoch: number,
+	scan: () => ReturnType<typeof scanOwnFences>
+): Promise<"committed" | "never-admitted" | undefined> {
 	if (
 		frontier === undefined ||
-		!validSettlementFrontierContext(registration.payload, frontier) ||
+		!validSettlementFrontierContext(payload, frontier) ||
 		!NumberIsSafeInteger(sourceEpoch) ||
 		sourceEpoch >= frontier.currentEpoch
 	)
@@ -20467,16 +20767,18 @@ async function frontierRetainedResolution(
 		frontier.admissionEpoch,
 		frontier.terminalThrough
 	);
-	const fences = await (
-		scan ??
-		((): ReturnType<typeof scanOwnFences> =>
-			scanOwnFences(creatorOriginalIssuanceStore(registration), registration.issuanceScope))
-	)();
+	const fences = await scan();
 	if (
 		rowClass === "displaced" &&
 		settlementOwnRowFenceGuarded(fences.lowest, sourceEpoch, sourceSequence, frontier.terminalThrough)
 	)
 		return "never-admitted";
+	if (rowClass === "displaced") {
+		const run = await fences.unsettledRun(frontier.terminalThrough);
+		return run !== undefined && run.epoch === sourceEpoch && sourceSequence <= run.through
+			? "never-admitted"
+			: undefined;
+	}
 	if (
 		rowClass === "terminal" &&
 		frontier.terminalThrough !== null &&
@@ -20499,7 +20801,7 @@ async function frontierRetainedResolution(
  * - "never": no frontier can ever prove it. An earlier incarnation's row (its epoch is before the
  *   author's admission epoch, which only grows); a row within terminalThrough that an own fence of a
  *   later epoch follows (terminalThrough and the author's fences only grow); or a displaced row no own
- *   fence of its epoch precedes and that is not the lowest unsettled sequence (its epoch is closed, so
+ *   fence of its epoch precedes and that is not in the first unsettled run (its epoch is closed, so
  *   no fence of it can be signed now, and terminalThrough reaches it only through a later own fence).
  *   A fence cannot make such a row less provable, so it does not withhold the author fence: it stays
  *   manual-review for the user either way.
@@ -20550,18 +20852,51 @@ async function frontierRetainedUnproven(
 	);
 }
 
-/** One own-fence scan per rebase snapshot (the scan the settlement window classifies against). */
-const rebaseSnapshotFenceScans = new WeakMap<object, Promise<ReadonlyMap<number, number>>>();
+/** One own-fence scan of each room per rebase snapshot: this one's (the settlement window classifies against it)
+ * and, in a migration's target, the source room's. */
+interface RebaseSnapshotFenceScans {
+	own?: Promise<ReadonlyMap<number, number>>;
+	moved?: ReturnType<typeof scanOwnFences>;
+}
+const rebaseSnapshotFenceScans = new WeakMap<object, RebaseSnapshotFenceScans>();
+function fenceScansOf(snapshot: object): RebaseSnapshotFenceScans {
+	let scans = rebaseSnapshotFenceScans.get(snapshot);
+	if (scans === undefined) rebaseSnapshotFenceScans.set(snapshot, (scans = {}));
+	return scans;
+}
 function rebaseSnapshotFences(
 	registration: V3PlaneRegistration,
 	snapshot: object
 ): Promise<ReadonlyMap<number, number>> {
-	let scan = rebaseSnapshotFenceScans.get(snapshot);
-	if (scan === undefined) {
-		scan = ownEpochFences(creatorOriginalIssuanceStore(registration), registration.issuanceScope);
-		rebaseSnapshotFenceScans.set(snapshot, scan);
-	}
-	return scan;
+	return (fenceScansOf(snapshot).own ??= ownEpochFences(
+		creatorOriginalIssuanceStore(registration),
+		registration.issuanceScope
+	));
+}
+
+/**
+ * What a migration's source room proves about one of this author's rows of an earlier epoch there.
+ * @param source - The displaced source of the target plane.
+ * @param snapshot - The rebase snapshot being read.
+ * @param epoch - The row's own signed epoch.
+ * @param authorSequence - The row's author sequence.
+ * @returns The proven outcome, or undefined.
+ */
+async function movedRowProof(
+	source: V3DisplacedSourceAuthority | undefined,
+	snapshot: object,
+	epoch: number,
+	authorSequence: number
+): Promise<"committed" | "never-admitted" | undefined> {
+	const { issuanceScope: scope, issuanceStore: store } = source ?? {};
+	if (source === undefined || scope === undefined || store === undefined) return undefined;
+	return provenByFrontier(
+		source.prepared,
+		settlementFrontierFromHistory(source.historicalIssuance),
+		authorSequence,
+		epoch,
+		() => (fenceScansOf(snapshot).moved ??= scanOwnFences(store, scope))
+	);
 }
 
 const settlementSourceByVertex = new WeakMap<EpochVertex, Readonly<Record<string, unknown>>>();
@@ -21316,7 +21651,12 @@ async function recoverV3LiveReplica(
 					return recoveryFailure("authorization-rejected", "v3 displaced source authority does not match");
 				}
 				displacedSource = ObjectFreeze({
-					...(migrationHandoff === undefined ? {} : { migrationTarget: migrationHandoff.migrationTarget }),
+					...(migrationHandoff === undefined
+						? {}
+						: {
+								migrationTarget: migrationHandoff.migrationTarget,
+								olderAuthorities: migrationHandoff.olderAuthorities,
+							}),
 					...(sourceHistory === undefined ? {} : { historicalIssuance: sourceHistory }),
 					activationVertexDigest: crossSource.activationVertexDigest,
 					authorization: sourceAuthorization,
@@ -22370,6 +22710,8 @@ async function acquireLocalReplacementCustody(
 	let externalFloorBytes: Uint8Array | undefined;
 	let externalFloorImage: unknown;
 	let hasExternalFloorImage = false;
+	let endSourceTurn: (() => void) | undefined;
+	let endOwnTurn: (() => void) | undefined;
 	const release = async (): Promise<void> => {
 		if (released) return;
 		released = true;
@@ -22379,6 +22721,8 @@ async function acquireLocalReplacementCustody(
 			...reservations.map((value) => Promise.resolve().then(() => value.release())),
 			...(heldJournal === undefined ? [] : [Promise.resolve().then(() => heldJournal.release())]),
 		]);
+		endOwnTurn?.();
+		endSourceTurn?.();
 		const faults = [...borrowJoins, ...joined].flatMap((value) => (value.status === "rejected" ? [value.reason] : []));
 		if (faults.length) throw new AggregateError(faults, "replacement native custody joined release");
 	};
@@ -22395,6 +22739,8 @@ async function acquireLocalReplacementCustody(
 				if (typeof acquire !== "function") throw new TypeError("replacement external native custody is unsupported");
 				return owner;
 			});
+			if (externalSource.liveJournalStore !== undefined)
+				endSourceTurn = await enterMigrationSourceCustody(externalSource.liveJournalStore);
 			const coalescedExt =
 				typeof acquireCoalescedNativeReadReservations === "function"
 					? await acquireCoalescedNativeReadReservations(
@@ -22430,6 +22776,8 @@ async function acquireLocalReplacementCustody(
 				externalFloorBytes = encodeCanonical(initialExternalFloor);
 			}
 		}
+		// This plane may itself be the source of a migration, whose target takes custody of the same stores.
+		endOwnTurn = await enterSourcePlaneTurn(registration.liveJournalStore);
 		for (const owner of [registration.payload.input.store, registration.liveJournalStore]) {
 			const acquire: unknown = Reflect.get(owner, "acquireNativeReadReservation");
 			if (typeof acquire !== "function") throw new TypeError("replacement native custody is unsupported");
@@ -23658,7 +24006,13 @@ export async function recoverV3PlaneSequenceBlockGap(
 	return enqueueRegistrationTask(
 		registration,
 		() => async () => {
-			if (!currentRegistration(registration) || registration.operationAdmissionHalted) {
+			if (
+				!currentRegistration(registration) ||
+				registration.operationAdmissionHalted ||
+				// The votes of an interrupted close may be signed: one more row would make its retry a different close, and
+				// the journal refuses that one for good. The first change after it repairs the gap.
+				registration.creatorInterruptedClose === true
+			) {
 				return ObjectFreeze({ issued: false });
 			}
 			return issueAuthorGapIfOwed(registration, input.signRegisteredVertexDigest, input.logicalTime);
@@ -27384,8 +27738,15 @@ function deriveOwnedReplacement(
 		displaced !== undefined &&
 		displaced.prepared.provenance.epoch === admitted.epoch &&
 		displaced.prepared.provenance.anchorDigest === admitted.anchor;
+	// A row of a migration source is looked up in what that source's own plane held, never in this room's
+	// records: the two rooms' epochs are unrelated.
+	const external = selected.row.scope.objectId !== registration.payload.provenance.objectId;
 	const recorded =
-		selected.kind === "current" || displacedMatches ? undefined : settlementSourceAuthorityFor(registration, admitted);
+		selected.kind === "current" || displacedMatches
+			? undefined
+			: external
+				? displaced?.olderAuthorities?.get(`${admitted.epoch}\n${admitted.anchor}`)
+				: settlementSourceAuthorityFor(registration, admitted);
 	const source =
 		selected.kind === "current" || recorded !== undefined ? undefined : displacedSourceFor(registration, admitted);
 	let original = selected.kind === "current" || recorded !== undefined ? registration.payload : source?.prepared;
@@ -27396,7 +27757,7 @@ function deriveOwnedReplacement(
 			(selected.authenticated.admitted.epoch !== original.provenance.epoch ||
 				selected.authenticated.admitted.anchor !== original.provenance.anchorDigest))
 	) {
-		const historical = registration.historicalIssuance;
+		const historical = external ? displaced?.historicalIssuance : registration.historicalIssuance;
 		const acl =
 			historical === undefined
 				? undefined
@@ -27896,6 +28257,10 @@ async function readRebaseOutbox(
 			ok: false as const,
 		});
 	}
+	const movedProof =
+		selected.row.scope.objectId === registration.issuanceScope.objectId
+			? undefined
+			: await movedRowProof(source, snapshot, selected.authenticated.admitted.epoch, selected.row.authorSequence);
 	const commonSource = {
 		author: selected.authenticated.author,
 		authorSequence: selected.row.authorSequence,
@@ -27923,7 +28288,11 @@ async function readRebaseOutbox(
 		// The same test as the replacement owner's (externalSource in prepareReplacement and issueReplacement).
 		...(selected.row.scope.objectId === registration.issuanceScope.objectId
 			? {}
-			: { sourceObjectId: selected.row.scope.objectId }),
+			: {
+					sourceObjectId: selected.row.scope.objectId,
+					sourceStanding: movedRowStanding(source, selected.authenticated.admitted.epoch, selected.row.authorSequence),
+					...(movedProof === undefined ? {} : { sourceProof: movedProof }),
+				}),
 	};
 	const heldSource = selected;
 	if (selected.authenticated.admitted.settlementSource !== undefined) {
@@ -28432,9 +28801,8 @@ async function readRebaseOutbox(
 			? ObjectFreeze({
 					...commonSource,
 					requiresCreatorSelection:
-						selected.row.scope.objectId !== registration.payload.provenance.objectId ||
-						(!isV3ApplicationAuthorAuthorized(registration.authorization, commonSource.author) &&
-							resolveCreatorSettlementAuthor(registration.payload.trust.trust) !== commonSource.author),
+						!isV3ApplicationAuthorAuthorized(registration.authorization, commonSource.author) &&
+						resolveCreatorSettlementAuthor(registration.payload.trust.trust) !== commonSource.author,
 					withDependencies,
 					issueReplacement,
 					issueReplacements,
@@ -28445,9 +28813,8 @@ async function readRebaseOutbox(
 			: ObjectFreeze({
 					...commonSource,
 					requiresCreatorSelection:
-						selected.row.scope.objectId !== registration.payload.provenance.objectId ||
-						(!isV3ApplicationAuthorAuthorized(registration.authorization, commonSource.author) &&
-							resolveCreatorSettlementAuthor(registration.payload.trust.trust) !== commonSource.author),
+						!isV3ApplicationAuthorAuthorized(registration.authorization, commonSource.author) &&
+						resolveCreatorSettlementAuthor(registration.payload.trust.trust) !== commonSource.author,
 					publishState: selected.row.publishState,
 					withDependencies,
 					issueReplacement,
@@ -28509,8 +28876,8 @@ async function publishPending(
 				);
 				if (ArrayIsArray(rawPage)) v3SettlementWorkCounts.publicationOutboxRows += rawPage.length;
 			}
-		} catch {
-			return egressFailure("store-failed", "v3 publication store read failed");
+		} catch (error) {
+			return egressFailure("store-failed", "v3 publication store read failed", error);
 		}
 		if (!currentRegistration(registration)) return egressFailure("not-active", "v3 plane is not active");
 		const page = onePage(rawPage);
@@ -28519,8 +28886,8 @@ async function publishPending(
 		let classified: ClassifiedRebaseRow | undefined;
 		try {
 			classified = await authenticatedOutboxRow(registration, page);
-		} catch {
-			return egressFailure("store-failed", "v3 publication issued record read failed");
+		} catch (error) {
+			return egressFailure("store-failed", "v3 publication issued record read failed", error);
 		}
 		if (classified === undefined) return egressFailure("record-rejected", "v3 publication record is invalid");
 		const row = classified.row;
@@ -28713,8 +29080,8 @@ async function completeRebaseSource(
 			return egressSuccess("published");
 		}
 		return await publishPending(registration, row);
-	} catch {
-		return egressFailure("store-failed", "v3 displaced source completion failed");
+	} catch (error) {
+		return egressFailure("store-failed", "v3 displaced source completion failed", error);
 	}
 }
 
@@ -29200,8 +29567,8 @@ async function prepareRetainedReplay(
 	let readiness;
 	try {
 		readiness = await registration.liveJournalStore.readiness({ scope });
-	} catch {
-		return egressFailure("store-failed", "v3 retained journal readiness failed");
+	} catch (error) {
+		return egressFailure("store-failed", "v3 retained journal readiness failed", error);
 	}
 	if (!currentRegistration(registration)) return egressFailure("not-active", "v3 plane is not active");
 	if (
@@ -29315,8 +29682,8 @@ async function readRetainedReplayMessage(
 	let authenticated;
 	try {
 		authenticated = await authenticateRetainedJournalRow(registration, row);
-	} catch {
-		return egressFailure("store-failed", "v3 retained issued record read failed");
+	} catch (error) {
+		return egressFailure("store-failed", "v3 retained issued record read failed", error);
 	}
 	if (!currentRegistration(registration)) return egressFailure("not-active", "v3 plane is not active");
 	if (authenticated === undefined) {
@@ -29724,17 +30091,17 @@ function enqueueRetainedPublication(
 	});
 	registration.replayableEgress ??= new IntrinsicMap<string, V3ReplayableEgressDemand>();
 	registration.replayableEgress.set(selector, ObjectFreeze({ gate: undefined, result, controller, broadcast }));
-	const fail = (): V3EgressResult =>
+	const fail = (error?: unknown): V3EgressResult =>
 		currentRegistration(registration)
-			? egressFailure("store-failed", "v3 retained publication native read failed")
+			? egressFailure("store-failed", "v3 retained publication native read failed", error)
 			: egressFailure("not-active", "v3 plane is not active");
 	const run = async (): Promise<V3EgressResult> => {
 		for (;;) {
 			let outcome: V3EgressResult;
 			try {
 				outcome = await republishRetained(registration, targetPeerId, controller.signal, summary);
-			} catch {
-				outcome = fail();
+			} catch (error) {
+				outcome = fail(error);
 			}
 			if (broadcast === undefined) return outcome;
 			const completed = broadcast.current,
@@ -29754,8 +30121,8 @@ function enqueueRetainedPublication(
 	};
 	// Install the native owner before starting any read. Cancellation keeps this
 	// owner charged until the physical send joins, including across full rounds.
-	void run().then(resolve, () => {
-		const outcome = fail();
+	void run().then(resolve, (error: unknown) => {
+		const outcome = fail(error);
 		if (broadcast !== undefined) {
 			broadcast.accepting = false;
 			broadcast.current.resolve(outcome);
@@ -37984,6 +38351,24 @@ export async function diffV3AuthorSequenceVector(
 }
 
 /**
+ * Which of the given rows come before a row in this plane's exact graph (protocol control rows included, which
+ * a walk over application rows alone cannot follow).
+ * @param handle - The plane.
+ * @param vertexDigest - The later row.
+ * @param rows - The candidate rows.
+ * @returns The rows before it; none when the plane does not hold it.
+ */
+export function readV3RowsBefore(
+	handle: V3PlaneHandle,
+	vertexDigest: string,
+	rows: Iterable<string>
+): ReadonlySet<string> {
+	const index = v3HandleRegistrations.get(handle)?.index;
+	if (index?.has(vertexDigest) !== true) return new IntrinsicSet<string>();
+	return new IntrinsicSet([...rows].filter((row) => index.has(row) && index.isAncestor(row, vertexDigest)));
+}
+
+/**
  * The rows a retained answer skips for a requester's summary. Journal rows of this plane are anchored
  * to it: a requester on another anchor refuses each for good, so the journal is skipped whole. On the same
  * anchor a row is skipped when the requester admitted it: it is one of the requester's heads known
@@ -38224,6 +38609,7 @@ async function withCurrentRetainedRead<T>(
 		pinnedGenesisAnchorDigest: registration.payload.input.pinnedGenesisAnchorDigest,
 	});
 	const reservations: NativeReadReservation[] = [];
+	const endTurn = await enterSourcePlaneTurn(registration.liveJournalStore);
 	let outcome: Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; error: unknown }>;
 	try {
 		const queryOwners = [
@@ -38307,6 +38693,7 @@ async function withCurrentRetainedRead<T>(
 		outcome = { ok: false, error };
 	}
 	const outcomes = await Promise.allSettled(reservations.map((value) => Promise.resolve().then(() => value.release())));
+	endTurn();
 	const errors = outcomes.flatMap((value) => (value.status === "rejected" ? [value.reason] : []));
 	if (errors.length)
 		throw new AggregateError(
