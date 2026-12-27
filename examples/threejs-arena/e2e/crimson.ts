@@ -3,7 +3,7 @@ import type { ArenaTransportBridge } from "../src/arena-page";
 import { mainWithRoomWorker } from "../src/arena-worker-page";
 
 // Fresh input is sampled exactly once, immediately before transmission.
-type ControlSource = number[] | { ticks: number; capture(tick: number): Uint8Array };
+type ControlSource = Uint8Array | { ticks: number; capture(tick: number): Uint8Array };
 
 interface Sample {
 	controls: number[];
@@ -12,6 +12,7 @@ interface Sample {
 	ready: number[];
 }
 interface Probe {
+	timing?: Pick<Sample, "captured" | "arrived" | "ready">;
 	bridge: ArenaTransportBridge;
 	inputs: ArenaTransportBridge;
 	lastAimRow: number;
@@ -38,13 +39,14 @@ async function play(
 	period: number,
 	seat: number
 ): Promise<Sample> {
-	const local = Array.isArray(source) ? Uint8Array.from(source) : new Uint8Array(source.ticks * width);
+	const local = source instanceof Uint8Array ? source : new Uint8Array(source.ticks * width);
 	const ticks = local.length / width;
 	const stream = new ControlStream(ticks);
 	const { controls, arrived } = stream;
 	const view = new DataView(controls.buffer);
 	const captured: number[] = [],
 		ready: number[] = [];
+	window.coop.timing = { captured, arrived, ready };
 	const output = document.querySelector("output") as HTMLOutputElement;
 	let fault = "";
 	let simulated = 0;
@@ -119,7 +121,7 @@ async function play(
 			// A fractional delay rounds down and can trigger a second, clamped timer.
 			while (now() < due) await new Promise((resolve) => setTimeout(resolve, Math.ceil(due - now())));
 			captured.push(now());
-			if (!Array.isArray(source)) {
+			if (!(source instanceof Uint8Array)) {
 				const frame = source.capture(tick);
 				if (frame.length !== width) throw new Error("Invalid fresh control width");
 				local.set(frame, tick * width);

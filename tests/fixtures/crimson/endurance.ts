@@ -5,7 +5,7 @@ import type { ArenaCellInput } from "../../../examples/threejs-arena/src/arena-b
 export const intervalMs = 2600;
 export const target = 300;
 
-interface Confirmation {
+export interface Confirmation {
 	epoch: number;
 	cell: ArenaCellInput;
 	due: number;
@@ -17,11 +17,15 @@ interface Confirmation {
  * Alternate writers and confirm all markers on both replicas after every seal.
  * @param pages - Creator and member in player order.
  * @param start - Browser timestamp of the first scheduled control.
+ * @param changes - Retains confirmed writes if a later checkpoint fails.
  * @returns Individual write, seal and convergence timings.
  */
-export async function checkpointSession(pages: Page[], start: number): Promise<Confirmation[]> {
+export async function checkpointSession(
+	pages: Page[],
+	start: number,
+	changes: Confirmation[]
+): Promise<Confirmation[]> {
 	const markers: ArenaCellInput[] = [];
-	const changes = [];
 
 	for (let i = 1; i <= target; i++) {
 		const seat = (i - 1) % 2;
@@ -55,9 +59,9 @@ export async function checkpointSession(pages: Page[], start: number): Promise<C
 		const result = await pages[0].evaluate(() => window.coop.bridge.triggerRollover());
 		expect(result.epoch).toBe(i);
 		const observed = await Promise.all(
-			pages.map((page) =>
+			pages.map((page, replica) =>
 				page.evaluate(
-					async ({ i, markers }) => {
+					async ({ i, markers, replica }) => {
 						const now = (): number => performance.timeOrigin + performance.now();
 						const deadline = now() + 30000;
 						for (;;) {
@@ -74,11 +78,14 @@ export async function checkpointSession(pages: Page[], start: number): Promise<C
 									throw new Error("Projection mismatch at " + i + ", have " + snap.blocks.length);
 								return { epoch: snap.epoch, blocks: snap.blocks.length, at: now() };
 							}
-							if (snap.epoch > i || now() > deadline) throw new Error("Expected " + i + " have " + snap.epoch);
+							if (snap.epoch > i || now() > deadline)
+								throw new Error(
+									`Seat ${replica} expected epoch ${i}, has ${snap.epoch} with ${snap.blocks.length} blocks`
+								);
 							await new Promise((r) => setTimeout(r, 70));
 						}
 					},
-					{ i, markers }
+					{ i, markers, replica }
 				)
 			)
 		);

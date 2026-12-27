@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { readFile, writeFile } from "node:fs/promises";
 
 import { crimson, latency, tickMs, ticks, width } from "./fixtures/crimson/driver";
-import { checkpointSession, intervalMs, target } from "./fixtures/crimson/endurance";
+import { checkpointSession, type Confirmation, intervalMs, target } from "./fixtures/crimson/endurance";
 import { simulation } from "./fixtures/crimson/live";
 import type {} from "../examples/threejs-arena/e2e/crimson";
 
@@ -101,7 +101,8 @@ test("Crimson co-op inputs stay playable through WebRTC room rollovers", async (
 		const playing = pages.map((page, seat) =>
 			page.evaluate(
 				async ({ bytes, start, period, seat, rounds }) => {
-					const source = Array.from({ length: rounds }, () => bytes).flat();
+					const source = new Uint8Array(rounds * bytes.length);
+					for (let i = 0; i < rounds; i++) source.set(bytes, i * bytes.length);
 					const sample = await window.coop.play(source, start, period, seat);
 					const pieces: string[] = [];
 					for (let i = 0; i < sample.controls.length; i += 16000)
@@ -111,8 +112,9 @@ test("Crimson co-op inputs stay playable through WebRTC room rollovers", async (
 				{ bytes: Array.from(local[seat]), start, period: tickMs, seat, rounds }
 			)
 		);
+		const confirmed: Confirmation[] = [];
 		const closing = long
-			? checkpointSession(pages, start)
+			? checkpointSession(pages, start, confirmed)
 			: host.evaluate(async (start) => {
 					const now = (): number => performance.timeOrigin + performance.now();
 					const changes = [];
@@ -127,7 +129,38 @@ test("Crimson co-op inputs stay playable through WebRTC room rollovers", async (
 					}
 					return changes;
 				}, start);
-		const [samples, changes] = await Promise.all([Promise.all(playing), closing]);
+		const [samples, changes] = await Promise.all([Promise.all(playing), closing]).catch(async (error: unknown) => {
+			// Use cached views. A blocked room worker cannot answer another refresh.
+			const partial = await Promise.all(
+				pages.map((page) =>
+					page
+						.evaluate(() => {
+							const view = window.coop.bridge.snapshot();
+							return {
+								epoch: view.epoch,
+								blocks: view.blocks.length,
+								peers: view.connectedRoomPeers.length,
+								rollover: view.rolloverStatus,
+								timing: window.coop.timing,
+							};
+						})
+						.catch(() => null)
+				)
+			);
+			await writeFile(
+				info.outputPath("input-timing-incomplete.json"),
+				JSON.stringify({
+					complete: false,
+					start,
+					tickMs,
+					rounds,
+					shared,
+					confirmed,
+					partial,
+				})
+			).catch((failure: unknown) => console.warn("Cannot save partial timings", failure));
+			throw error;
+		});
 		const epochs = long ? target : 4;
 		const end = start + rounds * ticks * tickMs;
 		const pending = changes.filter((c) => c.after >= end).length;
