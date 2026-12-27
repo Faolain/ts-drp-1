@@ -35,7 +35,7 @@ import { type BrowserRoomHeadAuthority, createBrowserRoomHeadAuthority } from "@
 
 import { type ArenaCellInput, arenaCellPlacement, type ArenaVoxelBlock, projectArenaBlocks } from "./arena-blocks";
 import { ARENA_GENESIS_PROFILE } from "./profile";
-import { ARENA_ROLLOVER_BUDGET } from "./rollover";
+import { announceArenaSuccessor, ARENA_ROLLOVER_BUDGET } from "./rollover";
 import {
 	applicationMaterial,
 	type ZoneProjection as ArenaProjection,
@@ -598,14 +598,14 @@ export function createArenaRoom(
 				}
 				await rollover?.settled();
 				const beforeEpoch = selected.authority()?.epoch ?? currentEpoch;
-				await selected.sealEpoch();
-				const offer = await selected.exportCreatorSuccessor();
-				await selected.adoptCreatorSuccessor();
+				const channel = delivery;
+				if (channel === undefined) throw new TypeError("arena successor delivery is not open");
+				const sealed = await selected.sealEpoch();
+				await announceArenaSuccessor(selected, channel, sealed.successorEpoch);
 				const nextEpoch = selected.authority()?.epoch ?? beforeEpoch + 1;
 				if (nextEpoch > beforeEpoch) {
 					recordEpochTransition(nextEpoch);
 				}
-				await delivery?.publish(offer, nextEpoch);
 				const rolloverMs = Math.round((performance.now() - start) * 100) / 100;
 				emit();
 				return Object.freeze({ epoch: nextEpoch, rolloverMs });
