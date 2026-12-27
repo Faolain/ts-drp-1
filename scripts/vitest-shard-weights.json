@@ -846,7 +846,6 @@
 		"tests/native-directory-census-held-lock.test.ts": 0,
 		"tests/node-readback-fence-red.test.ts": 3.7,
 		"tests/node-room-db-watermark-lull-native.test.ts": 43.6,
-		"tests/nonstop-writers-native.test.ts": 0,
 		"tests/operator-roles.test.ts": 0.3,
 		"tests/outcome-commit-e5-00-red.test.ts": 0.1,
 		"tests/outcome-commit-e5-01-policy-red.test.ts": 0.2,
