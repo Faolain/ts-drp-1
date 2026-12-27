@@ -1,9 +1,14 @@
-import type { Connection } from "@libp2p/interface";
+import type { Connection, Stream } from "@libp2p/interface";
+import { streamPair } from "@libp2p/utils";
 import type { DRPNetworkNodeConfig } from "@ts-drp/types";
 import { afterEach, expect, test, vi } from "vitest";
 
 import { DRPNetworkNode } from "../src/node.js";
-import { createSnapshotChunkProtocolPort } from "../src/snapshot-transfer.js";
+import {
+	createSnapshotChunkProtocolPort,
+	CREATOR_SUCCESSOR_PROTOCOL,
+	SNAPSHOT_CHUNK_PROTOCOL,
+} from "../src/snapshot-transfer.js";
 
 const running: DRPNetworkNode[] = [];
 
@@ -25,6 +30,7 @@ async function start(listen: string[]): Promise<DRPNetworkNode> {
 }
 
 afterEach(async () => {
+	vi.useRealTimers();
 	vi.restoreAllMocks();
 	await Promise.all(running.splice(0).map((node) => node.stop()));
 });
@@ -55,4 +61,107 @@ test("a snapshot stream opens on the connection of a peer that connected again, 
 	} finally {
 		await Promise.all([served.close(), port.close()]);
 	}
+});
+
+// Use libp2p's actual AbstractStream.close wait for a drain that never arrives.
+function stalledStream(native: Stream): { node: DRPNetworkNode; connection: Connection; peer: string } {
+	const node = new DRPNetworkNode({ bootstrap_peers: [], listen_addresses: [], log_config: { level: "silent" } });
+	const peer = "16Uiu2HAmTY71bbCHtmYD3nvVKUGbk7NWqLBbPFNng4jhaXJHi3W5";
+	const connection = {
+		id: "stalled",
+		remotePeer: peer,
+		remoteAddr: "/ip4/127.0.0.1/tcp/1234/ws",
+		status: "open",
+		newStream: () => Promise.resolve(native),
+	} as unknown as Connection;
+	Reflect.set(node, "_node", { getConnections: () => [connection] });
+	native.writableNeedsDrain = true;
+	return { node, connection, peer };
+}
+
+test.each(["timeout", "abort", "port shutdown"])("interrupts an outbound close on %s", async (end) => {
+	const [native] = await streamPair({ delay: 0 });
+	const { node, connection, peer } = stalledStream(native);
+	const port = createSnapshotChunkProtocolPort(node, CREATOR_SUCCESSOR_PROTOCOL);
+	const stream = await port.open(peer, { signal: new AbortController().signal });
+	const abort = vi.spyOn(native, "abort");
+	vi.useFakeTimers();
+	const pending = stream.close();
+	const result = pending.catch((error: unknown) => error);
+	expect(native.writeStatus).toBe("closing");
+	expect(node["_snapshotOutboundCounts"].get(connection)).toBe(1);
+	const second = stream.close();
+	void second.catch(() => undefined);
+	if (end === "port shutdown") await port.close();
+	else if (end === "abort") {
+		stream.abort(new Error("cancelled"));
+		await vi.advanceTimersByTimeAsync(0);
+	} else {
+		await vi.advanceTimersByTimeAsync(9_999);
+		expect(abort).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+	}
+	expect(abort).toHaveBeenCalledTimes(1);
+	expect(native.status).toBe("aborted");
+	expect(node["_snapshotOutboundCounts"].has(connection)).toBe(false);
+	expect(second).toBe(pending);
+	expect(await result).toMatchObject(
+		end === "abort" ? { message: "cancelled" } : { code: end === "timeout" ? "inactivity-timeout" : "aborted" }
+	);
+	await port.close();
+});
+
+test("draining before the deadline closes gracefully without a later abort", async () => {
+	const [native] = await streamPair({ delay: 0 });
+	const { node, connection, peer } = stalledStream(native);
+	const port = createSnapshotChunkProtocolPort(node);
+	const stream = await port.open(peer, { signal: new AbortController().signal });
+	const abort = vi.spyOn(native, "abort");
+	vi.useFakeTimers();
+	const pending = stream.close();
+	await vi.advanceTimersByTimeAsync(9_999);
+	native.dispatchEvent(new Event("drain"));
+	await pending;
+	expect(node["_snapshotOutboundCounts"].has(connection)).toBe(false);
+	await vi.advanceTimersByTimeAsync(1);
+	await port.close();
+	expect(abort).not.toHaveBeenCalled();
+});
+
+test("port shutdown interrupts an inbound snapshot close and joins its handler", async () => {
+	const [native] = await streamPair({ delay: 0 });
+	const { node, connection } = stalledStream(native);
+	const port = createSnapshotChunkProtocolPort(node);
+	let joined = false;
+	port.serve(async (stream) => {
+		await expect(stream.close()).rejects.toMatchObject({ code: "aborted" });
+		joined = true;
+	});
+	const incoming = node["_snapshotIncoming"].get(SNAPSHOT_CHUNK_PROTOCOL);
+	if (incoming === undefined) throw new Error("missing snapshot handler");
+	const handling = incoming(native, connection);
+	await Promise.resolve();
+	expect(native.writeStatus).toBe("closing");
+	await port.close();
+	expect(joined).toBe(true);
+	await handling;
+	expect(native.status).toBe("aborted");
+});
+
+test("an unresponsive close and failed native abort leave the outbound slot charged", async () => {
+	const [native] = await streamPair({ delay: 0 });
+	const { node, connection, peer } = stalledStream(native);
+	const port = createSnapshotChunkProtocolPort(node);
+	const stream = await port.open(peer, { signal: new AbortController().signal });
+	vi.spyOn(native, "close").mockImplementation(() => new Promise(() => undefined));
+	const abort = vi.spyOn(native, "abort").mockImplementation(() => {
+		throw new Error("abort failed");
+	});
+	vi.useFakeTimers();
+	const failed = expect(stream.close()).rejects.toThrow("snapshot stream close and abort failed");
+	await vi.advanceTimersByTimeAsync(10_000);
+	expect(abort).toHaveBeenCalledTimes(1);
+	await failed;
+	await port.close();
+	expect(node["_snapshotOutboundCounts"].get(connection)).toBe(1);
 });

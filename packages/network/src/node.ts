@@ -542,6 +542,8 @@ interface ResolvedRelayPolicyConfiguration {
 
 const CORE_SERVICE_NAMES = new Set(["ping", "dcutr", "identify", "identifyPush", "pubsub", "autonat", "relay"]);
 const NODE_CLOSEST_PEERS_RELAY_TOTAL_DEADLINE_MS = 55_000;
+// Match the snapshot pull inactivity budget, including the wait for native write buffers to drain.
+const SNAPSHOT_STREAM_CLOSE_MS = 10_000;
 
 const APP_SPECIFIC_WEIGHT = defaultPeerScoreParams.appSpecificWeight;
 const ACCEPT_PX_THRESHOLD = defaultPeerScoreThresholds.acceptPXThreshold;
@@ -853,7 +855,7 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 			throw new TypeError("snapshot protocol is unavailable");
 		}
 		const active = new Map<Stream, (reason?: Error) => void>();
-		const handlers = new Set<Promise<void>>();
+		const pending = new Set<Promise<void>>();
 		let closeTask: Promise<void> | undefined;
 		let closed = false;
 		let selectedHandler: ((stream: SnapshotChunkProtocolStream) => Promise<void>) | undefined;
@@ -869,14 +871,50 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 			releaseOutbound: () => void = () => undefined
 		): SnapshotChunkProtocolStream => {
 			let streamClosed = false;
+			let closing: Promise<void> | undefined;
+			let interruptClose: ((reason: Error) => void) | undefined;
 			const abort = (reason = failure("aborted", "snapshot stream was aborted")): void => {
 				if (streamClosed) return;
+				if (interruptClose !== undefined) return interruptClose(reason);
 				streamClosed = true;
 				active.delete(stream);
 				stream.abort(reason);
 				releaseOutbound();
 			};
 			active.set(stream, abort);
+			const closeNative = async (): Promise<void> => {
+				const controller = new AbortController();
+				const interrupted = new Promise<never>((_resolve, reject) => {
+					interruptClose = (reason): void => {
+						reject(reason);
+						controller.abort(reason);
+					};
+				});
+				const timer = setTimeout(
+					() => abort(failure("inactivity-timeout", "snapshot stream close timed out")),
+					SNAPSHOT_STREAM_CLOSE_MS
+				);
+				try {
+					// libp2p waits for idle and drain before sending FIN. Keep the stream abortable
+					// throughout, even if the underlying transport ignores the close signal.
+					await Promise.race([stream.close({ signal: controller.signal }), interrupted]);
+				} catch (error) {
+					// Failed close is not proof of native stream release.
+					try {
+						stream.abort(error instanceof Error ? error : failure("aborted", "snapshot stream close failed", error));
+					} catch (abortError) {
+						throw new AggregateError([error, abortError], "snapshot stream close and abort failed", { cause: error });
+					}
+					releaseOutbound();
+					throw error;
+				} finally {
+					clearTimeout(timer);
+					interruptClose = undefined;
+					streamClosed = true;
+					active.delete(stream);
+				}
+				releaseOutbound();
+			};
 			const abortIfNeeded = (signal: AbortSignal): void => {
 				if (signal.aborted) {
 					const error = failure("aborted", "snapshot stream was aborted", signal.reason);
@@ -893,23 +931,17 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 					protocol,
 				}),
 				abort,
-				close: async (): Promise<void> => {
-					if (streamClosed) return;
-					streamClosed = true;
-					active.delete(stream);
-					try {
-						await stream.close();
-					} catch (error) {
-						// Failed close is not proof of native stream release.
-						try {
-							stream.abort(error instanceof Error ? error : failure("aborted", "snapshot stream close failed", error));
-						} catch (abortError) {
-							throw new AggregateError([error, abortError], "snapshot stream close and abort failed", { cause: error });
-						}
-						releaseOutbound();
-						throw error;
-					}
-					releaseOutbound();
+				close: (): Promise<void> => {
+					if (streamClosed) return Promise.resolve();
+					if (closing !== undefined) return closing;
+					const task = closeNative();
+					closing = task;
+					pending.add(task);
+					const settled = (): void => {
+						pending.delete(task);
+					};
+					void task.then(settled, settled);
+					return task;
 				},
 				read: async (maxBytes: number, { signal }: Readonly<{ readonly signal: AbortSignal }>): Promise<Uint8Array> => {
 					abortIfNeeded(signal);
@@ -983,7 +1015,7 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 				selectedHandler = undefined;
 				for (const abort of [...active.values()]) abort(failure("aborted", "snapshot protocol port closed"));
 				active.clear();
-				closeTask = Promise.allSettled([...handlers]).then(() => undefined);
+				closeTask = Promise.allSettled([...pending]).then(() => undefined);
 				return closeTask;
 			},
 			connectedPeers: (): readonly string[] => {
@@ -1070,11 +1102,11 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 					const wrapped = wrap(stream, connection);
 					this._snapshotHandlerCount += 1;
 					const task = Promise.resolve().then(() => selected(wrapped));
-					handlers.add(task);
+					pending.add(task);
 					try {
 						await task;
 					} finally {
-						handlers.delete(task);
+						pending.delete(task);
 						this._snapshotHandlerCount -= 1;
 					}
 				};
