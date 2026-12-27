@@ -1,0 +1,97 @@
+# Testing ts-drp with games
+
+Use Node 24 and the repository's pnpm version. Run the browser suites **one at a time** on an otherwise idle host. They share local relay ports.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm exec playwright install --with-deps chromium
+pnpm exec playwright test -c playwright.chess.config.ts --workers=1 --repeat-each=3
+```
+
+## Play a short chess match
+
+```sh
+CHESS_MANUAL=1 pnpm exec playwright test -c playwright.chess.config.ts --headed
+```
+
+Leave the inspector paused to play in the two browser contexts. You can also open the Chat demo with `?chess` in two profiles.
+
+1. Choose **Play White**. Copy the signed invite to the second browser and choose **Join or resume**.
+2. Copy the new player's ID back to White. Choose **Seat Black**. Black needs both the permission change and a share of the room's capacity. The chess host schedules both checkpoints immediately. Ordinary Chat keeps its normal policy.
+3. Select a piece, then a highlighted destination. To promote, choose the piece before selecting the destination. The board turns around for Black. Expand **Position** to compare FEN.
+4. Reload Black's tab and choose **Join or resume**. Keep the original invite if the browser does not retain session storage.
+
+The browser test plays through checkmate. It checks each position against a fixed FEN, verifies the two squares and the final move list, tries an illegal destination, stops Black's worker after four plies and plays White's fifth ply during the outage. Black must resume with the same ID and recover the move. The log measures time from clicking the destination until both peers show the position. The fifth move includes rejoining.
+
+The game runs over the Chat worker's signed messages. [chess.js](https://github.com/jhlywa/chess.js) reconstructs the board in ply order. Each move names its starting position, player via the authenticated author, and destination. Repeated identical moves are harmless. Gaps and conflicting records stop play at the last verified position. This is a cooperative two-player demo. The rules run on each client and the room must retain the whole match. Start a fresh room for a new game. The demo uses a device-local IndexedDB room head unless the host supplies one. Clearing or rolling back the whole browser profile also affects that local protection. Set `CHESS_EXTERNAL_HEAD=1` to exercise the test host's independent authority.
+
+## Crimson co-op
+
+Install Git and uv, then prepare the pinned [banteg/crimson](https://github.com/banteg/crimson/tree/807a1347e75cb13d5a6b861b86f1fe02a8bc05cd) verifier once. The script creates a new checkout and a frozen Python environment outside this repository. Use a fresh path. Reuse the same exported variable for later tests.
+
+```sh
+export CRIMSON_ROOT="$HOME/crimson-ts-drp"
+bash scripts/prepare-crimson.sh
+pnpm exec vitest run tests/crimson-replay-native.test.ts --no-coverage
+pnpm exec playwright test -c playwright.crimson.config.ts --workers=1 --repeat-each=3
+CRIMSON_SPLIT=1 pnpm exec playwright test -c playwright.crimson.config.ts --workers=1 --repeat-each=3
+```
+
+The native test is opt-in via `CRIMSON_ROOT`. It runs both writers across four intervals where the creator has moved ahead of its peer. In every 53 datagrams per sender the fixture withholds two consecutive ones, then injects one of them late. Each datagram carries up to four ticks. Both reconstructed streams go through the upstream checkpoint and end-result CLI checks. Timing here includes two peers on a single Node event loop, deliberate loss and the fixture's handover. Use the browser suite to evaluate responsiveness.
+
+### What the browser measures
+
+Each Chromium context runs an Arena room worker and owns just its player's input stream from `rules2-survival-coop.crd`. Both send one packet every 16 ms for 2,050 ticks. The unreliable sequenced WebRTC channel carries the next input requested by the peer and up to 49 following captured inputs. Each packet acknowledges the contiguous prefix received in the other direction. A sender keeps transmitting through the end of the match so a lost final input can be repaired. Packets stay under the Arena channel's 1,024-byte limit. Conflicting copies or any gap remaining at the end fail the test. Sequence and authority checks still apply across handovers. The log includes rejected frames and delivery counts, so a complete replay can be distinguished from lossless transport.
+
+Each peer waits for both controls and steps its own upstream headless simulation through a Playwright binding. The driver discards the original inputs before starting, compares the state against the upstream checkpoint at every tick and checks the final run result. Browser code also compares reconstructed control bytes. A version warning is expected for this older recording. A mismatched checkpoint fails the test.
+
+During play the host writes four durable markers derived from the last simulated peer aim and rolls the room over after each. Both replicas must reach epoch four with the same markers. Split mode uses another enrolled worker and room for live controls. Both players complete the input room's enrollment checkpoint before the first key press. This avoids a pending idle checkpoint during play. Separate rooms require separate membership management.
+
+- **delivery** measures sender capture to the remote input callback, including any wait for a redundant copy.
+- **usable** measures capture to the first remote animation frame showing a verified simulation update that includes the tick. During catch-up several ticks can appear together.
+- **scheduled** starts at the tick deadline, including late capture. Each direction must meet p95 ≤ 50 ms, p99 ≤ 100 ms and maximum ≤ 200 ms. These are chosen local regression budgets, roughly three, six and twelve frames at 60 Hz.
+- **closing** isolates scheduled ticks during durable writes and rollovers. **capture** isolates sender scheduling delays.
+- Each player also presses and releases W and clicks before the replay. In a separate initial simulation, each remote peer must see upward movement, zero displacement on release and one shot fired, each within 200 ms of the browser event. This separate input smoke test leaves the reference stream unchanged.
+
+Playwright tracing is disabled for this timing suite. Raw timestamps, gestures and checkpoint windows are written to `test-results/**/input-timing.json`. Copy them before running another Playwright suite. The nightly workflow retains the timing files.
+
+Both browsers share one host clock. The display shows health and tick progress. These measurements include the Python bridge and checkpoint comparisons. Full graphics, physical input devices, display scanout, WAN conditions and long-session storage endurance are outside this benchmark.
+
+## Boat measurements, 2026-12-26
+
+Chromium ran on one four-vCPU, 8 GB Boat VM with Node 24.22, Python 3.14 and local WebRTC fixtures. The baseline used the storage package from `9ef14aa45`, rebuilt under the same game harness. The other rows use the revised OPFS scheduler. Previously, chains of immediately resolved storage promises could occupy the worker through checkpoint work. In a dedicated OPFS worker, completed operations now let the event loop run after a 2 ms slice. SQL transactions and commit hooks still finish synchronously before yielding.
+
+Every row uses the two live headless game simulations. The first comparison tested browser gestures in a separate echo check. Subsequent runs also stepped an initial game session with those gestures. The table reports the slower direction for each run's scheduled p95 and the worst p99, maximum and checkpoint p95 across all three runs. Times are in milliseconds. Checkpoint p95 is diagnostic. The gate covers the whole session.
+
+| Setup                               | p95 across runs        |   p99 |   Max | Checkpoint p95 | Passed |
+| ----------------------------------- | ---------------------- | ----: | ----: | -------------: | -----: |
+| Original storage, one room          | 36.8 / 58.3 / 71.8     | 107.4 | 171.4 |          108.4 |    1/3 |
+| Revised storage, one room           | 42.3 / 39.7 / 48.3     |  76.8 | 161.8 |           66.8 |    3/3 |
+| Revised storage, two rooms          | 38.4 / 55.5 / 58.6     |  95.4 | 190.3 |           42.4 |    1/3 |
+| Game actions, one room, tracing on  | 45.8 / 58.5 / 94.7     | 136.3 | 213.6 |          111.5 |    1/3 |
+| Game actions, two rooms, tracing on | 87.2 / 108.3 / stalled | 225.0 | 330.5 |           86.6 |    0/3 |
+| Game actions, one room, tracing off | 34.8 / 33.3 / 30.6     |  52.5 | 140.2 |           47.5 |    3/3 |
+
+During development, an initial single-room run also missed the p95 limit at 50.2 ms. Runs with tracing varied widely as VM load changed. The observations alone cannot isolate a causal effect size for tracing or the scheduler. The stalled two-room run stopped at tick 1,777. Its row reports timing only for the other two runs.
+
+The runs above used a fixed 12-tick history. A longer gap could block both players permanently. The final integration sends from the oldest unacknowledged input. The regression in `tests/crimson-controls.test.ts` drops 131 successive packets and the last packet and verifies both peers' complete inputs. This restores continuity, while late ticks still fail the browser budget.
+
+### Follow-up with acknowledgements
+
+These runs use the same 50/100/200 ms limits. The host reported CPU steal via `vmstat 2`, the percentage of virtual CPU time taken by other workloads. Averages here include browser startup. Each row is a separate time window. The gap between light and heavy contention was larger than the difference between room layouts.
+
+| Storage and layout                         | Mean steal | Scheduled p95 by run | Worst p99 |   Max | Passed |
+| ------------------------------------------ | ---------: | -------------------- | --------: | ----: | -----: |
+| Revised, one room under contention         |      14.2% | 66.7 / 65.4 / 93.7   |     203.3 | 450.5 |    0/3 |
+| Revised, two rooms with idle checkpoint    |       6.4% | 108.4 / 27.8 / 28.2  |     185.4 | 333.7 |    2/3 |
+| Original, one room                         |       1.2% | 38.7 / 28.8 / 25.7   |      68.5 | 134.7 |    3/3 |
+| Revised, one room                          |       0.7% | 23.9 / 29.4 / 25.4   |      44.8 | 128.2 |    3/3 |
+| Revised, two rooms with enrollment settled |       2.8% | 25.4 / 26.8 / 25.5   |      34.1 |  45.2 |    3/3 |
+
+All the acknowledged runs in the table reconstructed all 2,050 states on each peer, including the runs that failed timing. The two light-load batches with revised storage also exercised 36 keyboard and pointer actions. The slowest remote action took 35.2 ms. In the split layout, completing the input checkpoint before accepting controls added 731–791 ms after joining the input room. This time excludes establishing its second connection. The world still carried the same four writes and rollovers.
+
+For a fixed roster, the separate input room kept the biggest observed pause lower in this sample. The default shared room exercises rebinding as part of the latency check and requires one membership lifecycle. Neither setup establishes a latency guarantee on a busy device. Keep monitoring tail latency independently of replay correctness.
+
+The native fault test withheld 156 datagrams, delivered 78 of them late, and matched every checkpoint and the recorded final result on both sides (19 kills, 1,067 XP, 80 shots fired, RNG state 3124925332). The three standalone chess runs reached Black's first turn in 2.26–3.35 s after the seat grant, including White's first move. An earlier run using Chat's ordinary idle scheduling took 33.75 s. Black's interrupted turn recovered the missing move in 3.56–5.02 s, including reload and rejoin.
+
+A separate experiment connected each page directly to its local simulator over a loopback WebSocket. The shared-room p95 values were 25.7, 30.3 and 65.4 ms with 8.2% mean steal. Two runs passed. The slowest tick took 242.8 ms. Bypassing Playwright on every simulation step did not eliminate the load-sensitive tail. The checked-in harness uses the simpler Playwright binding.

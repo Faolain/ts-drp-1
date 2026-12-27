@@ -27,6 +27,8 @@ jobs:
             command: pnpm exec playwright test --config playwright.e4-03-zone-aoi-recovery.config.ts --fail-on-flaky-tests
           - suite: e4-04-zone-bandwidth
             command: pnpm exec playwright test --config playwright.e4-04-zone-bandwidth.config.ts --fail-on-flaky-tests
+          - suite: chess
+            command: pnpm exec playwright test -c playwright.chess.config.ts --repeat-each=3 --workers=1
           - suite: threejs-arena
             command: pnpm exec playwright test --config examples/threejs-arena/playwright.config.ts threejs-arena.spec.ts e2e/aoi-3d.spec.ts e2e/indefinite-run-3d.spec.ts --fail-on-flaky-tests
     steps:
@@ -45,6 +47,43 @@ jobs:
           pnpm exec playwright install --with-deps chromium
       - shell: bash
         run: ${{ matrix.command }}
+
+  crimson-replay:
+    name: Crimson co-op on WebRTC
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.24.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Prepare pinned headless verifier
+        run: |
+          python3 -m pip install uv==0.12.0
+          export CRIMSON_ROOT="$RUNNER_TEMP/crimson"
+          bash scripts/prepare-crimson.sh
+          echo "CRIMSON_ROOT=$CRIMSON_ROOT" >> "$GITHUB_ENV"
+      - run: pnpm exec vitest run tests/crimson-controls.test.ts tests/crimson-replay-native.test.ts --no-coverage
+      - name: Play during four world checkpoints
+        run: pnpm exec playwright test -c playwright.crimson.config.ts --repeat-each=3 --workers=1 --output=test-results/shared
+      - name: Play with a separate input room
+        env:
+          CRIMSON_SPLIT: "1"
+        run: pnpm exec playwright test -c playwright.crimson.config.ts --repeat-each=3 --workers=1 --output=test-results/split
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: crimson-timing
+          path: test-results/**/input-timing*.json
+          if-no-files-found: ignore
 
   r10-sharded-64ep:
     name: Nightly R10 Sharded 64-Writer (64 Epochs)
