@@ -40,6 +40,7 @@ import {
 	createChatArchiveHistoryClient,
 	loadOlderChatPage,
 	mergeChatArchiveWithLiveWindow,
+	olderChatPageNotice,
 	openChatCreatorArchive,
 } from "./archive-history";
 import { openShippingChatCatalogs, type ShippingChatCatalog } from "./chat-catalogs";
@@ -146,6 +147,8 @@ export type ChatStatusState = "joining" | "ready" | "error";
 
 /** Choices of the person who creates a room. */
 export interface ChatOpenOptions {
+	/** Close on membership and share changes so a new player need not wait for two idle periods. */
+	readonly promptMembership?: boolean;
 	/** How much of the room's history its archive on this device keeps (default: the newest, within a budget). */
 	readonly history?: ChatHistoryPolicy | undefined;
 }
@@ -199,6 +202,7 @@ export interface ChatRoomListeners {
 
 // What reopening the open room needs: the same databases, invite and format.
 interface ChatOpenContext {
+	readonly promptMembership: boolean;
 	readonly author: string;
 	readonly objectId: string;
 	/** Whether this author created the room, on its first open and every later one. */
@@ -566,7 +570,12 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 			? undefined
 			: createV3RoomRolloverPolicy({
 					role: context.creator ? "creator" : "member",
-					budget: shippingChatRolloverBudget({ objectId, shares: context.shares, version: context.shareVersion }),
+					budget: shippingChatRolloverBudget({
+						objectId,
+						shares: context.shares,
+						version: context.shareVersion,
+						promptMembership: context.promptMembership,
+					}),
 					// The room parameters' dependency bound (exactCanonicalParametersCarrierBytes below).
 					writerCapacity: {
 						maxDependencies: 16,
@@ -824,6 +833,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 				databaseName,
 				archive: openedArchive,
 				history: options.history,
+				promptMembership: options.promptMembership === true,
 			});
 			// Signed genesis membership selects acquisition, not portable Writer
 			// authority. Recovery and each ordinary operation recheck the native ACL.
@@ -942,15 +952,9 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 			mayStillCome: () =>
 				room === selected && !closing && (isAdmin() || mirror !== undefined || selected.connectedPeers().length > 0),
 		});
-		if (!loaded.ok)
-			return loaded.code === "ARCHIVE_NO_OLDER_PAGES"
-				? "No older pages"
-				: loaded.code === "ARCHIVE_NO_LONGER_KEPT"
-					? "Older messages are no longer kept: the room keeps its newest history only."
-					: loaded.detail;
 		if (room !== selected || closing) return "Room closed";
-		await publish();
-		return "Merkle verified · page " + loaded.leafIndex;
+		if (loaded.ok) await publish();
+		return olderChatPageNotice(loaded);
 	};
 	return {
 		presence,

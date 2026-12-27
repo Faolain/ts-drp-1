@@ -3163,7 +3163,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			if (cached !== undefined) {
 				return cached === null ? null : cloneSettlementPlan(cached);
 			}
-			return session.runReadSync((db) => {
+			return session.readStep((db) => {
 				const plan = readSettlementPlanCachedInTx(db, scope, true);
 				return plan === null ? null : cloneSettlementPlan(plan);
 			});
@@ -3397,7 +3397,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		syncPromise(() => {
 			assertOpen();
 			const objectId = captureIssuanceRetirementObject(input);
-			return session.runReadSync((db) => {
+			return session.readStep((db) => {
 				const t = OPFS_ROOM_TABLES.issuance;
 				const row = db.prepare(`SELECT record FROM ${t.retirementPlanBefore} WHERE object_id=?`).get(objectId);
 				return row?.record instanceof Uint8Array ? new Uint8Array(row.record) : null;
@@ -3409,7 +3409,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			assertOpen();
 			assertDurableIssueScope(rawScope);
 			const scope = copyDurableIssueScope(rawScope);
-			return session.runReadSync((db) => {
+			return session.readStep((db) => {
 				const lineage = readNativeLineage(db, scope);
 				return createDurableIssuancePruningState(
 					scope,
@@ -3605,7 +3605,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			assertDurableIssueScope(rawScope);
 			const scope = copyDurableIssueScope(rawScope);
 			const key = sequenceBlockScopeKey(scope);
-			return session.runReadSync((db) => {
+			return session.readStep((db) => {
 				const lineage = readNativeLineage(db, scope);
 				const sb = readSequenceBlockLineageInTx(db, scope);
 				const gaps = readSequenceBlockGapsInTx(db, scope);
