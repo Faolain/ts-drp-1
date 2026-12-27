@@ -1,8 +1,8 @@
 import { expect, test } from "@playwright/test";
 
 import { drainProbe, installRealtimeProbe } from "../../../tests/fixtures/realtime-probe/page-probe";
-import type { ChatPage } from "../src/chat-page";
-import type { ChatView } from "../src/chat-room";
+import type { ChatPage, ChatPageRoom } from "../src/chat-page";
+import type { ChatSendOutcome, ChatView } from "../src/chat-room";
 
 const origin = "http://127.0.0.1:4181";
 const author = "a".repeat(64);
@@ -96,4 +96,67 @@ test("message identities are author scoped and changed rows reflect the latest v
 	await expect(page.locator(".message.self")).toHaveCount(1);
 	await draw(room);
 	await expect(page.locator(".no-messages")).toHaveText("No messages yet");
+});
+
+test("a held send shows immediate progress without claiming a message or clearing a newer draft", async ({ page }) => {
+	await page.evaluate((view) => {
+		const ui = Reflect.get(window, "chatTestPage") as ChatPage;
+		const sends: string[] = [];
+		Reflect.set(window, "chatSends", sends);
+		const session: ChatPageRoom = {
+			presence: { sendEphemeral() {}, subscribeEphemeral: () => () => {} },
+			open: async () => ({ view, role: "writer" }),
+			loadOlderArchivePage: async () => "",
+			privacy: async () => "",
+			changeWriter: async () => false,
+			send: (text) =>
+				new Promise((resolve) => {
+					sends.push(text);
+					Reflect.set(window, "finishSend", resolve);
+				}),
+		};
+		ui.bind(session);
+		ui.view(view);
+	}, room);
+	const input = page.locator("#messageInput");
+	const send = page.locator("#sendMessage");
+	const status = page.locator("#chatStatus");
+	const finish = (outcome: ChatSendOutcome): Promise<void> =>
+		page.evaluate((result) => (Reflect.get(window, "finishSend") as (value: ChatSendOutcome) => void)(result), outcome);
+	await input.fill("first draft");
+	await input.press("Enter");
+	await expect(status).toHaveText("Sending… Waiting for local acceptance.");
+	await expect(input).toHaveValue("first draft");
+	await expect(send).toBeDisabled();
+	await input.fill("second draft");
+	await input.press("Enter");
+	expect(await page.evaluate(() => Reflect.get(window, "chatSends"))).toEqual(["first draft"]);
+	await expect(page.locator(".message")).toHaveCount(0);
+	expect((await drainProbe(page)).observations).toHaveLength(0);
+
+	// A remote message can arrive while our own send waits for the new epoch.
+	const peer = { ...message(1), author: "b".repeat(64) };
+	await page.evaluate((next) => (Reflect.get(window, "chatTestPage") as ChatPage).view(next), {
+		...room,
+		messages: [peer],
+	});
+	await expect(page.locator(".message-content")).toHaveText([peer.text]);
+	await expect(send).toBeDisabled();
+	await finish("sent");
+	await expect(status).toContainText("accepted locally");
+	await expect(send).toBeEnabled();
+	await expect(input).toHaveValue("second draft");
+	// The worker's view, not a command result or progress text, publishes the row.
+	await expect(page.locator(".message-content")).toHaveText([peer.text]);
+	await page.evaluate((next) => (Reflect.get(window, "chatTestPage") as ChatPage).view(next), {
+		...room,
+		messages: [peer, { ...message(2), text: "first draft" }],
+	});
+	expect((await drainProbe(page)).observations.map((row) => row[2])).toEqual([peer.text, "first draft"]);
+
+	await send.click();
+	await finish("skipped");
+	await expect(status).toHaveText("Message not sent.");
+	await expect(input).toHaveValue("second draft");
+	await expect(send).toBeEnabled();
 });

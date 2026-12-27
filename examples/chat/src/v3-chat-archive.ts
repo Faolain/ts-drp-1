@@ -445,6 +445,19 @@ export interface ShippingChatHistoryMessage extends ShippingChatMessage {
 export function shippingChatDisplayOrder<Message extends Pick<ShippingChatMessage, "author" | "displayTimeMs">>(
 	admitted: readonly Message[]
 ): Message[] {
+	// Most histories already have nondecreasing display times for each author.
+	// In that case skip allocating and sorting whole author lists on every view.
+	const last = new Map<string, number>();
+	let ordered = true;
+	for (const message of admitted) {
+		const previous = last.get(message.author);
+		if (previous !== undefined && previous > message.displayTimeMs) {
+			ordered = false;
+			break;
+		}
+		last.set(message.author, message.displayTimeMs);
+	}
+	if (ordered) return admitted.slice();
 	const byAuthor = new Map<string, Message[]>();
 	for (const message of admitted) {
 		const own = byAuthor.get(message.author);

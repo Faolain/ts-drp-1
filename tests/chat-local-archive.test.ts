@@ -417,6 +417,18 @@ describe("Track W: Chat's device archive", () => {
 		);
 	});
 
+	it("preserves the order and returns a separate list when every author is already ordered", () => {
+		const admitted = Object.freeze([
+			message(A, "a1", "a1", T + 30),
+			message(B, "b1", "b1", T),
+			message(A, "a2", "a2", T + 30),
+			message(B, "b2", "b2", T + 1),
+		]);
+		const shown = shippingChatDisplayOrder(admitted);
+		expect(shown).toEqual(admitted);
+		expect(shown).not.toBe(admitted);
+	});
+
 	it("a forged or skewed display time reorders only its own author's messages, never another author's", () => {
 		const b1 = message(B, "b1", "b1", T + 1);
 		const b2 = message(B, "b2", "b2", T + 2);

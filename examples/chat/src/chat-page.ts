@@ -76,7 +76,7 @@ export interface ChatPageRoom {
  * @param message - Text to show.
  * @param state - Connection state used for styling.
  */
-export function status(message: string, state: ChatStatusState): void {
+export function status(message: string, state: ChatStatusState | "sending"): void {
 	const element = document.getElementById("chatStatus") as HTMLElement;
 	element.textContent = message;
 	element.dataset.state = state;
@@ -321,6 +321,22 @@ export function createChatPage(): ChatPage {
 		chat.scrollTop = pinned ? chat.scrollHeight : chat.scrollHeight - offset;
 	};
 
+	// A send only changes the controls. A room view, including the actual accepted
+	// message, arrives independently and is the only reason to reconcile history.
+	const renderSendControls = (): void => {
+		const blocked = current === undefined ? "" : current.sendBlocked;
+		sendButton.disabled = closing || issueTask !== undefined || blocked !== undefined;
+		messageInput.disabled = closing || blocked !== undefined;
+		// A joiner's reopen as a Writer runs inside its Send, with no room open for a moment.
+		createButton.disabled =
+			closing ||
+			room === undefined ||
+			openTask !== undefined ||
+			issueTask !== undefined ||
+			current?.roomId !== undefined;
+		joinButton.disabled = createButton.disabled;
+	};
+
 	const render = (): void => {
 		const roomId = current?.roomId;
 		const roomChanged = roomId !== renderedRoomId;
@@ -339,18 +355,12 @@ export function createChatPage(): ChatPage {
 		input("rotate").hidden = input("grant").hidden = !current?.admin;
 		(document.getElementById("epoch") as HTMLElement).textContent = "Epoch " + current?.epoch;
 		renderMessages(roomChanged);
-		const blocked = current === undefined ? "" : current.sendBlocked;
-		sendButton.disabled = closing || issueTask !== undefined || blocked !== undefined;
-		messageInput.disabled = closing || blocked !== undefined;
+		renderSendControls();
 		const admin = current?.admin === true;
 		membershipPanel.hidden = !admin;
 		renderShareHints(document, current);
 		(document.getElementById("storageNotice") as HTMLElement).textContent = current?.storageNotice ?? "";
 		grantButton.disabled = revokeButton.disabled = closing || memberTask !== undefined || !admin;
-		// A joiner's reopen as a Writer runs inside its Send, with no room open for a moment.
-		createButton.disabled =
-			closing || room === undefined || openTask !== undefined || issueTask !== undefined || roomId !== undefined;
-		joinButton.disabled = createButton.disabled;
 		// Chosen once, by whoever creates the room: the history is kept on that device.
 		(document.getElementById("keepEverythingRow") as HTMLElement).hidden = roomId !== undefined;
 	};
@@ -404,6 +414,9 @@ export function createChatPage(): ChatPage {
 			showToast("Please enter a message", ToastType.ERROR, 5000);
 			return;
 		}
+		// Keep the draft in the box until the outcome is known. This status is
+		// separate from the history and makes no delivery or acceptance claim.
+		status("Sending… Waiting for local acceptance.", "sending");
 		try {
 			const file = input("attachment").files?.[0];
 			const body = file
@@ -414,7 +427,14 @@ export function createChatPage(): ChatPage {
 				: text;
 			const outcome = await selected.send(body, input("encrypt").checked);
 			if (outcome === "sent" && file === input("attachment").files?.[0]) input("attachment").value = "";
-			if (outcome !== "sent") return;
+			if (outcome !== "sent") {
+				// A Writer reopen may already have reported why it skipped the send.
+				if (document.getElementById("chatStatus")?.dataset.state === "sending") {
+					if (outcome === "skipped") status("Message not sent.", "error");
+					else status("Message accepted in the previous room.", "ready");
+				}
+				return;
+			}
 			if (messageInput.value === text) messageInput.value = "";
 			status("Message accepted locally; remote delivery follows the room transport.", "ready");
 		} catch (error) {
@@ -471,11 +491,11 @@ export function createChatPage(): ChatPage {
 		if (selected === undefined || closing || issueTask !== undefined) return;
 		const task = issueMessage(selected);
 		issueTask = task;
-		render();
+		renderSendControls();
 		void task
 			.finally(() => {
 				if (issueTask === task) issueTask = undefined;
-				render();
+				renderSendControls();
 			})
 			.catch((error: unknown) => console.error("Chat issue cleanup failed", error));
 	};
