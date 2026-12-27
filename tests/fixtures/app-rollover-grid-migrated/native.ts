@@ -272,6 +272,14 @@ export async function playMigratedGrid({
 		60_000,
 		() => `before the move ${epochOf(creatorRoom)} / ${epochOf(redirectedRoom)}`
 	);
+	// Ordinary play before the move: the creator moves its own block twice, and another player's.
+	const placedAgain = ["source-creator", "source-redirected"];
+	for (const [id, x] of [
+		["source-creator", 10],
+		["source-creator", 11],
+		["source-redirected", 11],
+	] as const)
+		await creatorZone.placeBlock({ id, kind: "stone", x, y: 11 });
 	let moving = writerPauseMs !== undefined;
 	const playedOn = (async () => {
 		for (let during = 0; moving; during++) {
@@ -439,5 +447,7 @@ export async function playMigratedGrid({
 		expect(blocksOf(room)).toEqual(target);
 		for (const id of ["source-returning", "source-unsent", "unsent"])
 			expect(room.projection().blocks.find((block) => block.id === id)).toMatchObject({ x: 9, y: 9 });
+		for (const id of placedAgain)
+			expect(room.projection().blocks.find((block) => block.id === id)).toMatchObject({ x: 11, y: 11 });
 	}
 }

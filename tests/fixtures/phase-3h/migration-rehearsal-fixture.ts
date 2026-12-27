@@ -251,7 +251,7 @@ export function prepareZoneMigration(accepted: readonly V3RoomAcceptedOperation[
 		) {
 			throw new TypeError("migration zone operation is invalid");
 		}
-		if (blocks.has(id)) throw new TypeError("migration zone identity conflicts");
+		// Placing a block again moves it: the last placement in the room's order counts.
 		blocks.set(id, Object.freeze({ id, kind, x: x as number, y: y as number }));
 	}
 	const state = Object.freeze([...blocks.values()].sort((left, right) => compareText(left.id, right.id)));
