@@ -1159,7 +1159,7 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 			const captured = captureLiveJournalInput("readiness", rawInput);
 			if (!captured.ok) return captured;
 			const scope = captured.value as LiveJournalScope;
-			return session.runReadSync((db): LiveJournalReadinessResult => {
+			return session.readStep((db): LiveJournalReadinessResult => {
 				const controlRec = readOpfsJournalRetirementControlRecord(db, scope.objectId);
 				if (controlRec !== null && !journalRetirementAllows(controlRec.control, scope)) {
 					return Object.freeze({ ok: false, kind: "stale-snapshot" });
@@ -1193,7 +1193,7 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 			const captured = captureLiveJournalInput("anchorRead", rawInput);
 			if (!captured.ok) return captured;
 			const input = captured.value as LiveJournalAnchorReadInput;
-			return session.runReadSync((db): LiveJournalAnchorReadResult => {
+			return session.readStep((db): LiveJournalAnchorReadResult => {
 				const header = readScopeHeaderRow(db, input.scope);
 				if (header === undefined) return Object.freeze({ ok: true, kind: "missing" });
 				return captureLiveJournalAnchorReadObservation(input, {
@@ -1211,7 +1211,7 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 			if (blocked !== undefined) return blocked;
 			const captured = captureLiveJournalSignedAnchorReadInput(rawInput);
 			if (!captured.ok) return captured;
-			return session.runReadSync((db): LiveJournalSignedAnchorReadResult => {
+			return session.readStep((db): LiveJournalSignedAnchorReadResult => {
 				const header = readScopeHeaderRow(db, captured.value.scope);
 				if (header === undefined) return Object.freeze({ ok: true, kind: "missing" });
 				const obs = captureLiveJournalSignedAnchorReadObservation(captured.value, {
@@ -1314,7 +1314,7 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 				afterSequence: number;
 				limit: number;
 			}>;
-			return session.runReadSync((db): LiveJournalPageResult => {
+			return session.readStep((db): LiveJournalPageResult => {
 				const controlRec = readOpfsJournalRetirementControlRecord(db, page.scope.objectId);
 				if (controlRec !== null && !journalRetirementAllows(controlRec.control, page.scope)) {
 					return Object.freeze({ ok: false, kind: "stale-snapshot" });
@@ -1373,7 +1373,7 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 			} catch {
 				return Object.freeze({ ok: false, kind: "malformed-input" });
 			}
-			return session.runReadSync((db): LiveJournalClosedMembershipReadResult => {
+			return session.readStep((db): LiveJournalClosedMembershipReadResult => {
 				const header = readScopeHeaderRow(db, input.scope);
 				if (header === undefined || header.closed_membership_bytes === null) {
 					return Object.freeze({ ok: true, kind: "missing" });
