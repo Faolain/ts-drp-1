@@ -16,3 +16,5 @@ cd boat-evidence
 See the final section of the report for the two Python commands to recompute the timing tables. The archive contains the scripts. Their saved outputs are also available as [browser timings](timings.txt) and [native renderer timings](renderer.txt).
 
 [Review of the 20 open PRs and instructions for reconstructing the final integration source](REVIEW.md)
+
+[Combined merge trial, short-run results and three checkpoint stalls](merge-check/README.md)
