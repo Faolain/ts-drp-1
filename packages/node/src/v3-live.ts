@@ -14302,7 +14302,7 @@ type LiveJournalReplayReader = Readonly<{
  * returned reader answers the FIRST page call with that page only when its arguments are exactly the shipped page's
  * (afterSequence null, the same limit, this readiness's scope and snapshot); every other call is the store's own.
  * Callers run only synchronous checks between the readiness and the first page, so no call of theirs falls between
- * the two in either form. A store without readReplay (the inline and browser stores) is read call by call.
+ * the two in either form. A store without readReplay (such as IndexedDB) is read call by call.
  * @param journal - The journal store.
  * @param scope - The replayed scope.
  * @param firstLimit - The caller's first page limit when it reads min(firstLimit, rowCount) rows first.

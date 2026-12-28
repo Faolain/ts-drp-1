@@ -1152,38 +1152,70 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 		});
 	};
 
-	const readiness = (rawInput: LiveJournalReadinessInput): Promise<LiveJournalReadinessResult> =>
+	// Readiness and a requested first page describe one complete SQLite snapshot.
+	// A standalone readiness call still validates the full journal without cloning rows.
+	type Replay = Readonly<{ readiness: LiveJournalReadinessResult; firstPage?: LiveJournalPageResult; limit?: number }>;
+	const currentSnapshot = (db: SqliteSyncDb, scope: LiveJournalScope, firstLimit?: number): Replay => {
+		const controlRec = readOpfsJournalRetirementControlRecord(db, scope.objectId);
+		if (controlRec !== null && !journalRetirementAllows(controlRec.control, scope)) {
+			return { readiness: Object.freeze({ ok: false, kind: "stale-snapshot" }) };
+		}
+		const header = readScopeHeaderRow(db, scope);
+		if (header === undefined) {
+			return {
+				readiness: hasInstalledEpochScope(db, scope)
+					? Object.freeze({ ok: false, kind: "wrong-scope" })
+					: Object.freeze({ ok: true, ready: false, kind: "not-installed" }),
+			};
+		}
+		const durable = loadDurableSnapshotCached(db, scope, header);
+		const derived =
+			firstLimit === undefined
+				? deriveLiveJournalSnapshotReadiness({ durable, validation: snapshotValidation } as never)
+				: deriveLiveJournalSnapshot({ durable, validation: snapshotValidation } as never);
+		if (!derived.ok) {
+			poisoned = true;
+			return { readiness: Object.freeze({ ok: false, kind: "store-poisoned" }) };
+		}
+		const rowCount = "rows" in derived ? derived.rows.length : derived.rowCount;
+		const ready = Object.freeze({
+			ok: true as const,
+			ready: true as const,
+			scope: Object.freeze({ ...scope }),
+			snapshot: derived.token,
+			rowCount,
+		});
+		if (firstLimit === undefined || !("rows" in derived)) return { readiness: ready };
+		// deriveLiveJournalSnapshot detaches every row from the cached durable image.
+		const limit = rowCount === 0 ? 1 : Math.min(firstLimit, rowCount);
+		const firstPage = Object.freeze({
+			ok: true as const,
+			scope: ready.scope,
+			snapshot: derived.token,
+			rows: Object.freeze(derived.rows.slice(0, limit)),
+			nextSequence: rowCount > limit ? limit - 1 : null,
+		});
+		return { readiness: ready, firstPage, limit };
+	};
+	const readCurrent = <T>(
+		input: LiveJournalReadinessInput,
+		firstLimit: number | undefined,
+		project: (replay: Replay) => T
+	): T | Promise<T> => {
+		const blocked = unavailable();
+		if (blocked !== undefined) return project({ readiness: blocked });
+		const captured = captureLiveJournalInput("readiness", input);
+		if (!captured.ok) return project({ readiness: captured });
+		return session.readStep((db) => project(currentSnapshot(db, captured.value as LiveJournalScope, firstLimit)));
+	};
+	const readiness = (input: LiveJournalReadinessInput): Promise<LiveJournalReadinessResult> =>
+		syncPromise(() => readCurrent(input, undefined, (replay) => replay.readiness));
+	const readReplay = (input: Readonly<{ scope: LiveJournalScope; firstLimit: number }>): Promise<Replay> =>
 		syncPromise(() => {
-			const blocked = unavailable();
-			if (blocked !== undefined) return blocked;
-			const captured = captureLiveJournalInput("readiness", rawInput);
-			if (!captured.ok) return captured;
-			const scope = captured.value as LiveJournalScope;
-			return session.readStep((db): LiveJournalReadinessResult => {
-				const controlRec = readOpfsJournalRetirementControlRecord(db, scope.objectId);
-				if (controlRec !== null && !journalRetirementAllows(controlRec.control, scope)) {
-					return Object.freeze({ ok: false, kind: "stale-snapshot" });
-				}
-				const header = readScopeHeaderRow(db, scope);
-				if (header === undefined) {
-					return hasInstalledEpochScope(db, scope)
-						? Object.freeze({ ok: false, kind: "wrong-scope" })
-						: Object.freeze({ ok: true, ready: false, kind: "not-installed" });
-				}
-				const durable = loadDurableSnapshotCached(db, scope, header);
-				const derived = deriveLiveJournalSnapshotReadiness({ durable, validation: snapshotValidation } as never);
-				if (!derived.ok) {
-					poisoned = true;
-					return Object.freeze({ ok: false, kind: "store-poisoned" });
-				}
-				return Object.freeze({
-					ok: true,
-					ready: true,
-					scope: Object.freeze({ ...scope }),
-					snapshot: derived.token,
-					rowCount: derived.rowCount,
-				});
-			});
+			const { scope, firstLimit } = input;
+			if (!Number.isSafeInteger(firstLimit) || firstLimit < 1 || firstLimit > 128)
+				throw new TypeError("malformed-input");
+			return readCurrent({ scope }, firstLimit, (replay) => Object.freeze(replay));
 		});
 
 	const readAnchorPreimage = (rawInput: LiveJournalAnchorReadInput): Promise<LiveJournalAnchorReadResult> =>
@@ -1692,7 +1724,7 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 		rawInput: Readonly<{ objectId: string }>
 	): Promise<LiveJournalRetirementResult<LiveJournalRetirementControlRead>> => acquireRetirementControlWithTx(rawInput);
 
-	const storeObj: DurableLiveJournalStore & NativeReadReservationPort = Object.freeze({
+	const facade: DurableLiveJournalStore & NativeReadReservationPort = {
 		installGenesis: (input: InstallLiveJournalGenesisInput) => installScope("install", input),
 		installEpochAnchor: (input: InstallLiveJournalGenesisInput) => installScope("installEpochAnchor", input),
 		appendAccepted,
@@ -1716,7 +1748,10 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 			durableSnapshotCacheBytes = 0;
 			session.releaseRef();
 		},
-	});
+	};
+	// A decorator replacing readiness or readPage must not inherit the internal replay hook via spread.
+	Object.defineProperty(facade, "readReplay", { value: readReplay });
+	const storeObj = Object.freeze(facade);
 
 	journalSessions.set(
 		storeObj,

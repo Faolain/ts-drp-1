@@ -925,6 +925,100 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 		}
 	});
 
+	it("reads the OPFS journal replay prefix and readiness from one fresh snapshot", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "opfs-journal-replay-"));
+		tempDirs.push(dir);
+		const gets: string[] = [];
+		const mock = createMockOpfsSahpoolEngine(dir, (sql) => gets.push(sql));
+		setOpfsSqliteTestEngineForTests(mock.engine);
+		const databaseName = "opfs-journal-replay";
+		await prepareOpfsBrowserRoomDatabase({ databaseName });
+		const journal = await createOpfsBrowserRoomLiveJournalStore({ databaseName });
+		const { objectId, anchorDigest, anchorBytes, signature, parametersBytes } = createLiveJournalMaterial();
+		const scope = { objectId, anchorDigest, epoch: 0 };
+		const { readReplay } = journal as typeof journal & {
+			readReplay(input: { scope: typeof scope; firstLimit: number }): Promise<{
+				readiness: Awaited<ReturnType<typeof journal.readiness>>;
+				firstPage?: Awaited<ReturnType<typeof journal.readPage>>;
+				limit?: number;
+			}>;
+		};
+		const append = async (authorSequence: number): Promise<void> => {
+			const bytes = encodeCanonical({
+				anchor: anchorDigest,
+				author: "c".repeat(64),
+				authorSequence,
+				dependencies: [anchorDigest],
+				epoch: 0,
+				kind: "drp-vertex",
+				logicalTime: authorSequence + 1,
+				objectId,
+				operation: { action: "noop" },
+				protocolMajor: 3,
+			});
+			const result = await journal.appendAccepted({
+				scope,
+				sourceKind: "received",
+				vertexDigest: Buffer.from(hashDomain("ts-drp/vertex/v3", bytes)).toString("hex"),
+				exactCanonicalPreimageBytes: bytes,
+				detachedSignature: new Uint8Array(signature),
+			});
+			expect(result.ok).toBe(true);
+		};
+		try {
+			expect(Object.keys(journal)).not.toContain("readReplay");
+			expect(await readReplay({ scope, firstLimit: 128 })).toEqual({
+				readiness: { ok: true, ready: false, kind: "not-installed" },
+			});
+			await expect(readReplay({ scope, firstLimit: 129 })).rejects.toThrow("malformed-input");
+			const installed = await journal.installGenesis({
+				objectId,
+				exactCanonicalAnchorPreimageBytes: new Uint8Array(anchorBytes),
+				detachedAnchorSignature: new Uint8Array(signature),
+				exactCanonicalParametersCarrierBytes: new Uint8Array(parametersBytes),
+			});
+			expect(installed.ok).toBe(true);
+			expect(await readReplay({ scope, firstLimit: 128 })).toMatchObject({
+				readiness: { ready: true, rowCount: 0 },
+				firstPage: { ok: true, rows: [], nextSequence: null },
+				limit: 1,
+			});
+			await append(0);
+			gets.length = 0;
+			const original = await journal.readiness({ scope });
+			if (!original.ok || !original.ready) throw new Error("journal not ready");
+			const readinessGets = [...gets];
+			const input = { scope, snapshot: original.snapshot, afterSequence: null, limit: 1 };
+			const firstPage = await journal.readPage(input);
+			expect(gets.length).toBeGreaterThan(readinessGets.length);
+			gets.length = 0;
+			const replay = await readReplay({ scope, firstLimit: 128 });
+			expect(gets).toEqual(readinessGets);
+			expect(replay).toEqual({ readiness: original, firstPage, limit: 1 });
+			const row = replay.firstPage?.ok ? replay.firstPage.rows[0] : undefined;
+			if (row?.sourceKind !== "received") throw new Error("missing received row");
+			row.detachedSignature.fill(0);
+			row.exactCanonicalPreimageBytes.fill(0);
+			expect(await readReplay({ scope, firstLimit: 128 })).toEqual({ readiness: original, firstPage, limit: 1 });
+			await append(1);
+			const refreshed = await readReplay({ scope, firstLimit: 1 });
+			expect(refreshed).toMatchObject({
+				readiness: { ready: true, rowCount: 2 },
+				firstPage: { ok: true, rows: [{ journalSequence: 0 }], nextSequence: 0 },
+				limit: 1,
+			});
+			expect(await journal.readPage(input)).toEqual(firstPage);
+			expect(await readReplay({ scope: { ...scope, anchorDigest: "d".repeat(64) }, firstLimit: 1 })).toEqual({
+				readiness: { ok: false, kind: "wrong-scope" },
+			});
+		} finally {
+			await journal.close();
+		}
+		expect(await readReplay({ scope, firstLimit: 128 })).toEqual({
+			readiness: { ok: false, kind: "store-closed" },
+		});
+	});
+
 	it("coalesces AHE staged-generation barrier into 1 strict COMMIT and eliminates no-op read COMMITs", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "opfs-w4-mi-batch-"));
 		tempDirs.push(dir);
