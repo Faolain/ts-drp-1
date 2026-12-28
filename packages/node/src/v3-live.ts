@@ -205,6 +205,7 @@ import {
 	type GenerationId,
 	type GenerationRecord,
 	type GenerationRef,
+	isStorageFullError,
 	type NativeReadReservation,
 	parseGenerationId,
 	parseHeadRevision,
@@ -3617,6 +3618,8 @@ interface V3PlaneRegistration {
 	writeBehindMaxAgeTimer?: ReturnType<typeof setTimeout>;
 	writeBehindFlushInFlight?: Promise<void>;
 	writeBehindInFlightCount?: number;
+	onWriteBehindStorage?(full: boolean): void;
+	writeBehindRetryMs?: number;
 	/** Track 51 (f): the exact copies (preimage digest and signature) whose authentication this plane
 	 * refused, with the refusal. A pure function of the plane's immutable payload and authorization and
 	 * those exact bytes, so a later copy of the same bytes is refused again without the signature check.
@@ -3762,7 +3765,9 @@ interface V3PlaneRegistration {
 	readonly mode: "genesis-active" | "snapshot-closed";
 	readonly networkNode: DRPNetworkNode;
 	readonly onAdmittedVertex: V3AdmittedVertexSink;
-	operationAdmissionHalted: boolean;
+	// Only the exact atomic write-behind prefix can clear a quota halt. Any independent
+	// admission failure upgrades it to a hard halt requiring normal recovery.
+	operationAdmissionHalted: boolean | "write-behind-quota";
 	/** Original addressed native intent, captured before activation. It permits
 	 * only the original close owner to reconstruct and resume, never new issue. */
 	retirementResumeControl?: AheRetirementControl;
@@ -11665,7 +11670,26 @@ async function authenticateV3Ingress(
 			requestMissingDependencies(registration, captured.sender, authenticated.digest);
 			return ingressFailureLog("graph-rejected");
 		}
-		const handled = await handleV3Ingress(registration, evidence, retained.value);
+		// A peer can go offline after this one delivery. Keep the verified row in the bounded
+		// queue both when saving is already paused and when this row's own prerequisite
+		// flush discovers the quota failure. Only the normal admission path may replay it.
+		let handled = false;
+		try {
+			if (
+				registration.operationAdmissionHalted !== "write-behind-quota" ||
+				registration.index.has(authenticated.digest)
+			) {
+				handled = await handleV3Ingress(registration, evidence, retained.value);
+			}
+		} finally {
+			if (
+				!handled &&
+				registration.operationAdmissionHalted === "write-behind-quota" &&
+				!registration.index.has(authenticated.digest)
+			) {
+				retainPendingIngress(registration, evidence, exactWireBytes.byteLength);
+			}
+		}
 		if (traced !== undefined) {
 			traced.handled = moveTraceOpen();
 			traced.outcome = handled ? "admitted" : (tracedIngressRefusal ?? "not-admitted");
@@ -23590,7 +23614,14 @@ function startWriteBehindFlushRun(registration: V3PlaneRegistration, maxChunkRow
 			ordinaryRuntimeCapacityGeometry.delete(registration);
 		} catch (error) {
 			unsaved.unshift(...chunk);
-			registration.operationAdmissionHalted = true;
+			// A split issuance/journal write may have committed just one side. Only retry
+			// the atomic transaction, with the same signed rows and publication state.
+			if (registration.operationAdmissionHalted !== true && coordinator !== undefined && isStorageFullError(error)) {
+				registration.operationAdmissionHalted = "write-behind-quota";
+				registration.onWriteBehindStorage?.(true);
+			} else {
+				registration.operationAdmissionHalted = true;
+			}
 			throw error;
 		} finally {
 			registration.writeBehindInFlightCount = 0;
@@ -23600,6 +23631,22 @@ function startWriteBehindFlushRun(registration: V3PlaneRegistration, maxChunkRow
 	const onSettled = (): void => {
 		if (registration.writeBehindFlushInFlight === run) {
 			registration.writeBehindFlushInFlight = undefined;
+			if (registration.active && registration.operationAdmissionHalted === "write-behind-quota") {
+				if (unsaved.length > 0) {
+					const delay = registration.writeBehindRetryMs ?? 1_000;
+					registration.writeBehindRetryMs = Math.min(delay * 2, 10_000);
+					scheduleWriteBehindFlush(registration, delay);
+				} else {
+					registration.writeBehindRetryMs = undefined;
+					// A rollback may invalidate the store's in-memory reservation. Let the
+					// next issue inspect it and close any abandoned tail with an author gap.
+					registration.writeBehindBlockCursor = undefined;
+					registration.writeBehindBlockEnd = undefined;
+					registration.operationAdmissionHalted = false;
+					registration.onWriteBehindStorage?.(false);
+					resumePendingIngress(registration);
+				}
+			}
 			if (
 				registration.active &&
 				!registration.operationAdmissionHalted &&
@@ -23640,6 +23687,7 @@ function scheduleWriteBehindHalfFlush(registration: V3PlaneRegistration): void {
 	if (!registration.active || registration.writeBehindFlushInFlight !== undefined) return;
 	if ((registration.writeBehindUnsaved?.length ?? 0) < WRITE_BEHIND_HALF_FLUSH_THRESHOLD) return;
 	const trigger = (): void => {
+		if (registration.operationAdmissionHalted) return;
 		if (!registration.active || registration.writeBehindFlushInFlight !== undefined) return;
 		if ((registration.writeBehindUnsaved?.length ?? 0) < WRITE_BEHIND_HALF_FLUSH_THRESHOLD) return;
 		void startWriteBehindFlushRun(registration, WRITE_BEHIND_HALF_FLUSH_THRESHOLD)?.catch(() => undefined);
@@ -23657,21 +23705,27 @@ function scheduleWriteBehindHalfFlush(registration: V3PlaneRegistration): void {
 	}
 }
 
-function scheduleWriteBehindFlush(registration: V3PlaneRegistration): void {
+function scheduleWriteBehindFlush(registration: V3PlaneRegistration, quotaRetryMs?: number): void {
 	if (!registration.active || (registration.writeBehindUnsaved?.length ?? 0) === 0) return;
-	if (registration.writeBehindIdleTimer !== undefined) {
+	if (quotaRetryMs !== undefined) {
+		// A save armed during the failed commit must not shorten the quota backoff.
+		clearWriteBehindTimers(registration);
+	} else if (registration.operationAdmissionHalted === "write-behind-quota") {
+		return;
+	} else if (registration.writeBehindIdleTimer !== undefined) {
 		clearTimeout(registration.writeBehindIdleTimer);
 	}
 	const trigger = (): void => {
 		if (!registration.active) return;
+		if (quotaRetryMs !== undefined && registration.operationAdmissionHalted !== "write-behind-quota") return;
 		void flushWriteBehindPrefix(registration).catch(() => undefined);
 	};
-	const idleTimer = setTimeout(trigger, WRITE_BEHIND_IDLE_FLUSH_MS);
+	const idleTimer = setTimeout(trigger, quotaRetryMs ?? WRITE_BEHIND_IDLE_FLUSH_MS);
 	if (typeof (idleTimer as { unref?(): void }).unref === "function") {
 		(idleTimer as { unref(): void }).unref();
 	}
 	registration.writeBehindIdleTimer = idleTimer;
-	if (registration.writeBehindMaxAgeTimer === undefined) {
+	if (quotaRetryMs === undefined && registration.writeBehindMaxAgeTimer === undefined) {
 		const maxAgeTimer = setTimeout(trigger, WRITE_BEHIND_MAX_AGE_FLUSH_MS);
 		if (typeof (maxAgeTimer as { unref?(): void }).unref === "function") {
 			(maxAgeTimer as { unref(): void }).unref();
@@ -23723,7 +23777,21 @@ async function ensureActiveSequenceBlockCapacity(
 			registration.writeBehindBlockEnd = existingState.activeReservation.to;
 		} else {
 			let reserved: Awaited<ReturnType<typeof sequenceBlocks.reserveBlock>> | undefined;
-			const sizes = [SEQUENCE_BLOCK_DEFAULT_SIZE, 16, 4, 1] as const;
+			// A reopened author must still be able to adopt rows from every abandoned tail.
+			// Allow a full replacement even after abandoning an entire block. Further
+			// restarts share that replacement until authenticated pruning releases the gaps.
+			let remaining = 2 * SEQUENCE_BLOCK_DEFAULT_SIZE;
+			for (const gap of existingState.abandonedRanges) remaining -= gap.to - gap.from;
+			const available = Math.min(remaining, SEQUENCE_BLOCK_DEFAULT_SIZE);
+			// A single remaining slot cannot amortize a reservation over multiple moves.
+			if (available < 2) {
+				throw new DurableIssuanceContractError(
+					"ISSUANCE_RETRY_REQUIRED",
+					"sequence block capacity retained for abandoned slots",
+					"resource-exhausted"
+				);
+			}
+			const sizes = [available, ...[16, 4, 1].filter((size) => size < available)];
 			for (let index = 0; index < sizes.length; index += 1) {
 				const candidateSize = sizes[index];
 				if (candidateSize === undefined) continue;
@@ -23853,34 +23921,14 @@ async function issueAuthorGapIfOwed(
 			outboxEntry: ObjectFreeze({ authorSequence, envelope, scope }),
 		});
 	};
-	let gapResult: Awaited<ReturnType<typeof sequenceBlocks.issueGapAndReserve>> | undefined;
-	const nextBlockSizes = [SEQUENCE_BLOCK_DEFAULT_SIZE, 16, 0] as const;
-	const strictOnlyNextBlock =
-		registration.writeBehindActions === undefined || registration.writeBehindActions.size === 0;
-	for (let index = 0; index < nextBlockSizes.length; index += 1) {
-		const candidateNextSize = nextBlockSizes[index];
-		if (candidateNextSize === undefined) continue;
-		try {
-			gapResult = await sequenceBlocks.issueGapAndReserve({
-				maxRowBytes: WRITE_BEHIND_MAX_ROW_BYTES,
-				nextBlockSize: candidateNextSize,
-				scope,
-				buildAndSignGap,
-				...(strictOnlyNextBlock ? { strictOnly: true } : {}),
-			});
-			break;
-		} catch (error) {
-			if (!isIssuanceResourceExhausted(error) || index === nextBlockSizes.length - 1) throw error;
-		}
-	}
-	if (gapResult === undefined) {
-		throw new TypeError("v3 sequence-block gap issuance did not return a commit");
-	}
-	const committedGapResult = gapResult;
-	if (committedGapResult.reservedBlock !== null) {
-		registration.writeBehindBlockCursor = committedGapResult.reservedBlock.from;
-		registration.writeBehindBlockEnd = committedGapResult.reservedBlock.to;
-	}
+	// Reopen can be read-only. Reserving a fresh block here would abandon another
+	// full block on the next reload, even if nothing was written in between.
+	const committedGapResult = await sequenceBlocks.issueGapAndReserve({
+		maxRowBytes: WRITE_BEHIND_MAX_ROW_BYTES,
+		nextBlockSize: 0,
+		scope,
+		buildAndSignGap,
+	});
 	const row = outboxRowSnapshot(
 		ObjectFreeze({ commit: committedGapResult.gapCommit, publishState: "pending" as const }),
 		scope
@@ -24032,12 +24080,12 @@ export async function recoverV3PlaneSequenceBlockGap(
  * installed successor cut activated `authorSequenceBlocks === 1` at an epoch boundary.
  * @param handle - Exact live plane handle.
  * @param actions - Validated write-behind action names.
- * @param options - Optional authenticated epoch-boundary activation flag from the installed cut.
+ * @param options - Epoch-boundary activation and notification when saving pauses or resumes.
  */
 export function bindV3PlaneWriteBehindPolicy(
 	handle: V3PlaneHandle,
 	actions: readonly string[],
-	options?: Readonly<{ epochActivated?: boolean }>
+	options?: Readonly<{ epochActivated?: boolean; onStorage?(full: boolean): void }>
 ): void {
 	const registration = v3HandleRegistrations.get(handle);
 	if (registration === undefined) return;
@@ -24048,6 +24096,7 @@ export function bindV3PlaneWriteBehindPolicy(
 		return;
 	}
 	registration.writeBehindActions = new Set(actions);
+	registration.onWriteBehindStorage = options?.onStorage;
 }
 
 /**
@@ -36011,7 +36060,7 @@ function creatorCloseRegistration(
 		prepareOrdinaryNativeMetadataForReadiness: () => prepareCreatorOrdinaryNativeMetadataForReadiness(registration),
 		needsOrdinaryReadinessRecovery: (): boolean => {
 			if (!currentRegistration(registration)) throw new TypeError("creator ordinary readiness owner is unavailable");
-			return registration.operationAdmissionHalted || creatorRetirementResumeRequested(registration);
+			return Boolean(registration.operationAdmissionHalted) || creatorRetirementResumeRequested(registration);
 		},
 		// Received work refused while a maintenance job held the consumer stays
 		// retained, authenticated and charged. Drain it through the original

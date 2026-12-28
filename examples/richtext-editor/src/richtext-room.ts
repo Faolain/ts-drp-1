@@ -190,6 +190,7 @@ export interface RichTextRoomSnapshot {
 	readonly role: "creator" | "member" | "idle";
 	readonly rollovers: number;
 	readonly rolloverStatus: string;
+	readonly storageNotice: string | null;
 	readonly roster: readonly Readonly<{ readonly author: string; readonly order: number; readonly peerId: string }>[];
 }
 
@@ -533,6 +534,12 @@ export function createRichTextRoom(
 			role,
 			rollovers,
 			rolloverStatus,
+			storageNotice:
+				room?.historyStorage?.().state === "full"
+					? "This device has no storage left. Keep this tab open and free some space. Saving will retry automatically."
+					: delivery?.creatorStorage().state === "full"
+						? "The document creator is out of storage. Editing will resume when the creator has space again."
+						: null,
 			roster: projection.roster,
 		});
 	};
@@ -603,6 +610,7 @@ export function createRichTextRoom(
 				onError: (error) => console.warn("Rich-text successor delivery error; retrying", error),
 				onRefused: (error) => console.warn("Rich-text successor offer refused", error),
 				onMemberBehind: () => void rollover?.publishCurrent(),
+				onCreatorStorage: () => emit(),
 				onInstalled: (installedEpoch) => {
 					recordEpochTransition(installedEpoch);
 				},
@@ -617,6 +625,7 @@ export function createRichTextRoom(
 			const rolloverHooks = ephemeralManager.wrapRolloverHooks({
 				publishSuccessor: (offer, epoch) => delivery?.publish(offer, epoch) ?? Promise.resolve(),
 				requestSuccessor: () => delivery?.request(),
+				creatorStorageFull: () => delivery?.creatorStorage().state === "full",
 				creatorReachable: () => hostMigration?.epochsClosable() ?? delivery?.creatorReachable() ?? true,
 				onRollover: (event) => {
 					recordEpochTransition(event.successorEpoch);
@@ -750,6 +759,7 @@ export function createRichTextRoom(
 				: boundSession;
 			policy.bind(autoRolloverSession);
 			delivery.bind(opened);
+			opened.onHistoryStorage?.(() => emit());
 			ephemeralManager.openEphemeralChannel(opened);
 			stopRoomAdopted = opened.onAdopted?.((adopted) => {
 				recordEpochTransition(adopted.epoch);

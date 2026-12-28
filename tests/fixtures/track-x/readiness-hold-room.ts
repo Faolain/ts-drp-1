@@ -240,6 +240,7 @@ export async function readinessHoldRoom(
 					});
 		let ingress: ((message: Message) => void) | undefined;
 		let retainedIngress: ((message: Message) => void) | undefined;
+		let ingressSettled: (() => boolean) | undefined;
 		let retainedPublisher: ((targetPeerId?: string) => Promise<void>) | undefined;
 		let topic: string | undefined;
 		const retainedMessages = new WeakSet<Message>();
@@ -356,6 +357,9 @@ export async function readinessHoldRoom(
 					setRetainedPublisher: (publisher) => {
 						retainedPublisher = publisher;
 					},
+					setRetainedSummary: (provider) => {
+						ingressSettled = provider.settled;
+					},
 					setIngressHandler: (selectedTopic, live, retained) => {
 						topic = selectedTopic;
 						ingress = live;
@@ -457,6 +461,7 @@ export async function readinessHoldRoom(
 			accepted,
 			inject,
 			injectRetained,
+			ingressSettled: () => required(ingressSettled)(),
 			receive,
 			deliver,
 			republish,
