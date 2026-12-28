@@ -16,7 +16,11 @@ import {
 	type Scope,
 } from "./fixtures/canvas-chat-lull/creator-archive-room.js";
 import { BUDGET, expectNewest, refusalOf, ROLLING } from "./fixtures/rolling-archive/room.js";
-import { chatArchiveRetention, createChatArchiveHistoryClient } from "../examples/chat/src/archive-history.js";
+import {
+	chatArchiveRetention,
+	createChatArchiveHistoryClient,
+	loadOlderChatPage,
+} from "../examples/chat/src/archive-history.js";
 import { createBrowserArchiveStorage } from "../packages/storage-browser/src/archive.js";
 
 // A Chat creator's room far past the size its archive may have. Before, the archive kept everything until its
@@ -111,6 +115,43 @@ it("Load older walks back to the oldest kept page and then says that older ones 
 	expect(await history.loadPageForOrdinal(0)).toMatchObject({ ok: false, code: "ARCHIVE_NO_LONGER_KEPT" });
 	const newest = history.inspect().pin?.lastArchivedOrdinal ?? -1;
 	expect(await history.loadPageForOrdinal(newest)).toMatchObject({ ok: true });
+	await room.close();
+}, 900_000);
+
+it("Load older reaches the oldest kept page although the room goes on and deletes after every click", async () => {
+	const room = await creatorRoom(directoryFor("older-moving"), {}, ROLLING);
+	let epoch = 0;
+	for (; epoch < 16; epoch++) await rollover(room.role, epoch);
+	const transport = room.room.createArchiveSegmentTransport?.();
+	if (transport === undefined) throw new TypeError("the room serves no archive");
+	const served: number[] = [];
+	const history = createChatArchiveHistoryClient({
+		objectId: room.scope().objectId,
+		transport: {
+			getManifest: (input) => transport.getManifest(input),
+			getSegment: async (request) => {
+				const answer = await transport.getSegment(request);
+				if (answer.status === "ok") served.push(request.leafIndex);
+				return answer;
+			},
+		},
+		limits: LIMITS,
+		readMode: "content-only",
+	});
+	const click = () => loadOlderChatPage(history, room.room, { mayStillCome: () => true });
+	let clicks = 0;
+	let last = await click();
+	for (; last.ok && clicks < 12; clicks++) {
+		await rollover(room.role, epoch++);
+		last = await click();
+	}
+	expect(last).toMatchObject({ ok: false, code: "ARCHIVE_NO_LONGER_KEPT" });
+	expect(clicks).toBeGreaterThan(1);
+	// Every page once: the walk from the newest at the start, and the page added before each click.
+	expect(new Set(served).size).toBe(served.length);
+	const oldest = Math.min(...served);
+	expect(served.length).toBe(epoch - oldest);
+	expect(history.inspect().loadedLeafIndices.at(-1)).toBe(epoch - 1);
 	await room.close();
 }, 900_000);
 
