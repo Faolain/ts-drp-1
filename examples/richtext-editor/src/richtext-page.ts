@@ -12,7 +12,11 @@ import type { RoomWorkerEphemeralFrame, RoomWorkerEphemeralPublishInput } from "
 
 import { codeMirrorSurface, prosemirrorSurface } from "./native-editors";
 import type { ArchivedEpochReadResult } from "./richtext-archive";
-import { createRichTextSurface, type LocalSelectionRange } from "./richtext-editor-surface";
+import {
+	createRichTextSurface,
+	type LocalSelectionRange,
+	type RichTextSurfaceController,
+} from "./richtext-editor-surface";
 import type { RichTextLocalEditInput, RichTextRoomSnapshot } from "./richtext-room";
 import type { RichTextWorkerNetwork, RichTextWorkerSessionSnapshot } from "./richtext-worker-contract";
 import {
@@ -347,12 +351,10 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	};
 
 	let optimisticState = currentSnap.richTextState;
-	let optimisticEpoch = currentSnap.epoch;
-	let optimisticSeq = deriveNextAuthorSeq(optimisticState, currentSnap.localAuthor);
+	// Never goes back, also not when an epoch change takes the numbers out of the document (richtext-room.ts).
+	let optimisticSeq = currentSnap.authorSeqFloor;
 
 	const syncOptimisticState = (snap: RichTextRoomSnapshot): void => {
-		const sameEpoch = snap.epoch === optimisticEpoch;
-		optimisticEpoch = snap.epoch;
 		let nextState = snap.richTextState;
 		if (pendingOptimisticBatches.size > 0) {
 			for (const batch of pendingOptimisticBatches) {
@@ -369,7 +371,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 			}
 		}
 		optimisticState = nextState;
-		optimisticSeq = Math.max(sameEpoch ? optimisticSeq : 0, deriveNextAuthorSeq(nextState, snap.localAuthor));
+		optimisticSeq = Math.max(optimisticSeq, snap.authorSeqFloor, deriveNextAuthorSeq(nextState, snap.localAuthor));
 	};
 
 	const renderEditorView = (): void => {
@@ -433,26 +435,30 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	const editor = new URLSearchParams(location.search).get("editor");
 	const native =
 		editor === "prosemirror" ? prosemirrorSurface : editor === "codemirror" ? codeMirrorSurface : undefined;
-	const surface = native
-		? native({
-				editorEl,
-				author: currentSnap.localAuthor,
-				ready: writable,
-				onSelectionChange: publishSelectionCursor,
-				commit(ops, state, nextSeq) {
-					optimisticState = state;
-					optimisticSeq = nextSeq;
-					void enqueueEdit({ kind: "precomputedOps", ops });
-				},
-			})
-		: createRichTextSurface({
-				editorEl,
-				cursorOverlayEl,
-				onLocalSteps: enqueueAnchoredSteps,
-				onSelectionChange: (sel) => {
-					publishSelectionCursor(sel);
-				},
-			});
+	const createSurface = (): RichTextSurfaceController =>
+		native
+			? native({
+					editorEl,
+					author: currentSnap.localAuthor,
+					initialSeq: optimisticSeq,
+					ready: writable,
+					onSelectionChange: publishSelectionCursor,
+					commit(ops, state, nextSeq) {
+						optimisticState = state;
+						optimisticSeq = nextSeq;
+						void enqueueEdit({ kind: "precomputedOps", ops });
+					},
+				})
+			: createRichTextSurface({
+					editorEl,
+					cursorOverlayEl,
+					onLocalSteps: enqueueAnchoredSteps,
+					onSelectionChange: (sel) => {
+						publishSelectionCursor(sel);
+					},
+				});
+
+	let surface = createSurface();
 
 	const renderArchivePanel = (): void => {
 		const archive = currentSnap.archive;
@@ -608,8 +614,14 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	};
 
 	const applySnapshot = (snap: RichTextRoomSnapshot): void => {
+		const opening = snap.authorSeqFloor !== currentSnap.authorSeqFloor;
 		currentSnap = snap;
 		syncOptimisticState(snap);
+		// Native bindings capture their initial number at construction, before the first room is open.
+		if (native && opening) {
+			surface.destroy();
+			surface = createSurface();
+		}
 		renderEditorView();
 		renderHud();
 	};
@@ -789,8 +801,8 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	};
 
 	window.__richtextDebug = Object.freeze({
-		undo: surface.undo,
-		redo: surface.redo,
+		undo: () => surface.undo(),
+		redo: () => surface.redo(),
 		snapshot: () => currentSnap,
 		refresh: async () => {
 			const next = await bridge.refresh();
