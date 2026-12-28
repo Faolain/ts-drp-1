@@ -45,15 +45,24 @@ def audit(path):
         frames = []
         for row in rows:
             if row[0] == "present" and isinstance(row[1], int):
+                if not len(frames) < row[1] <= len(expected) or not math.isfinite(row[3]):
+                    raise ValueError(f"Invalid draw index or time at seat {seat}")
                 frames.extend([row[3]] * (row[1] - len(frames)))
         if info:
             endpoint = [info[phase][seat] for phase in ("before", "after")]
             shift = info["offset"] * seat + (endpoint[0]["wallLower"] + endpoint[0]["wallUpper"]) / 2
-            frames = [t - shift for t in frames]
             envelope = []
             # Combine extremes independently. These are endpoint estimates,
             # not a guarantee against clock excursions during the match.
             bounds = [s[k] for s in endpoint for k in ("wallLower", "wallUpper")]
+            local = samples[seat]
+            for tick, (frame_time, captured, arrived, ready) in enumerate(zip(
+                frames, local["captured"], local["arrived"], local["ready"], strict=True
+            )):
+                at = frame_time - info["offset"] * seat
+                if max(captured, arrived, at - max(bounds)) > min(ready, at - min(bounds)):
+                    raise ValueError(f"Native draw outside browser interval at seat {seat}, tick {tick}")
+            frames = [t - shift for t in frames]
             for phase in ("before", "after"):
                 a, b = info[phase]
                 lower = b["lower"] - a["upper"] - info["offset"]

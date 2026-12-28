@@ -146,3 +146,28 @@ export function checkRoute(before: Probe, after: Probe): void {
 	}
 	throw new Error("Missing direct game traffic to " + remote);
 }
+
+/**
+ * A draw follows the two inputs and precedes the browser frame acknowledging it.
+ * @param sample - Browser timestamps in the host's timeline.
+ * @param sample.captured - Local capture times.
+ * @param sample.arrived - Times the peer controls arrived.
+ * @param sample.ready - Browser frames acknowledging each verified step.
+ * @param tick - Zero-based control index, including each tick covered by a batched draw.
+ * @param at - Renderer wall time minus the fixed seat offset.
+ * @param before - Local wall to browser mapping before the match.
+ * @param after - Mapping observed after the match.
+ */
+export function checkPresentation(
+	sample: { captured: number[]; arrived: number[]; ready: number[] },
+	tick: number,
+	at: number,
+	before: Probe,
+	after: Probe
+): void {
+	const earliest = at - Math.max(before.wallUpper, after.wallUpper);
+	const latest = at - Math.min(before.wallLower, after.wallLower);
+	const input = Math.max(sample.captured[tick], sample.arrived[tick]);
+	if (!(input <= latest && earliest <= sample.ready[tick] && input <= sample.ready[tick]))
+		throw new Error(`Native draw outside browser interval at seat ${before.seat}, tick ${tick}`);
+}
