@@ -76,7 +76,7 @@ export interface DRPUnreliableWebRtcSnapshot {
 }
 
 export interface DRPUnreliableWebRtcRoute {
-	/** Current raw link peers without collecting per-channel diagnostics. */
+	/** Shared raw link peers without per-channel diagnostics. Empty after this route closes. */
 	linkPeerIds?(): readonly string[];
 	readonly maxPayloadBytes: number;
 	close(): void;
@@ -771,6 +771,7 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 	#closedRoute(): DRPUnreliableWebRtcRoute {
 		return Object.freeze({
 			close(): void {},
+			linkPeerIds: (): readonly string[] => [],
 			maxPayloadBytes: MAX_PAYLOAD_BYTES,
 			onMessage: (): (() => void) => (): void => undefined,
 			reconcile: (): Promise<void> => Promise.resolve(),
@@ -783,7 +784,7 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 	#route(registration: RouteRegistration): DRPUnreliableWebRtcRoute {
 		return Object.freeze({
 			close: (): void => this.#closeRoute(registration),
-			linkPeerIds: (): readonly string[] => [...this.#links.keys()],
+			linkPeerIds: (): readonly string[] => (registration.closed ? [] : [...this.#links.keys()]),
 			maxPayloadBytes: MAX_PAYLOAD_BYTES,
 			onMessage: (
 				listener: (ingress: { readonly bytes: Uint8Array; readonly sender: string }) => void

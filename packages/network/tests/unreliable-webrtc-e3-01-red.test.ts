@@ -2167,6 +2167,8 @@ describe.skipIf(!ownerExists)("E3-01 authenticated unreliable WebRTC", () => {
 
 		leftAlpha.close();
 		rightAlpha.close();
+		expect(leftAlpha.linkPeerIds()).toEqual([]);
+		expect(leftBeta.linkPeerIds()).toEqual(["peer-b"]);
 		expect(await leftAlpha.send(["peer-b"], Uint8Array.of(3))).toBe(false);
 		expect(await leftBeta.send(["peer-b"], Uint8Array.of(4))).toBe(true);
 		expect(leftBeta.snapshot().activeLinks).toBe(1);
@@ -2183,6 +2185,10 @@ describe.skipIf(!ownerExists)("E3-01 authenticated unreliable WebRTC", () => {
 		expect(await leftGamma.send(["peer-b"], Uint8Array.of(6))).toBe(true);
 		expect(left.peerConnections).toHaveLength(3);
 		expect(leftGamma.snapshot().activeLinks).toBe(1);
+		expect(leftBeta.linkPeerIds()).toEqual([]);
+		left.owner.close();
+		expect(left.owner.openUnreliableWebRtcRoute("zone:closed").linkPeerIds()).toEqual([]);
+		right.owner.close();
 	});
 
 	it("preflights routed size, enforces SCTP/SDP/ICE bounds, and drops backpressure", async () => {
