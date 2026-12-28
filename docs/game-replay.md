@@ -101,6 +101,23 @@ The two players join the input room before opening the world. This keeps a slow 
 
 If the native viewer stops while stepping fresh inputs, look for a `stopped` row in each `graphics-*.jsonl`. It records the attempted tick, viewer position, stop reason and original driver error when available, partial result and both players’ inputs through the attempted tick. On an interrupted fresh session, `input-timing-incomplete.json` also retains browser events, sampled local inputs, cached views, timings and confirmed edits from the responding pages. Compare the two input prefixes and checkpoint hashes before drawing conclusions about a transport failure. An interrupted run still fails verification.
 
+### Comparing the release budgets
+
+With the same installed verifier, graphics paths and Linux prerequisites, use a fresh output directory for each trial. Run these separately on the same machine. Set `CRIMSON_DELAY_MS=1` and `CRIMSON_JITTER_MS=1` to reproduce the low-delay Boat trials. The delay script defaults to 5 ms plus 1 ms jitter.
+
+```sh
+python3 scripts/test-crimson-release.py natural test-results/natural-idle --competitors 0
+python3 scripts/test-crimson-release.py natural test-results/natural-load --competitors 6
+python3 scripts/test-crimson-release.py forced test-results/forced-idle --competitors 0
+python3 scripts/test-crimson-release.py forced test-results/forced-load --competitors 6
+```
+
+The runner uses the two local graphical viewers, separate input and world rooms, and a software HUD. The loaded trials start six ordinary CPU-bound processes on the same host and record CPU ticks in `cpu.csv`. The natural run lasts one match. The forced run uses the existing 25-match schedule with one seal per edit. Avoid running on a shared workstation.
+
+A pass requires **both** the original Playwright result (including replay and frame checks) and the extra timing check. The latter requires each writer’s median from call to both confirmations below 500 ms, every scheduled edit starting less than 100 ms late, no edits pending at the scheduled end, and browser latency at or below 50/100/200 ms for p95/p99/maximum for each player in each match. Natural confirmation uses both UI projections and the call return. Forced confirmation requires both replicas at the requested epoch.
+
+Inspect `budget.json` even on timing failure. The median averages the two middle samples. The report also includes the nearest-rank p50 used in earlier comparisons. An interrupted run without a complete trace fails. To evaluate only the saved timing data use `pnpm tsx scripts/check-crimson-budget.ts natural PATH/TO/fresh.json` or `pnpm tsx scripts/check-crimson-budget.ts forced PATH/TO/input-timing.json`. This offline check cannot establish a Playwright or native viewer pass by itself.
+
 ## Boat measurements, 2026-12-26
 
 Chromium ran on one four-vCPU, 8 GB Boat VM with Node 24.22, Python 3.14 and local WebRTC fixtures. The baseline used the storage package from `9ef14aa45`, rebuilt under the same game harness. The other rows use the revised OPFS scheduler. Previously, chains of immediately resolved storage promises could occupy the worker through checkpoint work. In a dedicated OPFS worker, completed operations now let the event loop run after a 2 ms slice. SQL transactions and commit hooks still finish synchronously before yielding.
