@@ -64,7 +64,10 @@ test("Crimson co-op inputs stay playable through WebRTC room rollovers", async (
 				await page.waitForFunction(() => window.coop?.dialable, undefined, { timeout: 45000 });
 			})
 		);
-		for (const room of shared ? (["bridge"] as const) : (["bridge", "inputs"] as const)) {
+		// The world's 30 s idle timer starts on enrollment. Finish setting up
+		// the fixed input roster first so a slow input connection cannot seal
+		// the world before the first scheduled marker.
+		for (const room of shared ? (["bridge"] as const) : (["inputs", "bridge"] as const)) {
 			const enrollment = await member.evaluate((key) => window.coop[key].snapshot().enrollment, room);
 			const created = await host.evaluate(({ key, id }) => window.coop[key].create(id), { key: room, id: enrollment });
 			await member.evaluate(({ key, invite }) => window.coop[key].join(invite), { key: room, invite: created.invite });
@@ -77,10 +80,7 @@ test("Crimson co-op inputs stay playable through WebRTC room rollovers", async (
 						.toBeGreaterThan(0)
 				)
 			);
-		}
-		// A fixed roster can settle enrollment before play. Otherwise the first
-		// idle checkpoint competes with gameplay around the 30 second mark.
-		if (!shared) {
+			if (room !== "inputs") continue;
 			const started = Date.now();
 			const checkpoint = await host.evaluate(() => window.coop.inputs.triggerRollover());
 			await expect
