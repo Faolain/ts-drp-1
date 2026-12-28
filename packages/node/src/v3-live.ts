@@ -23633,15 +23633,9 @@ function startWriteBehindFlushRun(registration: V3PlaneRegistration, maxChunkRow
 			registration.writeBehindFlushInFlight = undefined;
 			if (registration.active && registration.operationAdmissionHalted === "write-behind-quota") {
 				if (unsaved.length > 0) {
-					// The timer is also cleared by explicit flush and plane deactivation.
 					const delay = registration.writeBehindRetryMs ?? 1_000;
 					registration.writeBehindRetryMs = Math.min(delay * 2, 10_000);
-					const timer = setTimeout(() => {
-						if (registration.active && registration.operationAdmissionHalted === "write-behind-quota")
-							void flushWriteBehindPrefix(registration).catch(() => undefined);
-					}, delay);
-					registration.writeBehindIdleTimer = timer;
-					if (typeof (timer as { unref?(): void }).unref === "function") (timer as { unref(): void }).unref();
+					scheduleWriteBehindFlush(registration, delay);
 				} else {
 					registration.writeBehindRetryMs = undefined;
 					// A rollback may invalidate the store's in-memory reservation. Let the
@@ -23693,6 +23687,7 @@ function scheduleWriteBehindHalfFlush(registration: V3PlaneRegistration): void {
 	if (!registration.active || registration.writeBehindFlushInFlight !== undefined) return;
 	if ((registration.writeBehindUnsaved?.length ?? 0) < WRITE_BEHIND_HALF_FLUSH_THRESHOLD) return;
 	const trigger = (): void => {
+		if (registration.operationAdmissionHalted) return;
 		if (!registration.active || registration.writeBehindFlushInFlight !== undefined) return;
 		if ((registration.writeBehindUnsaved?.length ?? 0) < WRITE_BEHIND_HALF_FLUSH_THRESHOLD) return;
 		void startWriteBehindFlushRun(registration, WRITE_BEHIND_HALF_FLUSH_THRESHOLD)?.catch(() => undefined);
@@ -23710,21 +23705,27 @@ function scheduleWriteBehindHalfFlush(registration: V3PlaneRegistration): void {
 	}
 }
 
-function scheduleWriteBehindFlush(registration: V3PlaneRegistration): void {
+function scheduleWriteBehindFlush(registration: V3PlaneRegistration, quotaRetryMs?: number): void {
 	if (!registration.active || (registration.writeBehindUnsaved?.length ?? 0) === 0) return;
-	if (registration.writeBehindIdleTimer !== undefined) {
+	if (quotaRetryMs !== undefined) {
+		// A save armed during the failed commit must not shorten the quota backoff.
+		clearWriteBehindTimers(registration);
+	} else if (registration.operationAdmissionHalted === "write-behind-quota") {
+		return;
+	} else if (registration.writeBehindIdleTimer !== undefined) {
 		clearTimeout(registration.writeBehindIdleTimer);
 	}
 	const trigger = (): void => {
 		if (!registration.active) return;
+		if (quotaRetryMs !== undefined && registration.operationAdmissionHalted !== "write-behind-quota") return;
 		void flushWriteBehindPrefix(registration).catch(() => undefined);
 	};
-	const idleTimer = setTimeout(trigger, WRITE_BEHIND_IDLE_FLUSH_MS);
+	const idleTimer = setTimeout(trigger, quotaRetryMs ?? WRITE_BEHIND_IDLE_FLUSH_MS);
 	if (typeof (idleTimer as { unref?(): void }).unref === "function") {
 		(idleTimer as { unref(): void }).unref();
 	}
 	registration.writeBehindIdleTimer = idleTimer;
-	if (registration.writeBehindMaxAgeTimer === undefined) {
+	if (quotaRetryMs === undefined && registration.writeBehindMaxAgeTimer === undefined) {
 		const maxAgeTimer = setTimeout(trigger, WRITE_BEHIND_MAX_AGE_FLUSH_MS);
 		if (typeof (maxAgeTimer as { unref?(): void }).unref === "function") {
 			(maxAgeTimer as { unref(): void }).unref();

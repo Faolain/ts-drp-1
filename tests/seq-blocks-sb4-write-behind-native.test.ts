@@ -161,7 +161,7 @@ describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch 
 		60_000
 	);
 
-	it.each(["retry", "hard failure"] as const)(
+	it.each(["retry", "automatic retry", "hard failure"] as const)(
 		"atomic quota halt: %s",
 		async (outcome) => {
 			const fixture = await readinessHoldRoom({
@@ -174,7 +174,7 @@ describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch 
 						writeBehindOperationActions: Object.freeze(["placeBlock"]),
 					}) as typeof zone,
 			});
-			controlSaveTimer("scheduleWriteBehindFlush");
+			const saveTimer = controlSaveTimer("scheduleWriteBehindFlush");
 			const { room } = await fixture.open(0);
 			const initial = (await fixture.publishedAfter(0, null)).length;
 			if (room.flushWriteBehind === undefined) throw new Error("missing flushWriteBehind");
@@ -201,7 +201,12 @@ describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch 
 			} finally {
 				DatabaseSync.prototype.exec = original;
 			}
-			await room.flushWriteBehind();
+			if (outcome === "automatic retry") {
+				saveTimer.expire();
+				await expect.poll(() => room.historyStorage?.().state).toBe("ready");
+			} else {
+				await room.flushWriteBehind();
+			}
 			if (outcome === "hard failure") {
 				await expect(room.issue(placeBlock("creator", 2))).rejects.toThrow(/halted/u);
 				expect(events).toEqual(["full"]);
