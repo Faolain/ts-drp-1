@@ -3030,9 +3030,11 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 	 * @returns The peers.
 	 */
 	getAllPeers(): string[] {
-		const peers = this._node?.getPeers();
-		if (!peers) return [];
-		return peers.map((peer) => peer.toString());
+		// libp2p's getPeers() rebuilds PeerIds from the strings in its PeerSet.
+		// Ephemeral sends need just the distinct strings, in the same connection order.
+		const peers = new Set<string>();
+		for (const connection of this._node?.getConnections() ?? []) peers.add(connection.remotePeer.toString());
+		return [...peers];
 	}
 
 	/**

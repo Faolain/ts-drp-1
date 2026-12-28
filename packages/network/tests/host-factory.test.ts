@@ -52,6 +52,30 @@ describe("DRPNetworkNode host factory", () => {
 		expect(node.getSubscribedTopics()).toContain(DRP_INTERVAL_DISCOVERY_TOPIC);
 	});
 
+	test("lists current peer strings once in first connection order without rebuilding peer IDs", async () => {
+		const node = new DRPNetworkNode(config, { hostFactory: injectedFactory });
+		expect(node.getAllPeers()).toEqual([]);
+		startedNodes.push(node);
+		await node.start();
+		const host = node["_node"];
+		if (host === undefined) throw new Error("started host missing");
+		const peers = vi.spyOn(host, "getPeers");
+		const connections = vi.spyOn(host, "getConnections");
+		try {
+			const active = ["b", "a", "b"].map((id) => ({ remotePeer: { toString: (): string => id } }));
+			connections.mockReturnValue(active as never);
+			expect(node.getAllPeers()).toEqual(["b", "a"]);
+			active.shift();
+			expect(node.getAllPeers()).toEqual(["a", "b"]);
+			active.pop();
+			expect(node.getAllPeers()).toEqual(["a"]);
+			expect(peers).not.toHaveBeenCalled();
+		} finally {
+			connections.mockRestore();
+			peers.mockRestore();
+		}
+	});
+
 	test("notifies every authenticated transport connection instead of only the peer's first connection", async () => {
 		const node = new DRPNetworkNode(config, { hostFactory: injectedFactory });
 		startedNodes.push(node);
