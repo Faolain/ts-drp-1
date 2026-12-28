@@ -36,7 +36,7 @@ test.beforeEach(async ({ page, context }) => {
 	await page.route(origin + "/src/index.ts*", (route) =>
 		route.fulfill({
 			contentType: "text/javascript",
-			body: 'import {createChatPage} from "/src/chat-page.ts"; window.chatTestPage = createChatPage();',
+			body: 'import {createChatPage, status} from "/src/chat-page.ts"; window.chatTestStatus = status; window.chatTestPage = createChatPage();',
 		})
 	);
 	await page.goto(origin);
@@ -128,6 +128,14 @@ test("a held send shows immediate progress without claiming a message or clearin
 	await expect(status).toHaveText("Sending… Waiting for local acceptance.");
 	await expect(input).toHaveValue("first draft");
 	await expect(send).toBeDisabled();
+	// The worker reports a successful Writer reopen before the send is accepted.
+	await page.evaluate(() => {
+		const report = Reflect.get(window, "chatTestStatus") as (message: string, state: "joining" | "ready") => void;
+		report("Opening this device as a Writer…", "joining");
+		report("Connected as a Writer.", "ready");
+	});
+	await expect(status).toHaveText("Connected as a Writer.");
+	await expect(send).toHaveText("Sending…");
 	await input.fill("second draft");
 	await input.press("Enter");
 	expect(await page.evaluate(() => Reflect.get(window, "chatSends"))).toEqual(["first draft"]);
@@ -145,6 +153,7 @@ test("a held send shows immediate progress without claiming a message or clearin
 	await finish("sent");
 	await expect(status).toContainText("accepted locally");
 	await expect(send).toBeEnabled();
+	await expect(send).toHaveText("Send");
 	await expect(input).toHaveValue("second draft");
 	// The worker's view, not a command result or progress text, publishes the row.
 	await expect(page.locator(".message-content")).toHaveText([peer.text]);
@@ -159,4 +168,5 @@ test("a held send shows immediate progress without claiming a message or clearin
 	await expect(status).toHaveText("Message not sent.");
 	await expect(input).toHaveValue("second draft");
 	await expect(send).toBeEnabled();
+	await expect(send).toHaveText("Send");
 });

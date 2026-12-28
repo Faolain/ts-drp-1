@@ -414,8 +414,9 @@ export function createChatPage(): ChatPage {
 			showToast("Please enter a message", ToastType.ERROR, 5000);
 			return;
 		}
-		// Keep the draft in the box until the outcome is known. This status is
-		// separate from the history and makes no delivery or acceptance claim.
+		// Opening as a Writer can replace the connection status before acceptance.
+		// Keep the draft editable and the Send button labelled until the command settles.
+		sendButton.textContent = "Sending…";
 		status("Sending… Waiting for local acceptance.", "sending");
 		try {
 			const file = input("attachment").files?.[0];
@@ -484,6 +485,8 @@ export function createChatPage(): ChatPage {
 			// Complete author/identity/time payload and text survive a refused retry.
 			status(error instanceof Error ? error.message : "Message refused. Retained text can be retried.", "error");
 			showToast("Message refused. Your text is retained for retry.", ToastType.ERROR, 5000);
+		} finally {
+			sendButton.textContent = "Send";
 		}
 	};
 	const startIssue = (): void => {
