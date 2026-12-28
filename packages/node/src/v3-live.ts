@@ -15006,7 +15006,20 @@ async function retainCreatorAcceptedSourceCustody(
 			added = true;
 			continue;
 		}
-		if (!requiresApplicationCustody && !currentFence) continue;
+		// A replay refused with no hand-back space stays owed. When the plan had no free
+		// authority record for its epoch, this is the last plane a cold reopen can use to
+		// authenticate the row. Retain its original source before the head advances, as
+		// on a skip install. The signed frontier still has to prove any resolution.
+		const unrecordedSource =
+			existing !== undefined &&
+			(existing.disposition === "rebase" || existing.disposition === "transform") &&
+			existing.replacementSequence === null &&
+			existing.replacementProgress === undefined &&
+			existing.sourceContextDigest === undefined &&
+			classified.kind === "displaced" &&
+			classified.authenticated.vertex.epoch === payload.provenance.epoch - 1 &&
+			!prior?.sourceAuthorities?.some((record) => record.sources.includes(issued.authorSequence));
+		if (!requiresApplicationCustody && !currentFence && !unrecordedSource) continue;
 		// The complete signed membership is transferred into the original plan,
 		// once per source epoch. A terminal label alone never supplies this proof.
 		const knownCommitted =
@@ -17516,9 +17529,22 @@ async function readCreatorRecoveryDependencyCensus(
 					row.canonicalPreimageBytes,
 					row.digest
 				);
+			// A row resolved as expired (above: the author's signed expiry, or its completed settlement past the
+			// own-row window on the creator's signed frontier) is as terminal as a covered one: nothing replays
+			// it, it only waits for the retirement. That wait is counted in installs (its journal scope drains
+			// first), while the member may move several epochs per install: an anchor kept for it would outlive
+			// the bounded recovery generations and refuse every later install.
+			const resolvedExpiry =
+				dependencyKind === "source-authenticated-expiry" && vertex.epoch <= currentTrust.currentEpoch - 2;
 			// A verified detached source capsule owns its historical anchor/ACL/ABI
 			// in the charged native plan. It does not consume an old live generation.
-			if (!separateSourceAnchor && !terminallyCovered && !retiredCustody && classified.sourceContract === undefined) {
+			if (
+				!separateSourceAnchor &&
+				!terminallyCovered &&
+				!resolvedExpiry &&
+				!retiredCustody &&
+				classified.sourceContract === undefined
+			) {
 				if (anchors.has(vertex.epoch) && anchors.get(vertex.epoch) !== vertex.anchor) return undefined;
 				anchors.set(vertex.epoch, vertex.anchor);
 			}

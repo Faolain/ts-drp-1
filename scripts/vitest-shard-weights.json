@@ -834,6 +834,7 @@
 		"tests/maintenance-image-capacity-native.test.ts": 70.5,
 		"tests/member-install-after-lull-turnover-native.test.ts": 27.7,
 		"tests/member-install-window-carry-native.test.ts": 8,
+		"tests/member-lagging-own-rows-native.test.ts": 310,
 		"tests/member-lull-turnover-cost-native.test.ts": 31.8,
 		"tests/member-pending-across-recovery-native.test.ts": 6.2,
 		"tests/member-received-install-pending-ingress-native.test.ts": 54.2,
