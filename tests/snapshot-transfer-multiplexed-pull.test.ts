@@ -38,14 +38,15 @@ describe("Track 11a Wave 1: Multiplexed Multi-Chunk Snapshot Pull", () => {
 			new Map([["peer:creator", "honest"]])
 		);
 		const open = transport.open.bind(transport);
-		let opens = 0;
+		const retryableOpens: boolean[] = [];
 		const stallAt = request === "manifest" ? 1 : 2;
 		const waitForAbort = (signal: AbortSignal): Promise<never> =>
 			new Promise((_resolve, reject) => {
 				signal.addEventListener("abort", () => reject(signal.reason), { once: true });
 			});
 		transport.open = async (peer, options): Promise<SnapshotChunkProtocolStream> => {
-			if (++opens !== stallAt) return open(peer, options);
+			const attempt = retryableOpens.push(options.canRetry === true);
+			if (attempt < stallAt || attempt > stallAt + 1) return open(peer, options);
 			if (operation === "open") return waitForAbort(options.signal);
 			const stream = await open(peer, options);
 			stream.write = (_, { signal }): Promise<void> => waitForAbort(signal);
@@ -63,9 +64,12 @@ describe("Track 11a Wave 1: Multiplexed Multi-Chunk Snapshot Pull", () => {
 		});
 		try {
 			await vi.advanceTimersByTimeAsync(SNAPSHOT_PULL_INACTIVITY_MS - 1);
-			expect(opens).toBe(stallAt);
+			expect(retryableOpens).toHaveLength(stallAt);
 			await vi.advanceTimersByTimeAsync(1);
-			expect(opens).toBe(3);
+			expect(retryableOpens).toHaveLength(stallAt + 1);
+			await vi.advanceTimersByTimeAsync(SNAPSHOT_PULL_INACTIVITY_MS);
+			// The last descriptor attempt must keep the full deadline for every open it needs.
+			expect(retryableOpens).toEqual(request === "manifest" ? [true, true, false, false] : [true, true, true, false]);
 			expect((await pending).stats.fetchedIndices).toEqual([0]);
 		} finally {
 			await owner.close();

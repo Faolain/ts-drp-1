@@ -640,13 +640,13 @@ export function createV3SnapshotTransferOwner(
 				}
 			}
 			let singleChunkPayload: Uint8Array | undefined;
-			const openStream = (peerId: string): Promise<SnapshotChunkProtocolStream> =>
-				withInactivityDeadline(total.controller.signal, (signal) => open(peerId, { signal }));
+			const openStream = (peerId: string, canRetry: boolean): Promise<SnapshotChunkProtocolStream> =>
+				withInactivityDeadline(total.controller.signal, (signal) => open(peerId, { signal, canRetry }));
 			const writeRequest = (stream: SnapshotChunkProtocolStream, bytes: Uint8Array): Promise<void> =>
 				withInactivityDeadline(total.controller.signal, (signal) => stream.write(bytes, { signal }));
-			const ensureManifest = async (peerId: string): Promise<void> => {
+			const ensureManifest = async (peerId: string, canRetry: boolean): Promise<void> => {
 				if (validatedPeers.has(peerId)) return;
-				const stream = await openStream(peerId);
+				const stream = await openStream(peerId, canRetry);
 				observeConnection(stream);
 				try {
 					await writeRequest(
@@ -745,8 +745,9 @@ export function createV3SnapshotTransferOwner(
 					let stream: SnapshotChunkProtocolStream | undefined;
 					let keptOpen = false;
 					try {
-						await ensureManifest(peerId);
-						stream = await openStream(peerId);
+						const canRetry = attempt + 1 < remainingAttempts;
+						await ensureManifest(peerId, canRetry);
+						stream = await openStream(peerId, canRetry);
 						observeConnection(stream);
 						await writeRequest(
 							stream,

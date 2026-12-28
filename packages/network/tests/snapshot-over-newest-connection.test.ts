@@ -166,6 +166,25 @@ test("an unresponsive close and failed native abort leave the outbound slot char
 	expect(node["_snapshotOutboundCounts"].get(connection)).toBe(1);
 });
 
+test("a skip install keeps the full deadline for its one-shot departed carrier after a fast material open", async () => {
+	const [native] = await streamPair({ delay: 0 });
+	const { node, connection, peer } = stalledStream(native);
+	Reflect.set(connection, "remoteAddr", "/webrtc");
+	vi.spyOn(native, "close").mockResolvedValue(undefined);
+	const port = createSnapshotChunkProtocolPort(node, CREATOR_SUCCESSOR_PROTOCOL);
+	vi.useFakeTimers();
+	const signal = new AbortController().signal;
+	await (await port.open(peer, { signal })).close();
+	const open = vi
+		.spyOn(connection, "newStream")
+		.mockImplementationOnce(() => new Promise<Stream>((resolve) => setTimeout(() => resolve(native), 600)));
+	const departed = expect(port.open(peer, { signal }).then((stream) => stream.close())).resolves.toBeUndefined();
+	await Promise.all([departed, vi.advanceTimersByTimeAsync(600)]);
+	expect(open.mock.calls[0]?.[1]?.signal).toBe(signal);
+	expect(node["_snapshotOutboundCounts"].has(connection)).toBe(false);
+	await port.close();
+});
+
 test.each(["manifest", "chunk"])(
 	"one silent WebRTC successor %s open leaves the retry its full budget",
 	async (phase) => {
@@ -177,7 +196,7 @@ test.each(["manifest", "chunk"])(
 		vi.useFakeTimers();
 		const signal = new AbortController().signal;
 		await (await port.open(peer, { signal })).close();
-		if (phase === "chunk") await (await port.open(peer, { signal })).close();
+		if (phase === "chunk") await (await port.open(peer, { signal, canRetry: true })).close();
 		const open = vi.spyOn(connection, "newStream");
 		open.mockImplementationOnce(
 			(_, options) =>
@@ -185,7 +204,9 @@ test.each(["manifest", "chunk"])(
 					options?.signal?.addEventListener("abort", () => reject(new Error("silent negotiation")), { once: true });
 				})
 		);
-		const failed = expect(port.open(peer, { signal })).rejects.toMatchObject({ code: "connection-unavailable" });
+		const failed = expect(port.open(peer, { signal, canRetry: true })).rejects.toMatchObject({
+			code: "connection-unavailable",
+		});
 		await vi.advanceTimersByTimeAsync(499);
 		expect(node["_snapshotOutboundCounts"].get(connection)).toBe(1);
 		await vi.advanceTimersByTimeAsync(1);
@@ -200,7 +221,7 @@ test.each(["manifest", "chunk"])(
 					setTimeout(() => resolve(native), 9_999);
 				})
 		);
-		const retry = port.open(peer, { signal });
+		const retry = port.open(peer, { signal, canRetry: true });
 		expect(open.mock.calls[1]?.[1]?.signal).toBe(signal);
 		await vi.advanceTimersByTimeAsync(9_999);
 		await (await retry).close();
@@ -227,7 +248,7 @@ test.each(["slow", "ordinary", "websocket", "replacement"])(
 		await (await first).close();
 		if (kind === "replacement")
 			Reflect.set(node, "_node", { getConnections: () => [{ ...connection, newStream: open }] });
-		await (await port.open(peer, { signal })).close();
+		await (await port.open(peer, { signal, canRetry: true })).close();
 		expect(open.mock.calls[1]?.[1]?.signal).toBe(signal);
 		await port.close();
 	}
@@ -247,7 +268,7 @@ test.each(["deadline", "caller"])("aborts a stream arriving after the %s cancell
 	vi.spyOn(connection, "newStream").mockImplementationOnce(
 		() => new Promise<Stream>((resolve) => setTimeout(() => resolve(native), 600))
 	);
-	const failed = expect(port.open(peer, { signal })).rejects.toMatchObject({
+	const failed = expect(port.open(peer, { signal, canRetry: true })).rejects.toMatchObject({
 		code: reason === "caller" ? "aborted" : "connection-unavailable",
 	});
 	if (reason === "caller") controller.abort();

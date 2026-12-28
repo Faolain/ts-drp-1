@@ -1040,7 +1040,7 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 			},
 			open: async (
 				peerId: string,
-				{ signal }: Readonly<{ readonly signal: AbortSignal }>
+				{ signal, canRetry }: Readonly<{ signal: AbortSignal; canRetry?: boolean }>
 			): Promise<SnapshotChunkProtocolStream> => {
 				if (closed || this._node === undefined || signal.aborted) {
 					throw failure(signal.aborted ? "aborted" : "connection-unavailable", "snapshot connection is unavailable");
@@ -1077,9 +1077,10 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 					const sample =
 						firstOpen && protocol === CREATOR_SUCCESSOR_PROTOCOL && String(selected.remoteAddr).includes("/webrtc");
 					firstOpen = false;
-					const expedited = fastConnection === selected;
+					const stillFast = fastConnection === selected;
 					fastConnection = undefined;
-					const deadline = expedited ? new AbortController() : undefined;
+					// A skip install asks for the departed carrier only once, even on a fast link.
+					const deadline = stillFast && canRetry ? new AbortController() : undefined;
 					if (deadline) timer = setTimeout(() => deadline.abort(), SUCCESSOR_REOPEN_MS);
 					const negotiation = deadline ? AbortSignal.any([signal, deadline.signal]) : signal;
 					const started = performance.now();
@@ -1092,7 +1093,7 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 						throw error;
 					}
 					const wrapped = wrap(stream, selected, releaseOutbound);
-					if ((sample || expedited) && performance.now() - started <= FAST_SUCCESSOR_OPEN_MS) fastConnection = selected;
+					if ((sample || stillFast) && performance.now() - started <= FAST_SUCCESSOR_OPEN_MS) fastConnection = selected;
 					return wrapped;
 				} catch (error) {
 					// Negotiation rejection owns no stream. A known stream with failed
