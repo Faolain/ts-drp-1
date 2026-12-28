@@ -1069,8 +1069,14 @@ async function readReservedPage(
 	});
 }
 
-function failed(kind: LiveJournalFailureKind): Readonly<{ readonly kind: LiveJournalFailureKind; readonly ok: false }> {
-	return Object.freeze({ kind, ok: false });
+function failed(
+	kind: LiveJournalFailureKind,
+	cause?: unknown
+): Readonly<{ readonly kind: LiveJournalFailureKind; readonly ok: false }> {
+	const failure = { kind, ok: false as const };
+	// Keep the native error available locally without copying its paths or bytes into serialized results.
+	if (cause !== undefined) Object.defineProperty(failure, "cause", { enumerable: false, value: cause });
+	return Object.freeze(failure);
 }
 
 function captureAddressedClosure(
@@ -2015,8 +2021,8 @@ function createJournalStoreOver(
 		let outcome: WriterOutcome;
 		try {
 			outcome = await installWriter(database, selected.stored);
-		} catch {
-			return failed("substrate-failure");
+		} catch (error) {
+			return failed("substrate-failure", error);
 		}
 		// A definite fence refusal joins the native abort before any mutation.
 		// Retained headers may now have drained detail, not a live replay prefix.
@@ -2067,8 +2073,8 @@ function createJournalStoreOver(
 		let outcome: WriterOutcome;
 		try {
 			outcome = await appendWriter(database, candidate, expectedNativeImage, snapshotValidation);
-		} catch {
-			return failed("substrate-failure");
+		} catch (error) {
+			return failed("substrate-failure", error);
 		}
 		// Preserve the definite joined native refusal; applying full-prefix
 		// validation to deliberately drained old detail would poison this facade.
@@ -2161,8 +2167,8 @@ function createJournalStoreOver(
 		let outcome: BatchWriterOutcome;
 		try {
 			outcome = await appendLocalBatchWriter(database, candidates, expectedNativeImage, snapshotValidation);
-		} catch {
-			return failed("substrate-failure");
+		} catch (error) {
+			return failed("substrate-failure", error);
 		}
 		if (outcome.rejected === "retirement-fenced" || outcome.rejected === "retirement-stale")
 			return failed(outcome.rejected);

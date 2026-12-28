@@ -1,0 +1,73 @@
+import "fake-indexeddb/auto";
+import type { DurableLiveJournalStore } from "@ts-drp/live-journal";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, expect, it, vi } from "vitest";
+
+import { anchorMaterial } from "./fixtures/journal-anchor-read/material.js";
+import { requiredValue } from "./fixtures/required-value.js";
+import { createBrowserDurableLiveJournalStore } from "../packages/storage-browser/src/live-journal.js";
+import { createNodeDurableLiveJournalStore } from "../packages/storage-node/src/live-journal.js";
+
+afterEach(() => {
+	vi.restoreAllMocks();
+});
+
+const operations = ["install", "append", "batch"] as const;
+
+async function checkWrite(
+	store: DurableLiveJournalStore,
+	operation: (typeof operations)[number],
+	refuse: () => Error
+): Promise<void> {
+	const { install, scope } = anchorMaterial();
+	const row = { author: "writer", authorSequence: 0, vertexDigest: "a".repeat(64) };
+	if (operation !== "install") expect((await store.installGenesis(install)).ok).toBe(true);
+	const write = (): Promise<{ readonly ok: boolean }> => {
+		if (operation === "install") return store.installGenesis(install);
+		if (operation === "append") return store.appendAccepted({ ...row, scope, sourceKind: "local-issued" });
+		return requiredValue(store.appendAcceptedLocalBatch).call(store, { rows: [row], scope });
+	};
+
+	const cause = refuse();
+	const failure = await write();
+	expect(failure).toEqual({ kind: "substrate-failure", ok: false });
+	expect(Object.isFrozen(failure)).toBe(true);
+	expect(Object.getOwnPropertyDescriptor(failure, "cause")?.value).toBe(cause);
+	expect({ ...failure }).toEqual({ kind: "substrate-failure", ok: false });
+	expect((await write()).ok).toBe(true);
+}
+
+it.each(operations)("SQLite keeps the full-disk error on a refused %s", async (operation) => {
+	const directory = mkdtempSync(join(tmpdir(), "journal-write-"));
+	const store = createNodeDurableLiveJournalStore({ primaryFilename: join(directory, "room.sqlite") });
+	try {
+		await checkWrite(store, operation, () => {
+			const full = Object.assign(new Error("database or disk is full"), { code: "ERR_SQLITE_ERROR", errcode: 13 });
+			vi.spyOn(DatabaseSync.prototype, "exec").mockImplementationOnce(() => {
+				throw full;
+			});
+			return full;
+		});
+	} finally {
+		await store.close();
+		rmSync(directory, { force: true, recursive: true });
+	}
+});
+
+it.each(operations)("IndexedDB keeps the quota error on a refused %s", async (operation) => {
+	const store = await createBrowserDurableLiveJournalStore({ primaryDatabaseName: `journal-write-${operation}` });
+	try {
+		await checkWrite(store, operation, () => {
+			const full = new DOMException("quota exhausted", "QuotaExceededError");
+			vi.spyOn(IDBDatabase.prototype, "transaction").mockImplementationOnce(() => {
+				throw full;
+			});
+			return full;
+		});
+	} finally {
+		await store.close();
+	}
+});
