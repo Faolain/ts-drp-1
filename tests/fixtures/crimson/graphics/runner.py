@@ -199,7 +199,24 @@ class Client:
                 i = count % size
                 if count and i == 0:
                     self.rewind()
-                self.advance(i, ReplayTick(inputs=[a, b]))
+                try:
+                    self.advance(i, ReplayTick(inputs=[a, b]))
+                except Exception as error:
+                    # The browser cannot write fresh.json if either simulator stops early.
+                    # Include the refused tick, but never treat it as a completed checkpoint.
+                    if fresh:
+                        try:
+                            self.write("stopped", i, {
+                                "error": str(error),
+                                "next_tick": self.mode.tick_index,
+                                "reason": self.mode.stopped_reason,
+                                "result": self.driver.build_result(),
+                                "inputs": [tick.inputs for tick in self.replay.ticks[:i + 1]],
+                            })
+                            self.log.flush()
+                        except Exception as diagnostic:
+                            error.add_note(f"Could not save fresh playback diagnostics: {diagnostic}")
+                    raise
                 if fresh:
                     digest = hashlib.sha256(msgspec.json.encode(self.checkpoint)).hexdigest()
                     self.write("checkpoint", i, digest)

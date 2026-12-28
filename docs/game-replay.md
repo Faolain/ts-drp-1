@@ -53,7 +53,7 @@ During play the host writes four durable markers derived from the last simulated
 - **closing** isolates scheduled ticks during durable writes and rollovers. **capture** isolates sender scheduling delays.
 - Each player also presses and releases W and clicks before the replay. In a separate initial simulation, each remote peer must see upward movement, zero displacement on release and one shot fired, each within 200 ms of the browser event. This separate input smoke test leaves the reference stream unchanged.
 
-Playwright tracing is disabled for this timing suite. Raw timestamps, gestures and checkpoint windows are written to `test-results/**/input-timing.json`. Copy them before running another Playwright suite. The nightly workflow retains the timing files.
+Playwright tracing is disabled for this timing suite. Raw timestamps, gestures and checkpoint windows are written to `test-results/**/input-timing.json`. If a recorded session fails during play or rollover, check `input-timing-incomplete.json` for confirmed edits and the last available view and timings on each player. A missing view means that page could no longer answer. Copy the files before running another Playwright suite. The nightly workflow retains the timing files.
 
 Both browsers share one host clock. The display shows health and tick progress. These measurements include the Python bridge and checkpoint comparisons. The default run uses headless simulations, with optional rendering and longer sessions described below.
 
@@ -82,13 +82,15 @@ For full rendering, use a graphical desktop and a local, permitted installation 
 ```sh
 export CRIMSON_ASSETS_DIR="/path/to/installed/graphics"
 export CRIMSON_GRAPHICS=1 CRIMSON_SPLIT=1 CRIMSON_SOFTWARE_HUD=1
-# On the eight-vCPU software OpenGL test host, allow four Mesa threads per game.
-export LP_NUM_THREADS=4
+# Leave LP_NUM_THREADS unset for automatic sizing on CPU-only hosts.
+# Each renderer uses half the available CPUs, with a maximum of four threads.
 CRIMSON_FRESH=1 pnpm exec playwright test -c playwright.crimson.config.ts --workers=1 --output=test-results/fresh
 CRIMSON_MATCHES=25 pnpm exec playwright test -c playwright.crimson.config.ts --workers=1 --output=test-results/rendered
 ```
 
 The fresh-input session uses browser key, pointer and button events driven by Playwright for 32.8 seconds. A third driver independently replays the two captured streams. The audit verifies every simulated checkpoint, the result, aim and button transitions, and final framebuffer agreement. It applies the 50/100/200 ms budgets to key and button events through remote native render completion as well as to scheduled updates through the next browser frame. The 25-match session uses recorded inputs with separate checks against the reference game at every tick. The recorded test applies the same limits separately to native render completion and to the browser frame that follows it, for both players and every match. When a draw covers several ticks, each one is measured from its original deadline. Both runs save per-seat render timestamps and sampled framebuffer hashes. Physical input latency and monitor scanout require separate instrumentation.
+
+If the native viewer stops while stepping fresh inputs, look for a `stopped` row in each `graphics-*.jsonl`. It records the attempted tick, viewer position, stop reason when available, partial result and both players’ inputs through the attempted tick. Compare the two input prefixes and checkpoint hashes before drawing conclusions about a transport failure. An interrupted run still fails verification.
 
 ## Boat measurements, 2026-12-26
 
