@@ -5,6 +5,7 @@
  */
 import { acquireBrowserIdentity } from "@ts-drp/example-browser-network";
 import {
+	createV3RoomWorkerShutdown,
 	forwardV3RoomWorkerObservation,
 	requestBrowserVoterPersistence,
 	V3_ROOM_WORKER_ERROR_CODECS,
@@ -101,7 +102,7 @@ export async function mainWithRoomWorker(
 			return latestSnap;
 		},
 		session: () => handle.call("session"),
-		close: () => handle.close(),
+		close: createV3RoomWorkerShutdown(handle, identity),
 		sendEphemeral: (input) => handle.sendEphemeral(input),
 		subscribeEphemeral: (listener) => handle.subscribeEphemeral(listener),
 		onProjection: (listener) => {
@@ -126,7 +127,7 @@ export async function mainWithRoomWorker(
 		"beforeunload",
 		() => {
 			unmount();
-			void handle.close().catch(() => undefined);
+			void bridge.close().catch(() => console.error("Could not confirm the final save before leaving."));
 		},
 		{ once: true }
 	);

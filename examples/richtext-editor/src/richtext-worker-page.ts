@@ -3,6 +3,7 @@
  */
 import { acquireBrowserIdentity } from "@ts-drp/example-browser-network";
 import {
+	createV3RoomWorkerShutdown,
 	forwardV3RoomWorkerObservation,
 	requestBrowserVoterPersistence,
 	V3_ROOM_WORKER_ERROR_CODECS,
@@ -102,7 +103,7 @@ export async function mainWithRoomWorker(fallback: () => Promise<void>): Promise
 			return latestSnap;
 		},
 		session: () => handle.call("session"),
-		close: () => handle.close(),
+		close: createV3RoomWorkerShutdown(handle, identity),
 		sendEphemeral: (input) => handle.sendEphemeral(input),
 		subscribeEphemeral: (listener) => handle.subscribeEphemeral(listener),
 		onProjection: (listener) => {
@@ -118,21 +119,11 @@ export async function mainWithRoomWorker(fallback: () => Promise<void>): Promise
 	};
 
 	const unmount = mountRichTextPage(bridge);
-	const flushBestEffort = (): void => {
-		void bridge.flush().catch(() => undefined);
-	};
-	const onVisibilityChange = (): void => {
-		if (document.visibilityState === "hidden") flushBestEffort();
-	};
-	document.addEventListener("visibilitychange", onVisibilityChange);
-	window.addEventListener("pagehide", flushBestEffort);
 	window.addEventListener(
 		"beforeunload",
 		() => {
-			document.removeEventListener("visibilitychange", onVisibilityChange);
-			window.removeEventListener("pagehide", flushBestEffort);
 			unmount();
-			void handle.close().catch(() => undefined);
+			void bridge.close().catch(() => console.error("Could not confirm the final save before leaving."));
 		},
 		{ once: true }
 	);

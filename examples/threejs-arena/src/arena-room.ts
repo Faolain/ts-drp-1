@@ -12,6 +12,7 @@
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import type { EphemeralChannelOptions, EphemeralStats } from "@ts-drp/ephemeral";
 import {
+	closeV3RoomOwners,
 	createV3RoomCreatorInviteMaterial,
 	createV3RoomEphemeralManager,
 	createV3RoomRolloverPolicy,
@@ -667,7 +668,7 @@ export function createArenaRoom(
 				ownedHead = undefined;
 				ephemeralManager.close();
 				resetState();
-				await Promise.allSettled([hm?.close(), selected?.close(), head?.close()]);
+				await closeV3RoomOwners(selected, hm, head);
 			})().finally(() => {
 				if (closing === attempt) closing = undefined;
 				emit();

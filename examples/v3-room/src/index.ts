@@ -160,6 +160,7 @@ export {
 	type V3RoomEphemeralRebindEvent,
 	type V3RoomEphemeralRoom,
 } from "./ephemeral.js";
+export { closeV3RoomOwners, createV3RoomShutdown, createV3RoomWorkerShutdown } from "./shutdown.js";
 export { requestBrowserVoterPersistence } from "@ts-drp/storage-browser/seal-signing";
 export { forwardV3RoomWorkerObservation } from "./worker-observation.js";
 export {

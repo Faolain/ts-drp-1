@@ -4,7 +4,7 @@
  */
 import { acquireBrowserIdentity } from "@ts-drp/example-browser-network";
 import { createModularBrowserNetwork } from "@ts-drp/example-browser-network/session";
-import { v3RoomNoDirectConnectionNotice } from "@ts-drp/example-v3-room";
+import { createV3RoomShutdown, v3RoomNoDirectConnectionNotice } from "@ts-drp/example-v3-room";
 import { DRPNode } from "@ts-drp/node";
 
 import { type ArenaTransportBridge, mountArenaPage } from "./arena-page";
@@ -68,11 +68,16 @@ export async function mainOnMainThread(): Promise<void> {
 			Promise.resolve(
 				(modular?.snapshot() as ArenaWorkerSessionSnapshot | undefined) ?? { peerId: node.networkNode.peerId }
 			),
-		close: async () => {
-			clearInterval(timer);
-			await arena.close();
-			await (modular ?? node).stop();
-		},
+		close: createV3RoomShutdown(
+			() => {
+				clearInterval(timer);
+				return arena.close();
+			},
+			async () => {
+				await (modular ?? node).stop();
+				identity.release();
+			}
+		),
 		sendEphemeral: (input) => {
 			if (input.recipients !== undefined) {
 				void arena.ephemeralManager.publishEphemeralTo(input.recipients, {
@@ -115,7 +120,7 @@ export async function mainOnMainThread(): Promise<void> {
 		"beforeunload",
 		() => {
 			unmount();
-			void bridge.close().catch(() => undefined);
+			void bridge.close().catch(() => console.error("Could not confirm the final save before leaving."));
 		},
 		{ once: true }
 	);
