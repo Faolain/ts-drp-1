@@ -13,12 +13,14 @@ from threading import Event, Lock, Thread
 import tempfile
 import time
 from contextlib import ExitStack
+from functools import lru_cache
 
 import msgspec
 from websockets.sync.server import serve
 from crimson.aim_schemes import AimScheme
 from crimson.modes.replay_playback_mode import ReplayPlaybackMode
 from crimson.movement_controls import MovementControlType
+from crimson.render.world import draw
 from crimson.replay import ReplayTick, load_replay_file
 from crimson.replay.checkpoints import load_checkpoints_file
 from crimson.replay.driver.prepare import ReplayPreparation, prepare_replay
@@ -51,6 +53,20 @@ def controls(action, x, y):
         turn_left_down=False, turn_right_down=False,
         aim=Vec2(x, y), fire_down=action == "fire", fire_pressed=action == "fire",
     )
+
+
+def cache_sprite_colours(stack):
+    # The pinned renderer recomputes the same f32 blends and byte conversions
+    # for every active creature on every draw. Cache only its pure render helpers.
+    # RGBA is frozen and the resulting Raylib Color is passed by value.
+    for helper in (
+        draw.creature_render_tint,
+        draw.creature_color_to_rl,
+        draw.creature_shadow_alpha,
+        draw.creature_color_byte,
+    ):
+        stack.callback(setattr, draw, helper.__name__, helper)
+        setattr(draw, helper.__name__, lru_cache(maxsize=512)(helper))
 
 
 class Client:
@@ -87,6 +103,7 @@ class Client:
             raise RuntimeError("Graphical test requires silent playback")
         self.write("window", WIDTH, HEIGHT, len(textures.textures), False)
 
+        cache_sprite_colours(stack)
         self.mode = ReplayPlaybackMode(
             ViewContext(assets_dir=assets), replay=self.replay, config=cfg, console=console,
             audio=None, plays_music=False,
