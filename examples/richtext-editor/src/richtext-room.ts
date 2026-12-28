@@ -575,6 +575,7 @@ export function createRichTextRoom(
 			.hydrate()
 			.catch((error: unknown) => console.warn("Rich-text archive hydration deferred after read error", error));
 		let opened: V3RoomSession<RichTextRoomProjection> | undefined;
+		let openingMigration: V3RoomHostMigrationController | undefined;
 		let headToClose: BrowserRoomHeadAuthority | undefined;
 		try {
 			const separator = selectedDocId.indexOf(":");
@@ -598,6 +599,20 @@ export function createRichTextRoom(
 			if (closeRequested) throw new Error("richtext room closed during open");
 
 			const application = createRichTextRoomApplication(bootstrapMembers, creatorPeerId, creatorAuthor);
+
+			// Subscribe before joining the room. Start discovery only once the room is bound.
+			openingMigration = openV3RoomHostMigration({
+				browserCustody: {
+					custodyMode: "fate-shared-webcrypto",
+					correlatedEvictionTrustLabel: "Browser quorum · simultaneous eviction may stall the room",
+				},
+				epochCloserPresent: () => delivery?.creatorReachable() ?? true,
+				isCreator,
+				node,
+				objectId: selectedDocId,
+				onStateChange: () => emit(),
+				roomPeers: () => room?.connectedPeers() ?? [],
+			});
 
 			const successorDeliveryHooks = ephemeralManager.wrapSuccessorDeliveryHooks({
 				onError: (error) => console.warn("Rich-text successor delivery error; retrying", error),
@@ -755,18 +770,8 @@ export function createRichTextRoom(
 				recordEpochTransition(adopted.epoch);
 			});
 
-			hostMigration = openV3RoomHostMigration({
-				browserCustody: {
-					custodyMode: "fate-shared-webcrypto",
-					correlatedEvictionTrustLabel: "Browser quorum · simultaneous eviction may stall the room",
-				},
-				epochCloserPresent: () => delivery?.creatorReachable() ?? true,
-				isCreator,
-				node,
-				objectId: selectedDocId,
-				onStateChange: () => emit(),
-				roomPeers: () => room?.connectedPeers() ?? [],
-			});
+			hostMigration = openingMigration;
+			openingMigration = undefined;
 			await hostMigration.start();
 
 			if (operation === "create") {
@@ -778,6 +783,7 @@ export function createRichTextRoom(
 		} catch (error) {
 			stopRoomAdopted?.();
 			stopRoomAdopted = undefined;
+			await openingMigration?.close().catch(() => undefined);
 			await hostMigration?.close().catch(() => undefined);
 			hostMigration = undefined;
 			rollover?.close();
