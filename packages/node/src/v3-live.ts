@@ -205,6 +205,7 @@ import {
 	type GenerationId,
 	type GenerationRecord,
 	type GenerationRef,
+	isStorageFullError,
 	type NativeReadReservation,
 	parseGenerationId,
 	parseHeadRevision,
@@ -38900,8 +38901,22 @@ export async function deactivateV3LivePlaneJoined(handle: V3PlaneHandle): Promis
 	for (const outcome of await Promise.allSettled(joined))
 		if (outcome.status === "rejected") failures.push(outcome.reason);
 	if (typeof hasPendingWriteBehindWork === "function" && hasPendingWriteBehindWork(registration)) {
-		await flushWriteBehindPrefix(registration).catch(() => undefined);
+		try {
+			await flushWriteBehindPrefix(registration);
+		} catch (error) {
+			// These signed rows may only exist in memory. Report the failed save
+			// after releasing every owner, without passing native details to callers.
+			const message = "v3 room could not confirm the final save";
+			let full = false;
+			try {
+				full = isStorageFullError(error);
+			} catch {
+				// Even an unreadable store error cannot prevent releasing the writer.
+			}
+			failures.push(full ? new DOMException(message, "QuotaExceededError") : new TypeError(message));
+		}
 	}
+	// An unmarked publication is already durable and can be sent again on reopen.
 	if (typeof flushLiveNodeRoomPublishedMarks === "function") {
 		await flushLiveNodeRoomPublishedMarks(registration.issuanceStore).catch(() => undefined);
 	}
