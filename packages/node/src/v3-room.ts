@@ -1240,6 +1240,8 @@ export interface V3RoomSession<Projection extends V3RoomProjectionAuthority = V3
 	installCreatorSuccessor(input: V3RoomCreatorSuccessorInstallRequest): Promise<void>;
 	promoteCreatorCheckpoint(input: Readonly<{ closedEpoch: number }>): Promise<void>;
 	authority(): V3RoomSuccessorAuthority | null;
+	/** Stops this session and its migration target. A failed final save or cleanup
+	 * rejects after teardown. Repeated calls join the same terminal result. */
 	close(): Promise<void>;
 	/** Flushes any unsaved local write-behind rows to durable storage before returning. */
 	flushWriteBehind?(): Promise<void>;
@@ -13635,8 +13637,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		revokeTransport();
 		cancelRedirectCreation();
 		const task = (async (): Promise<void> => {
-			let primaryFailure: unknown;
-			let primaryFailed = false;
+			const failures: unknown[] = [];
 			try {
 				await creatorSuccessorAdoptionTask?.catch(() => undefined);
 				await rebasePromise.catch(() => undefined);
@@ -13645,18 +13646,26 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				await migrationCompletionBarrier;
 				await drainPendingIssues();
 			} catch (error) {
-				primaryFailed = true;
-				primaryFailure = error;
+				failures.push(error);
 			}
 			const redirect = redirectPromise === undefined ? redirectedSession : await redirectPromise.catch(() => undefined);
-			await redirect?.close().catch(() => undefined);
+			// The target owns writes accepted after migration and must finish before
+			// its source stores close. A failed target cannot skip source teardown.
+			try {
+				await redirect?.close();
+			} catch (error) {
+				failures.push(error);
+			}
 			try {
 				await shutdown();
-			} catch (cleanupFailure) {
-				if (primaryFailed) throw combineFailures(primaryFailure, cleanupFailure);
-				throw cleanupFailure;
+			} catch (error) {
+				failures.push(error);
 			}
-			if (primaryFailed) throw primaryFailure;
+			if (failures.length === 1) throw failures[0];
+			if (failures.length > 1) {
+				const primary = failures[0];
+				throw new AggregateError(failures, primary instanceof Error ? primary.message : String(primary));
+			}
 		})();
 		sessionCloseTask = task;
 		return task;
