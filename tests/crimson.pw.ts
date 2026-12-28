@@ -30,6 +30,8 @@ test("Crimson co-op inputs stay playable through WebRTC room rollovers", async (
 	const long = rounds === 25;
 	if (long) test.setTimeout(1200000);
 	const shared = process.env.CRIMSON_SPLIT !== "1";
+	if (process.env.CRIMSON_NATURAL === "1" && process.env.CRIMSON_FRESH !== "1")
+		throw new Error("Natural rollover requires fresh inputs");
 	const original = crimson("inputs");
 	expect(original.length).toBe(2 * ticks * width);
 	if (process.env.CRIMSON_REMOTE_SIMULATOR && long) throw new Error("Remote mode requires one short match");
