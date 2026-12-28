@@ -78,7 +78,7 @@ it.each(["rejected", "reset"])("keeps the paired outbound writable on a %s repla
 		await vi.waitFor(() => expect(old.outbound.send).toHaveBeenCalled());
 		const original = router.streamsOutbound.get(String(remotePeer));
 		const failed = await link(
-			failure === "rejected" ? () => Promise.reject(new Error("negotiation failed")) : undefined
+			failure === "rejected" ? (): Promise<void> => Promise.reject(new Error("negotiation failed")) : undefined
 		);
 		if (failure === "reset") failed.outbound.abort(new Error("reset before negotiation returned"));
 		router.onIncomingStream(failed.inbound, failed.connection);
