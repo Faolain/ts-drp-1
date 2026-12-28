@@ -10,7 +10,7 @@ afterEach(async () => {
 });
 
 it("refreshes creator readiness from a signed fence inside a live reservation", async () => {
-	const parameters = { authorSequenceBlocks: 1, maxEpochVertices: 8192 };
+	const parameters = { authorSequenceBlocks: 1, maxEpochVertices: 8192 } as const;
 	const fixture = await readinessHoldRoom({ parameters, storageLayout: "room-database", scheduledLull: false });
 	const { room } = await fixture.open(0);
 	const own = {
