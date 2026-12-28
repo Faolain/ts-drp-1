@@ -1,4 +1,4 @@
-import { ControlStream, maxFrames, width } from "./crimson-controls";
+import { ControlStream, width } from "./crimson-controls";
 import type { ArenaTransportBridge } from "../src/arena-page";
 import { mainWithRoomWorker } from "../src/arena-worker-page";
 
@@ -26,7 +26,10 @@ declare global {
 	interface Window {
 		coop: Probe;
 		crimsonGesture(control: string, x: number, y: number): Promise<{ dy: number; shots: number }>;
-		advanceCrimson(first: number, bytes: number[]): Promise<{ count: number; hp: number[] }>;
+		connectCrimson(
+			ack: (count: number, health: number[]) => void,
+			fail: (reason: string) => void
+		): (first: number, bytes: number[]) => void;
 	}
 }
 
@@ -51,38 +54,34 @@ async function play(
 	window.coop.timing = { captured, arrived, ready };
 	const output = document.querySelector("output") as HTMLOutputElement;
 	let fault = "";
-	let simulated = 0;
-	let advancing = false;
 	let health: number[] = [];
-	// Never run ahead of either player's controls. Drain any waiting prefix in a single
-	// request after a stalled frame. Each engine checks each intermediate state as well.
+	const send = window.connectCrimson(
+		(count, hp) => {
+			if (!Array.isArray(hp) || hp.length !== 2) throw new Error("Unexpected simulation state");
+			stream.confirm(count);
+			health = hp;
+			pump();
+		},
+		(reason) => {
+			if (stream.presented < ticks) fault = reason + " at tick " + stream.presented;
+		}
+	);
+
+	// Send the next complete pair during the previous draw, without predicting inputs.
+	// The entire unacknowledged window fits in one control packet.
 	function pump(): void {
-		if (advancing || fault) return;
-		let end = simulated;
-		// Bound each simulator request to one packet of inputs even after a long pause.
-		const limit = Math.min(simulated + maxFrames, captured.length);
-		while (end < limit && arrived[end] !== undefined) end++;
-		if (end === simulated) return;
+		if (fault) return;
+		const next = stream.takeReady();
+		if (!next) return;
+		const { first, end } = next;
 		const bytes = [];
-		for (let i = simulated; i < end; i++) {
+		for (let i = first; i < end; i++) {
 			const mine = local.subarray(i * width, (i + 1) * width);
 			const theirs = controls.subarray(i * width, (i + 1) * width);
 			if (seat === 0) bytes.push(...mine, ...theirs);
 			else bytes.push(...theirs, ...mine);
 		}
-		advancing = true;
-		void window
-			.advanceCrimson(simulated, bytes)
-			.then(({ count, hp }) => {
-				if (count !== end || hp.length !== 2) throw new Error("Unexpected simulation state");
-				health = hp;
-				simulated = count;
-				advancing = false;
-				pump();
-			})
-			.catch((error: unknown) => {
-				fault = String(error);
-			});
+		send(first, bytes);
 	}
 
 	const stop = bridge.subscribeEphemeral(({ payload, key }) => {
@@ -100,7 +99,7 @@ async function play(
 	let raf = 0;
 	const draw = (): void => {
 		const at = now();
-		while (ready.length < simulated) ready.push(at);
+		while (ready.length < stream.presented) ready.push(at);
 		if (ready.length) {
 			const aimY = view.getFloat32((ready.length - 1) * width + 12, true);
 			window.coop.lastAimRow = Math.max(0, Math.min(23, Math.floor(aimY / 32)));

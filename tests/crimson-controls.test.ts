@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 
 import { latency } from "./fixtures/crimson/driver.js";
-import { ControlStream, width } from "../examples/threejs-arena/e2e/crimson-controls.js";
+import { ControlStream, maxFrames, width } from "../examples/threejs-arena/e2e/crimson-controls.js";
 
 it("repairs a long blackout and a lost final packet, keeping original arrival times", () => {
 	const a = new ControlStream(160),
@@ -75,4 +75,50 @@ it("preserves 25 recordings of typed input views through reordering and bounded 
 it("compares nearest-rank latency to the exact budget before rounding", () => {
 	const samples = [...Array<number>(94).fill(12), ...Array<number>(4).fill(50.01), 100.01, 200.01];
 	expect(latency(samples)).toEqual({ p50: 12, p95: 50.01, p99: 100.01, max: 200.01 });
+});
+
+it("pipelines paired inputs without waiting for each draw and bounds a slow renderer", () => {
+	const ticks = maxFrames + 4;
+	const local = new ControlStream(ticks);
+	const peer = new ControlStream(ticks);
+	const frame = new Uint8Array(width);
+	for (let i = 0; i < ticks; i++) {
+		peer.capture(frame);
+		local.receive(peer.packet(), i);
+
+		if (i === 0) expect(local.takeReady()).toBeUndefined();
+		local.capture(frame);
+		if (i === 1) expect(local.takeReady()).toEqual({ first: 0, end: 2 });
+		peer.receive(local.packet(), i);
+	}
+	expect(local.takeReady()).toEqual({ first: 2, end: maxFrames });
+	expect(local.presented).toBe(0);
+	expect(local.takeReady()).toBeUndefined();
+	expect(() => local.confirm(1)).toThrow("Unexpected simulation state");
+	expect(() => local.confirm(ticks)).toThrow("Unexpected simulation state");
+	local.confirm(2);
+	expect(local.takeReady()).toEqual({ first: maxFrames, end: maxFrames + 2 });
+	expect(local.takeReady()).toBeUndefined();
+	local.confirm(maxFrames);
+	expect(local.presented).toBe(maxFrames);
+	expect(() => local.confirm(2)).toThrow("Unexpected simulation state");
+	expect(local.takeReady()).toEqual({ first: maxFrames + 2, end: ticks });
+	local.confirm(ticks);
+	expect(local.presented).toBe(ticks);
+	expect(local.takeReady()).toBeUndefined();
+});
+
+it("keeps a hole in the remote stream out of the renderer until repaired", () => {
+	const local = new ControlStream(2);
+	const peer = new ControlStream(2);
+	const frame = new Uint8Array(width);
+	for (let i = 0; i < 2; i++) local.capture(frame);
+	peer.capture(frame);
+	const first = peer.packet();
+	const later = first.slice();
+	new DataView(later.buffer).setUint32(0, 1, true);
+	local.receive(later, 2);
+	expect(local.takeReady()).toBeUndefined();
+	local.receive(first, 3);
+	expect(local.takeReady()).toEqual({ first: 0, end: 2 });
 });
