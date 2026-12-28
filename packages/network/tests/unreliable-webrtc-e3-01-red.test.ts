@@ -1160,8 +1160,8 @@ it("E3-01 RED exposes the missing authenticated unreliable WebRTC owner", () => 
 describe.skipIf(!ownerExists)("E3-01 authenticated unreliable WebRTC", () => {
 	it("adapts the exact authenticated libp2p connection and signaling stream", async () => {
 		const module = await loadOwnerModule();
-		const outboundStream = Object.freeze(Object.assign(new EventTarget(), { id: "outbound-stream", status: "open" }));
-		const inboundStream = Object.freeze(Object.assign(new EventTarget(), { id: "inbound-stream", status: "open" }));
+		const outboundStream = Object.assign(new EventTarget(), { id: "outbound-stream", status: "open" });
+		const inboundStream = Object.assign(new EventTarget(), { id: "inbound-stream", status: "open" });
 		let closeListener: (() => void) | undefined;
 		let incoming: ((input: IncomingSignalingStream) => Promise<void>) | undefined;
 		const newStream = vi.fn<(protocol: string, options?: Readonly<{ signal?: AbortSignal }>) => Promise<unknown>>(() =>
