@@ -1,0 +1,139 @@
+candidate/cand-fresh1 0 event_to_present [23.99, 40.77, 41.96, 42.05] scheduled_browser [19.9, 31.8, 44.6, 66.4]
+candidate/cand-fresh1 1 event_to_present [24.6, 40.96, 42.27, 42.58] scheduled_browser [19.6, 32.0, 44.6, 70.3]
+candidate/cand-fresh5 0 event_to_present [28.8, 42.53, 46.75, 50.01] scheduled_browser [23.6, 36.8, 47.3, 67.8]
+candidate/cand-fresh5 1 event_to_present [28.32, 41.73, 43.4, 48.08] scheduled_browser [23.2, 35.9, 47.1, 67.7]
+contended/root-g1 0 event_to_present [56.78, 96.52, 118.28, 118.94] scheduled_browser [53.7, 87.1, 116.2, 204.2]
+contended/root-g1 1 event_to_present [56.96, 84.54, 117.54, 152.11] scheduled_browser [53.0, 88.6, 132.9, 196.8]
+contended/root-g5 0 event_to_present [50.76, 115.7, 130.59, 150.44] scheduled_browser [52.8, 109.8, 143.3, 168.7]
+contended/root-g5 1 event_to_present [54.01, 120.5, 127.8, 148.39] scheduled_browser [53.6, 111.7, 155.3, 248.4]
+cpu/cpu-a4-2 0 event_to_present [27.58, 45.42, 56.49, 57.42] scheduled_browser [21.8, 40.5, 59.1, 125.0]
+cpu/cpu-a4-2 1 event_to_present [27.58, 43.0, 51.96, 52.86] scheduled_browser [21.6, 39.9, 54.0, 71.0]
+cpu/cpu-a4-4 0 event_to_present [27.63, 50.61, 57.5, 58.82] scheduled_browser [24.2, 51.8, 71.4, 145.7]
+cpu/cpu-a4-4 1 event_to_present [28.04, 48.84, 67.98, 69.18] scheduled_browser [24.1, 51.7, 75.7, 145.0]
+cpu/cpu-a6-2 0 event_to_present [25.05, 42.91, 44.71, 44.88] scheduled_browser [21.5, 36.0, 45.5, 67.1]
+cpu/cpu-a6-2 1 event_to_present [25.23, 43.64, 45.98, 46.24] scheduled_browser [21.1, 36.2, 45.6, 67.0]
+cpu/cpu-a6-4 0 event_to_present [25.34, 37.02, 40.55, 46.28] scheduled_browser [19.9, 31.3, 38.8, 64.1]
+cpu/cpu-a6-4 1 event_to_present [26.94, 37.07, 38.32, 48.89] scheduled_browser [19.9, 31.9, 38.7, 64.4]
+cpu/cpu-a8-4 0 event_to_present [25.58, 43.09, 46.37, 46.56] scheduled_browser [20.9, 34.6, 43.5, 69.4]
+cpu/cpu-a8-4 1 event_to_present [25.18, 42.14, 44.32, 45.56] scheduled_browser [20.9, 35.9, 44.4, 58.0]
+cpu/cpu-b4-2 0 event_to_present [25.66, 43.88, 48.09, 58.26] scheduled_browser [21.4, 41.3, 55.4, 87.4]
+cpu/cpu-b4-2 1 event_to_present [26.6, 39.44, 50.39, 52.39] scheduled_browser [21.2, 41.1, 53.3, 75.5]
+cpu/cpu-b4-4 0 event_to_present [25.06, 37.04, 45.84, 49.27] scheduled_browser [20.1, 35.4, 46.8, 57.2]
+cpu/cpu-b4-4 1 event_to_present [25.55, 41.83, 45.27, 48.19] scheduled_browser [20.2, 35.4, 46.4, 62.4]
+cpu/cpu-b6-2 0 event_to_present [25.79, 44.69, 46.45, 46.81] scheduled_browser [21.0, 33.7, 44.2, 61.7]
+cpu/cpu-b6-2 1 event_to_present [25.13, 44.7, 46.18, 47.23] scheduled_browser [21.4, 33.8, 43.7, 50.3]
+cpu/cpu-b6-4 0 event_to_present [22.8, 35.73, 41.23, 42.83] scheduled_browser [18.0, 29.3, 37.0, 48.5]
+cpu/cpu-b6-4 1 event_to_present [22.56, 33.46, 41.97, 43.27] scheduled_browser [18.2, 29.1, 36.5, 48.8]
+diag-normal/diag-normal 0 event_to_present [25.26, 43.75, 46.14, 47.5] scheduled_browser [21.0, 34.4, 45.8, 48.6]
+diag-normal/diag-normal 1 event_to_present [26.97, 44.45, 47.04, 47.44] scheduled_browser [21.0, 34.8, 46.1, 56.8]
+post/post-fresh1 0 event_to_present [25.35, 36.22, 39.42, 41.52] scheduled_browser [19.1, 29.9, 38.7, 50.9]
+post/post-fresh1 1 event_to_present [24.98, 35.7, 39.54, 43.81] scheduled_browser [19.0, 30.0, 38.9, 46.1]
+post/post-fresh10 0 event_to_present [33.34, 44.43, 51.38, 53.58] scheduled_browser [29.9, 46.4, 55.0, 66.1]
+post/post-fresh10 1 event_to_present [33.84, 43.26, 46.17, 46.6] scheduled_browser [29.7, 44.5, 55.1, 68.0]
+post/post-fresh20 0 event_to_present [42.6, 49.16, 51.47, 52.04] scheduled_browser [39.1, 49.7, 59.2, 71.5]
+post/post-fresh20 1 event_to_present [42.51, 48.74, 51.72, 57.55] scheduled_browser [39.0, 49.7, 59.2, 72.5]
+post/post-fresh5 0 event_to_present [27.66, 39.14, 46.27, 47.36] scheduled_browser [22.7, 44.0, 54.0, 68.3]
+post/post-fresh5 1 event_to_present [27.52, 42.42, 46.25, 51.27] scheduled_browser [23.1, 42.3, 53.0, 69.0]
+rt/rt-1 0 event_to_present [44.08, 82.95, 105.26, 112.41] scheduled_browser [41.9, 78.9, 100.3, 122.1]
+rt/rt-1 1 event_to_present [42.53, 77.75, 116.16, 116.78] scheduled_browser [42.4, 81.5, 106.8, 132.0]
+rt/rt-10 0 event_to_present [65.34, 130.54, 191.63, 208.13] scheduled_browser [68.6, 133.4, 172.7, 222.3]
+rt/rt-10 1 event_to_present [66.48, 137.1, 153.9, 154.02] scheduled_browser [69.3, 133.5, 160.3, 192.8]
+rt/rt-20 0 event_to_present [77.59, 103.84, 122.34, 131.74] scheduled_browser [77.9, 114.1, 132.5, 176.6]
+rt/rt-20 1 event_to_present [77.65, 111.35, 120.67, 132.5] scheduled_browser [78, 111.8, 129.3, 149.1]
+rt/rt-5 0 event_to_present [52.27, 94.98, 107.54, 114.69] scheduled_browser [55.1, 88.8, 110.6, 142]
+rt/rt-5 1 event_to_present [56.92, 92.34, 97.81, 103.63] scheduled_browser [55, 90.6, 107.7, 134.5]
+rt/rt-repeat-1 0 event_to_present [65.13, 111.01, 135.11, 138.74] scheduled_browser [63.8, 112.9, 140.5, 199.5]
+rt/rt-repeat-1 1 event_to_present [63.01, 123.25, 142.14, 148.97] scheduled_browser [62.5, 118.1, 148.7, 172.6]
+rt/rt-repeat-5 0 event_to_present [80.76, 140.06, 162.18, 171.59] scheduled_browser [78.3, 153.7, 196.9, 266.5]
+rt/rt-repeat-5 1 event_to_present [77.91, 173.26, 202.75, 211.16] scheduled_browser [78.8, 152.0, 189.7, 220.3]
+candidate/cand-vmstat.log CPU steal mean, max 0.88 9
+cpu/cpu-a4-2-vmstat.log CPU steal mean, max 0 0
+cpu/cpu-a4-4-vmstat.log CPU steal mean, max 0.1 3
+cpu/cpu-a6-2-vmstat.log CPU steal mean, max 0.01 1
+cpu/cpu-a6-4-vmstat.log CPU steal mean, max 0.16 4
+cpu/cpu-a8-4-vmstat.log CPU steal mean, max 0.09 1
+cpu/cpu-b4-2-vmstat.log CPU steal mean, max 0 0
+cpu/cpu-b4-4-vmstat.log CPU steal mean, max 0 0
+cpu/cpu-b6-2-vmstat.log CPU steal mean, max 0.06 1
+cpu/cpu-b6-4-vmstat.log CPU steal mean, max 0 0
+cpu/cpu-b8-4-vmstat.log CPU steal mean, max 0.28 2
+post/post-vmstat.log CPU steal mean, max 0.34 4
+rt/rt-vmstat.log CPU steal mean, max 26.03 47
+contended/root-long/input-timing.json {"seats": [{"seat": 0, "p95_p99_max": [31.9, 42.9, 107.4], "worst_tick": 48296}, {"seat": 1, "p95_p99_max": [31.9, 43.0, 108.7], "worst_tick": 46950}], "failed_matches": [], "confirmed": 287, "last_ms": 854311.4, "max_start_lag_ms": 71707.2, "edit_to_both_ms": [4027.5, 4888.3, 5563.3]}
+candidate/cand-25/input-timing.json {"seats": [{"seat": 0, "p95_p99_max": [30.2, 34.6, 57.3], "worst_tick": 14348}, {"seat": 1, "p95_p99_max": [30.1, 34.4, 66.8], "worst_tick": 24279}], "failed_matches": [], "confirmed": 300, "last_ms": 780758.7, "max_start_lag_ms": 8013.8, "edit_to_both_ms": [1108.6, 1417.7, 10611.1]}
+install/fast-input-timing.json {"seats": [{"seat": 0, "p95_p99_max": [21.9, 25.3, 62.7], "worst_tick": 25404}, {"seat": 1, "p95_p99_max": [22.1, 25.6, 70.3], "worst_tick": 25405}], "failed_matches": [], "confirmed": 300, "last_ms": 780641.7, "max_start_lag_ms": 8.4, "edit_to_both_ms": [1137.0, 1715.4, 2031.2]}
+install/integrated-input-timing.json {"seats": [{"seat": 0, "p95_p99_max": [22.8, 28.4, 558.4], "worst_tick": 1746}, {"seat": 1, "p95_p99_max": [22.9, 28.3, 574.8], "worst_tick": 1745}], "failed_matches": [1], "confirmed": 300, "last_ms": 780466.4, "max_start_lag_ms": 8044.1, "edit_to_both_ms": [1300.2, 2459.4, 10637.5]}
+post/post-25/input-timing.json {"seats": [{"seat": 0, "p95_p99_max": [28.7, 31.8, 48.8], "worst_tick": 14350}, {"seat": 1, "p95_p99_max": [28.8, 31.9, 51.6], "worst_tick": 12225}], "failed_matches": [], "confirmed": 300, "last_ms": 780968.8, "max_start_lag_ms": 8.2, "edit_to_both_ms": [859.7, 982.1, 1074.1]}
+candidate/cand-25/input-timing.json [{"seat": 0, "native": {"p95_p99_max": [17.27, 22.17, 43.33], "failed": []}, "browser": {"p95_p99_max": [30.2, 34.6, 57.3], "failed": []}}, {"seat": 1, "native": {"p95_p99_max": [17.27, 21.77, 50.07], "failed": []}, "browser": {"p95_p99_max": [30.1, 34.4, 66.8], "failed": []}}]
+post/post-25/input-timing.json [{"seat": 0, "native": {"p95_p99_max": [15.47, 18.68, 34.15], "failed": []}, "browser": {"p95_p99_max": [28.7, 31.8, 48.8], "failed": []}}, {"seat": 1, "native": {"p95_p99_max": [15.52, 18.83, 35.69], "failed": []}, "browser": {"p95_p99_max": [28.8, 31.9, 51.6], "failed": []}}]
+baseline/chromium-chat-worker-summary.json True playMs 30849
+failures []
+conservation {'rule': 'every message either page sent is shown exactly once on both pages', 'observations': {'creator': {'issued': 53, 'local': 53, 'remote': 53}, 'member': {'issued': 63, 'local': 63, 'remote': 63}}, 'onCreatorPage': {'creatorMessages': 53, 'memberMessages': 63}, 'onMemberPage': {'creatorMessages': 53, 'memberMessages': 63}, 'missingOnCreator': [], 'missingOnMember': [], 'duplicated': [], 'passed': True}
+stage durations [mean, p50, p95, max]
+[('creator:creator-seal', 405, 410, 647, 647), ('creator:creator-publish', 2, 3, 3.099853515625, 3), ('creator:creator-adopt', 455, 460, 534.599853515625, 535), ('member:member-install', 685, 800, 918.800048828125, 919)]
+role durations [mean, p50, p95, max]
+enterToOwnRenderMs [('creator', 292, 140, 1000, 1085), ('member', 177, 58, 800, 908)]
+enterToOtherPageRenderMs [('creatorMessagesOnMember', 385, 270, 1100, 1117), ('memberMessagesOnCreator', 878, 900, 1800, 1882)]
+per-window worst local render [('member', 628, 800, 907.800048828125, 908), ('creator', 777, 800, 1085.199951171875, 1085)]
+worst member issue windows [{'successorEpoch': 11, 'creatorMs': 899, 'sealMs': 409, 'installEndAfterSealMs': 1453, 'worstCreatorIssueMs': 877, 'worstMemberIssueMs': 908}, {'successorEpoch': 8, 'creatorMs': 916, 'sealMs': 406, 'installEndAfterSealMs': 1425, 'worstCreatorIssueMs': 1009, 'worstMemberIssueMs': 808}, {'successorEpoch': 9, 'creatorMs': 872, 'sealMs': 371, 'installEndAfterSealMs': 1470, 'worstCreatorIssueMs': 961, 'worstMemberIssueMs': 762}, {'successorEpoch': 12, 'creatorMs': 831, 'sealMs': 413, 'installEndAfterSealMs': 1392, 'worstCreatorIssueMs': 805, 'worstMemberIssueMs': 752}]
+creator-seal observed 12 exact 1 to target True
+member-install observed 12 exact 1 to target True
+dropped [('creator', {'frames': 0, 'longTasks': 0, 'stalls': 0, 'stages': 0, 'keydowns': 0, 'observations': 0}), ('member', {'frames': 0, 'longTasks': 0, 'stalls': 0, 'stages': 0, 'keydowns': 0, 'observations': 0})]
+baseline2/chromium-chat-worker-summary.json True playMs 44366
+failures []
+conservation {'rule': 'every message either page sent is shown exactly once on both pages', 'observations': {'creator': {'issued': 48, 'local': 48, 'remote': 48}, 'member': {'issued': 66, 'local': 66, 'remote': 66}}, 'onCreatorPage': {'creatorMessages': 48, 'memberMessages': 66}, 'onMemberPage': {'creatorMessages': 48, 'memberMessages': 66}, 'missingOnCreator': [], 'missingOnMember': [], 'duplicated': [], 'passed': True}
+stage durations [mean, p50, p95, max]
+[('creator:creator-seal', 642, 600, 1424.900146484375, 1425), ('creator:creator-publish', 3, 3, 3.800048828125, 4), ('creator:creator-adopt', 694, 700, 970.300048828125, 970), ('member:member-install', 1231, 1200, 1961.10009765625, 1961)]
+role durations [mean, p50, p95, max]
+enterToOwnRenderMs [('creator', 521, 330, 1600, 2503), ('member', 376, 120, 1600, 2478)]
+enterToOtherPageRenderMs [('creatorMessagesOnMember', 707, 600, 1700, 2742), ('memberMessagesOnCreator', 2053, 2300, 3900, 4238)]
+per-window worst local render [('member', 1413, 1500, 2477.699951171875, 2478), ('creator', 1209, 1000, 2503.10009765625, 2503)]
+worst member issue windows [{'successorEpoch': 12, 'creatorMs': 1747, 'sealMs': 824, 'installEndAfterSealMs': 3129, 'worstCreatorIssueMs': 1755, 'worstMemberIssueMs': 2478}, {'successorEpoch': 10, 'creatorMs': 2404, 'sealMs': 1425, 'installEndAfterSealMs': 3683, 'worstCreatorIssueMs': 2503, 'worstMemberIssueMs': 2368}, {'successorEpoch': 11, 'creatorMs': 1496, 'sealMs': 678, 'installEndAfterSealMs': 2559, 'worstCreatorIssueMs': 1541, 'worstMemberIssueMs': 1800}, {'successorEpoch': 5, 'creatorMs': 1260, 'sealMs': 484, 'installEndAfterSealMs': 1921, 'worstCreatorIssueMs': 1058, 'worstMemberIssueMs': 1599}]
+creator-seal observed 12 exact 1 to target True
+member-install observed 12 exact 1 to target True
+dropped [('creator', {'frames': 0, 'longTasks': 0, 'stalls': 0, 'stages': 0, 'keydowns': 0, 'observations': 0}), ('member', {'frames': 0, 'longTasks': 0, 'stalls': 0, 'stages': 0, 'keydowns': 0, 'observations': 0})]
+full/chromium-chat-worker-summary.json True playMs 1150999
+failures []
+conservation {'rule': 'every message either page sent is shown exactly once on both pages', 'observations': {'creator': {'issued': 1022, 'local': 1022, 'remote': 1022}, 'member': {'issued': 1950, 'local': 1950, 'remote': 1950}}, 'onCreatorPage': {'creatorMessages': 672, 'memberMessages': 1328}, 'onMemberPage': {'creatorMessages': 672, 'memberMessages': 1328}, 'missingOnCreator': [], 'missingOnMember': [], 'duplicated': [], 'passed': True}
+stage durations [mean, p50, p95, max]
+[('creator:creator-seal', 760, 700, 1400, 2033), ('creator:creator-publish', 3, 3, 5, 10), ('creator:creator-adopt', 628, 700, 900, 1197), ('member:member-install', 1236, 1300, 1700, 2390)]
+role durations [mean, p50, p95, max]
+enterToOwnRenderMs [('creator', 574, 440, 1400, 2759), ('member', 357, 120, 1700, 4061)]
+enterToOtherPageRenderMs [('creatorMessagesOnMember', 833, 900, 1600, 2914), ('memberMessagesOnCreator', 1893, 2000, 3700, 6245)]
+per-window worst local render [('member', 1492, 1400, 2700, 4061), ('creator', 1114, 1100, 1600, 2759)]
+worst member issue windows [{'successorEpoch': 248, 'creatorMs': 2456, 'sealMs': 1371, 'installEndAfterSealMs': 4188, 'worstCreatorIssueMs': 2759, 'worstMemberIssueMs': 4061}, {'successorEpoch': 249, 'creatorMs': 2416, 'sealMs': 1219, 'installEndAfterSealMs': 3770, 'worstCreatorIssueMs': 2396, 'worstMemberIssueMs': 3793}, {'successorEpoch': 168, 'creatorMs': 2325, 'sealMs': 1268, 'installEndAfterSealMs': 3749, 'worstCreatorIssueMs': 1874, 'worstMemberIssueMs': 3479}, {'successorEpoch': 252, 'creatorMs': 2630, 'sealMs': 1942, 'installEndAfterSealMs': 3621, 'worstCreatorIssueMs': 1563, 'worstMemberIssueMs': 3424}]
+creator-seal observed 300 exact 1 to target True
+member-install observed 300 exact 1 to target True
+dropped [('creator', {'frames': 0, 'longTasks': 0, 'stalls': 0, 'stages': 0, 'keydowns': 0, 'observations': 0}), ('member', {'frames': 0, 'longTasks': 0, 'stalls': 0, 'stages': 0, 'keydowns': 0, 'observations': 0})]
+steal, mean 2.2877251184834124 max 17.27
+page16/chromium-chat-worker-summary.json True playMs 28830
+failures []
+conservation {'rule': 'every message either page sent is shown exactly once on both pages', 'observations': {'creator': {'issued': 49, 'local': 49, 'remote': 49}, 'member': {'issued': 62, 'local': 62, 'remote': 62}}, 'onCreatorPage': {'creatorMessages': 49, 'memberMessages': 62}, 'onMemberPage': {'creatorMessages': 49, 'memberMessages': 62}, 'missingOnCreator': [], 'missingOnMember': [], 'duplicated': [], 'passed': True}
+stage durations [mean, p50, p95, max]
+[('creator:creator-seal', 388, 380, 518.400146484375, 518), ('creator:creator-publish', 2, 2, 3.10009765625, 3), ('creator:creator-adopt', 465, 430, 640.2001953125, 640), ('member:member-install', 650, 800, 838.39990234375, 838)]
+role durations [mean, p50, p95, max]
+enterToOwnRenderMs [('creator', 317, 180, 800, 848), ('member', 167, 57, 700, 864)]
+enterToOtherPageRenderMs [('creatorMessagesOnMember', 396, 280, 900, 945), ('memberMessagesOnCreator', 767, 600, 1600, 1742)]
+per-window worst local render [('member', 579, 700, 863.5, 864), ('creator', 714, 800, 847.60009765625, 848)]
+worst member issue windows [{'successorEpoch': 11, 'creatorMs': 951, 'sealMs': 442, 'installEndAfterSealMs': 1422, 'worstCreatorIssueMs': 709, 'worstMemberIssueMs': 864}, {'successorEpoch': 10, 'creatorMs': 919, 'sealMs': 371, 'installEndAfterSealMs': 1354, 'worstCreatorIssueMs': 618, 'worstMemberIssueMs': 685}, {'successorEpoch': 5, 'creatorMs': 1047, 'sealMs': 407, 'installEndAfterSealMs': 1396, 'worstCreatorIssueMs': 848, 'worstMemberIssueMs': 661}, {'successorEpoch': 6, 'creatorMs': 730, 'sealMs': 318, 'installEndAfterSealMs': 1089, 'worstCreatorIssueMs': 780, 'worstMemberIssueMs': 659}]
+creator-seal observed 12 exact 1 to target True
+member-install observed 12 exact 1 to target True
+dropped [('creator', {'frames': 0, 'longTasks': 0, 'stalls': 0, 'stages': 0, 'keydowns': 0, 'observations': 0}), ('member', {'frames': 0, 'longTasks': 0, 'stalls': 0, 'stages': 0, 'keydowns': 0, 'observations': 0})]
+trace/chromium-chat-worker-summary.json True playMs 28000
+failures []
+conservation {'rule': 'every message either page sent is shown exactly once on both pages', 'observations': {'creator': {'issued': 44, 'local': 44, 'remote': 44}, 'member': {'issued': 53, 'local': 53, 'remote': 53}}, 'onCreatorPage': {'creatorMessages': 44, 'memberMessages': 53}, 'onMemberPage': {'creatorMessages': 44, 'memberMessages': 53}, 'missingOnCreator': [], 'missingOnMember': [], 'duplicated': [], 'passed': True}
+stage durations [mean, p50, p95, max]
+[('creator:creator-seal', 483, 380, 1462.400146484375, 1462), ('creator:creator-publish', 2, 2, 4, 4), ('creator:creator-adopt', 538, 500, 855.5, 856), ('member:member-install', 786, 700, 1285.60009765625, 1286)]
+role durations [mean, p50, p95, max]
+enterToOwnRenderMs [('creator', 353, 130, 1200, 1722), ('member', 211, 71, 1100, 1331)]
+enterToOtherPageRenderMs [('creatorMessagesOnMember', 447, 250, 1400, 1831), ('memberMessagesOnCreator', 882, 490, 2300, 2600)]
+per-window worst local render [('member', 777, 900, 1330.7001953125, 1331), ('creator', 976, 1000, 1722.199951171875, 1722)]
+worst member issue windows [{'successorEpoch': 7, 'creatorMs': 1253, 'sealMs': 478, 'installEndAfterSealMs': 1976, 'worstCreatorIssueMs': 1254, 'worstMemberIssueMs': 1331}, {'successorEpoch': 6, 'creatorMs': 1153, 'sealMs': 298, 'installEndAfterSealMs': 1503, 'worstCreatorIssueMs': 1160, 'worstMemberIssueMs': 1091}, {'successorEpoch': 8, 'creatorMs': 1253, 'sealMs': 616, 'installEndAfterSealMs': 2018, 'worstCreatorIssueMs': 1138, 'worstMemberIssueMs': 1079}, {'successorEpoch': 10, 'creatorMs': 1848, 'sealMs': 1462, 'installEndAfterSealMs': 2609, 'worstCreatorIssueMs': 1722, 'worstMemberIssueMs': 1050}]
+creator-seal observed 10 exact 1 to target True
+member-install observed 10 exact 1 to target True
+dropped [('creator', {'frames': 0, 'longTasks': 0, 'stalls': 0, 'stages': 0, 'keydowns': 0, 'observations': 0}), ('member', {'frames': 0, 'longTasks': 0, 'stalls': 0, 'stages': 0, 'keydowns': 0, 'observations': 0})]
+fast/slow-events.log retry 9997 edit to install 10489 offer to install 10283
+fast/final-events.log retry 502 edit to install 1170 offer to install 877
+after injected failure [(2, 2, 450), (2, 2, 451)]
+Matching completed checkpoints before early stop 1988
+Forced viewer stop saved both input prefixes through tick 170

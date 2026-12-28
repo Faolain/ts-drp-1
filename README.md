@@ -18,3 +18,5 @@ See the final section of the report for the two Python commands to recompute the
 [Review of the 20 open PRs and instructions for reconstructing the final integration source](REVIEW.md)
 
 [Combined merge trial, short-run results and three checkpoint stalls](merge-check/README.md)
+
+[Follow-up on checkpoint stalls, fresh controls, 25-match comparisons and Chat](follow-up/README.md)
