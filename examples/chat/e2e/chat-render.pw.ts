@@ -105,10 +105,10 @@ test("a held send shows immediate progress without claiming a message or clearin
 		Reflect.set(window, "chatSends", sends);
 		const session: ChatPageRoom = {
 			presence: { sendEphemeral() {}, subscribeEphemeral: () => () => {} },
-			open: async () => ({ view, role: "writer" }),
-			loadOlderArchivePage: async () => "",
-			privacy: async () => "",
-			changeWriter: async () => false,
+			open: () => Promise.resolve({ view, role: "writer" }),
+			loadOlderArchivePage: () => Promise.resolve(""),
+			privacy: () => Promise.resolve(""),
+			changeWriter: () => Promise.resolve(false),
 			send: (text) =>
 				new Promise((resolve) => {
 					sends.push(text);
