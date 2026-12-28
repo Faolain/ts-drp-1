@@ -7400,7 +7400,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		return true;
 	};
 	let startupReplay: V3RoomAcceptedVertex[] | undefined;
-	const commitSuccessorProjection = async (): Promise<void> => {
+	const replaySuccessorProjection = async (): Promise<void> => {
 		if (startupReplay === undefined) throw new TypeError("v3 room successor replay is unavailable");
 		// Keep activation deliveries buffered while replayable application callbacks
 		// await. The authenticated base already contains every predecessor effect.
@@ -7424,6 +7424,20 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		carryCommitted(restaged, projection);
 		input.onProjection(projection);
 		presentationHook((overlay) => overlay.durableChanged());
+	};
+	// Reopen, recovery and live adoption install the authenticated base before consuming
+	// any buffered delivery. Keep the base check synchronous and outside the replay timer.
+	const commitSuccessorProjection = (
+		plane: RoomPlaneHandle,
+		authority: V3RoomSuccessorAuthority,
+		path: "adopt" | "reopen"
+	): Promise<void> => {
+		installSuccessorProjectionBase(plane, authority);
+		return path === "adopt" ? timedStage("adopt.projection", replaySuccessorProjection) : replaySuccessorProjection();
+	};
+	const bindPlaneWriteBehind = (plane: RoomPlaneHandle): void => {
+		const actions = input.application.writeBehindOperationActions;
+		if (actions !== undefined && actions.length > 0) bindV3PlaneWriteBehindPolicy(plane, actions);
 	};
 	const admittedSink = async ({
 		vertex,
@@ -7465,6 +7479,18 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			});
 			throw error;
 		}
+	};
+	// Activation can deliver rows before returning the handle. Both entry points must
+	// buffer them under the same admission policy, queue, classifier and sink.
+	const successorBindings = {
+		createOperationAdmissionPolicy: successorAdmissionFactory,
+		...(classifyTerminalVertex === undefined ? {} : { classifyTerminalVertex }),
+		messageQueueManager,
+		onAdmittedVertex: admittedSink as unknown as V3AdmittedVertexSink,
+	};
+	const beginSuccessorActivation = (): typeof successorBindings => {
+		startupReplay = [];
+		return successorBindings;
 	};
 	const onIngressCapacityRefusal = input.onIngressCapacityRefusal;
 	if (onIngressCapacityRefusal !== undefined)
@@ -8016,12 +8042,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						});
 						if (!activated.ok) throw new TypeError(`v3 room activation failed: ${activated.kind}`);
 						activeHandle = activated.handle as RoomPlaneHandle;
-						if (
-							input.application.writeBehindOperationActions !== undefined &&
-							input.application.writeBehindOperationActions.length > 0
-						) {
-							bindV3PlaneWriteBehindPolicy(activeHandle, input.application.writeBehindOperationActions);
-						}
+						bindPlaneWriteBehind(activeHandle);
 					} else {
 						if (roomHeadAuthority === undefined || openedRoomHeadState === undefined) {
 							return roomHeadFailure("D110C_FLOOR_MIGRATION_REQUIRED");
@@ -8104,11 +8125,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 							openedRoomHeadState = await commitRoomHeadAdvance(roomHeadAuthority, roomHeadScope, pending);
 						}
 						const expectedRoomHead = openedRoomHeadState.stable;
-						startupReplay = [];
 						const reopened = await reopenCreatorSuccessorAdoption({
 							...(input.receiveOnly ? { receiveOnly: true as const } : {}),
-							createOperationAdmissionPolicy: successorAdmissionFactory,
-							...(classifyTerminalVertex === undefined ? {} : { classifyTerminalVertex }),
+							...beginSuccessorActivation(),
 							authenticationProfile: "creator-only",
 							author: input.author,
 							catalog: input.application.catalog,
@@ -8122,9 +8141,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 							expectedRoomHead,
 							issuanceStore,
 							liveJournalStore: journalStore,
-							messageQueueManager,
 							networkNode: openedTransport.networkNode,
-							onAdmittedVertex: admittedSink as unknown as V3AdmittedVertexSink,
 							pinnedGenesisAnchorDigest: material.pinnedGenesisAnchorDigest,
 							signRegisteredVertexDigest: input.signRegisteredVertexDigest,
 							snapshotStore,
@@ -8139,15 +8156,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 							);
 						}
 						activeHandle = reopened.handle as RoomPlaneHandle;
-						if (
-							input.application.writeBehindOperationActions !== undefined &&
-							input.application.writeBehindOperationActions.length > 0
-						) {
-							bindV3PlaneWriteBehindPolicy(activeHandle, input.application.writeBehindOperationActions);
-						}
+						bindPlaneWriteBehind(activeHandle);
 						successorProjectionAuthority = successorAuthority(reopened.trust, activeHandle);
-						installSuccessorProjectionBase(activeHandle, successorProjectionAuthority);
-						await commitSuccessorProjection();
+						await commitSuccessorProjection(activeHandle, successorProjectionAuthority, "reopen");
 					}
 					if (input.creatorFinalitySigner !== undefined && selectRoomStartup() !== "successor") {
 						if (input.application.migration === undefined) {
@@ -12718,21 +12729,17 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				return roomHeadFailure("D110C_FLOOR_MISMATCH");
 			}
 			assertSessionOpen();
-			startupReplay = [];
 			const activateStarted = performance.now();
 			// Decision row 117: the creator's own adoption holds the successor plane's ingress from its
 			// activation through the tail, so serving can open at the projection commit.
 			const holdIngress = received === undefined && input.receiveOnly !== true;
 			const activated = await activateCreatorSuccessorAdoption({
 				...(holdIngress ? { holdIngressThroughAdoption: true } : {}),
-				createOperationAdmissionPolicy: successorAdmissionFactory,
-				...(classifyTerminalVertex === undefined ? {} : { classifyTerminalVertex }),
+				...beginSuccessorActivation(),
 				capability: published.capability,
 				expectedRoomHead: openedRoomHeadState.stable,
 				handle: adoptionOwner,
-				messageQueueManager,
 				networkNode: transport.networkNode,
-				onAdmittedVertex: admittedSink as unknown as V3AdmittedVertexSink,
 			});
 			noteV3RoomStage(`${stageRole}.adopt.activate`, activateStarted);
 			if (activated.ok !== true) {
@@ -12758,94 +12765,65 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				]);
 			}
 			const replacement = activated.handle as RoomPlaneHandle;
-			let replacementOwned = true;
-			const releaseReplacement = async (): Promise<void> => {
-				if (!replacementOwned) return;
-				await Promise.resolve(replacement.deactivate());
-				replacementOwned = false;
-			};
-			const throwAfterReplacementCleanup = async (primary: unknown): Promise<never> => {
-				startupReplay = undefined;
-				return throwAfterJoinedCleanup(primary, [
-					releaseReplacement,
-					async (): Promise<void> => {
-						await predecessorClose?.stop();
-					},
-				]);
-			};
+			// Until the handoff below, shutdown still owns the predecessor. Keep all
+			// replacement work in one cleanup scope, including a throwing close bind
+			// and a policy failure after binding the new close handle.
+			const predecessor = activeHandle;
+			let predecessorRetired = false;
+			let authority: V3RoomSuccessorAuthority;
+			let rebound: Awaited<ReturnType<typeof bindCreatorLiveClose>> | undefined;
+			const missingBinder = input.creatorFinalitySigner !== undefined && bindCurrentCreatorClose === undefined;
 			try {
 				successorReadPause = await pauseCreatorSuccessorRetainedReads(replacement);
-			} catch (error) {
-				return await throwAfterReplacementCleanup(error);
-			}
-			if (closed) {
-				return await throwAfterReplacementCleanup(new TypeError("v3 room session is closed"));
-			}
-			let authority: V3RoomSuccessorAuthority;
-			try {
+				if (closed) throw new TypeError("v3 room session is closed");
 				authority = successorAuthority(activated.trust, replacement);
-			} catch (error) {
-				return await throwAfterReplacementCleanup(error);
-			}
-			const predecessor = activeHandle;
-			try {
 				await flushV3PlaneWriteBehind(predecessor);
 				await Promise.resolve(predecessor.deactivate());
+				predecessorRetired = true;
+				// Decision row 125: hand off seal-time rows once. At the epoch change they are
+				// released and their authors re-offer them in the successor epoch.
+				handV3SealIngress(predecessor, replacement);
+				sealedDisplayPlane = presentation === undefined ? undefined : predecessor;
+				if (closed) throw new TypeError("v3 room session is closed");
+				if (!missingBinder) {
+					rebound = await bindCurrentCreatorClose?.(replacement);
+					if (closed) throw new TypeError("v3 room session is closed");
+					if (rebound === undefined || rebound.ok) bindPlaneWriteBehind(replacement);
+				}
 			} catch (error) {
-				return await throwAfterReplacementCleanup(error);
+				startupReplay = undefined;
+				// Activation already terminalized the predecessor. Even a failure before its
+				// explicit retirement leaves it available only for shutdown to join.
+				if (predecessorRetired) activeHandle = undefined;
+				// A received install has its own recovery gate and may rebuild on retry.
+				if (!closed && received === undefined) {
+					terminalFailure = error;
+					creatorCloseHandle = undefined;
+					creatorCloseUnavailableContinuity = "stalled";
+				}
+				const replacementClose = rebound?.ok ? rebound.handle : undefined;
+				return await throwAfterJoinedCleanup(error, [
+					(): Promise<void> => deactivateV3LivePlaneJoined(replacement),
+					(): void | Promise<void> => predecessorClose?.stop(),
+					(): void | Promise<void> => replacementClose?.stop(),
+				]);
 			}
-			// Decision row 125: the rows that reached the sealed plane after its seal began are handed to the
-			// live replacement once (released at this epoch change; their authors re-offer them in the
-			// successor epoch).
-			handV3SealIngress(predecessor, replacement);
-			sealedDisplayPlane = presentation === undefined ? undefined : predecessor;
-			if (closed) {
-				activeHandle = undefined;
-				return await throwAfterReplacementCleanup(new TypeError("v3 room session is closed"));
-			}
-			const failCloseRebind = async (): Promise<never> => {
+			if (missingBinder || (rebound !== undefined && !rebound.ok)) {
 				startupReplay = undefined;
 				activeHandle = replacement;
-				replacementOwned = false;
 				successorProjectionAuthority = authority;
 				creatorCloseHandle = undefined;
 				creatorCloseUnavailableContinuity = "stalled";
 				creatorCloseRebindFailure = new TypeError("D110C_B_CLOSE_REBIND_FAILED");
 				terminalFailure = creatorCloseRebindFailure;
-				return throwAfterJoinedCleanup(terminalFailure, [
-					async (): Promise<void> => {
-						await predecessorClose?.stop();
-					},
-				]);
-			};
-			if (input.creatorFinalitySigner !== undefined && bindCurrentCreatorClose === undefined)
-				return await failCloseRebind();
-			const rebound = await bindCurrentCreatorClose?.(replacement);
-			if (closed) {
-				activeHandle = undefined;
-				return await throwAfterJoinedCleanup(new TypeError("v3 room session is closed"), [
-					releaseReplacement,
-					async (): Promise<void> => {
-						await predecessorClose?.stop();
-					},
-					...(rebound?.ok ? [(): Promise<void> => rebound.handle.stop()] : []),
-				]);
-			}
-			if (rebound !== undefined && !rebound.ok) return await failCloseRebind();
-			if (
-				input.application.writeBehindOperationActions !== undefined &&
-				input.application.writeBehindOperationActions.length > 0
-			) {
-				bindV3PlaneWriteBehindPolicy(replacement, input.application.writeBehindOperationActions);
+				return await throwAfterJoinedCleanup(terminalFailure, [(): void | Promise<void> => predecessorClose?.stop()]);
 			}
 			activeHandle = replacement;
-			replacementOwned = false;
 			successorProjectionAuthority = authority;
 			creatorCloseHandle = rebound?.ok ? rebound.handle : undefined;
 			creatorCloseUnavailableContinuity = "continuous";
 			try {
-				installSuccessorProjectionBase(replacement, authority);
-				await timedStage("adopt.projection", () => commitSuccessorProjection());
+				await commitSuccessorProjection(replacement, authority, "adopt");
 				// The native floor and exposed authority now name the same successor.
 				await yieldToHost();
 				assertSessionOpen();
