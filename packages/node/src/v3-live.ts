@@ -14982,7 +14982,20 @@ async function retainCreatorAcceptedSourceCustody(
 			added = true;
 			continue;
 		}
-		if (!requiresApplicationCustody && !currentFence) continue;
+		// A replay refused with no hand-back space stays owed. When the plan had no free
+		// authority record for its epoch, this is the last plane a cold reopen can use to
+		// authenticate the row. Retain its original source before the head advances, as
+		// on a skip install. The signed frontier still has to prove any resolution.
+		const unrecordedSource =
+			existing !== undefined &&
+			(existing.disposition === "rebase" || existing.disposition === "transform") &&
+			existing.replacementSequence === null &&
+			existing.replacementProgress === undefined &&
+			existing.sourceContextDigest === undefined &&
+			classified.kind === "displaced" &&
+			classified.authenticated.vertex.epoch === payload.provenance.epoch - 1 &&
+			!prior?.sourceAuthorities?.some((record) => record.sources.includes(issued.authorSequence));
+		if (!requiresApplicationCustody && !currentFence && !unrecordedSource) continue;
 		// The complete signed membership is transferred into the original plan,
 		// once per source epoch. A terminal label alone never supplies this proof.
 		const knownCommitted =
