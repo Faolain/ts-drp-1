@@ -111,36 +111,45 @@ it("a new epoch does not start an author's numbers again", async () => {
 	expect(await numberOf(author, "b")).toBeGreaterThan(before);
 }, 120_000);
 
-it("reopening the same document with stale storage cannot reuse a character range, even when the clock stalls or goes back", async () => {
+it("reopening the same document with stale storage reserves a fresh character range", async () => {
 	const stale = disk();
 	const original = await openPeer(stale, "author");
 	const { invite, docId } = await original.room.create([]);
 	await original.room.close();
 
 	// Restore the same pre-edit SQLite image each time. The independent sequence reservation survives.
-	const open = async (now: number): ReturnType<typeof openPeer> => {
+	const open = async (): ReturnType<typeof openPeer> => {
 		const peer = await openPeer(disk(), "author", stale);
-		const clock = vi.spyOn(Date, "now").mockReturnValue(now);
-		try {
-			const snap = await peer.room.join(invite);
-			expect(snap.docId).toBe(docId);
-			expect(snap.visibleText).toBe("");
-		} finally {
-			clock.mockRestore();
-		}
+		const snap = await peer.room.join(invite);
+		expect(snap.docId).toBe(docId);
+		expect(snap.visibleText).toBe("");
 		return peer;
 	};
-	const lost = await open(1_800_000_000_000);
+	const lost = await open();
 	const before = await numberOf(lost, "abc");
 	await lost.room.close();
-	const next = await open(1_800_000_000_000);
+	const next = await open();
 	const after = await numberOf(next, "def");
-	expect(after).toBeGreaterThanOrEqual(before + 3);
+	expect(after).toBe(before + AUTHOR_SEQ_COUNT);
 	await next.room.close();
 
-	const again = await open(1_799_999_990_000);
-	expect(await numberOf(again, "g")).toBeGreaterThanOrEqual(after + 3);
+	const again = await open();
+	expect(await numberOf(again, "g")).toBe(after + AUTHOR_SEQ_COUNT);
 }, 120_000);
+
+it("a stalled or backwards clock cannot reuse a character range", async () => {
+	// Only freeze time around the allocator. Native room joins can start subscriber
+	// waits whose wall-clock deadlines outlive the join and the mock.
+	const clock = vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+	try {
+		const first = await reserveAuthorSeqFloor("clock-author");
+		expect(await reserveAuthorSeqFloor("clock-author")).toBe(first + AUTHOR_SEQ_COUNT);
+		clock.mockReturnValue(1_799_999_990_000);
+		expect(await reserveAuthorSeqFloor("clock-author")).toBe(first + 2 * AUTHOR_SEQ_COUNT);
+	} finally {
+		clock.mockRestore();
+	}
+});
 
 it("concurrent openings reserve disjoint ranges in a single author database", async () => {
 	const floors = await Promise.all(Array.from({ length: 4 }, () => reserveAuthorSeqFloor("same-author")));
