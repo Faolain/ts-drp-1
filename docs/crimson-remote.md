@@ -17,6 +17,19 @@ node -e 'require("@playwright/test").chromium.launchServer({
 }).then(server=>console.log(server.wsEndpoint()))'
 ```
 
+Start the member's own Vite server in another terminal, also from the project root. This keeps the development bundle off the measured network link. The command uses Node 24 and the same fixture configuration as the controller. Leave the signaling and relay addresses on loopback.
+
+```sh
+node --input-type=module -e '
+import { spawn } from "node:child_process";
+import config from "./examples/threejs-arena/playwright.config.ts";
+const spec = config.webServer[0];
+const [bin, ...args] = spec.command.split(" ");
+const child = spawn(bin, [...args, "--strictPort"], { env: { ...process.env, ...spec.env }, stdio: "inherit" });
+child.on("exit", code => process.exit(code ?? 1));
+'
+```
+
 Save this as `$HOME/crimson-seat.sh` on the member. It accepts only a test mode or a request for the current graphics log. Use one test worker.
 
 ```bash
@@ -39,12 +52,12 @@ exec .venv/bin/python "$fixture/graphics/runner.py" live
 
 ## Controller
 
-In a separate terminal, forward browser control and the four local fixture ports. Game datagrams travel independently.
+In a separate terminal, forward browser control and the three local fixture ports. Game datagrams travel independently.
 
 ```sh
 ssh -N -oExitOnForwardFailure=yes \
   -L 127.0.0.1:9222:127.0.0.1:9222 \
-  -R 127.0.0.1:4182:127.0.0.1:4182 -R 127.0.0.1:4175:127.0.0.1:4175 \
+  -R 127.0.0.1:4175:127.0.0.1:4175 \
   -R 127.0.0.1:25000:127.0.0.1:25000 -R 127.0.0.1:25002:127.0.0.1:25002 crimson-member
 ```
 
@@ -71,7 +84,7 @@ pnpm exec playwright test -c playwright.crimson.config.ts --workers=1 --output=t
 CRIMSON_FRESH=1 pnpm exec playwright test -c playwright.crimson.config.ts --workers=1 --output=test-results/remote-fresh
 ```
 
-Stop the tunnel and the member browser server when done. The member keeps its last graphics log. The controller's `remote.json` contains IP addresses, so review it before sharing.
+Stop the tunnel and both member servers when done. The member keeps its last graphics log. The controller's `remote.json` contains IP addresses, so review it before sharing.
 
 ## Reading the result
 
