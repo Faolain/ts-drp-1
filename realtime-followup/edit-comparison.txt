@@ -1,0 +1,36 @@
+soak late starts >=2600 ms 98 peak pending 20 confirmed before end 300
+worst wait epoch 247
+Writer 0 p50/p95/maximum in ms
+wait_to_start 8.6 44517.9 47652.5
+issue 5.6 474.8 1039.0
+creator_rollover 871.9 2199 5621.8
+issue_to_creator 900.8 2340.2 5653.8
+issue_to_member 1111.9 2773.9 6602.4
+both 1119.5 3057.1 7393.7
+scheduled_to_both 1124.9 47409.7 49898.3
+Writer 1 p50/p95/maximum in ms
+wait_to_start 1.1 44817.9 47303.1
+issue 5.2 373.8 682.1
+creator_rollover 799.5 2224.9 4935
+issue_to_creator 956.8 2908.4 6064.0
+issue_to_member 1174.8 3645.2 7257.7
+both 1180.6 3791.0 7939.8
+scheduled_to_both 1181.5 47114.7 50244.5
+loaded late starts >=2600 ms 292 peak pending 46 confirmed before end 275
+worst wait epoch 127
+Writer 0 p50/p95/maximum in ms
+wait_to_start 85620.1 111315.4 114452.9
+issue 267.2 865.5 1067.4
+creator_rollover 1981.3 2849.4 3170.6
+issue_to_creator 1995.3 2968.9 3192.2
+issue_to_member 2474.9 3549.1 3968.5
+both 2776.6 4054.7 4355.2
+scheduled_to_both 88506.3 113672.6 116761.7
+Writer 1 p50/p95/maximum in ms
+wait_to_start 85911.3 111078.4 114167.2
+issue 232.5 465.7 664.0
+creator_rollover 1666.9 2682 2926.3
+issue_to_creator 2237.5 3423 3952.2
+issue_to_member 2713.8 3986.3 4620.4
+both 2953.5 4352.4 5152.6
+scheduled_to_both 88217.2 113899.2 117045.2

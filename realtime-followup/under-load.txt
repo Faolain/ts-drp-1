@@ -1,0 +1,14 @@
+CPU busy / steal / runnable pressure / competing cores [98.89, 0.16, 40.49, 5.25]
+pressure seconds 818.6
+edits by 820 s / later observed total / backlog 275 300 25
+last observed both ms 850655.3 launch lag p95/p99/max [111078.4, 114082.1, 114452.9]
+edit to both p95/p99/max [4296.3, 4539.9, 5152.6]
+seat 0 native ticks 51250 complete games 25
+native [65.98, 90.3, 187.32] matches in budget 5
+browser [77.8, 103.3, 206] matches in budget 0
+seat 1 native ticks 51250 complete games 25
+native [64.55, 88.09, 179.11] matches in budget 8
+browser [77.1, 101.2, 186.9] matches in budget 0
+matching final frames 25
+timing and match gates FAIL
+runner exit 1
