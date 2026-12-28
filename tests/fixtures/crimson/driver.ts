@@ -28,6 +28,7 @@ export function crimson(action: "inputs" | "verify", input?: Buffer): Buffer {
 export function latency(values: number[]): { p50: number; p95: number; p99: number; max: number } {
 	if (!values.length || values.some((value) => !Number.isFinite(value))) throw new Error("Incomplete latency samples");
 	const sorted = values.slice().sort((a, b) => a - b);
-	const percentile = (p: number): number => Math.round(sorted[Math.ceil(sorted.length * p) - 1] * 10) / 10;
+	// A value just above a hard limit must not round down to a pass.
+	const percentile = (p: number): number => sorted[Math.ceil(sorted.length * p) - 1];
 	return { p50: percentile(0.5), p95: percentile(0.95), p99: percentile(0.99), max: percentile(1) };
 }

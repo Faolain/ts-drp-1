@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 
+import { latency } from "./fixtures/crimson/driver.js";
 import { ControlStream, width } from "../examples/threejs-arena/e2e/crimson-controls.js";
 
 it("repairs a long blackout and a lost final packet, keeping original arrival times", () => {
@@ -69,4 +70,9 @@ it("preserves 25 recordings of typed input views through reordering and bounded 
 	expect(b.arrived[2050]).toBe(2180);
 	expect(b.controls.every((v, i) => v === (Math.floor(i / width) & 255))).toBe(true);
 	expect(a.controls.every((v, i) => v === 255 - (Math.floor(i / width) & 255))).toBe(true);
+});
+
+it("compares nearest-rank latency to the exact budget before rounding", () => {
+	const samples = [...Array<number>(94).fill(12), ...Array<number>(4).fill(50.01), 100.01, 200.01];
+	expect(latency(samples)).toEqual({ p50: 12, p95: 50.01, p99: 100.01, max: 200.01 });
 });

@@ -33,7 +33,8 @@ def audit(path):
         rows = [json.loads(line) for line in path.with_name(f"graphics-{seat}.jsonl").read_bytes().splitlines()]
         if [row for row in rows if row[0] == "checkpoint"] != expected:
             raise ValueError(f"Seat {seat} disagrees with independently simulated inputs")
-        if rows[-1] != ["completed", len(expected), result]:
+        # A GC callback can log a pause during shutdown, after the last draw.
+        if [row for row in rows if row[0] != "gc"][-1] != ["completed", len(expected), result]:
             raise ValueError(f"Incorrect final result at seat {seat}")
         pixels = [row[3] for row in rows if row[:2] == ["rgb", len(expected)]]
         if len(pixels) != 1:

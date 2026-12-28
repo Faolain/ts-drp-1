@@ -93,6 +93,7 @@ class Client:
         stack.callback(self.mode.close)
         self.driver = self.mode.driver
         # Observe the actual steps consumed by the renderer, never a parallel simulation.
+        self.step_error = None
         self.step = self.driver.step_tick
         self.driver.step_tick = self.observe
         stack.callback(setattr, self.driver, "step_tick", self.step)
@@ -118,7 +119,12 @@ class Client:
         self.log.write(msgspec.json.encode(items) + b"\n")
 
     def observe(self, tick_index, **kwargs):
-        tick = self.step(tick_index, **kwargs)
+        # The viewer catches ReplayRunnerError and only reports the refused tick.
+        try:
+            tick = self.step(tick_index, **kwargs)
+        except Exception as error:
+            self.step_error = f"{type(error).__name__}: {error}"
+            raise
         self.checkpoint = self.driver.build_checkpoint(tick_result=tick)
         return tick
 
@@ -210,6 +216,7 @@ class Client:
                                 "error": str(error),
                                 "next_tick": self.mode.tick_index,
                                 "reason": self.mode.stopped_reason,
+                                "step_error": self.step_error,
                                 "result": self.driver.build_result(),
                                 "inputs": [tick.inputs for tick in self.replay.ticks[:i + 1]],
                             })

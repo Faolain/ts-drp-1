@@ -4,6 +4,7 @@ import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import { latency, tickMs, ticks, width } from "../driver";
+import { checkpointSession, type Confirmation, savePartial } from "../endurance";
 import type {} from "../../../../examples/threejs-arena/e2e/crimson";
 
 /**
@@ -32,8 +33,9 @@ async function drive(page: Page, seat: number, start: number): Promise<void> {
  * Exercise both players without recorded inputs and verify both renders.
  * @param pages - Enrolled peers immediately after the gesture checks.
  * @param info - Output directory for graphics and timing evidence.
+ * @param shared - Whether both kinds of input travel in the same room.
  */
-export async function fresh(pages: Page[], info: TestInfo): Promise<void> {
+export async function fresh(pages: Page[], info: TestInfo, shared: boolean): Promise<void> {
 	const cwd = process.env.CRIMSON_ROOT;
 	if (!cwd) throw new Error("Missing CRIMSON_ROOT");
 	const start = await pages[0].evaluate(() => performance.timeOrigin + performance.now() + 2000);
@@ -72,6 +74,7 @@ export async function fresh(pages: Page[], info: TestInfo): Promise<void> {
 					const eventTypes = ["keydown", "keyup", "pointerdown", "pointerup", "pointermove"] as const;
 					const bytes = new Uint8Array(ticks * width);
 					const view = new DataView(bytes.buffer);
+					window.coop.freshTrace = (): unknown => ({ events, sent: Array.from(bytes.subarray(0, next * width)) });
 					const source = {
 						ticks,
 						capture(tick: number): Uint8Array {
@@ -107,20 +110,12 @@ export async function fresh(pages: Page[], info: TestInfo): Promise<void> {
 		)
 	);
 	const players = Promise.all(pages.map((page, seat) => drive(page, seat, start)));
-	const writes = pages[0].evaluate(async (start) => {
-		const now = (): number => performance.timeOrigin + performance.now();
-		const edits = [];
-		for (let i = 1; i <= 4; i++) {
-			await new Promise((resolve) => setTimeout(resolve, start + 6400 * i - now()));
-			const z = window.coop.lastAimRow;
-			if (z < 0) throw new Error("Missing peer input before write");
-			const before = now();
-			await window.coop.bridge.placeCell({ x: i, z, style: "cyan", height: 1 });
-			edits.push({ ...(await window.coop.bridge.triggerRollover()), z, before, after: now() });
-		}
-		return edits;
-	}, start);
-	const [samples, changes] = await Promise.all([matches, writes, players]);
+	const confirmed: Confirmation[] = [];
+	const writes = checkpointSession(pages, start, confirmed, false);
+	const [samples, changes] = await Promise.all([matches, writes, players]).catch(async (error: unknown) => {
+		await savePartial(pages, info, start, 1, shared, confirmed, error);
+		throw error;
+	});
 	const path = info.outputPath("fresh.json");
 	await writeFile(path, JSON.stringify({ start, tickMs, samples, changes }));
 	expect(changes.map((change) => change.epoch)).toEqual([1, 2, 3, 4]);
@@ -130,8 +125,7 @@ export async function fresh(pages: Page[], info: TestInfo): Promise<void> {
 		const state = await pages[seat].evaluate(() => window.coop.bridge.refresh());
 		expect(state.epoch).toBe(4);
 		expect(state.blocks).toHaveLength(4);
-		for (const change of changes)
-			expect(state.blocks).toContainEqual(expect.objectContaining({ x: change.epoch, z: change.z }));
+		for (const change of changes) expect(state.blocks).toContainEqual(expect.objectContaining({ ...change.cell }));
 		const scheduled = latency(sample.ready.map((at, i) => at - start - i * tickMs));
 		const delivery = latency(sample.arrived.map((at, i) => at - other.captured[i]));
 		const usable = latency(sample.ready.map((at, i) => at - other.captured[i]));

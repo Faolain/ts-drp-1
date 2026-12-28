@@ -12,6 +12,7 @@ interface Sample {
 	ready: number[];
 }
 interface Probe {
+	freshTrace?(): unknown;
 	timing?: Pick<Sample, "captured" | "arrived" | "ready">;
 	bridge: ArenaTransportBridge;
 	inputs: ArenaTransportBridge;
