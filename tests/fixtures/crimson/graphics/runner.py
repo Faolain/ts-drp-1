@@ -103,7 +103,11 @@ class Client:
             raise RuntimeError("Graphical test requires silent playback")
         self.write("window", WIDTH, HEIGHT, len(textures.textures), False)
 
-        cache_sprite_colours(stack)
+        cache_colours = os.environ.get("CRIMSON_CACHE_SPRITE_COLOURS") == "1"
+        if cache_colours:
+            cache_sprite_colours(stack)
+        self.write("cacheSpriteColours", cache_colours)
+
         self.mode = ReplayPlaybackMode(
             ViewContext(assets_dir=assets), replay=self.replay, config=cfg, console=console,
             audio=None, plays_music=False,
