@@ -1700,13 +1700,13 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 		this._node.addEventListener("connection:open", (event: CustomEvent<Connection>) => {
 			if (streamDiagnosticsEnabled) instrumentConnection(this.peerId, event.detail);
 			const peerId = event.detail.remotePeer.toString();
-			this._lastPeerConnectAt = Date.now();
+			this._lastPeerConnectAt = performance.now();
 			this._topicWaitExhausted.clear();
 			log.info("::start::connection::open", peerId);
 			this.notifyPeerConnection(peerId);
 		});
 		this._node.addEventListener("peer:connect", (event: CustomEvent<PeerId>) => {
-			this._lastPeerConnectAt = Date.now();
+			this._lastPeerConnectAt = performance.now();
 			this._topicWaitExhausted.clear();
 			log.info("::start::peer::connect", event.detail.toString());
 		});
@@ -2662,7 +2662,7 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 
 		try {
 			this._pubsub?.subscribe(topic);
-			this._topicSubscribedAt.set(topic, Date.now());
+			this._topicSubscribedAt.set(topic, performance.now());
 			this._topicWaitExhausted.delete(topic);
 			log.info("::subscribe: Successfuly subscribed the topic", topic);
 		} catch (e) {
@@ -3183,13 +3183,14 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 			this._topicWaitExhausted.delete(topic);
 			return;
 		}
+		// Publication and shutdown both wait here. A wall-clock correction must not extend or skip the wait.
+		const deadline = performance.now() + timeout;
 		if (subscribersNow === undefined || subscribersNow.length === 0) {
 			// One publication waits the whole bound, however long ago the last connection or subscription was: a
 			// peer may be joining right now. Once it waited in vain, later ones do not wait until something changes.
 			if (this._topicWaitExhausted.has(topic)) return;
 			const lastChange = Math.max(this._lastPeerConnectAt, this._topicSubscribedAt.get(topic) ?? 0);
-			const deadline = Date.now() + timeout;
-			while (Date.now() < deadline) {
+			while (performance.now() < deadline) {
 				const isReady = this._pubsub
 					?.getSubscribers(topic)
 					.some((peerId) => this._pubsub?.streamsOutbound.has(peerId.toString()));
@@ -3207,8 +3208,7 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 			}
 			return;
 		}
-		const deadline = Date.now() + timeout;
-		while (Date.now() < deadline) {
+		while (performance.now() < deadline) {
 			const isReady = this._pubsub
 				?.getSubscribers(topic)
 				.some((peerId) => this._pubsub?.streamsOutbound.has(peerId.toString()));
