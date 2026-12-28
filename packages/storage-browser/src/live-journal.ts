@@ -1292,6 +1292,31 @@ type WriterOutcome = Readonly<{
 	readonly nativeImage?: Readonly<{ imageDigest: string; controlBytes: Uint8Array | null }>;
 }>;
 
+function observeWriterAbort<T extends WriterOutcome | BatchWriterOutcome>(
+	transaction: IDBTransaction,
+	outcome: () => T | undefined,
+	resolve: (value: T) => void,
+	reject: (error: unknown) => void
+): void {
+	// A request's error bubbles before transaction.error is set. Keep it until the abort has rolled back
+	// the write. A deliberate refusal can itself abort pending requests, whose errors must not replace it.
+	let requestError: DOMException | undefined;
+	transaction.addEventListener("error", (event) => {
+		if (event.defaultPrevented || outcome()?.rejected !== undefined) return;
+		if (event.target instanceof IDBRequest) requestError ??= event.target.error ?? undefined;
+	});
+	transaction.addEventListener(
+		"abort",
+		() => {
+			const result = outcome();
+			if (requestError !== undefined) reject(requestError);
+			else if (result?.rejected !== undefined) resolve(result);
+			else reject(transaction.error ?? new Error("indexeddb-transaction-aborted"));
+		},
+		{ once: true }
+	);
+}
+
 function installWriter(database: IDBDatabase, input: StoredScope): Promise<WriterOutcome> {
 	return new Promise((resolve, reject) => {
 		let transaction: IDBTransaction;
@@ -1378,21 +1403,7 @@ function installWriter(database: IDBDatabase, input: StoredScope): Promise<Write
 			() => resolve(outcome ?? { before: null, idempotent: false, rejected: "internal-invariant" }),
 			{ once: true }
 		);
-		transaction.addEventListener(
-			"abort",
-			() =>
-				outcome?.rejected === undefined
-					? reject(transaction.error ?? new Error("indexeddb-transaction-aborted"))
-					: resolve(outcome),
-			{ once: true }
-		);
-		transaction.addEventListener(
-			"error",
-			() => {
-				if (outcome?.rejected === undefined) reject(transaction.error ?? new Error("indexeddb-transaction-failed"));
-			},
-			{ once: true }
-		);
+		observeWriterAbort(transaction, () => outcome, resolve, reject);
 	});
 }
 
@@ -1614,21 +1625,7 @@ function appendWriter(
 			() => resolve(outcome ?? { before: null, idempotent: false, rejected: "internal-invariant" }),
 			{ once: true }
 		);
-		transaction.addEventListener(
-			"abort",
-			() =>
-				outcome?.rejected === undefined
-					? reject(transaction.error ?? new Error("indexeddb-transaction-aborted"))
-					: resolve(outcome),
-			{ once: true }
-		);
-		transaction.addEventListener(
-			"error",
-			() => {
-				if (outcome?.rejected === undefined) reject(transaction.error ?? new Error("indexeddb-transaction-failed"));
-			},
-			{ once: true }
-		);
+		observeWriterAbort(transaction, () => outcome, resolve, reject);
 	});
 }
 
@@ -1795,21 +1792,7 @@ function appendLocalBatchWriter(
 				),
 			{ once: true }
 		);
-		transaction.addEventListener(
-			"abort",
-			() =>
-				outcome?.rejected === undefined
-					? reject(transaction.error ?? new Error("indexeddb-transaction-aborted"))
-					: resolve(outcome),
-			{ once: true }
-		);
-		transaction.addEventListener(
-			"error",
-			() => {
-				if (outcome?.rejected === undefined) reject(transaction.error ?? new Error("indexeddb-transaction-failed"));
-			},
-			{ once: true }
-		);
+		observeWriterAbort(transaction, () => outcome, resolve, reject);
 	});
 }
 
