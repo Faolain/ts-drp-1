@@ -1309,9 +1309,12 @@ function observeWriterAbort<T extends WriterOutcome | BatchWriterOutcome>(
 		"abort",
 		() => {
 			const result = outcome();
-			if (requestError !== undefined) reject(requestError);
+			const terminal = transaction.error;
+			// A cancelled request reports AbortError even when the transaction ran out of space.
+			if (requestError?.name === "AbortError" && terminal !== null && terminal.name !== "AbortError") reject(terminal);
+			else if (requestError !== undefined) reject(requestError);
 			else if (result?.rejected !== undefined) resolve(result);
-			else reject(transaction.error ?? new Error("indexeddb-transaction-aborted"));
+			else reject(terminal ?? new Error("indexeddb-transaction-aborted"));
 		},
 		{ once: true }
 	);

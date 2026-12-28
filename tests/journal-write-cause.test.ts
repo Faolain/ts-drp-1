@@ -101,3 +101,30 @@ it("IndexedDB joins the abort and keeps the quota error from the failed write re
 		await store.close();
 	}
 });
+
+it("IndexedDB reports a transaction's quota failure over the cancelled request's AbortError", async () => {
+	const store = await createBrowserDurableLiveJournalStore({ primaryDatabaseName: "journal-transaction-quota" });
+	const { install } = anchorMaterial();
+	const quota = new DOMException("quota exhausted", "QuotaExceededError");
+	const add = IDBObjectStore.prototype.add;
+	let cancellation: string | undefined;
+	try {
+		vi.spyOn(IDBObjectStore.prototype, "add").mockImplementationOnce(function (this: IDBObjectStore, value) {
+			const pending = add.call(this, value);
+			pending.addEventListener("error", () => {
+				cancellation = pending.error?.name;
+			});
+			// Let fake-indexeddb cancel the pending write, then supply the reason for the transaction abort.
+			this.transaction.abort();
+			Object.defineProperty(this.transaction, "error", { value: quota });
+			return pending;
+		});
+		const refusal = await store.installGenesis(install);
+		expect(cancellation).toBe("AbortError");
+		expect(refusal).toEqual({ kind: "substrate-failure", ok: false });
+		expect(Object.getOwnPropertyDescriptor(refusal, "cause")?.value).toBe(quota);
+		expect(await store.installGenesis(install)).toMatchObject({ idempotent: false, ok: true });
+	} finally {
+		await store.close();
+	}
+});
