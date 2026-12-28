@@ -99,6 +99,7 @@ interface UnreliableWebRtcSnapshot {
 }
 
 interface UnreliableWebRtcRoute {
+	linkPeerIds(): readonly string[];
 	readonly maxPayloadBytes: number;
 	close(): void;
 	onMessage(listener: (ingress: { readonly bytes: Uint8Array; readonly sender: string }) => void): () => void;
@@ -1539,6 +1540,35 @@ describe.skipIf(!ownerExists)("E3-01 authenticated unreliable WebRTC", () => {
 			const entries = [pair("relayed", 1_000, 1_000), pair("direct", 20, 50), transport("direct")];
 			expect(await evidence(entries, { relayed: "relay" })).toMatchObject({ bytesReceived: 50, bytesSent: 20 });
 		});
+	});
+
+	it("reads signaling once per established peer and copies only the selected payload into the route envelope", async () => {
+		const module = await loadOwnerModule();
+		const bus = new FakeSignalingBus();
+		const left = owner(module, bus, "peer-a");
+		const right = owner(module, bus, "peer-b");
+		bus.connect("peer-a", "peer-b");
+		const route = left.owner.openUnreliableWebRtcRoute("controls");
+		const receiver = right.owner.openUnreliableWebRtcRoute("controls");
+		try {
+			await Promise.all([route.reconcile(["peer-b"]), receiver.reconcile(["peer-a"])]);
+			expect(route.linkPeerIds()).toEqual(["peer-b"]);
+			const reads = vi.spyOn(left.signaling, "connections");
+			const payload = Uint8Array.of(9, 1, 2, 9).subarray(1, 3);
+			const received: Uint8Array[] = [];
+			receiver.onMessage(({ bytes }) => received.push(bytes));
+			const sent = route.send(["peer-b"], payload);
+			payload.fill(0);
+			expect(await sent).toBe(true);
+			expect(reads).toHaveBeenCalledTimes(1);
+			await tick();
+			expect(received).toEqual([Uint8Array.of(1, 2)]);
+			route.close();
+			expect(route.linkPeerIds()).toEqual([]);
+		} finally {
+			left.owner.close();
+			right.owner.close();
+		}
 	});
 
 	it("uses the lower authenticated peer, exact raw channel, ICE, route header, and detached ingress", async () => {

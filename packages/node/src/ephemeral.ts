@@ -164,7 +164,7 @@ export class NodeEphemeralAdapter {
 				...new Set([
 					...this.#networkNode.getAllPeers(),
 					...this.#networkNode.getGroupPeers(topic),
-					...(rawRoute?.snapshot().links.map(({ peerId }) => peerId) ?? []),
+					...(rawRoute?.linkPeerIds?.() ?? rawRoute?.snapshot().links.map(({ peerId }) => peerId) ?? []),
 				]),
 			];
 		};
@@ -269,7 +269,7 @@ export class NodeEphemeralAdapter {
 				if (authorized.some((peerId) => !reconciledPeers.has(peerId))) {
 					reconcileRaw();
 				}
-				if (input.recipients === "all") {
+				if (input.recipients === "all" && recipients.length > 1) {
 					const results = await Promise.all(recipients.map((peerId) => rawRoute.send([peerId], input.bytes)));
 					return results.some(Boolean);
 				}

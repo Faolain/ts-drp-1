@@ -343,6 +343,39 @@ describe("E3-02 v3 zone transport adoption RED", () => {
 		}
 	});
 
+	it("uses live raw peer ids without diagnostics and rechecks writer authority on every controls send", async () => {
+		const bus = new ControlledRawBus();
+		bus.connect("peer-a", "peer-b");
+		const roster = new Map([
+			["peer-a", "author-a"],
+			["peer-b", "author-b"],
+		]);
+		const writers = new Set(["author-a", "author-b"]);
+		const left = controlledNode({ bus, localPeerId: "peer-a", peers: [], raw: true, roster, writers });
+		const right = controlledNode({ bus, localPeerId: "peer-b", peers: ["peer-a"], raw: true, roster, writers });
+		let links = ["peer-b"];
+		Object.assign(onlyRoute(left.owner), {
+			linkPeerIds: () => links,
+			snapshot: () => {
+				throw new Error("unexpected per-frame diagnostics");
+			},
+		});
+		const send = (): Promise<boolean> =>
+			left.channel.publish({ class: "unreliable-sequenced", key: "controls", payload: payload("move") });
+		try {
+			expect(await send()).toBe(true);
+			writers.delete("author-b");
+			expect(await send()).toBe(false);
+			writers.add("author-b");
+			expect(await send()).toBe(true);
+			links = [];
+			expect(await send()).toBe(false);
+		} finally {
+			left.channel.close();
+			right.channel.close();
+		}
+	});
+
 	it("keeps the v3 reliable lane on the independent authenticated stream drain", async () => {
 		const bus = new ControlledRawBus();
 		const roster = new Map([
