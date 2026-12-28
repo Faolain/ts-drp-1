@@ -47,7 +47,7 @@ export function controlSaveTimer(
 	owner: SaveTimerOwner
 ): Readonly<{ delays(): readonly number[]; expire(): void; release(): void }> {
 	const { setTimeout: originalSet, clearTimeout: originalClear } = globalThis;
-	const armed = new Map<unknown, { callback: () => void; delay: number }>();
+	const armed = new Map<unknown, { callback(): void; delay: number }>();
 	const controlledSet = (callback: () => void, delay?: number, ...args: unknown[]): unknown => {
 		if (!clockCaller().name.endsWith(owner))
 			return (originalSet as (...values: unknown[]) => unknown)(callback, delay, ...args);
