@@ -493,6 +493,10 @@ function executeProduction<T>(code: string, context: Record<string, unknown>): T
 }
 const canonicalEqual = (a: unknown, b: unknown): boolean => compareBytes(encodeCanonical(a), encodeCanonical(b)) === 0;
 const mandatoryContext = {
+	creatorMandatoryFenceLineageAfter: executeProduction(
+		`${productionDeclaration("creatorMandatoryFenceLineageAfter").getText(ast)}\ncreatorMandatoryFenceLineageAfter;`,
+		{}
+	),
 	record: decodeCanonical,
 	compareBytes,
 	closedRetirementEqual: canonicalEqual,
@@ -505,6 +509,8 @@ type Lineage = { objectId: string; author: string } & {
 	exhausted: boolean;
 	prunedThroughAuthorSequence: null;
 	pendingUnsigned?: object;
+	sequenceBlockIssuedThrough?: number;
+	sequenceBlockGapCount?: number;
 };
 type Mutable<T> = T extends Uint8Array ? T : { -readonly [K in keyof T]: Mutable<T[K]> };
 type FenceRow = {
@@ -664,6 +670,32 @@ describe("mandatory fence immutable-source handoff", () => {
 		expect(f.check()).toBe(true);
 		expect(f.present.plans[0]).toEqual(applySettlementPlanEffect(f.prior.plans[0], { kind: "fence" }, 7));
 		expect(f.present.plans[1]).toEqual(f.prior.plans[1]);
+	});
+	it.each([7, 8, 66])("requires one exact authenticated fence step with reservation end %i", (end) => {
+		const f = fenceFixture();
+		const before = f.copy(f.prior);
+		const after = f.copy(f.present);
+		Object.assign(before.lineages[0], { next: end, sequenceBlockIssuedThrough: 7, sequenceBlockGapCount: 1 });
+		Object.assign(after.lineages[0], {
+			next: Math.max(end, 8),
+			sequenceBlockIssuedThrough: 8,
+			sequenceBlockGapCount: 1,
+		});
+		expect(f.check(after, before)).toBe(true);
+		expect(f.corresponds(after, before, f.context, f.fence, () => false)).toBe(false);
+		for (const mutation of [
+			{ next: after.lineages[0].next + 1 },
+			{ sequenceBlockIssuedThrough: 7 },
+			{ sequenceBlockIssuedThrough: 9 },
+			{ sequenceBlockGapCount: 2 },
+			{ exhausted: true },
+		]) {
+			const changed = f.copy(after);
+			Object.assign(changed.lineages[0], mutation);
+			expect(f.check(changed, before)).toBe(false);
+		}
+		delete after.lineages[0].sequenceBlockIssuedThrough;
+		expect(f.check(after, before)).toBe(false);
 	});
 	it("rejects foreign/altered preimage context, author/sequence and malformed or non-fence operations", () => {
 		const f = fenceFixture();
@@ -892,6 +924,21 @@ describe("mandatory fence immutable-source handoff", () => {
 				}
 			);
 		expect(run(f.candidate)).toEqual(f.fence);
+		const reserved = f.copy(f.prior);
+		Object.assign(reserved.lineages[0], { next: 66, sequenceBlockIssuedThrough: 7 });
+		expect(run(f.candidate, reserved)).toEqual(f.fence);
+		for (const mutation of [
+			{ sequenceBlockIssuedThrough: 6 },
+			{ sequenceBlockIssuedThrough: 8 },
+			{ next: 6 },
+			{ next: 7, sequenceBlockIssuedThrough: 6 },
+			{ exhausted: true },
+			{ pendingUnsigned: {} },
+		]) {
+			const changed = f.copy(reserved);
+			Object.assign(changed.lineages[0], mutation);
+			expect(run(f.candidate, changed)).toBe("mandatory-fence-source-plan");
+		}
 		expect(run({ ...f.candidate, operation: { action: "move" } })).toBe("mandatory-fence-candidate-context");
 		expect(run({ ...f.candidate, anchor: "foreign" })).toBe("mandatory-fence-candidate-context");
 		expect(run(f.candidate, { ...f.prior, plans: [] })).toBe("mandatory-fence-source-plan");
