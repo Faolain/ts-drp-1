@@ -18,11 +18,16 @@ interface Router {
 	streamsOutbound: Map<string, unknown>;
 }
 
-async function link(): Promise<{ inbound: Stream; outbound: Stream; connection: Connection }> {
+async function link(
+	beforeOpen?: () => Promise<void>
+): Promise<{ inbound: Stream; outbound: Stream; connection: Connection }> {
 	const [inbound] = await streamPair({ protocol });
 	const [outbound] = await streamPair({ protocol });
 	vi.spyOn(outbound, "send");
-	const open = vi.fn(() => Promise.resolve(outbound));
+	const open = vi.fn(async () => {
+		await beforeOpen?.();
+		return outbound;
+	});
 	const connection = {
 		remotePeer,
 		remoteAddr: multiaddr("/ip4/127.0.0.1/tcp/1234"),
@@ -61,6 +66,67 @@ it("resends subscriptions on a replacement inbound connection before stale trans
 		await node.stop();
 	}
 });
+
+it.each(["rejected", "reset"])("keeps the paired outbound writable on a %s replacement", async (failure) => {
+	const node = new DRPNetworkNode({ bootstrap_peers: [], listen_addresses: [], log_config: { level: "silent" } });
+	await node.start();
+	try {
+		const router = Reflect.get(node, "_pubsub") as Router;
+		node.subscribe("original-room");
+		const old = await link();
+		router.onIncomingStream(old.inbound, old.connection);
+		await vi.waitFor(() => expect(old.outbound.send).toHaveBeenCalled());
+		const original = router.streamsOutbound.get(String(remotePeer));
+		const failed = await link(
+			failure === "rejected" ? () => Promise.reject(new Error("negotiation failed")) : undefined
+		);
+		if (failure === "reset") failed.outbound.abort(new Error("reset before negotiation returned"));
+		router.onIncomingStream(failed.inbound, failed.connection);
+		await vi.waitFor(() => expect(failed.connection.newStream).toHaveBeenCalledOnce());
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(router.streamsOutbound.get(String(remotePeer))).toBe(original);
+		vi.mocked(old.outbound.send).mockClear();
+		node.subscribe("additional-room");
+		await vi.waitFor(() => expect(old.outbound.send).toHaveBeenCalled());
+		const next = await link();
+		router.onIncomingStream(next.inbound, next.connection);
+		await vi.waitFor(() => expect(next.outbound.send).toHaveBeenCalled());
+		expect(old.outbound.writeStatus).toBe("closed");
+	} finally {
+		await node.stop();
+	}
+});
+
+it("discards a late negotiation and resends subscriptions on the newest paired connection", async () => {
+	const node = new DRPNetworkNode({ bootstrap_peers: [], listen_addresses: [], log_config: { level: "silent" } });
+	await node.start();
+	let release!: () => void;
+	const pending = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	try {
+		const router = Reflect.get(node, "_pubsub") as Router;
+		node.subscribe("newest-room");
+		const old = await link();
+		router.onIncomingStream(old.inbound, old.connection);
+		await vi.waitFor(() => expect(old.outbound.send).toHaveBeenCalled());
+		const delayed = await link(() => pending);
+		router.onIncomingStream(delayed.inbound, delayed.connection);
+		await vi.waitFor(() => expect(delayed.connection.newStream).toHaveBeenCalledOnce());
+		const newest = await link();
+		router.onIncomingStream(newest.inbound, newest.connection);
+		release();
+		await vi.waitFor(() => expect(newest.outbound.send).toHaveBeenCalled());
+		expect(delayed.outbound.send).not.toHaveBeenCalled();
+		expect(delayed.outbound.writeStatus).toBe("closed");
+		expect(old.outbound.writeStatus).toBe("closed");
+		expect(newest.connection.newStream).toHaveBeenCalledOnce();
+	} finally {
+		release();
+		await node.stop();
+	}
+});
+
 it("keeps a healthy outbound on an independent simultaneous dial", async () => {
 	const node = new DRPNetworkNode({ bootstrap_peers: [], listen_addresses: [], log_config: { level: "silent" } });
 	await node.start();
