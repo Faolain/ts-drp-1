@@ -1011,6 +1011,25 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(await readReplay({ scope: { ...scope, anchorDigest: "d".repeat(64) }, firstLimit: 1 })).toEqual({
 				readiness: { ok: false, kind: "wrong-scope" },
 			});
+			// A yielded caller may still own the detached point-in-time first page.
+			// A new replay and the ordinary page reader must both observe a later fence.
+			const acquired = await requireDefined(journal.acquireRetirementControl, "journal retirement")({ objectId });
+			if (!acquired.ok) throw new Error(acquired.kind);
+			try {
+				const fenced = await acquired.value.prepareFence({
+					decisionDigest: "a".repeat(64),
+					sourceProofDigest: "b".repeat(64),
+					throughEpoch: 0,
+					protectedScopes: [],
+				});
+				expect(fenced.ok).toBe(true);
+			} finally {
+				await acquired.value.release();
+			}
+			expect(refreshed.firstPage).toMatchObject({ ok: true, rows: [{ journalSequence: 0 }] });
+			const stale = { ok: false, kind: "stale-snapshot" };
+			expect(await readReplay({ scope, firstLimit: 128 })).toEqual({ readiness: stale });
+			expect(await journal.readPage(input)).toEqual(stale);
 		} finally {
 			await journal.close();
 		}
