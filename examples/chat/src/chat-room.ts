@@ -123,7 +123,10 @@ export interface ChatView extends ChatShareTelemetry {
 	readonly observer: boolean;
 	/** The shared window plus the messages only this device still keeps, in display order. */
 	readonly epoch: number;
-	readonly messages: readonly (ShippingChatHistoryMessage & { verifiedEpoch?: number })[];
+	readonly messages: readonly (ShippingChatHistoryMessage & {
+		verifiedEpoch?: number;
+		previouslyVerifiedEpoch?: number;
+	})[];
 	/** `undefined` when sending is open, else the reason shown beside the message box. */
 	readonly sendBlocked: string | undefined;
 	/** `undefined`, or why new messages cannot be saved now (or soon), here or at the room's creator. */
@@ -431,14 +434,15 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 						archive?.records() ?? [],
 						projection.epoch === undefined ? "identity" : "admitted"
 					);
-		const pagedArchived = verifiedArchiveHistory?.loadedMessages() ?? [];
+		const pagedArchived = verifiedArchiveHistory?.loadedMessages(room?.archiveRootDigest?.()) ?? [];
 		const verified = new Map(pagedArchived.filter((m) => !m.edited).map((m) => [m.key, m]));
 		const combined = pagedArchived.length ? mergeChatArchiveWithLiveWindow(baseMessages, pagedArchived) : baseMessages;
 		const messages = combined.map((m) => {
 			const match = verified.get(chatArchiveMessageKey(m.author, m.clientOperationId));
-			return match && match.text === m.text && match.displayTimeMs === m.displayTimeMs
-				? { ...m, verifiedEpoch: match.epoch }
-				: m;
+			if (!match || match.text !== m.text || match.displayTimeMs !== m.displayTimeMs) return m;
+			return match.earlierCheckpoint
+				? { ...m, previouslyVerifiedEpoch: match.epoch }
+				: { ...m, verifiedEpoch: match.epoch };
 		});
 		const acl = currentAcl();
 		const shares = telemetry(acl);

@@ -127,6 +127,8 @@ export interface ArchivedChatHistoryMessage extends ShippingChatHistoryMessage {
 	readonly vertexDigest: string;
 	readonly key: string;
 	readonly edited: boolean;
+	/** This page was verified under an earlier checkpoint and has not yet been linked to the current one. */
+	readonly earlierCheckpoint?: true;
 }
 
 export type ChatArchivePageLoadResult<
@@ -199,7 +201,8 @@ export interface ChatArchiveHistoryClient<
 		targetOrdinal: number,
 		options?: Readonly<{ hintLeafIndex?: number | undefined }>
 	): Promise<ChatArchivePageLoadResult<TPage>>;
-	loadedMessages(): readonly ArchivedChatHistoryMessage[];
+	/** Pass the room's current root to account for checkpoints adopted before the next archive read. */
+	loadedMessages(roomRoot?: string): readonly ArchivedChatHistoryMessage[];
 	mergeWithLiveWindow(liveMessages: readonly ShippingChatMessage[]): readonly ShippingChatHistoryMessage[];
 	inspect(): ChatArchiveHistoryStats;
 }
@@ -708,10 +711,17 @@ export function createChatArchiveHistoryClient(
 			});
 		},
 
-		loadedMessages(): readonly ArchivedChatHistoryMessage[] {
+		loadedMessages(roomRoot?: string): readonly ArchivedChatHistoryMessage[] {
+			if (cachedResolved.size === 0) return Object.freeze([]);
+			const { pin, carriedLeafIndices } = pager.inspect();
+			const roomMoved = roomRoot !== undefined && roomRoot !== pin?.archiveIndexRoot;
 			const all: ArchivedChatHistoryMessage[] = [];
-			for (const list of cachedResolved.values()) {
-				all.push(...list);
+			for (const [leafIndex, list] of cachedResolved) {
+				// Derive this on read so an overlay refresh cannot promote a carried page and a successful
+				// continuation restores its current verification without fetching the page again.
+				if (roomMoved || carriedLeafIndices.includes(leafIndex)) {
+					for (const message of list) all.push(Object.freeze({ ...message, earlierCheckpoint: true as const }));
+				} else all.push(...list);
 			}
 			return Object.freeze(all.sort((left, right) => left.ordinal - right.ordinal));
 		},

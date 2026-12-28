@@ -205,9 +205,19 @@ describe.each(["content-only", "full"] as const)("Load older across checkpoints 
 	it("keeps the place when the added page does not come, or comes damaged", async () => {
 		const { history, walk, rollOver, answerWith, shown } = await reader(readMode, 6);
 		expect(await walk(2)).toEqual([5, 4]);
+		const earlier = (roomRoot?: string) =>
+			history
+				.loadedMessages(roomRoot)
+				.filter((message) => message.earlierCheckpoint)
+				.map((message) => message.epoch);
+		const previous = history.loadedMessages().map((message) => message.epoch);
+		expect(earlier()).toEqual([]);
+		// The room may move before the next click (or its new manifest may not be available yet).
+		expect(earlier("f".repeat(64))).toEqual(previous);
 		await rollOver(1);
 		answerWith(() => ({ status: "unavailable" }));
 		expect(await walk(1)).toEqual(["CERTIFIED_UNAVAILABLE"]);
+		expect(earlier()).toEqual(previous);
 		answerWith((page) =>
 			page.status === "ok"
 				? {
@@ -222,8 +232,10 @@ describe.each(["content-only", "full"] as const)("Load older across checkpoints 
 		expect(await walk(1)).toEqual(["ARCHIVE_PROOF_INVALID"]);
 		// Nothing has proven the loaded pages under the new root yet, so none is served as one of its pages.
 		expect(history.inspect()).toMatchObject({ cachedLeafIndices: [], carriedLeafIndices: [5, 4] });
+		expect(earlier()).toEqual(previous);
 		answerWith();
 		expect(await walk(2)).toEqual([6, 3]);
+		expect(earlier()).toEqual([]);
 		expect(shown()).toEqual([3, 4, 5, 6]);
 	});
 
@@ -236,6 +248,7 @@ describe.each(["content-only", "full"] as const)("Load older across checkpoints 
 		await rollOver(1);
 		history.applyTombstone({ key: first.key, version: 1 });
 		history.applyEdit({ ...second, text: "edited meanwhile", version: 1 });
+		expect(history.loadedMessages().every((message) => message.earlierCheckpoint)).toBe(true);
 		expect(texts().has(first.key)).toBe(false);
 		expect(texts().get(second.key)).toBe("edited meanwhile");
 		expect(await walk(1)).toEqual([6]);
