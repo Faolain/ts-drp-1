@@ -39,23 +39,26 @@ function clockCaller(): Readonly<{ file: string; name: string }> {
 /**
  * Takes a background save timer over for the rest of the test: it expires when the test says so, and only then.
  * @param owner - The product function that arms the timer.
- * @returns `expire` runs the armed timer's callback now, and throws when none is armed (so that a renamed owner
+ * @returns `delays` reports the requested delays of the currently armed timers in milliseconds.
+ * `expire` runs the armed timer's callback now, and throws when none is armed (so that a renamed owner
  * cannot make the control silently empty). `release` expires what is still armed and gives the clock back.
  */
-export function controlSaveTimer(owner: SaveTimerOwner): Readonly<{ expire(): void; release(): void }> {
+export function controlSaveTimer(
+	owner: SaveTimerOwner
+): Readonly<{ delays(): readonly number[]; expire(): void; release(): void }> {
 	const { setTimeout: originalSet, clearTimeout: originalClear } = globalThis;
-	const armed = new Map<unknown, () => void>();
+	const armed = new Map<unknown, { callback: () => void; delay: number }>();
 	const controlledSet = (callback: () => void, delay?: number, ...args: unknown[]): unknown => {
 		if (!clockCaller().name.endsWith(owner))
 			return (originalSet as (...values: unknown[]) => unknown)(callback, delay, ...args);
 		const timer = originalSet(() => undefined, NEVER_MS);
-		armed.set(timer, callback);
+		armed.set(timer, { callback, delay: delay ?? 0 });
 		return timer;
 	};
 	const expireAll = (): number => {
 		const due = [...armed];
 		armed.clear();
-		for (const [timer, callback] of due) {
+		for (const [timer, { callback }] of due) {
 			originalClear(timer as NodeJS.Timeout);
 			callback();
 		}
@@ -76,6 +79,7 @@ export function controlSaveTimer(owner: SaveTimerOwner): Readonly<{ expire(): vo
 	}) as typeof globalThis.clearTimeout;
 	onTestFinished(release);
 	return Object.freeze({
+		delays: (): readonly number[] => [...armed.values()].map(({ delay }) => delay),
 		expire: (): void => {
 			if (expireAll() === 0) throw new Error(`SAVE_TIMER_NOT_ARMED ${owner}`);
 		},

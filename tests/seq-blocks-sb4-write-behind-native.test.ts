@@ -196,7 +196,13 @@ describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch 
 				expect(room.historyStorage?.()).toEqual({ state: "full", reason: "device-storage" });
 				await expect(room.issue(placeBlock("creator", 2))).rejects.toThrow(/halted/u);
 				if (outcome === "hard failure") code = "EIO";
-				await expect(room.flushWriteBehind()).rejects.toThrow();
+				if (outcome === "automatic retry") {
+					expect(saveTimer.delays()).toEqual([1_000]);
+					saveTimer.expire();
+					await expect.poll(saveTimer.delays).toEqual([2_000]);
+				} else {
+					await expect(room.flushWriteBehind()).rejects.toThrow();
+				}
 				expect(events).toEqual(["full"]);
 			} finally {
 				DatabaseSync.prototype.exec = original;
@@ -204,6 +210,7 @@ describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch 
 			if (outcome === "automatic retry") {
 				saveTimer.expire();
 				await expect.poll(() => room.historyStorage?.().state).toBe("ready");
+				expect(saveTimer.delays()).toEqual([]);
 			} else {
 				await room.flushWriteBehind();
 			}
