@@ -11670,7 +11670,26 @@ async function authenticateV3Ingress(
 			requestMissingDependencies(registration, captured.sender, authenticated.digest);
 			return ingressFailureLog("graph-rejected");
 		}
-		const handled = await handleV3Ingress(registration, evidence, retained.value);
+		// A peer can go offline after this one delivery. Keep the verified row in the bounded
+		// queue both when saving is already paused and when this row's own prerequisite
+		// flush discovers the quota failure. Only the normal admission path may replay it.
+		let handled = false;
+		try {
+			if (
+				registration.operationAdmissionHalted !== "write-behind-quota" ||
+				registration.index.has(authenticated.digest)
+			) {
+				handled = await handleV3Ingress(registration, evidence, retained.value);
+			}
+		} finally {
+			if (
+				!handled &&
+				registration.operationAdmissionHalted === "write-behind-quota" &&
+				!registration.index.has(authenticated.digest)
+			) {
+				retainPendingIngress(registration, evidence, exactWireBytes.byteLength);
+			}
+		}
 		if (traced !== undefined) {
 			traced.handled = moveTraceOpen();
 			traced.outcome = handled ? "admitted" : (tracedIngressRefusal ?? "not-admitted");

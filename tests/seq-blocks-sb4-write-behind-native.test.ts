@@ -101,6 +101,66 @@ describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch 
 		expect(after).toEqual(["full", "ready"]);
 	}, 60_000);
 
+	it.each(["peer edit", "explicit flush"] as const)(
+		"keeps a peer's only delivery across a quota halt triggered by %s",
+		async (trigger) => {
+			const fixture = await readinessHoldRoom({
+				writers: 1,
+				storageLayout: "room-database",
+				parameters: { authorSequenceBlocks: 1 } as never,
+				wrapApplication: (zone) =>
+					Object.freeze({ ...zone, writeBehindOperationActions: Object.freeze(["placeBlock"]) }) as typeof zone,
+			});
+			controlSaveTimer("scheduleWriteBehindFlush");
+			const creator = await fixture.open(0);
+			const writer = await fixture.open(1);
+			await writer.room.issue(placeBlock("writer", 3));
+			await writer.room.issue(placeBlock("writer", 1));
+			await fixture.stop(writer);
+			const rows = await fixture.publishedAfter(1, null);
+			// Deliver the writer's earlier rows first so the edit has no missing dependencies.
+			await creator.receive(rows.slice(0, -1), 1);
+			await creator.room.issue(placeBlock("creator", 0));
+			const { room } = creator;
+			if (room.flushWriteBehind === undefined) throw new Error("missing flushWriteBehind");
+			const original = DatabaseSync.prototype.exec;
+			DatabaseSync.prototype.exec = function (sql: string): void {
+				if (/^\s*COMMIT\b/iu.test(sql)) throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+				return original.call(this, sql);
+			};
+			try {
+				if (trigger === "explicit flush") await expect(room.flushWriteBehind()).rejects.toThrow();
+				// Direct retained delivery queues synchronously. Wait for that job while the disk is still full.
+				creator.injectRetained(rows.slice(-1), 1);
+				expect(creator.ingressSettled()).toBe(false);
+				await expect.poll(creator.ingressSettled).toBe(true);
+				expect(room.historyStorage?.().state).toBe("full");
+				expect(room.projection().blocks.map(({ id }) => id)).not.toContain("writer-blk-1");
+			} finally {
+				DatabaseSync.prototype.exec = original;
+			}
+			await room.flushWriteBehind();
+			const expected = ["creator-blk-0", "writer-blk-1", "writer-blk-3"];
+			await expect
+				.poll(() =>
+					room
+						.projection()
+						.blocks.map(({ id }) => id)
+						.sort()
+				)
+				.toEqual(expected);
+			await fixture.stop(creator);
+			const reopened = await fixture.open(0, { reopen: true });
+			expect(
+				reopened.room
+					.projection()
+					.blocks.map(({ id }) => id)
+					.sort()
+			).toEqual(expected);
+		},
+		60_000
+	);
+
 	it.each(["retry", "hard failure"] as const)(
 		"atomic quota halt: %s",
 		async (outcome) => {
