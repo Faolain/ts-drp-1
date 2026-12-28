@@ -30265,12 +30265,9 @@ function beginTerminalTransition(registration: V3PlaneRegistration): Promise<V3T
 	};
 
 	return enqueueRegistrationTask(registration, () => async () => {
-		if (hasPendingWriteBehindWork(registration)) {
-			await flushWriteBehindPrefix(registration);
-		}
-		if (typeof flushLiveNodeRoomPublishedMarks === "function") {
-			await flushLiveNodeRoomPublishedMarks(registration.issuanceStore);
-		}
+		// Keep the terminal barrier while saving the same prefix and publication marks
+		// that a seal, successor handoff or recovery requires.
+		await flushV3PlaneWriteBehind(registration.handle);
 		if (!currentRegistration(registration) || registration.blueprintClosing || registration.blueprintFolded) {
 			releaseBarrier();
 			return ObjectFreeze({ detail: "v3 plane is not active", kind: "not-active" as const, ok: false as const });
