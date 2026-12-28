@@ -1,9 +1,11 @@
-import { expect, test } from "@playwright/test";
+import { chromium, expect, test } from "@playwright/test";
+import { execFileSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 
 import { crimson, latency, tickMs, ticks, width } from "./fixtures/crimson/driver";
 import { checkpointSession, type Confirmation, intervalMs, savePartial, target } from "./fixtures/crimson/endurance";
 import { simulation } from "./fixtures/crimson/live";
+import { checkRoute, observePeers, probe } from "./fixtures/crimson/remote";
 import type {} from "../examples/threejs-arena/e2e/crimson";
 
 function checkLatency(ages: number[], rounds: number, label: string): void {
@@ -30,14 +32,19 @@ test("Crimson co-op inputs stay playable through WebRTC room rollovers", async (
 	const shared = process.env.CRIMSON_SPLIT !== "1";
 	const original = crimson("inputs");
 	expect(original.length).toBe(2 * ticks * width);
+	if (process.env.CRIMSON_REMOTE_SIMULATOR && long) throw new Error("Remote mode requires one short match");
 	const host = await browser.newPage();
-	const member = await browser.newPage();
+	const remote = process.env.CRIMSON_REMOTE_SIMULATOR
+		? await chromium.connect("ws://127.0.0.1:9222/crimson")
+		: undefined;
+	const member = remote ? await remote.newPage({ baseURL: "http://127.0.0.1:4182" }) : await browser.newPage();
 	const pages = [host, member];
 	const errors: string[] = [];
 	const cleanup: (() => void)[] = [];
 	try {
 		await Promise.all(
 			pages.map(async (page, seat) => {
+				if (remote) await observePeers(page);
 				page.on("pageerror", (error) => errors.push(error.message));
 				page.on("console", (message) => {
 					if (message.type() === "error") console.log(message.text().slice(0, 300));
@@ -71,6 +78,30 @@ test("Crimson co-op inputs stay playable through WebRTC room rollovers", async (
 				.toBe(checkpoint.epoch);
 			console.log("Input room ready after enrollment checkpoint (ms)", Date.now() - started);
 		}
+		const before = remote ? await Promise.all(pages.map(probe)) : [];
+		let offset = 0;
+		// Keep a fixed origin throughout play, including any drift or scheduling slips.
+		if (remote) {
+			const [a, b] = before;
+			offset = b.midpoint - a.midpoint;
+			await member.evaluate((offset) => {
+				window.coop.clockOffset = offset;
+			}, offset);
+		}
+		const saveRemote = async (): Promise<void> => {
+			if (!remote) return;
+			const after = await Promise.all(pages.map(probe));
+			await writeFile(info.outputPath("remote.json"), JSON.stringify({ before, after, offset }));
+			for (const [seat, measurement] of after.entries())
+				expect.soft(() => checkRoute(before[seat], measurement)).not.toThrow();
+			if (process.env.CRIMSON_GRAPHICS === "1" && process.env.CRIMSON_REMOTE_SIMULATOR) {
+				const log = execFileSync(process.env.CRIMSON_REMOTE_SIMULATOR, ["log"], {
+					maxBuffer: 16 * 1024 * 1024,
+					timeout: 20000,
+				});
+				await writeFile(info.outputPath("graphics-1.jsonl"), log);
+			}
+		};
 		// A real key press, release and pointer event make the round trip through the
 		// browser event handlers and peer presentation, separate from recorded input.
 		for (const [i, from] of pages.entries()) {
@@ -92,7 +123,7 @@ test("Crimson co-op inputs stay playable through WebRTC room rollovers", async (
 		if (process.env.CRIMSON_FRESH === "1") {
 			if (long || process.env.CRIMSON_GRAPHICS !== "1") throw new Error("Fresh input requires one graphical match");
 			const { fresh } = await import("./fixtures/crimson/graphics/fresh");
-			await fresh(pages, info, shared);
+			await fresh(pages, info, shared, saveRemote);
 			expect(errors).toEqual([]);
 			return;
 		}
@@ -118,6 +149,7 @@ test("Crimson co-op inputs stay playable through WebRTC room rollovers", async (
 			await savePartial(pages, info, start, rounds, shared, confirmed, error);
 			throw error;
 		});
+		await saveRemote();
 		const epochs = long ? target : 4;
 		const end = start + rounds * ticks * tickMs;
 		const pending = changes.filter((c) => c.after >= end).length;
@@ -130,6 +162,7 @@ test("Crimson co-op inputs stay playable through WebRTC room rollovers", async (
 			info.outputPath("input-timing.json"),
 			JSON.stringify({
 				shared,
+				...(remote && { offset }),
 				tickMs,
 				gestures: await Promise.all(pages.map((p) => p.evaluate(() => window.coop.gestures))),
 				start,
@@ -157,7 +190,9 @@ test("Crimson co-op inputs stay playable through WebRTC room rollovers", async (
 							)
 								throw new Error("Invalid native presentation at " + index);
 							// A single draw may cover several ticks. Measure each from its own due time.
-							while (native.length < index) native.push(value - start - native.length * tickMs);
+							const wall = before[seat] ? (before[seat].wallLower + before[seat].wallUpper) / 2 : 0;
+							while (native.length < index)
+								native.push(value - wall - (seat ? offset : 0) - start - native.length * tickMs);
 						}
 						if (kind !== "rgb" || typeof index !== "number" || index % ticks !== 0) continue;
 						expect(index).toBe((hashes.length + 1) * ticks);
@@ -213,5 +248,6 @@ test("Crimson co-op inputs stay playable through WebRTC room rollovers", async (
 	} finally {
 		for (const close of cleanup) close();
 		await Promise.all(pages.map((page) => page.close()));
+		await remote?.close();
 	}
 });

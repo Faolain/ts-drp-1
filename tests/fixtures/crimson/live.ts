@@ -16,11 +16,16 @@ export async function simulation(page: Page, remoteSeat: number, log: string): P
 	if (!cwd) throw new Error("Missing CRIMSON_ROOT");
 	const graphical = process.env.CRIMSON_GRAPHICS === "1";
 	const script = graphical ? "graphics/runner.py" : "replay.py";
-	const child = spawn(resolve(cwd, ".venv/bin/python"), [resolve(import.meta.dirname, script), "live"], {
-		cwd,
-		env: { ...process.env, CRIMSON_SEAT: String(1 - remoteSeat), CRIMSON_GRAPHICS_LOG: log },
-		stdio: ["pipe", "pipe", "inherit"],
-	});
+	const remote = remoteSeat === 0 && process.env.CRIMSON_REMOTE_SIMULATOR;
+	const child = spawn(
+		remote || resolve(cwd, ".venv/bin/python"),
+		remote ? [] : [resolve(import.meta.dirname, script), "live"],
+		{
+			cwd,
+			env: { ...process.env, CRIMSON_SEAT: String(1 - remoteSeat), CRIMSON_GRAPHICS_LOG: log },
+			stdio: ["pipe", "pipe", "inherit"],
+		}
+	);
 	const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
 	let fault: Error | undefined;
 	child.on("error", (error) => {

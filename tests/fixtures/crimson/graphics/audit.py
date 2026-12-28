@@ -15,6 +15,8 @@ from crimson.replay.driver.playback_driver import PlaybackDriver
 
 def audit(path):
     samples = json.loads(path.read_bytes())["samples"]
+    remote_path = path.with_name("remote.json")
+    info = json.loads(remote_path.read_bytes()) if remote_path.exists() else None
     frame = struct.Struct("<ffffI")
     streams = [list(frame.iter_unpack(bytes(sample["sent"]))) for sample in samples]
     replay = load_replay_file(Path("tests/fixtures/replays/rules2-survival-coop.crd"))
@@ -44,6 +46,22 @@ def audit(path):
         for row in rows:
             if row[0] == "present" and isinstance(row[1], int):
                 frames.extend([row[3]] * (row[1] - len(frames)))
+        if info:
+            endpoint = [info[phase][seat] for phase in ("before", "after")]
+            shift = info["offset"] * seat + (endpoint[0]["wallLower"] + endpoint[0]["wallUpper"]) / 2
+            frames = [t - shift for t in frames]
+            envelope = []
+            # Combine extremes independently. These are endpoint estimates,
+            # not a guarantee against clock excursions during the match.
+            bounds = [s[k] for s in endpoint for k in ("wallLower", "wallUpper")]
+            for phase in ("before", "after"):
+                a, b = info[phase]
+                lower = b["lower"] - a["upper"] - info["offset"]
+                upper = b["upper"] - a["lower"] - info["offset"]
+                for skew in (lower, upper):
+                    for wall in bounds:
+                        envelope.append((1 - 2 * seat) * skew - wall + shift - info["offset"] * seat)
+            print("seat", seat, "event latency endpoint uncertainty ms", min(envelope), max(envelope))
         age = []
         moves = 0
         for event in samples[1-seat]["events"]:
@@ -65,9 +83,14 @@ def audit(path):
             raise ValueError("Incomplete event or frame trace")
         age.sort()
         durations = [age[math.ceil(q * len(age)) - 1] for q in (0.5, 0.95, 0.99, 1)]
-        times = [round(value, 2) for value in durations]
+        times = durations if info else [round(value, 2) for value in durations]
         if age[0] < 0 or any(value > limit for value, limit in zip(durations[1:], (50, 100, 200), strict=True)):
             failures.append(f"seat {seat} event-to-present p50/p95/p99/max ms {times}")
+        if info:
+            upper = [value + max(envelope) for value in durations]
+            print("seat", seat, "event latency upper envelope ms", upper)
+            if any(v > limit for v, limit in zip(upper[1:], (50, 100, 200), strict=True)):
+                failures.append(f"seat {seat} endpoint uncertainty exceeds timing margin")
         print("Seat", seat, "128 event-to-present transitions, p50 p95 p99 max (ms)", times)
     if final_pixels[0] != final_pixels[1]:
         raise ValueError(f"Final framebuffer mismatch: {final_pixels}")
