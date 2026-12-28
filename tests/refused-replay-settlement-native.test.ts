@@ -494,7 +494,7 @@ it("a reissued move whose reissue's replay is refused again is given back at its
 	expect(room.listed()).toEqual(["doomed-1"]);
 }, 600_000);
 
-it("a refused replay with no hand-back bytes survives a cold reopen after the next install", async () => {
+it("a refused replay with no hand-back bytes survives a cold reopen and a retried install", async () => {
 	const fixture = await readinessHoldRoom({
 		scheduledLull: false,
 		parameters: { maxApplicationStateBytes: 131_072 },
@@ -511,14 +511,23 @@ it("a refused replay with no hand-back bytes survives a cold reopen after the ne
 			await store.close();
 		}
 	};
-	const install = async (epoch: number): Promise<void> => {
+	const nextOffer = async (epoch: number): Promise<() => Promise<void>> => {
 		await creator.room.issue(block(`creator-${epoch}`, epoch));
 		expect(await creator.room.sealEpoch()).toMatchObject({ ok: true });
 		await creator.room.adoptCreatorSuccessor();
-		const transfer = await settlementDelivery(fixture as unknown as SettlementRoom);
-		Reflect.set(writer.networkNode, "createSnapshotChunkProtocolHost", () => transfer.port);
-		await writer.room.installCreatorSuccessor({ offer: transfer.offer, peers: transfer.peers, queued: () => true });
-		expect(writer.room.authority()?.epoch).toBe(epoch);
+		let offer: Awaited<ReturnType<typeof settlementDelivery>>["offer"] | undefined;
+		return async () => {
+			const transfer = await settlementDelivery(fixture as unknown as SettlementRoom);
+			// Retry with the original offer on a fresh transport.
+			offer ??= transfer.offer;
+			Reflect.set(writer.networkNode, "createSnapshotChunkProtocolHost", () => transfer.port);
+			await writer.room.installCreatorSuccessor({ offer, peers: transfer.peers, queued: () => true });
+			expect(writer.room.authority()?.epoch).toBe(epoch);
+		};
+	};
+	const install = async (epoch: number): Promise<void> => {
+		const accept = await nextOffer(epoch);
+		await accept();
 	};
 	// Deliver one move, then lose every subsequent one. The queued offer defers the
 	// replacements for epochs 1 through 3, occupying all three authority records.
@@ -545,13 +554,30 @@ it("a refused replay with no hand-back bytes survives a cold reopen after the ne
 	await fixture.stop(writer);
 	writer = await fixture.open(1, { reopen: true });
 	expect(writer.room.authority()?.epoch).toBe(6);
-	// Release enough space for all four moves. Each must be returned exactly once.
+	// The first three rows still have their original authority records. Their
+	// unsettled epochs pin live anchors, so following must stop at the recovery
+	// bound until the application releases space. The failed install loses no row.
+	await install(7);
+	await install(8);
+	const held = await inspect();
+	const installNinth = await nextOffer(9);
+	await expect(installNinth()).rejects.toThrow("RECOVERY_DEPENDENCY_ANCHOR_UNCOVERED:1");
+	expect(writer.room.authority()?.epoch).toBe(8);
+	const refused = await inspect();
+	expect(refused.handBacks).toEqual(held.handBacks);
+	expect(refused.sourceAuthorities).toEqual(held.sourceAuthorities);
+	// Release enough space for all four moves. Retry the same creator offer.
+	// Each previously deferred move must be returned exactly once.
 	for (const move of required(writer.room.settlementStatus?.()).undelivered.slice(0, 4))
 		expect((await required(writer.room.declineHandBack)(move.handBack)).kind).toBe("declined");
-	await install(7);
+	await installNinth();
 	const listed = required(writer.room.settlementStatus?.()).undelivered;
 	expect(listed.slice(-4).map((move) => move.operations[0]?.id)).toEqual(
 		["first-16", "second", "third", "fourth"].map(large)
 	);
 	expect(listed).toHaveLength(16);
+	await fixture.stop(writer);
+	writer = await fixture.open(1, { reopen: true });
+	for (let epoch = 10; epoch <= 14; epoch++) await install(epoch);
+	expect(required(writer.room.settlementStatus?.()).undelivered).toEqual(listed);
 }, 600_000);
