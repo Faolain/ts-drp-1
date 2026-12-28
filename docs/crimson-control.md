@@ -13,11 +13,13 @@ echo "$out"
 live=0
 bash scripts/test-crimson-delay.sh --output="$out/live" || live=$?
 control=0
-"$CRIMSON_ROOT/.venv/bin/python" tests/fixtures/crimson/graphics/control.py \
+timeout -k 10s 180s "$CRIMSON_ROOT/.venv/bin/python" tests/fixtures/crimson/graphics/control.py \
   "$out"/live/*/fresh.json "$out/control" || control=$?
 echo "Playwright exit $live, comparison exit $control"
 test "$live" = 0 && test "$control" = 0
 ```
+
+GNU `timeout` bounds the comparison, including viewer startup. It sends the process group a termination signal after 180 seconds and stops any remaining processes ten seconds later. A timeout fails the comparison.
 
 The delay script requires Linux user network namespaces, iproute2 and netem. Its private namespace applies 1 ms of delay with 1 ms of normally distributed jitter to UDP. Check its packet counters. For an unshaped run, use the [ordinary graphical Playwright command](game-replay.md#continuous-play-and-graphical-verification) with the same output path.
 
