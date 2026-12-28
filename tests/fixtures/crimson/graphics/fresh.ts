@@ -18,7 +18,9 @@ async function drive(page: Page, seat: number, start: number): Promise<void> {
 	const cycle = seat ? ["a", "w", "d", "s"] : ["d", "s", "a", "w"];
 	for (let i = 0; i < 32; i++) {
 		await wait(i * 1000 + 100);
-		const key = cycle[i % 4];
+		// Take two strides per side. Turning after every stride can leave both
+		// players surrounded and end survival before all 2,050 ticks are drawn.
+		const key = cycle[Math.floor(i / 2) % cycle.length];
 		const angle = (i * Math.PI) / 5 + seat * Math.PI;
 		await page.keyboard.down(key);
 		await page.mouse.move(512 + 310 * Math.cos(angle), 384 + 300 * Math.sin(angle));
