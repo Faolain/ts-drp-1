@@ -18,6 +18,7 @@ import type { DRPNetworkNode, DRPNodeConfig } from "@ts-drp/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DRPNode } from "../src/index.js";
+import { RoomRecordValidator } from "../src/internal/room-record-validator.js";
 import type { NodeRoomNetworkPort } from "../src/room-network.js";
 
 const NAMESPACE = `drp-network:v1:${"r".repeat(43)}`;
@@ -58,6 +59,71 @@ describe("current room-presence rendezvous fallback", () => {
 		process.off("unhandledRejection", onUnhandledRejection);
 		expect(unhandledRejections).toEqual([]);
 		vi.restoreAllMocks();
+	});
+
+	it("gives transport work a turn between room records without losing replay checks", async () => {
+		const now = Date.now();
+		const namespace = roomNamespace("roster");
+		const record = await signedRecord(1, now, namespace, 4101);
+		const checks = new RoomRecordValidator({ now: (): number => now, resolver });
+		const context = {
+			admission: { accepted: true, mode: "invite" as const },
+			expectedNamespace: namespace,
+			signal: signal(),
+		};
+		const validate = vi.spyOn(RecordValidator.prototype, "validate");
+		const result = checks.validateResponse([record, record], context);
+		expect(validate).not.toHaveBeenCalled();
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		expect(validate).toHaveBeenCalledTimes(1);
+		await expect(result).resolves.toMatchObject([
+			{ accepted: true, record },
+			{ accepted: false, code: "replayed-sequence" },
+		]);
+	});
+
+	it("honors abort and expiry during the room validation turn", async () => {
+		let now = Date.now();
+		const namespace = roomNamespace("deadline");
+		const record = await signedRecord(2, now, namespace, 4102);
+		const checks = new RoomRecordValidator({ now: (): number => now, resolver });
+		const context = {
+			admission: { accepted: true, mode: "invite" as const },
+			expectedNamespace: namespace,
+			signal: signal(),
+		};
+		const controller = new AbortController();
+		const cancelled = checks.validate(record, { ...context, signal: controller.signal });
+		const expired = checks.validate(record, context);
+		controller.abort(new Error("room closed"));
+		now = record.expiresAtMs;
+		await expect(cancelled).rejects.toThrow("room closed");
+		await expect(expired).resolves.toMatchObject({ accepted: false, code: "expired" });
+	});
+
+	it("leaves malformed cache namespaces to normal record rejection", async () => {
+		const checks = new RoomRecordValidator({ resolver });
+		const record = {} as SignedDrpRecordV1;
+		await expect(
+			checks.validate(record, { expectedNamespace: record.namespace, signal: signal() })
+		).resolves.toMatchObject({
+			accepted: false,
+			code: "invalid-shape",
+		});
+	});
+
+	it("keeps targeted creator validation in the calling turn", async () => {
+		const now = Date.now();
+		const record = await signedRecord(3, now, NAMESPACE, 4103);
+		const checks = new RoomRecordValidator({ now: (): number => now, resolver });
+		const validate = vi.spyOn(RecordValidator.prototype, "validate");
+		const result = checks.validate(record, {
+			admission: { accepted: true, mode: "invite" },
+			expectedNamespace: NAMESPACE,
+			signal: signal(),
+		});
+		expect(validate).toHaveBeenCalledTimes(1);
+		await expect(result).resolves.toMatchObject({ accepted: true, record });
 	});
 
 	it("dials a validated room replica when the creator record is absent", async () => {
@@ -352,7 +418,7 @@ async function signedRecord(index: number, now: number, namespace: string, port:
 }
 
 function validator(now: number): RecordValidator {
-	return new RecordValidator({ now: () => now, resolver });
+	return new RoomRecordValidator({ now: (): number => now, resolver });
 }
 
 function objectId(record: SignedDrpRecordV1, salt: string): string {

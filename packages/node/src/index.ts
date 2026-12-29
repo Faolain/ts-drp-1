@@ -51,7 +51,7 @@ import {
 	RecordAddressesUnavailableError,
 	type RecordRejectionCode,
 	RecordSigner,
-	RecordValidator,
+	type RecordValidator,
 	type RegistryAttempt,
 	RegistryClient,
 	RegistryExhaustedError,
@@ -77,6 +77,7 @@ import {
 
 import { NodeEphemeralAdapter } from "./ephemeral.js";
 import { handleMessage } from "./handlers.js";
+import { RoomRecordValidator } from "./internal/room-record-validator.js";
 import { log } from "./logger.js";
 import { creatorRoutingHint, NodeRoomNetworkAdapter, type NodeRoomNetworkPort } from "./room-network.js";
 import { routeV3Ingress } from "./v3-live.js";
@@ -597,7 +598,7 @@ export class DRPNode extends TypedEventEmitter<NodeEvents> implements IDRPNode {
 		const addressConfig = this.config.network_config?.control_plane?.address_policy;
 		const resolver = addressConfig?.resolver ?? createDnsResolver();
 		const validatorFactory = (): RecordValidator =>
-			new RecordValidator({
+			new RoomRecordValidator({
 				addressPolicyOptions: {
 					allowInsecureWebSocket: addressConfig?.allowInsecureWebSocket,
 					allowLoopback: addressConfig?.allowLoopback,
