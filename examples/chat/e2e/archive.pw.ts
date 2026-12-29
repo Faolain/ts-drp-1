@@ -33,6 +33,15 @@ test("verified scrollback and local cryptographic erasure preserve later encrypt
 		await expect(page.locator("#archiveStatus")).toHaveText("Merkle verified · page " + epoch);
 		await expect(page.locator("#chat")).toContainText("Merkle verified · epoch " + epoch);
 	}
+	// An adopted checkpoint changes the verification status even before the next archive request.
+	await page.locator("#messageInput").fill("third confidential" + ".".repeat(810));
+	await page.locator("#sendMessage").click();
+	await expect(page.locator("#epoch")).toHaveText("Epoch 3");
+	const first = page.locator(".message", { hasText: "first confidential" }).locator("small");
+	await expect(first).toHaveText("Verified at an earlier checkpoint · epoch 0");
+	await page.locator("#older").click();
+	await expect(first).toHaveText("✓ Merkle verified · epoch 0");
+	await expect(page.locator("#chat")).toContainText("Merkle verified · epoch 2");
 	await page.locator('#chat input[type="file"]').setInputFiles(file);
 	await expect(page.locator("#privacyStatus")).toHaveText("Attachment verified");
 	page.once("dialog", (dialog) => dialog.accept());

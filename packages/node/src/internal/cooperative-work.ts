@@ -28,7 +28,9 @@ export const BACKGROUND_IDLE_POLL_MS = 10;
 export const BACKGROUND_DEFERRAL_BOUND_MS = 1_000;
 
 type Lane = "background" | undefined;
-type Waiter = { readonly cohort: Set<object>; wake(reason: "released" | "idle" | "bound"): void };
+type WakeReason = "released" | "idle" | "bound";
+type ResumeObserver = (reason: WakeReason | undefined) => void;
+type Waiter = { readonly cohort: Set<object>; wake(reason: WakeReason): void };
 
 let hostTaskChannel: Readonly<{ queue: (() => void)[]; post(): void }> | undefined;
 /**
@@ -147,9 +149,9 @@ function restore(lane: Lane): void {
 	});
 }
 
-function deferBehindForeground(): Promise<void> | undefined {
+function deferBehindForeground(): Promise<WakeReason> | undefined {
 	if (foreground.size === 0) return undefined;
-	return new Promise<void>((resolve) => {
+	return new Promise<WakeReason>((resolve) => {
 		const started = performance.now();
 		let seen = progress;
 		let idle = 0;
@@ -157,12 +159,12 @@ function deferBehindForeground(): Promise<void> | undefined {
 		laneCounts.deferred++;
 		const waiter: Waiter = {
 			cohort: new Set(foreground),
-			wake: (reason: "released" | "idle" | "bound"): void => {
+			wake: (reason: WakeReason): void => {
 				if (!waiters.delete(waiter)) return;
 				laneCounts[reason]++;
 				clearTimeout(timer);
 				// Resume in a host task of its own, never inside the releasing turn.
-				scheduleHostTask(resolve);
+				scheduleHostTask(() => resolve(reason));
 			},
 		};
 		const poll = (): void => {
@@ -179,22 +181,25 @@ function deferBehindForeground(): Promise<void> | undefined {
 	});
 }
 
-function hostTurn(lane: Lane): Promise<void> {
+function hostTurn(lane: Lane, onResume?: ResumeObserver): Promise<void> {
 	running = undefined;
 	return new Promise<void>((resolve) => scheduleHostTask(resolve)).then(() => {
 		if (lane !== "background") {
 			progress++;
 			running = undefined;
+			onResume?.(undefined);
 			return undefined;
 		}
 		laneCounts.backgroundTurns++;
 		const deferred = deferBehindForeground();
 		if (deferred === undefined) {
 			restore(lane);
+			onResume?.(undefined);
 			return undefined;
 		}
-		return deferred.then(() => {
+		return deferred.then((reason) => {
 			restore(lane);
+			onResume?.(reason);
 		});
 	});
 }
@@ -282,14 +287,16 @@ export function backgroundCheckpoint(): Promise<void> | undefined {
 /**
  * A scheduling budget for one sequential read/preparation walk, not an authority
  * or a bound on an individual native operation. No work or custody is detached.
+ * @param onResume - Optional diagnostic for each resumed turn of this checkpoint. Receives
+ * the turn's wake reason, or undefined if that turn did not defer.
  * @returns A checkpoint that yields once its local scheduling budget expires.
  */
-export function createWorkCheckpoint(): () => Promise<void> | undefined {
+export function createWorkCheckpoint(onResume?: ResumeObserver): () => Promise<void> | undefined {
 	const created = running;
 	let deadline = performance.now() + 8;
 	return (): Promise<void> | undefined => {
 		if (performance.now() < deadline) return undefined;
-		return hostTurn(created ?? running).then(() => {
+		return hostTurn(created ?? running, onResume).then(() => {
 			deadline = performance.now() + 8;
 		});
 	};
