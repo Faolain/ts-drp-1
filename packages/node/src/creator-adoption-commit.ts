@@ -1,4 +1,4 @@
-import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+import { compareBytes, encodeCanonical } from "@ts-drp/canonical";
 import type { CurrentAnchorTrust } from "@ts-drp/protocol-v3";
 import {
 	openCreatorForwardPromotionSuccessorTrust,
@@ -35,6 +35,7 @@ import type {
 	CreatorClosedRollbackProofAccounting,
 	CreatorForwardPromotionSourceMaterial,
 } from "./internal/creator-closed-rollback-data.js";
+import { canonicalCreatorDataRecord as canonicalRecord } from "./internal/creator-snapshot-data.js";
 import { completeCreatorSuccessorLiveMaterial } from "./internal/creator-successor-live.js";
 import {
 	inspectCreatorCheckpointTransition,
@@ -204,7 +205,7 @@ function capturePublishInput(value: unknown): CapturedPublishInput | undefined {
 }
 
 function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
-	return left.byteLength === right.byteLength && left.every((byte, index) => byte === right[index]);
+	return left.byteLength === right.byteLength && compareBytes(left, right) === 0;
 }
 
 function sameRef(left: GenerationRef, right: GenerationRef): boolean {
@@ -222,15 +223,6 @@ function sameHead(left: PresentHead, right: PresentHead): boolean {
 		left.objectId === right.objectId &&
 		left.revision === right.revision
 	);
-}
-
-function canonicalRecord(bytes: Uint8Array): Readonly<Record<string, unknown>> | undefined {
-	try {
-		const decoded = decodeCanonical(bytes);
-		return record(decoded) && sameBytes(encodeCanonical(decoded), bytes) ? decoded : undefined;
-	} catch {
-		return undefined;
-	}
 }
 
 function exactClosureDigest(references: readonly GenerationRef[], expected: string): boolean {
@@ -283,28 +275,50 @@ async function readLineage(
 	}
 }
 
-async function loadClosure(
-	store: AheDurableStore,
-	references: readonly GenerationRef[],
-	accounting?: CreatorClosedRollbackProofAccounting
-): Promise<readonly Candidate[] | undefined> {
-	const candidates: Candidate[] = [];
-	if (accounting !== undefined && !accounting.charge(encodeCanonical(references))) return undefined;
-	// Independent reads overlap; checks, charges and failures keep the serial per-ref order.
-	const reads = await Promise.allSettled(references.map((ref) => store.getBlob(ref.digest)));
-	for (const [index, ref] of references.entries()) {
-		const read = reads[index];
-		if (read === undefined) return undefined;
-		if (read.status === "rejected") throw read.reason;
-		const loaded = read.value;
-		if (accounting !== undefined && !accounting.charge(encodeCanonical(loaded))) return undefined;
-		if (!loaded.ok || loaded.value === null || loaded.value.byteLength !== ref.byteLength) return undefined;
-		const digest = digestBlob(loaded.value);
-		if (!digest.ok || digest.value !== ref.digest) return undefined;
-		if (accounting !== undefined && !accounting.charge(loaded.value)) return undefined;
-		candidates.push(Object.freeze({ bytes: Uint8Array.from(loaded.value), ref: Object.freeze({ ...ref }) }));
-	}
-	return Object.freeze(candidates);
+// One fresh set of content-addressed reads per recovered head. Current, pending and
+// staged closures overlap, but their order and each claimed length still matter.
+// Charged proofs retain every original read and its original accounting order.
+function observationLoader({
+	store,
+	proofAccounting,
+}: SealedAdoptionFacts): (references: readonly GenerationRef[]) => Promise<readonly Candidate[] | undefined> {
+	const reads = new Map<GenerationRef["digest"], ReturnType<AheDurableStore["getBlob"]>>();
+	const validated = new Map<GenerationRef["digest"], Candidate>();
+	const read = ({ digest }: GenerationRef): ReturnType<AheDurableStore["getBlob"]> => {
+		if (proofAccounting !== undefined) return store.getBlob(digest);
+		let request = reads.get(digest);
+		if (request === undefined) {
+			request = store.getBlob(digest);
+			reads.set(digest, request);
+		}
+		return request;
+	};
+	return async (references) => {
+		const candidates: Candidate[] = [];
+		if (proofAccounting !== undefined && !proofAccounting.charge(encodeCanonical(references))) return undefined;
+		const results = await Promise.allSettled(references.map(read));
+		for (const [index, ref] of references.entries()) {
+			const result = results[index];
+			if (result === undefined) return undefined;
+			if (result.status === "rejected") throw result.reason;
+			const known = validated.get(ref.digest);
+			if (known !== undefined) {
+				if (!sameRef(known.ref, ref)) return undefined;
+				candidates.push(known);
+				continue;
+			}
+			const loaded = result.value;
+			if (proofAccounting !== undefined && !proofAccounting.charge(encodeCanonical(loaded))) return undefined;
+			if (!loaded.ok || loaded.value === null || loaded.value.byteLength !== ref.byteLength) return undefined;
+			const digest = digestBlob(loaded.value);
+			if (!digest.ok || digest.value !== ref.digest) return undefined;
+			if (proofAccounting !== undefined && !proofAccounting.charge(loaded.value)) return undefined;
+			const candidate = Object.freeze({ bytes: Uint8Array.from(loaded.value), ref: Object.freeze({ ...ref }) });
+			if (proofAccounting === undefined) validated.set(ref.digest, candidate);
+			candidates.push(candidate);
+		}
+		return Object.freeze(candidates);
+	};
 }
 
 function candidateBytes(candidates: readonly Candidate[], ref: GenerationRef): Uint8Array | undefined {
@@ -563,18 +577,14 @@ async function authenticatedTerminal(
 		) {
 			return Object.freeze({ kind: "chain-invalid" });
 		}
-		const currentLoad = loadClosure(facts.store, facts.currentReferences, facts.proofAccounting);
+		const load = observationLoader(facts);
+		const currentLoad = load(facts.currentReferences);
 		const activeReferences = pending ? pendingReferences : material.candidateReferences;
 		const [generations, currentCandidates, pendingCandidates, activeCandidates] = await Promise.all([
 			readLineage(facts.store, facts.objectId, facts.origin === "received", facts.proofAccounting),
 			currentLoad,
-			facts.origin === "received"
-				? Promise.resolve(facts.receivedCandidates)
-				: loadClosure(facts.store, facts.proposedReferences, facts.proofAccounting),
-			// The same closure is read once when no proof ledger counts each read.
-			activeReferences === facts.currentReferences && facts.proofAccounting === undefined
-				? currentLoad
-				: loadClosure(facts.store, activeReferences, facts.proofAccounting),
+			facts.origin === "received" ? Promise.resolve(facts.receivedCandidates) : load(facts.proposedReferences),
+			load(activeReferences),
 		]);
 		const descriptor = validProjection(material);
 		if (
@@ -631,13 +641,12 @@ async function authenticatedStaged(
 		) {
 			return Object.freeze({ kind: "chain-invalid" });
 		}
+		const load = observationLoader(facts);
 		const [generations, currentCandidates, pendingCandidates, stagedCandidates] = await Promise.all([
 			readLineage(facts.store, facts.objectId, facts.origin === "received", facts.proofAccounting),
-			loadClosure(facts.store, facts.currentReferences, facts.proofAccounting),
-			facts.origin === "received"
-				? Promise.resolve(facts.receivedCandidates)
-				: loadClosure(facts.store, facts.proposedReferences, facts.proofAccounting),
-			loadClosure(facts.store, material.candidateReferences, facts.proofAccounting),
+			load(facts.currentReferences),
+			facts.origin === "received" ? Promise.resolve(facts.receivedCandidates) : load(facts.proposedReferences),
+			load(material.candidateReferences),
 		]);
 		const descriptor = validProjection(material);
 		if (

@@ -3,6 +3,7 @@ import "fake-indexeddb/auto";
 import { Keychain } from "@ts-drp/keychain";
 import { resolveCertifiedSigners } from "@ts-drp/protocol-v3/creator-close";
 import { openSealAuthority, verifySealQC } from "@ts-drp/protocol-v3/seal";
+import { Message, MessageType } from "@ts-drp/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { V3_ROOM_HOST_OUT_OF_REACH_NOTICE } from "./direct-connection.js";
@@ -705,4 +706,41 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 		expect(sealedByNewHost.localRole).toBe("leader");
 		expect(sealedByNewHost.lastTransition?.failoverOccurred).toBe(false);
 	}, 20_000);
+});
+
+describe("migration queue during room open", () => {
+	it.each(["start", "close"])("keeps an early hello on the room queue until %s", async (action) => {
+		const handlers = new Map<string, (message: Message) => void | Promise<void>>();
+		const node = {
+			networkNode: { peerId: "local", getAllPeers: () => [], sendMessage: () => Promise.resolve() },
+			messageQueueManager: {
+				subscribe: (id: string, handler: (message: Message) => void | Promise<void>): void => {
+					handlers.set(id, handler);
+				},
+				close: (id: string): void => {
+					handlers.delete(id);
+				},
+			},
+		} as unknown as V3RoomHostMigrationNode;
+		const channel = createV3RoomHostMigrationChannel(node, "room");
+		const listener = vi.fn();
+		const objectId = "ts-drp-v3-host-migration/room";
+		const send = handlers.get(objectId);
+		if (!send) throw new Error("Missing migration queue");
+		const frame = Message.create({
+			sender: "member",
+			type: MessageType.MESSAGE_TYPE_CUSTOM,
+			objectId,
+			data: Uint8Array.of(42),
+		});
+		const pending = send(frame);
+		expect(listener).not.toHaveBeenCalled();
+		if (action === "close") channel.close();
+		channel.listen(listener);
+		await pending;
+		if (action === "close") expect(listener).not.toHaveBeenCalled();
+		else expect(listener).toHaveBeenCalledWith("member", frame.data);
+		channel.close();
+		expect(handlers.size).toBe(0);
+	});
 });

@@ -1488,8 +1488,20 @@ function existingProbe(row: StoredRow | undefined): Readonly<Record<string, unkn
 /** How long a room write waits for in-process holders: the connection's busy_timeout. */
 const ROOM_WRITE_BUDGET_MS = 1000;
 
-function failed(kind: LiveJournalFailureKind): Readonly<{ readonly kind: LiveJournalFailureKind; readonly ok: false }> {
-	return Object.freeze({ kind, ok: false });
+function failed(
+	kind: LiveJournalFailureKind,
+	cause?: unknown
+): Readonly<{ readonly kind: LiveJournalFailureKind; readonly ok: false }> {
+	const failure = { kind, ok: false as const };
+	// Keep the native error available locally without copying its paths or bytes into serialized results.
+	if (cause !== undefined) Object.defineProperty(failure, "cause", { enumerable: false, value: cause });
+	return Object.freeze(failure);
+}
+
+function writerFailure(error: unknown): ReturnType<typeof failed> {
+	if (error instanceof Error && (error.message === "retirement-fenced" || error.message === "retirement-exhausted"))
+		return failed(error.message);
+	return failed("substrate-failure", error);
 }
 
 function captureAddressedClosure(
@@ -1787,11 +1799,7 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 				// Preserve the substrate failure.
 			}
 			invalidateWatermark(selected.stored.scope);
-			return failed(
-				error instanceof Error && (error.message === "retirement-fenced" || error.message === "retirement-exhausted")
-					? error.message
-					: "substrate-failure"
-			);
+			return writerFailure(error);
 		}
 		let observation: VersionedSnapshot | typeof UNSTABLE_VERSION | undefined;
 		try {
@@ -2044,11 +2052,7 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 				// Preserve the substrate failure.
 			}
 			invalidateWatermark(candidate.scope);
-			return failed(
-				error instanceof Error && (error.message === "retirement-fenced" || error.message === "retirement-exhausted")
-					? error.message
-					: "substrate-failure"
-			);
+			return writerFailure(error);
 		}
 		if (rejected !== undefined) {
 			invalidateWatermark(candidate.scope);
@@ -2370,11 +2374,7 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 				// Preserve the substrate failure.
 			}
 			invalidateWatermark(selected);
-			return failed(
-				error instanceof Error && (error.message === "retirement-fenced" || error.message === "retirement-exhausted")
-					? error.message
-					: "substrate-failure"
-			);
+			return writerFailure(error);
 		}
 		if (rejected !== undefined) {
 			invalidateWatermark(selected);

@@ -76,7 +76,7 @@ export interface ChatPageRoom {
  * @param message - Text to show.
  * @param state - Connection state used for styling.
  */
-export function status(message: string, state: ChatStatusState): void {
+export function status(message: string, state: ChatStatusState | "sending"): void {
 	const element = document.getElementById("chatStatus") as HTMLElement;
 	element.textContent = message;
 	element.dataset.state = state;
@@ -184,9 +184,169 @@ export function createChatPage(): ChatPage {
 			label.textContent = String(error);
 		}
 	};
+	type Message = ChatView["messages"][number];
+	const createRow = (message: Message): HTMLElement => {
+		const row = document.createElement("div");
+		row.className =
+			"message" + (message.author === current?.author ? " self" : "") + (message.inWindow ? "" : " archived");
+		// Older messages kept on this device only: no longer in the room's shared window.
+		if (!message.inWindow) row.title = "Kept on this device; no longer in the room's shared history.";
+		row.dataset.author = message.author;
+		row.dataset.clientOperationId = message.clientOperationId;
+		row.dataset.displayTimeMs = String(message.displayTimeMs);
+		const timestamp = document.createElement("div");
+		timestamp.className = "message-timestamp";
+		const date = new Date(message.displayTimeMs);
+		timestamp.textContent = date.toLocaleDateString() + " " + date.toLocaleTimeString();
+		const sender = document.createElement("div");
+		sender.className = "message-sender";
+		sender.appendChild(createPeerNameElement(message.author));
+		const content = document.createElement("div");
+		content.className = "message-content";
+		const attachment = readAttachment(message.text);
+		content.textContent = attachment.text;
+		const hide = document.createElement("button");
+		hide.textContent = "Hide locally";
+		hide.onclick = (): Promise<void> =>
+			privacy({ kind: "hide", key: chatArchiveMessageKey(message.author, message.clientOperationId) });
+		row.append(hide);
+		if (attachment.manifest && attachment.bytes) {
+			const { manifest, bytes } = attachment;
+			const label = document.createElement("label");
+			label.textContent = "Verify " + manifest.mime + " · " + manifest.size + " bytes · SHA-256 " + manifest.digest;
+			const file = document.createElement("input");
+			file.type = "file";
+			file.onchange = async (): Promise<void> => {
+				const data = file.files?.[0];
+				if (data)
+					(document.getElementById("privacyStatus") as HTMLElement).textContent = (await verifyManifest(
+						bytes,
+						new Uint8Array(await data.arrayBuffer()),
+						data.type || "application/octet-stream"
+					))
+						? "Attachment verified"
+						: "Attachment mismatch";
+			};
+			label.append(file);
+			row.append(label);
+		}
+		row.append(timestamp, sender, content);
+		if (message.verifiedEpoch !== undefined) {
+			const badge = document.createElement("small");
+			badge.textContent = "✓ Merkle verified · epoch " + message.verifiedEpoch;
+			row.append(badge);
+			row.title = "Verified against the certified room archive";
+		} else if (message.previouslyVerifiedEpoch !== undefined) {
+			const badge = document.createElement("small");
+			badge.textContent = "Verified at an earlier checkpoint · epoch " + message.previouslyVerifiedEpoch;
+			row.append(badge);
+			row.title = "This message still needs verification against the current archive. Use Load older archive to retry.";
+		}
+		styleMessageElement(row, message.author);
+		return row;
+	};
+
+	// Worker views are structured clones. Match every field that affects the row, including a
+	// changed decryption result, archive membership or verification status under the same ID.
+	const sameRow = (a: Message, b: Message): boolean =>
+		a.author === b.author &&
+		a.clientOperationId === b.clientOperationId &&
+		a.text === b.text &&
+		a.displayTimeMs === b.displayTimeMs &&
+		a.inWindow === b.inWindow &&
+		a.verifiedEpoch === b.verifiedEpoch &&
+		a.previouslyVerifiedEpoch === b.previouslyVerifiedEpoch;
+
+	type Row = { key: string; message: Message; element: HTMLElement };
+	let rows: Row[] = [];
+	let renderedAuthor: string | undefined;
+	const chat = document.getElementById("chat") as HTMLElement;
+	const renderMessages = (roomChanged: boolean): void => {
+		const messages = current?.messages ?? [];
+		const reuse = !roomChanged && renderedAuthor !== undefined && renderedAuthor === current?.author;
+		// Appends normally retain a long prefix, sometimes after the archive evicts its
+		// oldest row. Keep that run in place without hashing or walking its DOM nodes.
+		let start = 0;
+		let kept = 0;
+		if (reuse && messages.length > 0 && rows.length > 0) {
+			if (!sameRow(messages[0], rows[0].message) && rows.length > 1 && sameRow(messages[0], rows[1].message)) start = 1;
+			while (
+				kept < messages.length &&
+				start + kept < rows.length &&
+				sameRow(messages[kept], rows[start + kept].message)
+			)
+				kept++;
+		}
+		if (reuse && kept === messages.length && kept === rows.length) return;
+
+		const offset = chat.scrollHeight - chat.scrollTop;
+		const pinned = offset <= chat.clientHeight + 2;
+		renderedAuthor = current?.author;
+		if (messages.length === 0) {
+			const empty = document.createElement("div");
+			empty.className = "no-messages";
+			empty.textContent = current?.roomId === undefined ? "Create or join a chat room to begin." : "No messages yet";
+			chat.replaceChildren(empty);
+			rows = [];
+			return;
+		}
+
+		// Only the current view is retained. Keep an ordered list as the source of truth: even a
+		// malformed view with duplicate identities must display every row, not silently coalesce it.
+		const available = new Map<string, Row>();
+		if (!reuse || rows.length === 0) chat.replaceChildren();
+		else {
+			// The leading row may have moved rather than expired.
+			if (start > 0) available.set(rows[0].key, rows[0]);
+			for (let index = start + kept; index < rows.length; index++) {
+				const row = rows[index];
+				available.get(row.key)?.element.remove();
+				available.set(row.key, row);
+			}
+		}
+		const next = rows.slice(start, start + kept);
+		for (let index = kept; index < messages.length; index++) {
+			const message = messages[index];
+			const key = chatArchiveMessageKey(message.author, message.clientOperationId);
+			const row = available.get(key);
+			if (row && sameRow(message, row.message)) {
+				available.delete(key);
+				next.push(row);
+			} else next.push({ key, message, element: createRow(message) });
+		}
+		// Remove evictions before placing rows so a sliding archive leaves surviving rows in
+		// place. Iteration order comes from the room, including reorders and older pages.
+		for (const row of available.values()) row.element.remove();
+		rows = next;
+		let cursor = kept === 0 ? chat.firstElementChild : rows[kept - 1].element.nextElementSibling;
+		for (let index = kept; index < rows.length; index++) {
+			const { element } = rows[index];
+			if (cursor === element) cursor = cursor.nextElementSibling;
+			else chat.insertBefore(element, cursor);
+		}
+		chat.scrollTop = pinned ? chat.scrollHeight : chat.scrollHeight - offset;
+	};
+
+	// A send only changes the controls. A room view, including the actual accepted
+	// message, arrives independently and is the only reason to reconcile history.
+	const renderSendControls = (): void => {
+		const blocked = current === undefined ? "" : current.sendBlocked;
+		sendButton.disabled = closing || issueTask !== undefined || blocked !== undefined;
+		messageInput.disabled = closing || blocked !== undefined;
+		// A joiner's reopen as a Writer runs inside its Send, with no room open for a moment.
+		createButton.disabled =
+			closing ||
+			room === undefined ||
+			openTask !== undefined ||
+			issueTask !== undefined ||
+			current?.roomId !== undefined;
+		joinButton.disabled = createButton.disabled;
+	};
+
 	const render = (): void => {
 		const roomId = current?.roomId;
-		if (roomId !== renderedRoomId) {
+		const roomChanged = roomId !== renderedRoomId;
+		if (roomChanged) {
 			const element = document.getElementById("chatId") as HTMLElement;
 			element.textContent = roomId === undefined ? "" : shortenId(roomId);
 			element.dataset.fullId = roomId ?? "";
@@ -200,88 +360,13 @@ export function createChatPage(): ChatPage {
 		input("privacy").hidden = !roomId;
 		input("rotate").hidden = input("grant").hidden = !current?.admin;
 		(document.getElementById("epoch") as HTMLElement).textContent = "Epoch " + current?.epoch;
-		const chat = document.getElementById("chat") as HTMLElement;
-		const offset = chat.scrollHeight - chat.scrollTop;
-		const pinned = offset <= chat.clientHeight + 2;
-		chat.replaceChildren();
-		// The shared window plus the messages only this device still keeps (each once), each author's messages
-		// in their signed display-time order, authors interleaved by admitted order (shippingChatDisplayOrder).
-		const messages = current?.messages ?? [];
-		if (messages.length === 0) {
-			const empty = document.createElement("div");
-			empty.className = "no-messages";
-			empty.textContent = roomId === undefined ? "Create or join a chat room to begin." : "No messages yet";
-			chat.appendChild(empty);
-		} else {
-			for (const message of messages) {
-				const row = document.createElement("div");
-				row.className =
-					"message" + (message.author === current?.author ? " self" : "") + (message.inWindow ? "" : " archived");
-				// Older messages kept on this device only: no longer in the room's shared window.
-				if (!message.inWindow) row.title = "Kept on this device; no longer in the room's shared history.";
-				row.dataset.author = message.author;
-				row.dataset.clientOperationId = message.clientOperationId;
-				row.dataset.displayTimeMs = String(message.displayTimeMs);
-				const timestamp = document.createElement("div");
-				timestamp.className = "message-timestamp";
-				const date = new Date(message.displayTimeMs);
-				timestamp.textContent = date.toLocaleDateString() + " " + date.toLocaleTimeString();
-				const sender = document.createElement("div");
-				sender.className = "message-sender";
-				sender.appendChild(createPeerNameElement(message.author));
-				const content = document.createElement("div");
-				content.className = "message-content";
-				const attachment = readAttachment(message.text);
-				content.textContent = attachment.text;
-				const hide = document.createElement("button");
-				hide.textContent = "Hide locally";
-				hide.onclick = (): Promise<void> =>
-					privacy({ kind: "hide", key: chatArchiveMessageKey(message.author, message.clientOperationId) });
-				row.append(hide);
-				if (attachment.manifest && attachment.bytes) {
-					const { manifest, bytes } = attachment;
-					const label = document.createElement("label");
-					label.textContent = "Verify " + manifest.mime + " · " + manifest.size + " bytes · SHA-256 " + manifest.digest;
-					const file = document.createElement("input");
-					file.type = "file";
-					file.onchange = async (): Promise<void> => {
-						const data = file.files?.[0];
-						if (data)
-							(document.getElementById("privacyStatus") as HTMLElement).textContent = (await verifyManifest(
-								bytes,
-								new Uint8Array(await data.arrayBuffer()),
-								data.type || "application/octet-stream"
-							))
-								? "Attachment verified"
-								: "Attachment mismatch";
-					};
-					label.append(file);
-					row.append(label);
-				}
-				row.append(timestamp, sender, content);
-				if (message.verifiedEpoch !== undefined) {
-					const badge = document.createElement("small");
-					badge.textContent = "✓ Merkle verified · epoch " + message.verifiedEpoch;
-					row.append(badge);
-					row.title = "Verified against the certified room archive";
-				}
-				styleMessageElement(row, message.author);
-				chat.appendChild(row);
-			}
-			chat.scrollTop = pinned ? chat.scrollHeight : chat.scrollHeight - offset;
-		}
-		const blocked = current === undefined ? "" : current.sendBlocked;
-		sendButton.disabled = closing || issueTask !== undefined || blocked !== undefined;
-		messageInput.disabled = closing || blocked !== undefined;
+		renderMessages(roomChanged);
+		renderSendControls();
 		const admin = current?.admin === true;
 		membershipPanel.hidden = !admin;
 		renderShareHints(document, current);
 		(document.getElementById("storageNotice") as HTMLElement).textContent = current?.storageNotice ?? "";
 		grantButton.disabled = revokeButton.disabled = closing || memberTask !== undefined || !admin;
-		// A joiner's reopen as a Writer runs inside its Send, with no room open for a moment.
-		createButton.disabled =
-			closing || room === undefined || openTask !== undefined || issueTask !== undefined || roomId !== undefined;
-		joinButton.disabled = createButton.disabled;
 		// Chosen once, by whoever creates the room: the history is kept on that device.
 		(document.getElementById("keepEverythingRow") as HTMLElement).hidden = roomId !== undefined;
 	};
@@ -335,6 +420,10 @@ export function createChatPage(): ChatPage {
 			showToast("Please enter a message", ToastType.ERROR, 5000);
 			return;
 		}
+		// Opening as a Writer can replace the connection status before acceptance.
+		// Keep the draft editable and the Send button labelled until the command settles.
+		sendButton.textContent = "Sending…";
+		status("Sending… Waiting for local acceptance.", "sending");
 		try {
 			const file = input("attachment").files?.[0];
 			const body = file
@@ -345,7 +434,14 @@ export function createChatPage(): ChatPage {
 				: text;
 			const outcome = await selected.send(body, input("encrypt").checked);
 			if (outcome === "sent" && file === input("attachment").files?.[0]) input("attachment").value = "";
-			if (outcome !== "sent") return;
+			if (outcome !== "sent") {
+				// A Writer reopen may already have reported why it skipped the send.
+				if (document.getElementById("chatStatus")?.dataset.state === "sending") {
+					if (outcome === "skipped") status("Message not sent.", "error");
+					else status("Message accepted in the previous room.", "ready");
+				}
+				return;
+			}
 			if (messageInput.value === text) messageInput.value = "";
 			status("Message accepted locally; remote delivery follows the room transport.", "ready");
 		} catch (error) {
@@ -395,6 +491,8 @@ export function createChatPage(): ChatPage {
 			// Complete author/identity/time payload and text survive a refused retry.
 			status(error instanceof Error ? error.message : "Message refused. Retained text can be retried.", "error");
 			showToast("Message refused. Your text is retained for retry.", ToastType.ERROR, 5000);
+		} finally {
+			sendButton.textContent = "Send";
 		}
 	};
 	const startIssue = (): void => {
@@ -402,11 +500,11 @@ export function createChatPage(): ChatPage {
 		if (selected === undefined || closing || issueTask !== undefined) return;
 		const task = issueMessage(selected);
 		issueTask = task;
-		render();
+		renderSendControls();
 		void task
 			.finally(() => {
 				if (issueTask === task) issueTask = undefined;
-				render();
+				renderSendControls();
 			})
 			.catch((error: unknown) => console.error("Chat issue cleanup failed", error));
 	};

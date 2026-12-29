@@ -200,6 +200,7 @@ class Client:
             data = bytes(request["bytes"])
             if request["first"] != count or not data or len(data) % (2 * FRAME.size):
                 raise ValueError(f"Invalid control batch at {count}")
+            batch_end = count + len(data) // (2 * FRAME.size)
             seats = FRAME.iter_unpack(data)
             for a, b in zip(seats, seats, strict=True):
                 i = count % size
@@ -234,13 +235,19 @@ class Client:
                     result = self.driver.build_result()
                     if not fresh and (result != self.replay.result or not self.mode.played_as_recorded):
                         raise ValueError(f"Run result mismatch at {count}")
-                    self.present(count, count - drawn, True)
+                    self.present(count, 1, True)
                     drawn = count
                     self.write("completed" if fresh else "matched", count, result)
+                elif count < batch_end:
+                    # The pinned replay viewer smooths survival XP once per draw.
+                    # Its integer step depends on the current target, so combining
+                    # ticks into one larger delta changes the visible counter.
+                    # Step omitted draws here. The actual draw takes the last step.
+                    self.mode._hud_state.smooth_xp(self.driver.world.players[0].experience, 1000 / 60)
             if count > total:
                 raise ValueError("Extra controls after end of session")
             if drawn < count:
-                self.present(count, count - drawn, count // 250 != drawn // 250)
+                self.present(count, 1, count // 250 != drawn // 250)
                 drawn = count
             if count == total and len(self.hashes) < 10:
                 raise RuntimeError("Insufficient distinct framebuffer samples")

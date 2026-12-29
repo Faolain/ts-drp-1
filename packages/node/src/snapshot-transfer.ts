@@ -435,14 +435,15 @@ function linkedController(
 	});
 }
 
-async function readFrame(
-	stream: SnapshotChunkProtocolStream,
-	maxBytes: number,
-	totalSignal: AbortSignal
-): Promise<Uint8Array> {
+// An idle negotiation or request write must leave the same retry budget as an idle read.
+// Join the actual transport operation before retrying, including any abort cleanup.
+async function withInactivityDeadline<T>(
+	totalSignal: AbortSignal,
+	perform: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
 	const linked = linkedController(totalSignal, SNAPSHOT_PULL_INACTIVITY_MS, "inactivity-timeout");
 	try {
-		return await stream.read(maxBytes, { signal: linked.controller.signal });
+		return await perform(linked.controller.signal);
 	} catch (error) {
 		const code = nestedFailureCode(linked.controller.signal.reason) ?? nestedFailureCode(error);
 		if (code === "total-timeout" || code === "aborted") throwIfAborted(totalSignal);
@@ -451,6 +452,14 @@ async function readFrame(
 	} finally {
 		linked.dispose();
 	}
+}
+
+function readFrame(
+	stream: SnapshotChunkProtocolStream,
+	maxBytes: number,
+	totalSignal: AbortSignal
+): Promise<Uint8Array> {
+	return withInactivityDeadline(totalSignal, (signal) => stream.read(maxBytes, { signal }));
 }
 
 function selectAuthorizedPeers(
@@ -631,14 +640,18 @@ export function createV3SnapshotTransferOwner(
 				}
 			}
 			let singleChunkPayload: Uint8Array | undefined;
-			const ensureManifest = async (peerId: string): Promise<void> => {
+			const openStream = (peerId: string, canRetry: boolean): Promise<SnapshotChunkProtocolStream> =>
+				withInactivityDeadline(total.controller.signal, (signal) => open(peerId, { signal, canRetry }));
+			const writeRequest = (stream: SnapshotChunkProtocolStream, bytes: Uint8Array): Promise<void> =>
+				withInactivityDeadline(total.controller.signal, (signal) => stream.write(bytes, { signal }));
+			const ensureManifest = async (peerId: string, canRetry: boolean): Promise<void> => {
 				if (validatedPeers.has(peerId)) return;
-				const stream = await open(peerId, { signal: total.controller.signal });
+				const stream = await openStream(peerId, canRetry);
 				observeConnection(stream);
 				try {
-					await stream.write(
-						encodeCanonical({ kind: "snapshot-manifest-request", manifestDigest: expectedManifestDigest, version: 1 }),
-						{ signal: total.controller.signal }
+					await writeRequest(
+						stream,
+						encodeCanonical({ kind: "snapshot-manifest-request", manifestDigest: expectedManifestDigest, version: 1 })
 					);
 					const responseBytes = await readFrame(stream, MAX_MANIFEST_BYTES, total.controller.signal);
 					const response = exactRecord(decodeRecord(responseBytes, MAX_MANIFEST_BYTES), MANIFEST_RESPONSE_FIELDS);
@@ -732,17 +745,18 @@ export function createV3SnapshotTransferOwner(
 					let stream: SnapshotChunkProtocolStream | undefined;
 					let keptOpen = false;
 					try {
-						await ensureManifest(peerId);
-						stream = await open(peerId, { signal: total.controller.signal });
+						const canRetry = attempt + 1 < remainingAttempts;
+						await ensureManifest(peerId, canRetry);
+						stream = await openStream(peerId, canRetry);
 						observeConnection(stream);
-						await stream.write(
+						await writeRequest(
+							stream,
 							encodeCanonical({
 								descriptors: batch.map(({ digest, index }) => ({ digest, index })),
 								kind: "snapshot-chunk-request",
 								manifestDigest: expectedManifestDigest,
 								version: 1,
-							}),
-							{ signal: total.controller.signal }
+							})
 						);
 						const primaryBody = await readExpectedChunkFromStream(stream, descriptor);
 						if (batch.length > 1) {

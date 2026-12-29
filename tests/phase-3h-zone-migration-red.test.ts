@@ -189,15 +189,53 @@ describe("Phase 3h zone migration composition RED", () => {
 			outcomes: [],
 			roster,
 		});
-		expect(() =>
-			migrationCapability(application).prepare([
-				acceptedOperation(Object.freeze({ action: "placeBlock", id: "same", kind: "stone", x: 1, y: 2 })),
-				acceptedOperation(Object.freeze({ action: "placeBlock", id: "same", kind: "wood", x: 3, y: 4 }), {
-					authorSequence: 2,
-					logicalTime: 2,
-				}),
-			])
-		).toThrow();
+	});
+
+	it("moves a block placed again by either player where the zone shows it, and still refuses a malformed one", async () => {
+		const { createV3ZoneApplication } = await import("../examples/grid/src/v3-zone.js");
+		const author = "a".repeat(64);
+		const writer = "b".repeat(64);
+		const roster = [
+			{ author, order: 0, peerId: "creator" },
+			{ author: writer, order: 1, peerId: "writer" },
+		];
+		const application = createV3ZoneApplication(roster, "creator", author);
+		const migration = migrationCapability(application);
+		const place = (id: string, x: number, by = author): ReturnType<typeof acceptedOperation> =>
+			acceptedOperation(Object.freeze({ action: "placeBlock", id, kind: "stone", x, y: 1 }), {
+				author: by,
+				logicalTime: x,
+				vertexDigest: x.toString(16).padStart(64, "0"),
+			});
+		// "back" returns to where it was first placed.
+		const accepted = [
+			acceptedOperation({ action: "installRoster", roster: { entries: roster } }, { author, authorSequence: 0 }),
+			place("both", 2),
+			place("both", 3, writer),
+			place("twice", 4),
+			place("twice", 5),
+			place("back", 6, writer),
+			place("back", 7, writer),
+			place("back", 6, writer),
+		];
+		const live = migration.canonicalStateBytes(
+			application.projectAcceptedOperations({ authenticatedBase: undefined, currentEpochOperations: accepted })
+		);
+		const expected = [
+			{ action: "placeBlock", id: "back", kind: "stone", x: 6, y: 1 },
+			{ action: "placeBlock", id: "both", kind: "stone", x: 3, y: 1 },
+			{ action: "placeBlock", id: "twice", kind: "stone", x: 5, y: 1 },
+		];
+		for (const prepared of [migration.prepare(accepted, live), migration.prepare(accepted)]) {
+			expect(prepared.exactCanonicalApplicationStateBytes).toEqual(live);
+			expect(prepared.importOperations).toEqual(expected);
+		}
+		for (const operation of [
+			{ action: "placeBlock", id: "twice", kind: "stone", x: 0.5, y: 1 },
+			{ action: "placeBlock", id: "", kind: "stone", x: 1, y: 1 },
+			{ action: "commit-outcome-v1", proof: {} },
+		])
+			expect(() => migration.prepare([...accepted, acceptedOperation(operation)], live)).toThrow();
 	});
 
 	it("prepares inherited Grid blocks and refuses a foreign snapshot creator seed", async () => {

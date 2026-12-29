@@ -12,10 +12,7 @@ import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import {
-	SignPrefix,
-	validateToRawMessage,
-} from "../../../node_modules/.pnpm/@libp2p+gossipsub@17.2.7/node_modules/@libp2p/gossipsub/dist/src/utils/buildRawMessage.js";
+import { SignPrefix, validateToRawMessage } from "../node_modules/@libp2p/gossipsub/dist/src/utils/buildRawMessage.js";
 import { type DRPNetworkHostFactory, DRPNetworkNode, type RawMessageStructure } from "../src/node.js";
 
 interface Seam3NetworkSurface {
@@ -637,7 +634,7 @@ describe("Phase 3a-1B Seam 3 network and generated-wire RED", () => {
 				"        version: 2.2.5",
 				"      '@libp2p/gossipsub':",
 				"        specifier: ^17.2.7",
-				"        version: 17.2.7",
+				"        version: 17.2.7(patch_hash=fd439e44d595a403d9fcb286dd29c544ea8f22a6dd04a3b4925f39c119c255ff)",
 				"      '@libp2p/interface':",
 				"        specifier: ^3.4.0",
 				"        version: 3.4.0",

@@ -40,6 +40,7 @@ import {
 	createChatArchiveHistoryClient,
 	loadOlderChatPage,
 	mergeChatArchiveWithLiveWindow,
+	olderChatPageNotice,
 	openChatCreatorArchive,
 } from "./archive-history";
 import { openShippingChatCatalogs, type ShippingChatCatalog } from "./chat-catalogs";
@@ -122,7 +123,10 @@ export interface ChatView extends ChatShareTelemetry {
 	readonly observer: boolean;
 	/** The shared window plus the messages only this device still keeps, in display order. */
 	readonly epoch: number;
-	readonly messages: readonly (ShippingChatHistoryMessage & { verifiedEpoch?: number })[];
+	readonly messages: readonly (ShippingChatHistoryMessage & {
+		verifiedEpoch?: number;
+		previouslyVerifiedEpoch?: number;
+	})[];
 	/** `undefined` when sending is open, else the reason shown beside the message box. */
 	readonly sendBlocked: string | undefined;
 	/** `undefined`, or why new messages cannot be saved now (or soon), here or at the room's creator. */
@@ -300,6 +304,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 	let archive: ShippingChatLocalArchive | undefined;
 	// Phase 7a: bounded Merkle-verified demand-paging client (0 bootstrap archive bytes on open).
 	let verifiedArchiveHistory: ChatArchiveHistoryClient<VerifiedArchiveContentPage> | undefined;
+	const archiveReads = new AbortController();
 	const bindHistory = (opened: V3RoomSession<ShippingChatProjection>): void => {
 		const mirror = host.archiveMirror?.();
 		const segmentTransport = opened.createArchiveSegmentTransport?.(mirror === undefined ? {} : { mirror });
@@ -308,7 +313,10 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 				? undefined
 				: createChatArchiveHistoryClient({
 						objectId: opened.objectId,
-						transport: segmentTransport,
+						transport: {
+							getManifest: (input) => segmentTransport.getManifest({ ...input, signal: archiveReads.signal }),
+							getSegment: (input) => segmentTransport.getSegment({ ...input, signal: archiveReads.signal }),
+						},
 						readMode: "content-only",
 					});
 	};
@@ -429,15 +437,19 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 						archive?.records() ?? [],
 						projection.epoch === undefined ? "identity" : "admitted"
 					);
-		const pagedArchived = verifiedArchiveHistory?.loadedMessages() ?? [];
+		const pagedArchived = verifiedArchiveHistory?.loadedMessages(room?.archiveRootDigest?.()) ?? [];
 		const verified = new Map(pagedArchived.filter((m) => !m.edited).map((m) => [m.key, m]));
 		const combined = pagedArchived.length ? mergeChatArchiveWithLiveWindow(baseMessages, pagedArchived) : baseMessages;
-		const messages = combined.map((m) => {
-			const match = verified.get(chatArchiveMessageKey(m.author, m.clientOperationId));
-			return match && match.text === m.text && match.displayTimeMs === m.displayTimeMs
-				? { ...m, verifiedEpoch: match.epoch }
-				: m;
-		});
+		const messages =
+			verified.size === 0
+				? combined
+				: combined.map((m) => {
+						const match = verified.get(chatArchiveMessageKey(m.author, m.clientOperationId));
+						if (!match || match.text !== m.text || match.displayTimeMs !== m.displayTimeMs) return m;
+						return match.earlierCheckpoint
+							? { ...m, previouslyVerifiedEpoch: match.epoch }
+							: { ...m, verifiedEpoch: match.epoch };
+					});
 		const acl = currentAcl();
 		const shares = telemetry(acl);
 		return {
@@ -946,20 +958,22 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 			return "Archive unavailable";
 		}
 		const mirror = host.archiveMirror?.();
-		const loaded = await loadOlderChatPage(history, selected, {
-			...(mirror === undefined ? {} : { mirror }),
-			mayStillCome: () =>
-				room === selected && !closing && (isAdmin() || mirror !== undefined || selected.connectedPeers().length > 0),
-		});
-		if (!loaded.ok)
-			return loaded.code === "ARCHIVE_NO_OLDER_PAGES"
-				? "No older pages"
-				: loaded.code === "ARCHIVE_NO_LONGER_KEPT"
-					? "Older messages are no longer kept: the room keeps its newest history only."
-					: loaded.detail;
+		let loaded;
+		try {
+			loaded = await loadOlderChatPage(history, selected, {
+				...(mirror === undefined ? {} : { mirror }),
+				signal: archiveReads.signal,
+				mayStillCome: () =>
+					room === selected && !closing && (isAdmin() || mirror !== undefined || selected.connectedPeers().length > 0),
+			});
+		} catch (error) {
+			if (room !== selected || closing) return "Room closed";
+			throw error;
+		}
 		if (room !== selected || closing) return "Room closed";
+		// Also without an older page: newer ones may have been loaded before it.
 		await publish();
-		return "Merkle verified · page " + loaded.leafIndex;
+		return olderChatPageNotice(loaded);
 	};
 	return {
 		presence,
@@ -1005,6 +1019,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 		async close(): Promise<void> {
 			await presence.close();
 			closing = true;
+			archiveReads.abort();
 			await Promise.allSettled([...operations]);
 			await shareTask;
 			await closeSession(room);

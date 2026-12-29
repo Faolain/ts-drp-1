@@ -581,6 +581,12 @@ export function createV3RoomHostMigrationChannel(
 
 	const listeners = new Set<(sender: string, bytes: Uint8Array) => void>();
 	let closed = false;
+	// A hello can arrive as soon as the room subscription becomes visible.
+	// Retain it in the existing queue until the controller starts or closes.
+	let release: () => void;
+	const listening = new Promise<void>((resolve) => {
+		release = resolve;
+	});
 	const bootstrapPeers = new Set(
 		(typeof node.networkNode.getBootstrapNodes === "function" ? node.networkNode.getBootstrapNodes() : []).flatMap(
 			(address) => {
@@ -590,9 +596,11 @@ export function createV3RoomHostMigrationChannel(
 		)
 	);
 
-	node.messageQueueManager.subscribe(queueId, (message) => {
+	node.messageQueueManager.subscribe(queueId, async (message) => {
 		if (closed || message.type !== MessageType.MESSAGE_TYPE_CUSTOM || message.objectId !== queueId) return;
 		if (!(message.data instanceof Uint8Array) || message.data.byteLength > HOST_MIGRATION_FRAME_MAX_BYTES) return;
+		if (!listeners.size) await listening;
+		if (closed) return;
 		const payload = Uint8Array.from(message.data);
 		for (const listener of [...listeners]) {
 			listener(message.sender, payload);
@@ -618,6 +626,7 @@ export function createV3RoomHostMigrationChannel(
 			),
 		listen: (listener: (sender: string, bytes: Uint8Array) => void): (() => void) => {
 			listeners.add(listener);
+			release();
 			return () => listeners.delete(listener);
 		},
 		onPeerConnected: (listener: (peerId: string) => void): (() => void) =>
@@ -632,6 +641,7 @@ export function createV3RoomHostMigrationChannel(
 		close: (): void => {
 			if (closed) return;
 			closed = true;
+			release();
 			listeners.clear();
 			node.messageQueueManager.close(queueId);
 		},
