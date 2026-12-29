@@ -841,6 +841,7 @@ function chatDriver(): AppDriver {
 		ownAt?: number;
 		otherAt?: number;
 	}
+	const issued: Record<Role, number> = { creator: 0, member: 0 };
 	const sent = new Map<Role, Sent[]>([
 		["creator", []],
 		["member", []],
@@ -882,6 +883,7 @@ function chatDriver(): AppDriver {
 		);
 	const send = async (page: Page, role: Role, index: number): Promise<void> => {
 		const text = `${prefix[role]}${String(index).padStart(4, "0")}`;
+		issued[role]++;
 		(sent.get(role) as Sent[]).push({ text });
 		await page.locator("#messageInput").fill(text);
 		await page.locator("#messageInput").press("Enter");
@@ -986,13 +988,31 @@ function chatDriver(): AppDriver {
 				}
 			}
 		},
-		conserve: async (creator, member): ReturnType<AppDriver["conserve"]> => {
+		async conserve(creator, member, meter): ReturnType<AppDriver["conserve"]> {
+			// Older rows can be evicted from both devices. Verify every send against the
+			// first-render measurements as well as comparing the final retained rows.
+			const observed = (role: Role): { issued: number; local: number; remote: number } => ({
+				issued: issued[role],
+				local: (ownLatency.get(role) as FixedHistogram).summary().count,
+				remote: (otherLatency.get(role) as FixedHistogram).summary().count,
+			});
+			const complete = (role: Role): boolean => {
+				const counts = observed(role);
+				return counts.issued > 0 && counts.local === counts.issued && counts.remote === counts.issued;
+			};
 			const deadline = Date.now() + 180_000;
 			const ours = (values: string[]): string[] => values.filter((text) => text.startsWith("fps ")).sort();
 			let pair: [string[], string[]];
 			for (;;) {
+				// A divergent pair can spend 180 s here, longer than the frame rings hold.
+				await meter.drain();
+				this.consume(meter);
 				pair = [ours(await texts(creator)), ours(await texts(member))];
-				if (JSON.stringify(pair[0]) === JSON.stringify(pair[1]) || Date.now() > deadline) break;
+				if (
+					(complete("creator") && complete("member") && JSON.stringify(pair[0]) === JSON.stringify(pair[1])) ||
+					Date.now() > deadline
+				)
+					break;
 				await sleep(500);
 			}
 			const [c, m] = pair;
@@ -1006,12 +1026,15 @@ function chatDriver(): AppDriver {
 			});
 			return {
 				rule: "every message either page sent is shown exactly once on both pages",
+				observations: { creator: observed("creator"), member: observed("member") },
 				onCreatorPage: counts(c),
 				onMemberPage: counts(m),
 				missingOnCreator: missing(c).slice(0, 50),
 				missingOnMember: missing(m).slice(0, 50),
 				duplicated: [...duplicated(c), ...duplicated(m)].slice(0, 50),
 				passed:
+					complete("creator") &&
+					complete("member") &&
 					missing(c).length === 0 &&
 					missing(m).length === 0 &&
 					duplicated(c).length === 0 &&
