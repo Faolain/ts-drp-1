@@ -264,6 +264,12 @@ export function createChatPage(): ChatPage {
 					badge.textContent = "✓ Merkle verified · epoch " + message.verifiedEpoch;
 					row.append(badge);
 					row.title = "Verified against the certified room archive";
+				} else if (message.previouslyVerifiedEpoch !== undefined) {
+					const badge = document.createElement("small");
+					badge.textContent = "Verified at an earlier checkpoint · epoch " + message.previouslyVerifiedEpoch;
+					row.append(badge);
+					row.title =
+						"This message still needs verification against the current archive. Use Load older archive to retry.";
 				}
 				styleMessageElement(row, message.author);
 				chat.appendChild(row);

@@ -8570,9 +8570,7 @@ export async function captureCreatorOrdinaryIssuanceProofSource(
 					plans.length !== 1 ||
 					plans[0].fenceSequence !== null ||
 					lineages.length !== 1 ||
-					lineages[0].next !== authorSequence ||
-					lineages[0].exhausted ||
-					lineages[0].pendingUnsigned !== undefined ||
+					creatorMandatoryFenceLineageAfter(lineages[0], authorSequence) === undefined ||
 					native.rows.issued.some(
 						(row) =>
 							row.objectId === frame.input.objectId && row.author === author && row.authorSequence === authorSequence
@@ -10129,6 +10127,38 @@ function creatorOrdinaryNativeIssuedCorresponds(
 	return true;
 }
 
+/** Mirror unsignedFinalRows for a single fence. With a reserved sequence block,
+ * next is its exclusive end and issuedThrough is the actual signing cursor.
+ * The reservation cannot move while consuming a slot inside the block.
+ * @param before - The sole native lineage for the fence author.
+ * @param sequence - The candidate fence sequence.
+ * @returns The only matching postimage, or undefined for a stale candidate.
+ */
+function creatorMandatoryFenceLineageAfter(
+	before: IssuanceRetirementRows["lineages"][number],
+	sequence: number
+): IssuanceRetirementRows["lineages"][number] | undefined {
+	const cursor = before.sequenceBlockIssuedThrough;
+	if (
+		before.exhausted ||
+		before.pendingUnsigned !== undefined ||
+		!Number.isSafeInteger(before.next) ||
+		!Number.isSafeInteger(sequence) ||
+		sequence < 0 ||
+		sequence > before.next ||
+		(cursor === undefined ? before.next : cursor) !== sequence
+	)
+		return undefined;
+	const exhausted = sequence === Number.MAX_SAFE_INTEGER;
+	const after = exhausted ? sequence : sequence + 1;
+	return {
+		...before,
+		next: sequence < before.next ? before.next : after,
+		exhausted,
+		...(cursor === undefined ? {} : { sequenceBlockIssuedThrough: after }),
+	};
+}
+
 /** One exact already-committed mandatory fence, not permission to accept a
  * changed settlement plan. The private hint came from the genuine full fence
  * proof before its write; its candidate DATA becomes usable only after fresh
@@ -10167,15 +10197,14 @@ function creatorOrdinaryMandatoryFencePlansCorrespond(
 			row.objectId === context.objectId && row.author === fence.author;
 		const beforePlans = prior.plans.filter((plan) => sameAuthor(plan.scope));
 		const beforeLineages = prior.lineages.filter(sameAuthor);
+		if (beforeLineages.length !== 1) return false;
+		const expectedLineage = creatorMandatoryFenceLineageAfter(beforeLineages[0], fence.authorSequence);
+		if (expectedLineage === undefined) return false;
 		const added = present.issued.filter((row) => sameAuthor(row) && row.authorSequence === fence.authorSequence);
 		const addedOutbox = present.outbox.filter((row) => sameAuthor(row) && row.authorSequence === fence.authorSequence);
 		if (
 			beforePlans.length !== 1 ||
 			beforePlans[0].fenceSequence !== null ||
-			beforeLineages.length !== 1 ||
-			beforeLineages[0].next !== fence.authorSequence ||
-			beforeLineages[0].exhausted ||
-			beforeLineages[0].pendingUnsigned !== undefined ||
 			added.length !== 1 ||
 			addedOutbox.length !== 1 ||
 			prior.issued.some((row) => sameAuthor(row) && row.authorSequence === fence.authorSequence) ||
@@ -10187,15 +10216,7 @@ function creatorOrdinaryMandatoryFencePlansCorrespond(
 		const expectedPlans = prior.plans.map((plan) =>
 			sameAuthor(plan.scope) ? applySettlementPlanEffect(plan, { kind: "fence" }, fence.authorSequence) : plan
 		);
-		const expectedLineages = prior.lineages.map((row) =>
-			!sameAuthor(row)
-				? row
-				: {
-						...row,
-						next: fence.authorSequence === Number.MAX_SAFE_INTEGER ? fence.authorSequence : fence.authorSequence + 1,
-						exhausted: fence.authorSequence === Number.MAX_SAFE_INTEGER,
-					}
-		);
+		const expectedLineages = prior.lineages.map((row) => (sameAuthor(row) ? expectedLineage : row));
 		if (
 			!closedRetirementEqual(present.plans, expectedPlans) ||
 			!closedRetirementEqual(present.lineages, expectedLineages) ||

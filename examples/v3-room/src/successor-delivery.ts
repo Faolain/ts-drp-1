@@ -122,6 +122,8 @@ export interface V3RoomSuccessorNode {
 		initialReach?(): Promise<"reached" | "unreachable" | "none">;
 		/** The configured bootstrap peers' addresses (infrastructure, never room members). */
 		getBootstrapNodes?(): string[];
+		/** Relay reservations may change while a creator is asking for member views. */
+		getActiveRelayReservations?(): readonly Readonly<{ peerId: string; expiresAtMs: number }>[];
 	}>;
 	readonly messageQueueManager: Readonly<{
 		subscribe(queueId: string, handler: (message: Message) => void | Promise<void>): void;
@@ -142,7 +144,7 @@ export interface V3RoomSuccessorChannel {
 	 * "unreachable" carries information for a reopened creator: every first attempt failed.
 	 */
 	initialReach?(): Promise<"reached" | "unreachable" | "none">;
-	/** Whether a peer is transport infrastructure (a configured bootstrap peer), never a room member. */
+	/** Whether a peer is transport infrastructure (a configured bootstrap peer or reserved relay), never a room member. */
 	infrastructure?(peerId: string): boolean;
 	close(): void;
 }
@@ -208,7 +210,11 @@ export function createV3RoomSuccessorChannel(node: V3RoomSuccessorNode, objectId
 		...(typeof node.networkNode.initialReach === "function"
 			? { initialReach: node.networkNode.initialReach.bind(node.networkNode) }
 			: {}),
-		infrastructure: (peerId: string): boolean => bootstrapPeers.has(peerId),
+		infrastructure: (peerId: string): boolean =>
+			bootstrapPeers.has(peerId) ||
+			node.networkNode
+				.getActiveRelayReservations?.()
+				.some((reservation) => reservation.peerId === peerId && reservation.expiresAtMs > Date.now()) === true,
 		close: (): void => {
 			if (closed) return;
 			closed = true;

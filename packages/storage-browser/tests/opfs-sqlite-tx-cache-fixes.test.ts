@@ -496,6 +496,74 @@ describe("OPFS SQLite transaction cache bypass, external tx commit callbacks, an
 		}
 	});
 
+	it.each([
+		{ name: "bytes", blockSize: 64, maxRowBytes: 16_112, otherAuthors: 0, tooLarge: 1, fits: 0 },
+		{ name: "rows", blockSize: 50, maxRowBytes: 256, otherAuthors: 7, tooLarge: 2, fits: 1 },
+	])(
+		"accounts for abandoned slots and the gap exactly once at the $name limit",
+		async ({ blockSize, maxRowBytes, otherAuthors, tooLarge, fits }) => {
+			const rootDir = mkdtempSync(join(tmpdir(), "opfs-sb-capacity-"));
+			tempDirs.push(rootDir);
+			setOpfsSqliteTestEngineForTests(createTestOpfsSqliteEngine(rootDir).engine);
+			const databaseName = "opfs-sb-capacity-room";
+			const scope = { objectId: "room:capacity", author: "writer" };
+			await prepareOpfsBrowserRoomDatabase({ databaseName });
+			let store = await createOpfsBrowserRoomDurableIssuanceStore({ databaseName });
+			try {
+				const sb = durableIssuanceSequenceBlocksForStore(store);
+				if (sb === undefined) throw new Error("missing sequence blocks");
+				// Byte case: 64 * (16,112 + 256) + 1,024 leaves just 64 bytes.
+				// Row case: 7 * (1 + 128 + 2) + (1 + 100 + 2) leaves four rows.
+				for (let i = 0; i < otherAuthors; i++) {
+					await sb.reserveBlock({ scope: { ...scope, author: "peer-" + i }, blockSize: 64, maxRowBytes });
+				}
+				await sb.reserveBlock({ scope, blockSize, maxRowBytes });
+				// One slot on a new author would also need a new lineage row.
+				await expect(
+					sb.reserveBlock({ scope: { ...scope, author: "extra" }, blockSize: 1, maxRowBytes })
+				).rejects.toMatchObject({ retryClass: "resource-exhausted" });
+			} finally {
+				await store.close();
+			}
+			store = await createOpfsBrowserRoomDurableIssuanceStore({ databaseName });
+			try {
+				const sb = durableIssuanceSequenceBlocksForStore(store);
+				if (sb === undefined) throw new Error("missing sequence blocks");
+				const closeGap = (nextBlockSize: number): ReturnType<typeof sb.issueGapAndReserve> =>
+					sb.issueGapAndReserve({
+						scope,
+						nextBlockSize,
+						maxRowBytes,
+						buildAndSignGap: ({ authorSequence, from, to }) => {
+							const envelope = {
+								canonicalPreimageBytes: encodeCanonical({
+									...scope,
+									authorSequence,
+									epoch: 0,
+									kind: "drp-vertex",
+									protocolMajor: 3,
+									operation: { action: "$drp.author-gap.v1", from, to, version: 1 },
+								}),
+								digest: new Uint8Array(32),
+								signature: new Uint8Array(64),
+							};
+							const row = { authorSequence, envelope, scope };
+							return { authorSequence, envelope, issuedRecord: row, outboxEntry: row };
+						},
+					});
+				await expect(closeGap(tooLarge)).rejects.toMatchObject({ retryClass: "resource-exhausted" });
+				expect((await sb.inspectSequenceBlockState(scope)).owedRange).toEqual({ from: 0, to: blockSize });
+				const result = await closeGap(fits);
+				expect(result.gapCommit.authorSequence).toBe(blockSize);
+				expect((await sb.inspectSequenceBlockState(scope)).abandonedRanges).toEqual([
+					{ from: 0, to: blockSize, gapSequence: blockSize },
+				]);
+			} finally {
+				await store.close();
+			}
+		}
+	);
+
 	it("pruneAuthenticatedSettledPrefix deletes settled rows from issuance_sequence_block_gaps and reclaims pre-charge capacity", async () => {
 		const rootDir = mkdtempSync(join(tmpdir(), "opfs-sb-prune-gaps-"));
 		tempDirs.push(rootDir);

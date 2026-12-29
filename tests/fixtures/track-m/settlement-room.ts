@@ -22,6 +22,7 @@ import {
 import { createRecoverableFinalitySigner } from "../../../packages/keychain/src/finality.js";
 import {
 	createCreatorSuccessorMaterialServer,
+	creatorSuccessorDepartedCarrierOf,
 	readCreatorSuccessorExport,
 } from "../../../packages/node/src/creator-adoption.js";
 import { parseStorageObjectId } from "../../../packages/storage/src/index.js";
@@ -244,7 +245,9 @@ export async function settlementDelivery(
 	fixture: Pick<SettlementRoom, "objectId" | "application" | "invite" | "roster" | "identities"> & {
 		readonly host: { readonly storageHost: Pick<V3RoomStorageHost, "openAhe" | "openJournal" | "openSnapshots"> };
 	},
-	receiverIndex = 1
+	receiverIndex = 1,
+	/** The carriers of the epochs closed so far, by epoch: this delivery adds its own and serves a skip install from them. */
+	carriers?: Map<number, NonNullable<ReturnType<typeof creatorSuccessorDepartedCarrierOf>>>
 ) {
 	const object = parseStorageObjectId(fixture.objectId);
 	if (!object.ok) throw new TypeError("TRACK_M_SETTLEMENT_INVALID_OBJECT");
@@ -262,6 +265,8 @@ export async function settlementDelivery(
 			exactCanonicalGenesisAnchorPreimageBytes: fixture.invite.exactCanonicalGenesisAnchorPreimageBytes,
 			detachedGenesisSignature: fixture.invite.detachedGenesisSignature,
 		});
+		const departed = creatorSuccessorDepartedCarrierOf(exported);
+		if (departed !== undefined) carriers?.set(departed.scope.epoch, departed);
 		const scope = await snapshotStore.openScope(exported.declaration);
 		const read = scope.verificationQuarantine.open(new AbortController().signal);
 		const chunks: Uint8Array[] = [];
@@ -290,6 +295,10 @@ export async function settlementDelivery(
 			manifestDigest: exported.declaration.scope.manifestDigest,
 			material: exported.material,
 			connectedPeers: () => [receiver],
+			departed: (scope) => {
+				const held = carriers?.get(scope.epoch);
+				return held?.scope.anchorDigest === scope.anchorDigest ? held.carrier : undefined;
+			},
 		});
 		const port: SnapshotChunkProtocolPort = {
 			localPeerId: receiver,
@@ -314,7 +323,10 @@ export async function settlementDelivery(
 					},
 					write: async (bytes, writeOptions) => {
 						const request = decodeCanonical(bytes) as Record<string, unknown>;
-						if (request.kind !== "creator-successor-material-request") return stream.write(bytes, writeOptions);
+						const answered =
+							request.kind === "creator-successor-material-request" ||
+							(carriers !== undefined && request.kind === "creator-successor-departed-request");
+						if (!answered) return stream.write(bytes, writeOptions);
 						materialRequest = true;
 						const inbound: SnapshotChunkProtocolStream = {
 							peerId: receiver,
