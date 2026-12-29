@@ -30,7 +30,10 @@ export interface SnapshotChunkProtocolPort {
 	readonly localPeerId: string;
 	close(): Promise<void>;
 	connectedPeers(): readonly string[];
-	open(peerId: string, options: Readonly<{ readonly signal: AbortSignal }>): Promise<SnapshotChunkProtocolStream>;
+	open(
+		peerId: string,
+		options: Readonly<{ signal: AbortSignal; canRetry?: boolean }>
+	): Promise<SnapshotChunkProtocolStream>;
 	serve(handler: (stream: SnapshotChunkProtocolStream) => Promise<void>): () => void;
 }
 

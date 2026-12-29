@@ -1,7 +1,8 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Test doubles keep the inferred shapes of the owners they stand in for. */
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 
 import * as rollover from "../examples/v3-room/src/rollover.js";
+import { V3RoomAwaitingAuthorFence } from "../packages/node/src/v3-room.js";
 
 // A move the room's settlement window gave back (settlementStatus().undelivered) is kept by the
 // member's policy and offered again with its hand-back record. The room lists it until a row offering
@@ -19,10 +20,11 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * A member's room listing one given-back move until a re-offer carrying its record is admitted. The
- * first re-offer fails with a refusal the policy neither retries nor keeps.
+ * first re-offer fails with the supplied refusal.
+ * @param refusal - The first hand-back issue failure.
  * @returns The room, its offers, and its install.
  */
-function givenBackRoom() {
+function givenBackRoom(refusal = new TypeError("v3 room issue failed: malformed-input: one-off")) {
 	let epoch = 3;
 	const move = { kind: "paint", id: "given-back-1" };
 	const handBack = { sourceSequence: 7, intent: 0 };
@@ -35,15 +37,19 @@ function givenBackRoom() {
 			>,
 		issue: (operation: Readonly<Record<string, unknown>>, options?: { handBack?: unknown }) => {
 			offers.push({ operation, handBack: options?.handBack });
-			if (offers.length === 1) return Promise.reject(new TypeError("v3 room issue failed: malformed-input: one-off"));
-			consumed = true;
+			if (offers.length === 1) return Promise.reject(refusal);
+			if (options?.handBack === handBack) consumed = true;
 			return Promise.resolve();
 		},
 		settlementStatus: () => ({
 			epoch,
 			unsettledEpochs: 0,
 			window: 4,
-			undelivered: consumed ? [] : [{ handBack, operations: [move] }],
+			deferred: 0,
+			awaitingFence: refusal instanceof V3RoomAwaitingAuthorFence && epoch === refusal.epoch,
+			undelivered: consumed
+				? []
+				: [{ handBack, operations: [move], vertexDigest: "a".repeat(64), epoch: 1, originSequence: 7 }],
 		}),
 		sealEpoch: () => Promise.reject(new Error("members never seal")),
 		adoptCreatorSuccessor: () => Promise.reject(new Error("members never adopt")),
@@ -80,3 +86,28 @@ it("a given-back move whose re-offer fails once is offered again while the room 
 	expect(offers.length, "offers of the still-listed given-back move").toBeGreaterThanOrEqual(2);
 	expect(offers[1], "offered again with its record").toEqual({ operation: move, handBack });
 }, 60_000);
+
+it("retains one hand-back record across an author fence and never reissues the move as new", async () => {
+	vi.useFakeTimers();
+	const { room, move, handBack, offers, install } = givenBackRoom(new V3RoomAwaitingAuthorFence(3));
+	const policy = rollover.createV3RoomRolloverPolicy({
+		role: "member",
+		budget: { movesPerAuthor: 7, idleMs: 10_000 },
+	});
+	try {
+		policy.bind(room);
+		await vi.advanceTimersByTimeAsync(4_000);
+		expect(offers).toEqual([{ operation: move, handBack }]);
+		expect(policy.status().kept).toEqual([move]);
+		install(4);
+		await vi.advanceTimersByTimeAsync(4_000);
+		expect(offers).toEqual([
+			{ operation: move, handBack },
+			{ operation: move, handBack },
+		]);
+		expect(policy.status().kept).toEqual([]);
+	} finally {
+		policy.close();
+		vi.useRealTimers();
+	}
+});

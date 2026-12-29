@@ -1,0 +1,122 @@
+diff --git a/src/gossipsub.ts b/src/gossipsub.ts
+--- a/src/gossipsub.ts
++++ b/src/gossipsub.ts
+@@ -119,2 +119,4 @@
+   public readonly streamsInbound = new Map<PeerIdStr, InboundStream>()
++  private readonly streamConnections = new WeakMap<InboundStream | OutboundStream, Connection>()
++  private readonly inboundConnections = new WeakSet<Connection>()
+   public readonly streamsOutbound = new Map<PeerIdStr, OutboundStream>()
+@@ -632,3 +634,3 @@
+     // create inbound stream
+-    this.createInboundStream(peerId, stream)
++    this.createInboundStream(peerId, stream, connection)
+     // attempt to create outbound stream
+@@ -672,5 +674,13 @@
+-    // TODO make this behavior more robust
+-    // This behavior is different than for inbound streams
+-    // If an outbound stream already exists, don't create a new stream
+-    if (this.streamsOutbound.has(id)) {
++    // Only the latest inbound connection can replace a previously paired
++    // outbound. Preserve an independent outbound from a simultaneous dial.
++    const canOpen = (): boolean => {
++      const inbound = this.streamsInbound.get(id)
++      const current = inbound != null && this.streamConnections.get(inbound) === connection
++      if (!current && this.inboundConnections.has(connection)) return false
++      const existing = this.streamsOutbound.get(id)
++      if (existing == null) return true
++      const owner = this.streamConnections.get(existing)
++      return current && owner != null && owner !== connection && this.inboundConnections.has(owner)
++    }
++    if (!canOpen()) {
+       return
+@@ -682,2 +692,8 @@
+       })
++      // A newer inbound can arrive while this negotiation is in flight.
++      const writable = rawStream.status === 'open' && rawStream.writeStatus === 'writable'
++      if (!this.isStarted() || !this.peers.has(id) || connection.status !== 'open' || !writable || !canOpen()) {
++        rawStream.close().catch((err) => { rawStream.abort(err) })
++        return
++      }
+       const stream = new OutboundStream(
+@@ -691,1 +707,9 @@
++      // Keep the previous stream writable until negotiation succeeds.
++      const previous = this.streamsOutbound.get(id)
+       this.streamsOutbound.set(id, stream)
++      this.streamConnections.set(stream, connection)
++      if (previous != null) {
++        this.floodsubPeers.delete(id)
++        this.metrics?.peersPerProtocol.inc({ protocol: previous.protocol }, -1)
++        previous.close().catch((err) => { this.log.error(err) })
++      }
+@@ -717,2 +741,2 @@
+-  private createInboundStream (peerId: PeerId, stream: Stream): void {
++  private createInboundStream (peerId: PeerId, stream: Stream, connection: Connection): void {
+     if (!this.isStarted()) {
+@@ -741,1 +765,3 @@
+     this.streamsInbound.set(id, inboundStream)
++    this.streamConnections.set(inboundStream, connection)
++    this.inboundConnections.add(connection)
+diff --git a/dist/src/gossipsub.js b/dist/src/gossipsub.js
+--- a/dist/src/gossipsub.js
++++ b/dist/src/gossipsub.js
+@@ -42,2 +42,4 @@
+     streamsInbound = new Map();
++    streamConnections = new WeakMap();
++    inboundConnections = new WeakSet();
+     streamsOutbound = new Map();
+@@ -456,3 +458,3 @@
+         // create inbound stream
+-        this.createInboundStream(peerId, stream);
++        this.createInboundStream(peerId, stream, connection);
+         // attempt to create outbound stream
+@@ -488,6 +490,16 @@
+         }
+-        // TODO make this behavior more robust
+-        // This behavior is different than for inbound streams
+-        // If an outbound stream already exists, don't create a new stream
+-        if (this.streamsOutbound.has(id)) {
++        // Only the latest inbound connection can replace a previously paired
++        // outbound. Preserve an independent outbound from a simultaneous dial.
++        const canOpen = () => {
++            const inbound = this.streamsInbound.get(id);
++            const current = inbound != null && this.streamConnections.get(inbound) === connection;
++            if (!current && this.inboundConnections.has(connection))
++                return false;
++            const existing = this.streamsOutbound.get(id);
++            if (existing == null)
++                return true;
++            const owner = this.streamConnections.get(existing);
++            return current && owner != null && owner !== connection && this.inboundConnections.has(owner);
++        };
++        if (!canOpen()) {
+             return;
+@@ -498,5 +510,19 @@
+             });
++            // A newer inbound can arrive while this negotiation is in flight.
++            const writable = rawStream.status === 'open' && rawStream.writeStatus === 'writable';
++            if (!this.isStarted() || !this.peers.has(id) || connection.status !== 'open' || !writable || !canOpen()) {
++                rawStream.close().catch((err) => { rawStream.abort(err); });
++                return;
++            }
+             const stream = new OutboundStream(rawStream, (e) => { this.log.error('outbound pipe error', e); }, { maxBufferSize: this.opts.maxOutboundBufferSize });
+             this.log('create outbound stream %p', peerId);
++            // Keep the previous stream writable until negotiation succeeds.
++            const previous = this.streamsOutbound.get(id);
+             this.streamsOutbound.set(id, stream);
++            this.streamConnections.set(stream, connection);
++            if (previous != null) {
++                this.floodsubPeers.delete(id);
++                this.metrics?.peersPerProtocol.inc({ protocol: previous.protocol }, -1);
++                previous.close().catch((err) => { this.log.error(err); });
++            }
+             const protocol = stream.protocol;
+@@ -523,3 +549,3 @@
+     }
+-    createInboundStream(peerId, stream) {
++    createInboundStream(peerId, stream, connection) {
+         if (!this.isStarted()) {
+@@ -543,2 +569,4 @@
+         this.streamsInbound.set(id, inboundStream);
++        this.streamConnections.set(inboundStream, connection);
++        this.inboundConnections.add(connection);
+         this.pipePeerReadStream(peerId, inboundStream).catch((err) => { this.log(err); });

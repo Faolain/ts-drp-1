@@ -345,3 +345,56 @@ describe("successor delivery: member request (successor-delivery.ts send)", () =
 		delivery.close();
 	});
 });
+
+it("creator restoration skips live relay reservations, but still probes unknown peers", async () => {
+	const objectId = "creator:room";
+	const asked: string[] = [];
+	const sent: string[] = [];
+	let connected: (peerId: string) => void = () => undefined;
+	let relay = "relay";
+	const node = {
+		networkNode: {
+			peerId: "creator",
+			getAllPeers: () => ["creator", "bootstrap", "relay", "unknown", "expired"],
+			getBootstrapNodes: () => ["/ip4/127.0.0.1/tcp/1234/p2p/bootstrap"],
+			getActiveRelayReservations: () => [
+				{ peerId: relay, expiresAtMs: Date.now() + 60_000 },
+				{ peerId: "expired", expiresAtMs: Date.now() - 1 },
+			],
+			subscribeToPeerConnections: (handler: (peerId: string) => void) => {
+				connected = handler;
+				return () => undefined;
+			},
+			sendMessage: (peerId: string) => {
+				sent.push(peerId);
+				return Promise.resolve();
+			},
+		},
+		messageQueueManager: { subscribe: () => undefined, close: () => undefined },
+	};
+	const delivery = createV3RoomSuccessorDelivery({
+		role: "creator",
+		objectId,
+		channel: createV3RoomSuccessorChannel(node, objectId),
+	});
+	const abort = new AbortController();
+	const asking = delivery.creatorMemberView.ask({
+		objectId,
+		signal: abort.signal,
+		answer: () => undefined,
+		asked: (peerId) => asked.push(peerId),
+	});
+	try {
+		expect(asked).toEqual(["unknown", "expired"]);
+		relay = "replacement";
+		connected("replacement");
+		connected("relay");
+		connected("new-peer");
+		expect(asked).toEqual(["unknown", "expired", "relay", "new-peer"]);
+		expect(sent).toEqual(asked);
+	} finally {
+		abort.abort();
+		await asking;
+		delivery.close();
+	}
+});
