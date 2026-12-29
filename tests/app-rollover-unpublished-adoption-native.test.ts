@@ -430,16 +430,14 @@ it("the policy's seal fails, the room's own interrupted-close retry adopts the s
 		refused: followed.refused,
 		installed: followed.installed + 1,
 	});
-	// The policy's own retry, run now, finds its epoch already closed and rolls nothing.
-	await until(
-		() => heldRetries.length > 0,
-		30_000,
-		() => "the failed policy schedules its own retry"
-	);
+	// If the backoff expires while the policy is publishing the room's adoption, it skips the idle
+	// callback. Release any callbacks already queued and let settled() join any remaining backoff.
 	vi.unstubAllGlobals();
 	for (const retry of heldRetries) retry();
 	await policy.settled();
 	expect(creator.events.length, "the policy's own retry did not roll").toBe(rolled);
+	expect(creator.exports.count, "the policy did not export the successor again").toBe(exported + 1);
+	expect(creator.delivery.stats().announced, "the policy did not announce it again").toBe(announced + 1);
 	expect(epochOf(creator.room), "the room's own retry adopted exactly one successor").toBe(before + 1);
 	await rollThroughPolicy(fixture, 1, index + 100);
 	expect(epochOf(member.room)).toBe(before + 2);

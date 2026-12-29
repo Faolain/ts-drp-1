@@ -19,7 +19,7 @@ interface Publisher {
 	publish(): Promise<number>;
 }
 
-function publisher(): Publisher {
+function publisher(outboundReady = true): Publisher {
 	const network = new DRPNetworkNode({ bootstrap_peers: [], listen_addresses: [], log_config: { level: "silent" } });
 	const subscribers: string[] = [];
 	const reached: string[][] = [];
@@ -27,7 +27,7 @@ function publisher(): Publisher {
 	Reflect.set(network, "_node", {});
 	Reflect.set(network, "_pubsub", {
 		getSubscribers: (): unknown[] => subscribers.map((id) => ({ toString: (): string => id })),
-		streamsOutbound: { has: (id: string): boolean => subscribers.includes(id) },
+		streamsOutbound: { has: (id: string): boolean => outboundReady && subscribers.includes(id) },
 		subscribe: (): void => undefined,
 		publish: (): Promise<unknown> => {
 			reached.push([...subscribers]);
@@ -35,18 +35,37 @@ function publisher(): Publisher {
 		},
 	});
 	const publish = async (): Promise<number> => {
-		const started = Date.now();
+		const started = performance.now();
 		await network.publishMessage(
 			TOPIC,
 			Message.create({ type: MessageType.MESSAGE_TYPE_CUSTOM, objectId: TOPIC, data: new Uint8Array([1]) })
 		);
-		return Date.now() - started;
+		return performance.now() - started;
 	};
 	return { network, subscribers, reached, publish };
 }
 
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
+
+it.each([
+	["no subscribers", false],
+	["a subscriber without an outbound stream", true],
+] as const)("a backwards clock jump cannot extend the wait with %s", async (_, subscribed) => {
+	const { network, subscribers, reached, publish } = publisher(false);
+	network.subscribe(TOPIC);
+	if (subscribed) subscribers.push("joiner");
+	const published = publish();
+	const elapsed = 100;
+	await vi.advanceTimersByTimeAsync(elapsed);
+	// Correct the system clock backwards by a day while the publication is waiting.
+	vi.setSystemTime(Date.now() - 86_400_000);
+	await vi.advanceTimersByTimeAsync(BOUND_MS - elapsed - 1);
+	expect(reached).toHaveLength(0);
+	await vi.advanceTimersByTimeAsync(1);
+	expect(reached).toHaveLength(1);
+	expect(await published).toBe(BOUND_MS);
+});
 
 it("the first publication waits for a peer that is joining, long after the topic was subscribed", async () => {
 	const { network, subscribers, reached, publish } = publisher();
