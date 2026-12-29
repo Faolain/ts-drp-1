@@ -12,6 +12,7 @@ interface Sample {
 	ready: number[];
 }
 interface Probe {
+	clockOffset?: number;
 	freshTrace?(): unknown;
 	timing?: Pick<Sample, "captured" | "arrived" | "ready">;
 	bridge: ArenaTransportBridge;
@@ -29,7 +30,7 @@ declare global {
 	}
 }
 
-const now = (): number => performance.timeOrigin + performance.now();
+const now = (): number => performance.timeOrigin + performance.now() - (window.coop?.clockOffset ?? 0);
 
 // Use the browser's monotonic timeline, shared by the two tabs on the same host. Send only the
 // local seat. On every animation frame consume the continuous prefix available to lockstep.
@@ -173,7 +174,9 @@ function controls(inputs: ArenaTransportBridge): void {
 	let retry: number | undefined;
 	let lastEvent = -Infinity;
 	function send(control: string, timeStamp: number, x = 0, y = 0): void {
-		const payload = new TextEncoder().encode(JSON.stringify([control, performance.timeOrigin + timeStamp, x, y]));
+		const payload = new TextEncoder().encode(
+			JSON.stringify([control, performance.timeOrigin + timeStamp - (window.coop.clockOffset ?? 0), x, y])
+		);
 		// The smoke test waits for the remote effect before issuing the next action.
 		// Retry a lost action with the original browser event timestamp, including
 		// while a peer is finishing its initial channel binding.

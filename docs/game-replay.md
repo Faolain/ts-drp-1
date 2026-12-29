@@ -77,6 +77,8 @@ CRIMSON_SPLIT=1 CRIMSON_MATCHES=25 bash scripts/test-crimson-delay.sh
 CRIMSON_SPLIT=1 CRIMSON_DELAY_MS=20 CRIMSON_JITTER_MS=4 bash scripts/test-crimson-delay.sh --repeat-each=3
 ```
 
+For a short match across two machines, see [the remote setup and clock checks](crimson-remote.md). Both peers run their own browser and game verifier.
+
 For full rendering, use a graphical desktop and a local, permitted installation containing `crimson.paq`. The adapter supplies no game assets and opens no audio device. Keep the pinned verifier environment from the setup above. The fixture opens two 800 × 600 Raylib windows and waits for the first draw before measuring interactive latency.
 
 ```sh

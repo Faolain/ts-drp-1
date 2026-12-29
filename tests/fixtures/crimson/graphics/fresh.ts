@@ -36,8 +36,14 @@ async function drive(page: Page, seat: number, start: number): Promise<void> {
  * @param pages - Enrolled peers immediately after the gesture checks.
  * @param info - Output directory for graphics and timing evidence.
  * @param shared - Whether both kinds of input travel in the same room.
+ * @param saveRemote - Collect remote clocks and the member render log before the audit.
  */
-export async function fresh(pages: Page[], info: TestInfo, shared: boolean): Promise<void> {
+export async function fresh(
+	pages: Page[],
+	info: TestInfo,
+	shared: boolean,
+	saveRemote: () => Promise<void>
+): Promise<void> {
 	const cwd = process.env.CRIMSON_ROOT;
 	if (!cwd) throw new Error("Missing CRIMSON_ROOT");
 	const start = await pages[0].evaluate(() => performance.timeOrigin + performance.now() + 2000);
@@ -67,7 +73,7 @@ export async function fresh(pages: Page[], info: TestInfo, shared: boolean): Pro
 						events.push({
 							type: e.type,
 							key: e instanceof KeyboardEvent ? e.code : "",
-							at: performance.timeOrigin + e.timeStamp,
+							at: performance.timeOrigin + e.timeStamp - (window.coop.clockOffset ?? 0),
 							tick: next,
 							x,
 							y,
@@ -120,6 +126,7 @@ export async function fresh(pages: Page[], info: TestInfo, shared: boolean): Pro
 	});
 	const path = info.outputPath("fresh.json");
 	await writeFile(path, JSON.stringify({ start, tickMs, samples, changes }));
+	await saveRemote();
 	expect(changes.map((change) => change.epoch)).toEqual([1, 2, 3, 4]);
 	for (const [seat, sample] of samples.entries()) {
 		const other = samples[1 - seat];
