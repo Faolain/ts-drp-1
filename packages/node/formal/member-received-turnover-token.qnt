@@ -771,3 +771,57 @@ module memberReceivedTurnoverToken {
     .then(all { assert(skips and tokenMatches and reconciledNow), turnover })
     .then(all { assert(skipSeesWork and safety and not(redundant)), creatorAdvanceW })
 }
+
+// The stepped lull (one pass per lifecycle admission) against the closed journal scopes a turnover drains.
+//
+// A turnover is due by the pool (a full recovery-role inventory). Its first pass retires a generation, which
+// relieves the pool, and drains no journal: the generation drain suppresses the collectible journal prefixes
+// and asks for one more pass, which drains them all. An install can come between the two passes.
+//   dueByPool   (before fix/richtext-nonstop-typing) the install turns over only when the pool is full: after the
+//               first pass it is not, so the install skips, the prefixes stay, and the next lull starts over at
+//               its first pass. A member that is never idle long enough for two passes keeps one more closed
+//               scope per install until the retirement refuses more than MAX_SCOPES protected scopes
+//               ("journal retirement refused: malformed-input"), at every later install.
+//   FIX         an install that interrupts an unfinished lull of its epoch turns over as well.
+module steppedLullDrain {
+  pure val MAX_SCOPES = 7      // LIVE_JOURNAL_RETIREMENT_LIMITS.maxScopes
+  pure val REPLAY = 3          // the current scope and the last two closed ones are replay-required
+  pure val MAX_EPOCH = 24
+
+  var fix: bool
+  var epoch: int
+  var poolFull: bool
+  var lullOwes: bool           // a lull of this epoch stopped after its first pass
+  var collectible: int         // closed scopes outside the replay window, not drained yet
+  var refused: bool
+
+  action initWith(f: bool): bool = all {
+    fix' = f, epoch' = REPLAY, poolFull' = true, lullOwes' = false, collectible' = 0, refused' = false,
+  }
+  action init = initWith(true)
+  action initDueByPool = initWith(false)
+
+  action lullPass = all {
+    not(refused), poolFull or lullOwes,
+    lullOwes' = not(lullOwes), poolFull' = false, collectible' = if (lullOwes) 0 else collectible,
+    refused' = REPLAY + collectible > MAX_SCOPES, fix' = fix, epoch' = epoch,
+  }
+  // The install's own turnover runs all passes; the received scope refills the pool.
+  action install = all {
+    not(refused), epoch < MAX_EPOCH,
+    val due = poolFull or (fix and lullOwes)
+    all {
+      refused' = (due and REPLAY + collectible > MAX_SCOPES),
+      collectible' = (if (due) 0 else collectible) + 1,
+    },
+    epoch' = epoch + 1, poolFull' = true, lullOwes' = false, fix' = fix,
+  }
+  action step = any { lullPass, install }
+
+  val scopesBounded = not(refused) and REPLAY + collectible <= MAX_SCOPES
+
+  run dueByPoolPilesUpTest = initDueByPool.then(5.reps(_ => lullPass.then(install)))
+    .then(all { assert(collectible == 5), lullPass }).then(all { assert(refused), install.fail() })
+  run fixDrainsTest = init.then(12.reps(_ => lullPass.then(install)))
+    .then(all { assert(scopesBounded and collectible == 1), lullPass })
+}

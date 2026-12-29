@@ -115,6 +115,7 @@ export {
 export {
 	createV3RoomSuccessorChannel,
 	createV3RoomSuccessorDelivery,
+	openV3RoomMigrationSourceDelivery,
 	openV3RoomSuccessorDelivery,
 	V3_ROOM_SUCCESSOR_OFFER_MAX_BYTES,
 	V3_ROOM_SUCCESSOR_POLL_MS,
