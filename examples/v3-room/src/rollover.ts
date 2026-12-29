@@ -1247,8 +1247,9 @@ export function createV3RoomRolloverPolicy(
 			}
 			// A given-back move refused for a lasting reason was declined and told to the page (onDeclined).
 			if (error instanceof V3RoomMoveDeclined) return "next";
-			// A move refused again for want of a successor (or while read-only) is kept again by issue().
-			if (error instanceof V3RoomSuccessorUnavailable) return "next";
+			// issue() already kept the move for a later epoch. Preserve its hand-back record so the
+			// settlement poll cannot enqueue a second copy that would issue as a new move.
+			if (error instanceof V3RoomSuccessorUnavailable || error instanceof V3RoomAwaitingFence) return "next";
 			if (error instanceof V3RoomReadOnly) {
 				hooks.onError?.(error);
 				return "next";
