@@ -278,3 +278,112 @@ test("2-peer indefinite writing: >= 120 edits across >= 8 auto-rollovers on opfs
 		await Promise.allSettled([creatorContext.close(), memberContext.close()]);
 	}
 });
+
+test("creator quota exhaustion pauses both editors and retries the unsaved edit without reloading", async ({
+	browser,
+}) => {
+	test.setTimeout(150_000);
+	const contexts = await Promise.all([browser.newContext(), browser.newContext()]);
+	try {
+		const [creator, member] = await Promise.all(contexts.map((context) => context.newPage()));
+		const pages = [creator, member];
+		const errors: string[] = [];
+		for (const page of pages) {
+			await openEditorPage(page, errors);
+			await waitForPeerReady(page);
+		}
+		const enrollment = (await readSnapshot(member)).enrollment;
+		const created = await creator.evaluate((value) => window.__richtextDebug?.create(value), enrollment);
+		if (created === undefined) throw new Error("missing creator snapshot");
+		const joined = await member.evaluate((value) => window.__richtextDebug?.join(value), created.invite);
+		for (const snap of [created, joined]) expect(snap?.storageBackend).toBe("opfs-sqlite-strict");
+		const states = (): Promise<RichTextRoomSnapshot[]> => Promise.all(pages.map((page) => readSnapshot(page, true)));
+		await expect
+			.poll(async () => (await states()).every((s) => s.connectedRoomPeers.length > 0), { timeout: 30_000 })
+			.toBe(true);
+		const append = (page: Page, text: string): ReturnType<RichTextDebugApi["applyEdit"]> =>
+			page.evaluate((text) => {
+				const api = window.__richtextDebug;
+				if (api === undefined) throw new Error("missing editor API");
+				return api.applyEdit({ kind: "insert", offset: api.snapshot().visibleText.length, text });
+			}, text);
+		const flush = (page: Page): Promise<void> =>
+			page.evaluate(() => {
+				const api = window.__richtextDebug;
+				if (api === undefined) throw new Error("missing editor API");
+				return api.flush();
+			});
+		const converged = async (text: string, epoch: number): Promise<void> => {
+			await expect
+				.poll(
+					async () =>
+						(await states()).map((s) => [s.visibleText, s.epoch, s.marks.map((m) => [m.markType, m.start, m.end])]),
+					{ timeout: 25_000 }
+				)
+				.toEqual(pages.map(() => [text, epoch, [["bold", 0, 4]]]));
+		};
+		await append(creator, "HEAD ");
+		await creator.evaluate(() =>
+			window.__richtextDebug?.applyEdit({ kind: "addMark", start: 0, end: 4, markType: "bold" })
+		);
+		await converged("HEAD ", 0);
+		await creator.evaluate(() => window.__richtextDebug?.triggerRollover());
+		await converged("HEAD ", 1);
+		await append(member, "M ");
+		await flush(member);
+		await converged("HEAD M ", 1);
+		await creator.evaluate(() => window.__richtextDebug?.triggerRollover());
+		await converged("HEAD M ", 2);
+		const origin = new URL(creator.url()).origin;
+		const devtools = await creator.context().newCDPSession(creator);
+		let expected = "HEAD M ";
+		const quotaWrites = (): string[] =>
+			errors.filter((msg) => msg.includes("QuotaExceededError") && msg.includes("FileSystemSyncAccessHandle"));
+		// Chromium can still accept writes in pages already allocated to SQLite.
+		// Require both a real OPFS write failure and a failed flush, then keep
+		// the quota low until the first automatic retry has also failed.
+		await devtools.send("Storage.overrideQuotaForOrigin", { origin, quotaSize: 1 });
+		try {
+			let failedFlush: unknown;
+			for (let i = 0; i < 8; i++) {
+				const text = "Q" + i + " ";
+				expect((await append(creator, text)).opCount).toBe(1);
+				expected += text;
+				try {
+					await flush(creator);
+				} catch (error) {
+					failedFlush = error;
+					break;
+				}
+			}
+			expect(String(failedFlush)).toContain("no storage left");
+			await expect.poll(() => quotaWrites().length, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
+			await expect(creator.locator("#storageNotice")).toContainText("This device", { timeout: 10_000 });
+			await expect(member.locator("#storageNotice")).toContainText("creator", { timeout: 10_000 });
+			for (const page of pages)
+				await expect(page.locator("#editorSurface")).toHaveAttribute("contenteditable", "false");
+		} finally {
+			await devtools.send("Storage.overrideQuotaForOrigin", { origin });
+		}
+		for (const p of pages) {
+			await expect(p.locator("#storageNotice")).toBeHidden({ timeout: 20_000 });
+			await expect(p.locator("#editorSurface")).toHaveAttribute("contenteditable", "true");
+		}
+		await flush(creator);
+		await converged(expected, 2);
+		for (const [p, text] of [
+			[member, "member "],
+			[creator, "creator "],
+		] as const) {
+			expect((await append(p, text)).opCount).toBe(1);
+			await flush(p);
+			expected += text;
+			await converged(expected, 2);
+		}
+		await creator.evaluate(() => window.__richtextDebug?.triggerRollover());
+		await converged(expected, 3);
+		expect(errors.filter((message) => !quotaWrites().includes(message))).toEqual([]);
+	} finally {
+		await Promise.allSettled(contexts.map((context) => context.close()));
+	}
+});

@@ -127,6 +127,8 @@ export interface ArchivedChatHistoryMessage extends ShippingChatHistoryMessage {
 	readonly vertexDigest: string;
 	readonly key: string;
 	readonly edited: boolean;
+	/** This page was verified under an earlier checkpoint and has not yet been linked to the current one. */
+	readonly earlierCheckpoint?: true;
 }
 
 export type ChatArchivePageLoadResult<
@@ -139,10 +141,16 @@ export type ChatArchivePageLoadResult<
 			page: TPage;
 			messages: readonly ArchivedChatHistoryMessage[];
 			resolvedItems: readonly ResolvedArchivedItem<ArchivedChatRecordValue>[];
+			/** Archived since the walk began: loadOlderPage has not come to an older page yet. */
+			added?: true;
 	  }>
 	| Readonly<{
 			ok: false;
-			code: VerifiedArchivePageErrorCode | "ARCHIVE_NOT_BOOTSTRAPPED" | "ARCHIVE_NO_OLDER_PAGES";
+			code:
+				| VerifiedArchivePageErrorCode
+				| "ARCHIVE_NOT_BOOTSTRAPPED"
+				| "ARCHIVE_NO_OLDER_PAGES"
+				| "ARCHIVE_ROOT_NOT_EXTENDED";
 			detail: string;
 	  }>;
 
@@ -184,30 +192,38 @@ export interface ChatArchiveHistoryClient<
 	applyTombstone(input: Readonly<{ key: string; version: number }>): void;
 	applyOverlay(mutation: ArchiveOverlayMutation<ArchivedChatRecordValue>): void;
 	loadPage(leafIndex: number): Promise<ChatArchivePageLoadResult<TPage>>;
+	/**
+	 * Loads the next page of the walk from the newest page to older ones. After the room has archived more, the pages
+	 * added since come first, one per call from old to new, and then the walk goes on where it was.
+	 */
 	loadOlderPage(): Promise<ChatArchivePageLoadResult<TPage>>;
 	loadPageForOrdinal(
 		targetOrdinal: number,
 		options?: Readonly<{ hintLeafIndex?: number | undefined }>
 	): Promise<ChatArchivePageLoadResult<TPage>>;
-	loadedMessages(): readonly ArchivedChatHistoryMessage[];
+	/** Pass the room's current root to account for checkpoints adopted before the next archive read. */
+	loadedMessages(roomRoot?: string): readonly ArchivedChatHistoryMessage[];
 	mergeWithLiveWindow(liveMessages: readonly ShippingChatMessage[]): readonly ShippingChatHistoryMessage[];
 	inspect(): ChatArchiveHistoryStats;
 }
 
 /** How long an unavailable page is asked for again while nothing shows that the room is moving on. */
 const UNAVAILABLE_WAIT_MS = 10_000;
-/** The most one page is waited for while the room does move on: a slow device can need long, but not forever. */
+/** Limit retries for the entire click, even if it catches up on multiple pages. */
 const ROLLOVER_LIMIT_MS = 300_000;
 const ROLLOVER_POLL_MS = 250;
 
 /**
- * Loads the next older page, also while the room moves to its next checkpoint: until the room has adopted it, the
- * archive is one checkpoint ahead of the root the page must be verified against, and answers "unavailable". A busy
- * archive may also come to a request only after the room has moved on. Both pass, so the page is asked for again as
- * long as they last.
+ * Loads the next older page, and before it the pages archived since the last one, so that no gap opens between the
+ * live messages and the loaded ones. One call loads at most as many of those as the client can hold; after a longer
+ * absence the next call goes on.
+ *
+ * It also works while the room moves to its next checkpoint: until the room has adopted it, the archive is one
+ * checkpoint ahead of the root the page must be verified against, and answers "unavailable". A busy archive may also
+ * come to a request only after the room has moved on. Both pass, so the page is asked for again as long as they last.
  * @param history - The history client.
  * @param session - The open room.
- * @param options - The mirror, and whether an unavailable page may still come: someone could still serve it.
+ * @param options - The mirror, room lifetime and whether an unavailable page could still be served.
  * @returns The page, or why there is none.
  */
 export async function loadOlderChatPage<TPage extends VerifiedArchivePage | VerifiedArchiveContentPage>(
@@ -216,18 +232,21 @@ export async function loadOlderChatPage<TPage extends VerifiedArchivePage | Veri
 		V3RoomSession,
 		"objectId" | "archiveRootDigest" | "readArchiveManifest" | "createArchiveSegmentTransport"
 	>,
-	options: Readonly<{ mirror?: ArchiveSegmentTransport; mayStillCome(): boolean }>
+	options: Readonly<{ mirror?: ArchiveSegmentTransport; signal?: AbortSignal; mayStillCome(): boolean }>
 ): Promise<ChatArchivePageLoadResult<TPage> | Exclude<ColdJoinPinResult, { ok: true }>> {
 	const from = options.mirror === undefined ? {} : { mirror: options.mirror };
+	const { signal } = options;
 	let deadline = Date.now() + UNAVAILABLE_WAIT_MS;
 	const limit = Date.now() + ROLLOVER_LIMIT_MS;
+	let added = 0;
 	const attempt = async (): Promise<Awaited<ReturnType<typeof loadOlderChatPage<TPage>>>> => {
 		const { bootstrapped, pin } = history.inspect();
 		const root = session.archiveRootDigest?.();
 		if (!bootstrapped || (root !== undefined && pin?.archiveIndexRoot !== root)) {
-			const pinned = await history.bootstrapFromSession(session, from);
+			const pinned = await history.bootstrapFromSession(session, signal === undefined ? from : { ...from, signal });
 			if (!pinned.ok) return pinned;
 		}
+		signal?.throwIfAborted();
 		return history.loadOlderPage();
 	};
 	// Whether the room has moved on since it had this root, or its archive has and the room is to follow.
@@ -235,19 +254,26 @@ export async function loadOlderChatPage<TPage extends VerifiedArchivePage | Veri
 		if (session.archiveRootDigest?.() !== root) return "moved";
 		const manifest = await session
 			.createArchiveSegmentTransport?.(from)
-			.getManifest({ objectId: session.objectId })
+			.getManifest({ objectId: session.objectId, signal })
 			.catch(() => null);
 		if (session.archiveRootDigest?.() !== root) return "moved";
 		const known = history.inspect().pin?.archiveIndexSize ?? 0;
 		return manifest && manifest.archiveRootDigest !== root && manifest.archiveIndexSize > known ? "ahead" : "none";
 	};
 	for (;;) {
+		signal?.throwIfAborted();
 		const root = session.archiveRootDigest?.();
 		const result = await attempt();
+		signal?.throwIfAborted();
+		if (result.ok && result.added && ++added < history.inspect().maxCachePages && Date.now() < limit) {
+			deadline = Date.now() + UNAVAILABLE_WAIT_MS;
+			continue;
+		}
 		if (result.ok || (result.code !== "CERTIFIED_UNAVAILABLE" && result.code !== "ARCHIVE_PIN_INVALID")) return result;
 		for (let rollover: Awaited<ReturnType<typeof rolloverSince>> = "ahead"; rollover === "ahead"; ) {
 			if (!options.mayStillCome()) return result;
 			rollover = await rolloverSince(root);
+			signal?.throwIfAborted();
 			if (rollover !== "none") deadline = Date.now() + UNAVAILABLE_WAIT_MS;
 			if (Date.now() >= Math.min(deadline, limit)) return result;
 			if (rollover !== "moved") await new Promise((resolve) => setTimeout(resolve, ROLLOVER_POLL_MS));
@@ -462,34 +488,50 @@ export function createChatArchiveHistoryClient(
 	// Keeps only the bounded set of currently cached pages mirrored by leafIndex for merge/display.
 	const cachedResolved = new Map<number, readonly ArchivedChatHistoryMessage[]>();
 	let nextOlderLeafIndex: number | null = null;
+	/** The newest page of the walk so far; pages archived since then are loaded before older ones. */
+	let newestLoadedLeafIndex: number | null = null;
 
-	const syncCacheMap = (leafIndex: number, messages: readonly ArchivedChatHistoryMessage[]): void => {
-		const liveKeys = new Set(pager.inspect().cachedLeafIndices);
+	/** Forgets what the pager no longer holds. */
+	const dropEvicted = (): void => {
+		const { cachedLeafIndices, carriedLeafIndices } = pager.inspect();
+		const heldLeaves = new Set([...cachedLeafIndices, ...carriedLeafIndices]);
 		for (const key of cachedResolved.keys()) {
-			if (!liveKeys.has(key)) cachedResolved.delete(key);
-		}
-		if (liveKeys.has(leafIndex)) {
-			cachedResolved.set(leafIndex, messages);
+			if (!heldLeaves.has(key)) cachedResolved.delete(key);
 		}
 	};
 
-	const refreshCachedOverlays = async (): Promise<void> => {
-		const leaves = [...pager.inspect().cachedLeafIndices];
-		for (const leafIndex of leaves) {
-			const hit = await pager.getPage(leafIndex);
-			if (hit.ok) {
-				cachedResolved.set(leafIndex, projectVisibleArchivedMessages(hit.items));
-			}
+	const refreshOverlays = (): void => {
+		for (const [leafIndex, items] of pager.heldItems()) {
+			if (cachedResolved.has(leafIndex)) cachedResolved.set(leafIndex, projectVisibleArchivedMessages(items));
 		}
+	};
+
+	const startFromNewest = (pin: ColdJoinArchivePin): void => {
+		cachedResolved.clear();
+		newestLoadedLeafIndex = null;
+		nextOlderLeafIndex = pin.archiveIndexSize > 0 ? pin.archiveIndexSize - 1 : null;
+	};
+
+	// Moves to a certified pin. A reader who has loaded pages keeps them and the place; loadOlderPage connects them.
+	const adoptPin = (pin: ColdJoinArchivePin): ColdJoinPinResult => {
+		const reading = newestLoadedLeafIndex !== null;
+		const result = pager.bootstrap(pin, { carryHeld: reading });
+		if (result.ok) {
+			if (reading) dropEvicted();
+			else startFromNewest(result.pin);
+		}
+		return result;
 	};
 
 	const loadPage = async (
-		leafIndex: number
+		leafIndex: number,
+		continuesHeld = false
 	): Promise<ChatArchivePageLoadResult<VerifiedArchivePage | VerifiedArchiveContentPage>> => {
-		const result = await pager.getPage(leafIndex);
+		const result = await pager.getPage(leafIndex, { continuesHeld });
 		if (!result.ok) return result;
 		const messages = projectVisibleArchivedMessages(result.items);
-		syncCacheMap(leafIndex, messages);
+		cachedResolved.set(leafIndex, messages);
+		dropEvicted();
 		return Object.freeze({
 			ok: true as const,
 			fromCache: result.fromCache,
@@ -502,15 +544,7 @@ export function createChatArchiveHistoryClient(
 
 	const client: ChatArchiveHistoryClient<VerifiedArchivePage | VerifiedArchiveContentPage> = {
 		bootstrapFromPin(pin: ColdJoinArchivePin): ColdJoinPinResult {
-			const previousRoot = pager.inspect().pin?.archiveIndexRoot;
-			const result = pager.bootstrap(pin);
-			if (result.ok) {
-				if (previousRoot !== result.pin.archiveIndexRoot) {
-					cachedResolved.clear();
-				}
-				nextOlderLeafIndex = result.pin.archiveIndexSize > 0 ? result.pin.archiveIndexSize - 1 : null;
-			}
-			return result;
+			return adoptPin(pin);
 		},
 
 		async bootstrapFromSession(session, opts = {}): Promise<ColdJoinPinResult> {
@@ -537,16 +571,7 @@ export function createChatArchiveHistoryClient(
 					detail: "manifest archiveRootDigest disagrees with active certified epoch anchor",
 				});
 			}
-			const pin = archiveManifestToColdJoinPin(manifest);
-			const previousRoot = pager.inspect().pin?.archiveIndexRoot;
-			const result = pager.bootstrap(pin);
-			if (result.ok) {
-				if (previousRoot !== result.pin.archiveIndexRoot) {
-					cachedResolved.clear();
-				}
-				nextOlderLeafIndex = result.pin.archiveIndexSize > 0 ? result.pin.archiveIndexSize - 1 : null;
-			}
-			return result;
+			return adoptPin(archiveManifestToColdJoinPin(manifest));
 		},
 
 		applyEdit(input): void {
@@ -565,7 +590,7 @@ export function createChatArchiveHistoryClient(
 					vertexDigest: input.vertexDigest,
 				}),
 			});
-			void refreshCachedOverlays();
+			refreshOverlays();
 		},
 
 		applyTombstone(input): void {
@@ -574,15 +599,15 @@ export function createChatArchiveHistoryClient(
 				key: input.key,
 				version: input.version,
 			});
-			void refreshCachedOverlays();
+			refreshOverlays();
 		},
 
 		applyOverlay(mutation): void {
 			pager.applyOverlay(mutation);
-			void refreshCachedOverlays();
+			refreshOverlays();
 		},
 
-		loadPage,
+		loadPage: (leafIndex) => loadPage(leafIndex),
 
 		async loadOlderPage(): Promise<ChatArchivePageLoadResult<VerifiedArchivePage | VerifiedArchiveContentPage>> {
 			const pin = pager.inspect().pin;
@@ -592,6 +617,19 @@ export function createChatArchiveHistoryClient(
 					code: "ARCHIVE_NOT_BOOTSTRAPPED" as const,
 					detail: "archive history client is not bootstrapped",
 				});
+			}
+			if (newestLoadedLeafIndex !== null && newestLoadedLeafIndex + 1 < pin.archiveIndexSize) {
+				const next = newestLoadedLeafIndex + 1;
+				const loaded = await loadPage(next, true);
+				if (loaded.ok) {
+					newestLoadedLeafIndex = next;
+					return Object.freeze({ ...loaded, added: true as const });
+				}
+				if (loaded.code !== "ARCHIVE_NO_LONGER_KEPT" && loaded.code !== "ARCHIVE_ROOT_NOT_EXTENDED") return loaded;
+				// The loaded pages are not in the archive any more, or never were in this one: from the newest again.
+				const current = pager.inspect().pin ?? pin;
+				pager.bootstrap(current);
+				startFromNewest(current);
 			}
 			if (nextOlderLeafIndex === null || nextOlderLeafIndex < 0) {
 				return Object.freeze({
@@ -604,6 +642,7 @@ export function createChatArchiveHistoryClient(
 			const loaded = await loadPage(leafIndex);
 			if (loaded.ok) {
 				nextOlderLeafIndex = leafIndex > 0 ? leafIndex - 1 : null;
+				newestLoadedLeafIndex ??= leafIndex;
 			}
 			// A page that is no longer kept is the end of what can be loaded; asking again gives the same answer.
 			return loaded;
@@ -672,10 +711,17 @@ export function createChatArchiveHistoryClient(
 			});
 		},
 
-		loadedMessages(): readonly ArchivedChatHistoryMessage[] {
+		loadedMessages(roomRoot?: string): readonly ArchivedChatHistoryMessage[] {
+			if (cachedResolved.size === 0) return Object.freeze([]);
+			const { pin, carriedLeafIndices } = pager.inspect();
+			const roomMoved = roomRoot !== undefined && roomRoot !== pin?.archiveIndexRoot;
 			const all: ArchivedChatHistoryMessage[] = [];
-			for (const list of cachedResolved.values()) {
-				all.push(...list);
+			for (const [leafIndex, list] of cachedResolved) {
+				// Derive this on read so an overlay refresh cannot promote a carried page and a successful
+				// continuation restores its current verification without fetching the page again.
+				if (roomMoved || carriedLeafIndices.includes(leafIndex)) {
+					for (const message of list) all.push(Object.freeze({ ...message, earlierCheckpoint: true as const }));
+				} else all.push(...list);
 			}
 			return Object.freeze(all.sort((left, right) => left.ordinal - right.ordinal));
 		},
