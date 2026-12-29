@@ -9,6 +9,8 @@ import sys
 
 import msgspec
 
+from remote_clock import skew_bounds
+
 from crimson.replay import ReplayTick, load_replay_file
 from crimson.replay.driver.playback_driver import PlaybackDriver
 
@@ -64,10 +66,7 @@ def audit(path):
                     raise ValueError(f"Native draw outside browser interval at seat {seat}, tick {tick}")
             frames = [t - shift for t in frames]
             for phase in ("before", "after"):
-                a, b = info[phase]
-                lower = b["lower"] - a["upper"] - info["offset"]
-                upper = b["upper"] - a["lower"] - info["offset"]
-                for skew in (lower, upper):
+                for skew in skew_bounds(info, phase):
                     for wall in bounds:
                         envelope.append((1 - 2 * seat) * skew - wall + shift - info["offset"] * seat)
             print("seat", seat, "event latency endpoint uncertainty ms", min(envelope), max(envelope))
