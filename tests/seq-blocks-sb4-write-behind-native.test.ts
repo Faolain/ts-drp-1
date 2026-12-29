@@ -3,8 +3,9 @@ import { type Message, MessageType, V3Envelope } from "@ts-drp/types";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { expectedTargetObjectId } from "./fixtures/phase-3h/migration-rehearsal-fixture.js";
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
-import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
+import { type HookPeer, readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
 import { controlSaveTimer } from "./fixtures/track-x/save-timers.js";
 
 // Track 2e SB4 (Owner #35, decision row 215):
@@ -49,6 +50,198 @@ function decodeEnvelopeAction(message: Message): { action: string; authorSequenc
 }
 
 describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch flush", () => {
+	it("reports the moved Grid room's quota failure and recovery through the original session", async () => {
+		const fixture = await readinessHoldRoom({
+			writers: 0,
+			storageLayout: "room-database",
+			parameters: { authorSequenceBlocks: 1 } as never,
+		});
+		controlSaveTimer("scheduleWriteBehindFlush");
+		let moved: Awaited<HookPeer["session"]> | undefined;
+		const { room } = await fixture.open(0, {
+			onMigrationTarget: (session) => {
+				moved = session;
+			},
+		});
+		const before: string[] = [];
+		const after: string[] = [];
+		const removed: string[] = [];
+		room.onHistoryStorage?.((status) => before.push(status.state));
+		const stop = room.onHistoryStorage?.((status) => removed.push(status.state));
+		const rehearsalNonce = new Uint8Array(32).fill(0x72);
+		const target = expectedTargetObjectId(fixture.objectId, rehearsalNonce);
+		const targetCreatorInvite = await fixture.material(target);
+		const rehearsal = await room.rehearseMigration({ rehearsalNonce, targetCreatorInvite });
+		await room.activateMigration({
+			exactCanonicalRecordBytes: rehearsal.exactCanonicalRecordBytes,
+			recordVertexDigest: rehearsal.recordVertexDigest,
+			targetCreatorInvite,
+		});
+		expect(room.objectId).toBe(target);
+		room.onHistoryStorage?.((status) => after.push(status.state));
+		if (room.flushWriteBehind === undefined) throw new Error("missing flushWriteBehind");
+		await required(moved).issue(placeBlock("target", 0));
+
+		const original = DatabaseSync.prototype.exec;
+		DatabaseSync.prototype.exec = function (sql: string): void {
+			if (/^\s*COMMIT\b/iu.test(sql)) throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+			return original.call(this, sql);
+		};
+		try {
+			await expect(room.flushWriteBehind()).rejects.toThrow();
+			expect(room.historyStorage?.()).toEqual({ state: "full", reason: "device-storage" });
+			stop?.();
+		} finally {
+			DatabaseSync.prototype.exec = original;
+		}
+		await room.flushWriteBehind();
+		expect(room.historyStorage?.()).toEqual({ state: "ready" });
+		expect(removed).toEqual(["full"]);
+		expect(before).toEqual(["full", "ready"]);
+		expect(after).toEqual(["full", "ready"]);
+	}, 60_000);
+
+	it.each(["peer edit", "explicit flush"] as const)(
+		"keeps a peer's only delivery across a quota halt triggered by %s",
+		async (trigger) => {
+			const fixture = await readinessHoldRoom({
+				writers: 1,
+				storageLayout: "room-database",
+				parameters: { authorSequenceBlocks: 1 } as never,
+				wrapApplication: (zone) =>
+					Object.freeze({ ...zone, writeBehindOperationActions: Object.freeze(["placeBlock"]) }) as typeof zone,
+			});
+			controlSaveTimer("scheduleWriteBehindFlush");
+			const creator = await fixture.open(0);
+			const writer = await fixture.open(1);
+			await writer.room.issue(placeBlock("writer", 3));
+			await writer.room.issue(placeBlock("writer", 1));
+			await fixture.stop(writer);
+			const rows = await fixture.publishedAfter(1, null);
+			// Deliver the writer's earlier rows first so the edit has no missing dependencies.
+			await creator.receive(rows.slice(0, -1), 1);
+			await creator.room.issue(placeBlock("creator", 0));
+			const { room } = creator;
+			if (room.flushWriteBehind === undefined) throw new Error("missing flushWriteBehind");
+			const original = DatabaseSync.prototype.exec;
+			DatabaseSync.prototype.exec = function (sql: string): void {
+				if (/^\s*COMMIT\b/iu.test(sql)) throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+				return original.call(this, sql);
+			};
+			try {
+				if (trigger === "explicit flush") await expect(room.flushWriteBehind()).rejects.toThrow();
+				// Direct retained delivery queues synchronously. Wait for that job while the disk is still full.
+				creator.injectRetained(rows.slice(-1), 1);
+				expect(creator.ingressSettled()).toBe(false);
+				await expect.poll(creator.ingressSettled).toBe(true);
+				expect(room.historyStorage?.().state).toBe("full");
+				expect(room.projection().blocks.map(({ id }) => id)).not.toContain("writer-blk-1");
+			} finally {
+				DatabaseSync.prototype.exec = original;
+			}
+			await room.flushWriteBehind();
+			const expected = ["creator-blk-0", "writer-blk-1", "writer-blk-3"];
+			await expect
+				.poll(() =>
+					room
+						.projection()
+						.blocks.map(({ id }) => id)
+						.sort()
+				)
+				.toEqual(expected);
+			await fixture.stop(creator);
+			const reopened = await fixture.open(0, { reopen: true });
+			expect(
+				reopened.room
+					.projection()
+					.blocks.map(({ id }) => id)
+					.sort()
+			).toEqual(expected);
+		},
+		60_000
+	);
+
+	it.each(["retry", "automatic retry", "hard failure"] as const)(
+		"atomic quota halt: %s",
+		async (outcome) => {
+			const fixture = await readinessHoldRoom({
+				writers: 0,
+				storageLayout: "room-database",
+				parameters: { authorSequenceBlocks: 1 } as never,
+				wrapApplication: (zone) =>
+					Object.freeze({
+						...zone,
+						writeBehindOperationActions: Object.freeze(["placeBlock"]),
+					}) as typeof zone,
+			});
+			const saveTimer = controlSaveTimer("scheduleWriteBehindFlush");
+			const { room } = await fixture.open(0);
+			const initial = (await fixture.publishedAfter(0, null)).length;
+			if (room.flushWriteBehind === undefined) throw new Error("missing flushWriteBehind");
+			const events: string[] = [];
+			room.onHistoryStorage?.((status) => events.push(status.state));
+			await room.issue(placeBlock("creator", 0));
+			await room.issue(placeBlock("creator", 1));
+
+			// Refuse the atomic commit, not reservation or signing. A non-quota failure
+			// during the retry must keep admission halted even after a later flush.
+			const original = DatabaseSync.prototype.exec;
+			let code = "ENOSPC";
+			DatabaseSync.prototype.exec = function (sql: string): void {
+				if (/^\s*COMMIT\b/iu.test(sql)) throw Object.assign(new Error(code), { code });
+				return original.call(this, sql);
+			};
+			try {
+				await expect(room.flushWriteBehind()).rejects.toThrow();
+				expect(room.historyStorage?.()).toEqual({ state: "full", reason: "device-storage" });
+				await expect(room.issue(placeBlock("creator", 2))).rejects.toThrow(/halted/u);
+				if (outcome === "hard failure") code = "EIO";
+				if (outcome === "automatic retry") {
+					expect(saveTimer.delays()).toEqual([1_000]);
+					saveTimer.expire();
+					await expect.poll(saveTimer.delays).toEqual([2_000]);
+				} else {
+					await expect(room.flushWriteBehind()).rejects.toThrow();
+				}
+				expect(events).toEqual(["full"]);
+			} finally {
+				DatabaseSync.prototype.exec = original;
+			}
+			if (outcome === "automatic retry") {
+				saveTimer.expire();
+				await expect.poll(() => room.historyStorage?.().state).toBe("ready");
+				expect(saveTimer.delays()).toEqual([]);
+			} else {
+				await room.flushWriteBehind();
+			}
+			if (outcome === "hard failure") {
+				await expect(room.issue(placeBlock("creator", 2))).rejects.toThrow(/halted/u);
+				expect(events).toEqual(["full"]);
+				return;
+			}
+			expect(events).toEqual(["full", "ready"]);
+			await room.issue(placeBlock("creator", 2));
+			await room.flushWriteBehind();
+			const rows = (await fixture.publishedAfter(0, null)).slice(initial);
+			const operations = rows.map(
+				({ commit }) => (decodeCanonical(commit.envelope.canonicalPreimageBytes) as { operation: unknown }).operation
+			);
+			// The native coordinator abandons the unused tail on rollback. After replaying
+			// the exact prefix, the next issue covers that tail once and continues.
+			expect(operations).toEqual([
+				placeBlock("creator", 0),
+				placeBlock("creator", 1),
+				expect.objectContaining({
+					action: "$drp.author-gap.v1",
+					from: initial + 2,
+					to: rows[2]?.commit.authorSequence,
+				}),
+				placeBlock("creator", 2),
+			]);
+		},
+		60_000
+	);
+
 	it("normal moves with authorSequenceBlocks: 1 + writeBehindOperationActions make 0 pre-send commits, converge 100%, and flush cleanly on close", async () => {
 		const fixture = await readinessHoldRoom({
 			writers: 1,
