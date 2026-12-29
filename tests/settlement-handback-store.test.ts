@@ -222,7 +222,7 @@ describe("settlement hand-back record contract", () => {
 			[record({ intent: 1 }), record()],
 			[{ ...record(), extra: 1 }],
 			Array.from({ length: 65 }, (_, intent) => record({ intent })),
-			[record({ exactCanonicalOperationBytes: new Uint8Array(40_000).fill(1) })],
+			[record({ exactCanonicalOperationBytes: new Uint8Array(65_537).fill(1) })],
 		])
 			expect(copySettlementPlan(plan(0, bad), SCOPE), JSON.stringify(snapshot(bad)).slice(0, 80)).toBeUndefined();
 		expect(copySettlementPlanEffect({ kind: "hand-back", sourceSequence: 7 })).toBeUndefined();

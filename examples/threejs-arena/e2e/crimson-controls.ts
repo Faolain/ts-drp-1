@@ -2,7 +2,7 @@
 // give the first tick and the next tick the sender still needs from its peer.
 export const width = 20;
 const header = 8;
-const maxFrames = Math.floor((1024 - header) / width);
+export const maxFrames = Math.floor((1024 - header) / width);
 
 /** A finite match with independent input and acknowledgement progress. */
 export class ControlStream {
@@ -24,7 +24,7 @@ export class ControlStream {
 	}
 
 	/** @param frame - Local player input bytes for the next tick. */
-	capture(frame: number[]): void {
+	capture(frame: number[] | Uint8Array): void {
 		if (frame.length !== width || this.#captured >= this.ticks) throw new Error("Invalid local input");
 		this.#local.set(frame, this.#captured++ * width);
 	}
@@ -56,14 +56,14 @@ export class ControlStream {
 		const next = view.getUint32(4, true);
 		if (first + count > this.ticks || next > this.#captured) throw new Error("Invalid input range");
 		for (let i = header, tick = first; i < payload.length; i += width, tick++) {
-			const frame = payload.subarray(i, i + width);
+			const offset = tick * width;
 			if (this.arrived[tick] !== undefined) {
-				if (frame.some((v, j) => v !== this.controls[tick * width + j]))
-					throw new Error("Conflicting controls at " + tick);
+				for (let j = 0; j < width; j++)
+					if (payload[i + j] !== this.controls[offset + j]) throw new Error("Conflicting controls at " + tick);
 				continue;
 			}
 			this.arrived[tick] = at;
-			this.controls.set(frame, tick * width);
+			this.controls.set(payload.subarray(i, i + width), offset);
 		}
 		while (this.arrived[this.#received] !== undefined) this.#received++;
 		this.#acknowledged = Math.max(this.#acknowledged, next);

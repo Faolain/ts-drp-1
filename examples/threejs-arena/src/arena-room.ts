@@ -35,7 +35,7 @@ import { type BrowserRoomHeadAuthority, createBrowserRoomHeadAuthority } from "@
 
 import { type ArenaCellInput, arenaCellPlacement, type ArenaVoxelBlock, projectArenaBlocks } from "./arena-blocks";
 import { ARENA_GENESIS_PROFILE } from "./profile";
-import { ARENA_ROLLOVER_BUDGET } from "./rollover";
+import { announceArenaSuccessor, ARENA_ROLLOVER_BUDGET } from "./rollover";
 import {
 	applicationMaterial,
 	type ZoneProjection as ArenaProjection,
@@ -314,6 +314,7 @@ export function createArenaRoom(
 		resetState();
 		arenaId = selectedArenaId;
 		let opened: V3RoomSession<ArenaProjection> | undefined;
+		let openingMigration: V3RoomHostMigrationController | undefined;
 		let headToClose: BrowserRoomHeadAuthority | undefined;
 		try {
 			const separator = selectedArenaId.indexOf(":");
@@ -342,6 +343,20 @@ export function createArenaRoom(
 				creatorAuthor,
 				blueprintDigestFromInvite(creatorInvite)
 			);
+
+			// Subscribe before joining the room. Start discovery only once the room is bound.
+			openingMigration = openV3RoomHostMigration({
+				browserCustody: {
+					custodyMode: "fate-shared-webcrypto",
+					correlatedEvictionTrustLabel: "Browser quorum · simultaneous eviction may stall the room",
+				},
+				epochCloserPresent: () => delivery?.creatorReachable() ?? true,
+				isCreator,
+				node,
+				objectId: selectedArenaId,
+				onStateChange: () => emit(),
+				roomPeers: () => room?.connectedPeers() ?? [],
+			});
 
 			const successorDeliveryHooks = ephemeralManager.wrapSuccessorDeliveryHooks({
 				onError: (error) => console.warn("Arena successor delivery error; retrying", error),
@@ -458,18 +473,8 @@ export function createArenaRoom(
 				recordEpochTransition(adopted.epoch);
 			});
 
-			hostMigration = openV3RoomHostMigration({
-				browserCustody: {
-					custodyMode: "fate-shared-webcrypto",
-					correlatedEvictionTrustLabel: "Browser quorum · simultaneous eviction may stall the room",
-				},
-				epochCloserPresent: () => delivery?.creatorReachable() ?? true,
-				isCreator,
-				node,
-				objectId: selectedArenaId,
-				onStateChange: () => emit(),
-				roomPeers: () => room?.connectedPeers() ?? [],
-			});
+			hostMigration = openingMigration;
+			openingMigration = undefined;
 			await hostMigration.start();
 
 			if (operation === "create") {
@@ -490,6 +495,7 @@ export function createArenaRoom(
 		} catch (error) {
 			stopRoomAdopted?.();
 			stopRoomAdopted = undefined;
+			await openingMigration?.close().catch(() => undefined);
 			await hostMigration?.close().catch(() => undefined);
 			hostMigration = undefined;
 			rollover?.close();
@@ -598,14 +604,14 @@ export function createArenaRoom(
 				}
 				await rollover?.settled();
 				const beforeEpoch = selected.authority()?.epoch ?? currentEpoch;
-				await selected.sealEpoch();
-				const offer = await selected.exportCreatorSuccessor();
-				await selected.adoptCreatorSuccessor();
+				const channel = delivery;
+				if (channel === undefined) throw new TypeError("arena successor delivery is not open");
+				const sealed = await selected.sealEpoch();
+				await announceArenaSuccessor(selected, channel, sealed.successorEpoch);
 				const nextEpoch = selected.authority()?.epoch ?? beforeEpoch + 1;
 				if (nextEpoch > beforeEpoch) {
 					recordEpochTransition(nextEpoch);
 				}
-				await delivery?.publish(offer, nextEpoch);
 				const rolloverMs = Math.round((performance.now() - start) * 100) / 100;
 				emit();
 				return Object.freeze({ epoch: nextEpoch, rolloverMs });

@@ -18,7 +18,7 @@ const root = (size: number): string => size.toString(16).padStart(64, "0");
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 // A room and its archive, each at a number of pages of its own, and a click that takes `slow` ms per request.
-function scene(slow = 0) {
+function scene(slow = 0, added = false) {
 	const at = { room: 5, archive: 5, serves: true, peers: true, pin: undefined as number | undefined, asked: 0 };
 	const manifest = (size: number): ArchiveManifest => ({
 		objectId: "room",
@@ -44,11 +44,11 @@ function scene(slow = 0) {
 			at.asked++;
 			await sleep(slow);
 			return at.serves && at.pin === at.archive
-				? { ok: true, leafIndex: at.archive - 1 }
+				? { ok: true, leafIndex: at.archive - 1, added }
 				: { ok: false, code: "CERTIFIED_UNAVAILABLE", detail: "technical" };
 		},
 	} as unknown as ChatArchiveHistoryClient;
-	const click = async (): Promise<{ notice: string; ms: number }> => {
+	const click = async (signal?: AbortSignal): Promise<{ notice: string; ms: number }> => {
 		const start = Date.now();
 		const loading = loadOlderChatPage(
 			history,
@@ -60,10 +60,10 @@ function scene(slow = 0) {
 					getSegment: () => Promise.reject(new Error("not asked here")),
 				}),
 			},
-			{ mayStillCome: () => at.peers }
+			{ mayStillCome: () => at.peers, ...(signal === undefined ? {} : { signal }) }
 		).then((loaded) => ({ notice: olderChatPageNotice(loaded), ms: Date.now() - start }));
-		await vi.advanceTimersByTimeAsync(1_000_000);
-		return loading;
+		const [result] = await Promise.all([loading, vi.advanceTimersByTimeAsync(1_000_000)]);
+		return result;
 	};
 	return { at, click };
 }
@@ -108,4 +108,18 @@ it("does not wait that long when the room is not moving on, and not at all when 
 	expect(standing.ms).toBeLessThan(11_000);
 	at.peers = false;
 	expect(await click()).toEqual({ notice: LATER, ms: 0 });
+});
+
+it("shares the rollover limit across all pages added during a click", async () => {
+	const { at, click } = scene(100_000, true);
+	expect((await click()).ms).toBe(300_000);
+	expect(at.asked).toBe(3);
+});
+
+it("starts no further reads when the room closes during a slow catch-up page", async () => {
+	const { at, click } = scene(4_000, true);
+	const closing = new AbortController();
+	setTimeout(() => closing.abort(), 1_000);
+	await expect(click(closing.signal)).rejects.toMatchObject({ name: "AbortError" });
+	expect(at.asked).toBe(1);
 });
