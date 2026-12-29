@@ -43,7 +43,7 @@ The native test is opt-in via `CRIMSON_ROOT`. It runs both writers across four i
 
 Each Chromium context runs an Arena room worker and owns just its player's input stream from `rules2-survival-coop.crd`. Both send one packet every 16 ms for 2,050 ticks. The unreliable sequenced WebRTC channel carries the next input requested by the peer and up to 49 following captured inputs. Each packet acknowledges the contiguous prefix received in the other direction. A sender keeps transmitting through the end of the match so a lost final input can be repaired. Packets stay under the Arena channel's 1,024-byte limit. Conflicting copies or any gap remaining at the end fail the test. Sequence and authority checks still apply across handovers. The log includes rejected frames and delivery counts, so a complete replay can be distinguished from lossless transport.
 
-Each peer waits for both controls and steps its own upstream headless simulation through a Playwright binding. The driver discards the original inputs before starting, compares the state against the upstream checkpoint at every tick and checks the final run result. Browser code also compares reconstructed control bytes. A version warning is expected for this older recording. A mismatched checkpoint fails the test.
+Each peer waits for both controls and steps its own upstream simulation over a private loopback WebSocket. Each local socket connects one tab to its simulator. All remote input still travels through ts-drp over WebRTC. The driver discards the original inputs before starting, compares the state against the upstream checkpoint at every tick and checks the final run result. Browser code also compares reconstructed control bytes. A version warning is expected for this older recording. A mismatched checkpoint fails the test.
 
 During play the host writes four durable markers derived from the last simulated peer aim and rolls the room over after each. Both replicas must reach epoch four with the same markers. Split mode uses another enrolled worker and room for live controls. Both players complete the input room's enrollment checkpoint before the first key press. This avoids a pending idle checkpoint during play. Separate rooms require separate membership management.
 
@@ -53,9 +53,46 @@ During play the host writes four durable markers derived from the last simulated
 - **closing** isolates scheduled ticks during durable writes and rollovers. **capture** isolates sender scheduling delays.
 - Each player also presses and releases W and clicks before the replay. In a separate initial simulation, each remote peer must see upward movement, zero displacement on release and one shot fired, each within 200 ms of the browser event. This separate input smoke test leaves the reference stream unchanged.
 
-Playwright tracing is disabled for this timing suite. Raw timestamps, gestures and checkpoint windows are written to `test-results/**/input-timing.json`. Copy them before running another Playwright suite. The nightly workflow retains the timing files.
+Playwright tracing is disabled for this timing suite. Raw timestamps, gestures and checkpoint windows are written to `test-results/**/input-timing.json`. If a recorded session fails during play or rollover, check `input-timing-incomplete.json` for confirmed edits and the last available view and timings on each player. A missing view means that page could no longer answer. Copy the files before running another Playwright suite. The nightly workflow retains the timing files.
 
-Both browsers share one host clock. The display shows health and tick progress. These measurements include the Python bridge and checkpoint comparisons. Full graphics, physical input devices, display scanout, WAN conditions and long-session storage endurance are outside this benchmark.
+Both browsers share one host clock. The display shows health and tick progress. These measurements include the Python bridge and checkpoint comparisons. The default run uses headless simulations, with optional rendering and longer sessions described below.
+
+### Continuous play and graphical verification
+
+For a fixed roster, use separate rooms for controls and durable world edits. Complete the input membership checkpoint before accepting input. Run the continuous scenario on an idle machine. It takes about 14 minutes plus setup. The nightly job runs this after the short replays and preserves the timestamps.
+
+```sh
+export CRIMSON_SOFTWARE_HUD=1
+CRIMSON_MATCHES=25 CRIMSON_SPLIT=1 pnpm exec playwright test -c playwright.crimson.config.ts --workers=1
+```
+
+On a CPU-only host, `CRIMSON_SOFTWARE_HUD=1` removes the Arena WebGL launch options and disables Chromium GPU acceleration for the 2D browser status display. The nightly Linux runner uses this setting. The browser still updates on every animation frame. The native game windows use their own OpenGL renderer. Unset it to compare the default Arena browser configuration.
+
+Two browser contexts keep the same room workers, membership and input streams across 25 consecutive 2,050-tick matches. Only the game simulation resets between matches. The two players alternate 300 durable edits, one due every 2.6 seconds. Each edit uses the last verified remote aim, occupies a unique cell, and triggers a rollover. Both clients check the complete set of cells after every rollover. The test checks the same latency bounds for **each match** and for the session. It fails if an edit starts a full interval late or if a rollover still needs confirmation at the end of scheduled play. The log reports pending rollovers, start lag and storage estimates. The raw JSON includes the due time, start, seal duration and both confirmations. Split mode keeps time-sensitive controls off the world worker while that worker persists edits.
+
+On a Linux host with iproute2, netem and user network namespaces, add controlled UDP delay. All fixtures run inside a private namespace. The default is 5 ms with 1 ms of normally distributed jitter in each direction. Check the final netem packet counters to confirm the link was exercised. This measures a reproducible delay model on one clock. A direct Internet path requires separate testing.
+
+```sh
+CRIMSON_SPLIT=1 CRIMSON_MATCHES=25 bash scripts/test-crimson-delay.sh
+CRIMSON_SPLIT=1 CRIMSON_DELAY_MS=20 CRIMSON_JITTER_MS=4 bash scripts/test-crimson-delay.sh --repeat-each=3
+```
+
+For a short match across two machines, see [the remote setup and clock checks](crimson-remote.md). Both peers run their own browser and game verifier.
+
+For full rendering, use a graphical desktop and a local, permitted installation containing `crimson.paq`. The adapter supplies no game assets and opens no audio device. Keep the pinned verifier environment from the setup above. The fixture opens two 800 × 600 Raylib windows and waits for the first draw before measuring interactive latency.
+
+```sh
+export CRIMSON_ASSETS_DIR="/path/to/installed/graphics"
+export CRIMSON_GRAPHICS=1 CRIMSON_SPLIT=1 CRIMSON_SOFTWARE_HUD=1
+# Leave LP_NUM_THREADS unset for automatic sizing on CPU-only hosts.
+# Each renderer uses half the available CPUs, with a maximum of four threads.
+CRIMSON_FRESH=1 pnpm exec playwright test -c playwright.crimson.config.ts --workers=1 --output=test-results/fresh
+CRIMSON_MATCHES=25 pnpm exec playwright test -c playwright.crimson.config.ts --workers=1 --output=test-results/rendered
+```
+
+The fresh-input session uses browser key, pointer and button events driven by Playwright for 32.8 seconds. Each player presses and releases a movement key and the fire button once a second, turning after two strides to cover a larger area. If both players die and the game winds down before tick 2,050, the pinned driver rejects the remaining inputs. The session fails even if both viewers agree on every completed checkpoint. In both short scenarios, each replica must confirm every marker’s position, height and style after each of the four seals before scheduled play ends. A third driver independently replays the two captured streams. The audit verifies every simulated checkpoint, the result, aim and button transitions, and final framebuffer agreement. It applies the 50/100/200 ms budgets to key and button events through remote native render completion as well as to scheduled updates through the next browser frame. The 25-match session uses recorded inputs with separate checks against the reference game at every tick. The recorded test applies the same limits separately to native render completion and to the browser frame that follows it, for both players and every match. When a draw covers several ticks, each one is measured from its original deadline. The native viewer advances the survival XP counter once per tick, including ticks between draws, so different rendering schedules show the same count. Both runs save per-seat render timestamps and sampled framebuffer hashes. Physical input latency and monitor scanout require separate instrumentation.
+
+If the native viewer stops while stepping fresh inputs, look for a `stopped` row in each `graphics-*.jsonl`. It records the attempted tick, viewer position, stop reason and original driver error when available, partial result and both players’ inputs through the attempted tick. On an interrupted fresh session, `input-timing-incomplete.json` also retains browser events, sampled local inputs, cached views, timings and confirmed edits from the responding pages. Compare the two input prefixes and checkpoint hashes before drawing conclusions about a transport failure. An interrupted run still fails verification.
 
 ## Boat measurements, 2026-12-26
 
@@ -94,4 +131,4 @@ For a fixed roster, the separate input room kept the biggest observed pause lowe
 
 The native fault test withheld 156 datagrams, delivered 78 of them late, and matched every checkpoint and the recorded final result on both sides (19 kills, 1,067 XP, 80 shots fired, RNG state 3124925332). The three standalone chess runs reached Black's first turn in 2.26–3.35 s after the seat grant, including White's first move. An earlier run using Chat's ordinary idle scheduling took 33.75 s. Black's interrupted turn recovered the missing move in 3.56–5.02 s, including reload and rejoin.
 
-A separate experiment connected each page directly to its local simulator over a loopback WebSocket. The shared-room p95 values were 25.7, 30.3 and 65.4 ms with 8.2% mean steal. Two runs passed. The slowest tick took 242.8 ms. Bypassing Playwright on every simulation step did not eliminate the load-sensitive tail. The checked-in harness uses the simpler Playwright binding.
+A separate experiment connected each page directly to its local simulator over a loopback WebSocket. The shared-room p95 values were 25.7, 30.3 and 65.4 ms with 8.2% mean steal. Two runs passed. The slowest tick took 242.8 ms. Bypassing Playwright on every simulation step did not eliminate the load-sensitive tail. The current fixture uses loopback sockets so Playwright can drive the controls separately from simulation and rendering.

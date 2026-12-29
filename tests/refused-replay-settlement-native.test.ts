@@ -493,3 +493,91 @@ it("a reissued move whose reissue's replay is refused again is given back at its
 	expect(room.ids(room.creator)).toEqual(["w-0", "w-4"]);
 	expect(room.listed()).toEqual(["doomed-1"]);
 }, 600_000);
+
+it("a refused replay with no hand-back bytes survives a cold reopen and a retried install", async () => {
+	const fixture = await readinessHoldRoom({
+		scheduledLull: false,
+		parameters: { maxApplicationStateBytes: 131_072 },
+		createOperationAdmissionPolicy: ({ epoch }) => doomingPolicy({ epoch: epoch < 5 ? 0 : epoch }) as never,
+	});
+	const creator = await fixture.open(0);
+	let writer = await fixture.open(1);
+	const scope = { author: required(fixture.identities[1]).author, objectId: fixture.objectId };
+	const inspect = async (): Promise<SettlementPlan> => {
+		const store = await fixture.openIssuance(1);
+		try {
+			return required(await store.readSettlementPlan(scope));
+		} finally {
+			await store.close();
+		}
+	};
+	const nextOffer = async (epoch: number): Promise<() => Promise<void>> => {
+		await creator.room.issue(block(`creator-${epoch}`, epoch));
+		expect(await creator.room.sealEpoch()).toMatchObject({ ok: true });
+		await creator.room.adoptCreatorSuccessor();
+		let offer: Awaited<ReturnType<typeof settlementDelivery>>["offer"] | undefined;
+		return async () => {
+			const transfer = await settlementDelivery(fixture as unknown as SettlementRoom);
+			// Retry with the original offer on a fresh transport.
+			offer ??= transfer.offer;
+			Reflect.set(writer.networkNode, "createSnapshotChunkProtocolHost", () => transfer.port);
+			await writer.room.installCreatorSuccessor({ offer, peers: transfer.peers, queued: () => true });
+			expect(writer.room.authority()?.epoch).toBe(epoch);
+		};
+	};
+	const install = async (epoch: number): Promise<void> => {
+		const accept = await nextOffer(epoch);
+		await accept();
+	};
+	// Deliver one move, then lose every subsequent one. The queued offer defers the
+	// replacements for epochs 1 through 3, occupying all three authority records.
+	await writer.room.issue(block("first", 150));
+	await creator.receive(await fixture.publishedAfter(1, null), 1);
+	await install(1);
+	const large = (id: string): string => `doomed-${id}`.padEnd(4_000, "x");
+	for (let index = 0; index < 17; index++) await writer.room.issue(block(large(`first-${index}`), 20 + index));
+	await install(2);
+	await writer.room.issue(block(large("second"), 40));
+	await install(3);
+	await writer.room.issue(block(large("third"), 41));
+	await install(4);
+	await writer.room.issue(block(large("fourth"), 42));
+	// Only 16 of the 17 expiring moves fit the byte budget. The policy now refuses
+	// all replays, so the newest row has neither a hand-back nor an authority slot.
+	await install(5);
+	const full = await inspect();
+	expect(full.handBacks).toHaveLength(16);
+	expect(full.sourceAuthorities?.map((record) => record.sourceEpoch)).toEqual([1, 2, 3]);
+	const owed = full.entries.filter((entry) => entry.disposition === "rebase" && entry.replacementSequence === null);
+	expect(owed).toHaveLength(4);
+	await install(6);
+	await fixture.stop(writer);
+	writer = await fixture.open(1, { reopen: true });
+	expect(writer.room.authority()?.epoch).toBe(6);
+	// The first three rows still have their original authority records. Their
+	// unsettled epochs pin live anchors, so following must stop at the recovery
+	// bound until the application releases space. The failed install loses no row.
+	await install(7);
+	await install(8);
+	const held = await inspect();
+	const installNinth = await nextOffer(9);
+	await expect(installNinth()).rejects.toThrow("RECOVERY_DEPENDENCY_ANCHOR_UNCOVERED:1");
+	expect(writer.room.authority()?.epoch).toBe(8);
+	const refused = await inspect();
+	expect(refused.handBacks).toEqual(held.handBacks);
+	expect(refused.sourceAuthorities).toEqual(held.sourceAuthorities);
+	// Release enough space for all four moves. Retry the same creator offer.
+	// Each previously deferred move must be returned exactly once.
+	for (const move of required(writer.room.settlementStatus?.()).undelivered.slice(0, 4))
+		expect((await required(writer.room.declineHandBack)(move.handBack)).kind).toBe("declined");
+	await installNinth();
+	const listed = required(writer.room.settlementStatus?.()).undelivered;
+	expect(listed.slice(-4).map((move) => move.operations[0]?.id)).toEqual(
+		["first-16", "second", "third", "fourth"].map(large)
+	);
+	expect(listed).toHaveLength(16);
+	await fixture.stop(writer);
+	writer = await fixture.open(1, { reopen: true });
+	for (let epoch = 10; epoch <= 14; epoch++) await install(epoch);
+	expect(required(writer.room.settlementStatus?.()).undelivered).toEqual(listed);
+}, 600_000);

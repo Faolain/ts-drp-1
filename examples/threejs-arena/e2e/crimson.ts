@@ -1,6 +1,9 @@
-import { ControlStream, width } from "./crimson-controls";
+import { ControlStream, maxFrames, width } from "./crimson-controls";
 import type { ArenaTransportBridge } from "../src/arena-page";
 import { mainWithRoomWorker } from "../src/arena-worker-page";
+
+// Fresh input is sampled exactly once, immediately before transmission.
+type ControlSource = Uint8Array | { ticks: number; capture(tick: number): Uint8Array };
 
 interface Sample {
 	controls: number[];
@@ -9,12 +12,15 @@ interface Sample {
 	ready: number[];
 }
 interface Probe {
+	clockOffset?: number;
+	freshTrace?(): unknown;
+	timing?: Pick<Sample, "captured" | "arrived" | "ready">;
 	bridge: ArenaTransportBridge;
 	inputs: ArenaTransportBridge;
 	lastAimRow: number;
 	gestures: { control: string; dy: number; shots: number; ms: number }[];
 	dialable: boolean;
-	play(source: number[], start: number, period: number, seat: number): Promise<Sample>;
+	play(source: ControlSource, start: number, period: number, seat: number): Promise<Sample>;
 }
 declare global {
 	interface Window {
@@ -24,22 +30,25 @@ declare global {
 	}
 }
 
-const now = (): number => performance.timeOrigin + performance.now();
+const now = (): number => performance.timeOrigin + performance.now() - (window.coop?.clockOffset ?? 0);
 
 // Use the browser's monotonic timeline, shared by the two tabs on the same host. Send only the
 // local seat. On every animation frame consume the continuous prefix available to lockstep.
 async function play(
 	bridge: ArenaTransportBridge,
-	source: number[],
+	source: ControlSource,
 	start: number,
 	period: number,
 	seat: number
 ): Promise<Sample> {
-	const ticks = source.length / width;
+	const local = source instanceof Uint8Array ? source : new Uint8Array(source.ticks * width);
+	const ticks = local.length / width;
 	const stream = new ControlStream(ticks);
 	const { controls, arrived } = stream;
+	const view = new DataView(controls.buffer);
 	const captured: number[] = [],
 		ready: number[] = [];
+	window.coop.timing = { captured, arrived, ready };
 	const output = document.querySelector("output") as HTMLOutputElement;
 	let fault = "";
 	let simulated = 0;
@@ -50,11 +59,13 @@ async function play(
 	function pump(): void {
 		if (advancing || fault) return;
 		let end = simulated;
-		while (end < captured.length && arrived[end] !== undefined) end++;
+		// Bound each simulator request to one packet of inputs even after a long pause.
+		const limit = Math.min(simulated + maxFrames, captured.length);
+		while (end < limit && arrived[end] !== undefined) end++;
 		if (end === simulated) return;
 		const bytes = [];
 		for (let i = simulated; i < end; i++) {
-			const mine = source.slice(i * width, (i + 1) * width);
+			const mine = local.subarray(i * width, (i + 1) * width);
 			const theirs = controls.subarray(i * width, (i + 1) * width);
 			if (seat === 0) bytes.push(...mine, ...theirs);
 			else bytes.push(...theirs, ...mine);
@@ -91,7 +102,7 @@ async function play(
 		const at = now();
 		while (ready.length < simulated) ready.push(at);
 		if (ready.length) {
-			const aimY = new DataView(controls.buffer).getFloat32((ready.length - 1) * width + 12, true);
+			const aimY = view.getFloat32((ready.length - 1) * width + 12, true);
 			window.coop.lastAimRow = Math.max(0, Math.min(23, Math.floor(aimY / 32)));
 		}
 		output.value =
@@ -109,9 +120,15 @@ async function play(
 	try {
 		for (let tick = 0; tick < ticks; tick++) {
 			const due = start + tick * period;
-			while (now() < due) await new Promise((resolve) => setTimeout(resolve, due - now()));
+			// A fractional delay rounds down and can trigger a second, clamped timer.
+			while (now() < due) await new Promise((resolve) => setTimeout(resolve, Math.ceil(due - now())));
 			captured.push(now());
-			stream.capture(source.slice(tick * width, (tick + 1) * width));
+			if (!(source instanceof Uint8Array)) {
+				const frame = source.capture(tick);
+				if (frame.length !== width) throw new Error("Invalid fresh control width");
+				local.set(frame, tick * width);
+			}
+			stream.capture(local.subarray(tick * width, (tick + 1) * width));
 			transmit();
 			pump();
 			if (fault) throw new Error(fault);
@@ -154,9 +171,21 @@ async function open(): Promise<ArenaTransportBridge> {
 
 function controls(inputs: ArenaTransportBridge): void {
 	const output = document.querySelector("#gesture") as HTMLOutputElement;
+	let retry: number | undefined;
+	let lastEvent = -Infinity;
 	function send(control: string, timeStamp: number, x = 0, y = 0): void {
-		const payload = new TextEncoder().encode(JSON.stringify([control, performance.timeOrigin + timeStamp, x, y]));
-		inputs.sendEphemeral({ class: "unreliable-sequenced", key: "gesture", payload });
+		const payload = new TextEncoder().encode(
+			JSON.stringify([control, performance.timeOrigin + timeStamp - (window.coop.clockOffset ?? 0), x, y])
+		);
+		// The smoke test waits for the remote effect before issuing the next action.
+		// Retry a lost action with the original browser event timestamp, including
+		// while a peer is finishing its initial channel binding.
+		clearTimeout(retry);
+		function transmit(delay: number): void {
+			inputs.sendEphemeral({ class: "unreliable-sequenced", key: "gesture", payload });
+			if (delay <= 512) retry = window.setTimeout(() => transmit(delay * 2), delay);
+		}
+		transmit(16);
 	}
 	window.addEventListener("keydown", (e) => {
 		if (e.code === "KeyW" && !e.repeat) send("move", e.timeStamp);
@@ -179,10 +208,13 @@ function controls(inputs: ArenaTransportBridge): void {
 			(control !== "move" && control !== "stop" && control !== "fire") ||
 			typeof at !== "number" ||
 			!Number.isFinite(at) ||
+			at <= lastEvent ||
 			typeof x !== "number" ||
 			typeof y !== "number"
 		)
 			return;
+		// Suppress both duplicate and delayed copies before stepping the simulator.
+		lastEvent = at;
 		void window.crimsonGesture(control, x, y).then(({ dy, shots }) => {
 			requestAnimationFrame(() => {
 				output.value = control;

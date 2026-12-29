@@ -108,3 +108,52 @@ module settlementChainAge {
     handedBack' = handedBack, landedRoot' = landedRoot, expireByRoot' = expireByRoot,
   }
 }
+
+// The other end of a row's life: how long its anchor is demanded after it is resolved.
+//
+// A resolved row (expired: given back, or replaced and past the window) is held until the retirement
+// releases it, and the retirement counts installs: the row's journal scope drains at one, the row leaves
+// at a later one. The window and the member's position count epochs. The member keeps the generations of
+// its last CAP installs, and its recovery certificate refuses a demanded anchor none of them authenticates
+// (RECOVERY_DEPENDENCY_ANCHOR_UNCOVERED: the room session closes for good).
+//   demandHeld      every held own row demands its anchor (before fix/richtext-nonstop-typing).
+//   demandUnresolved  a resolved row demands none: nothing replays it (v3-live resolvedExpiry).
+module resolvedRowAnchor {
+  pure val MAX_EPOCH = 24
+  pure val WINDOW = 4
+  pure val CAP = 7
+  pure val LAG = 4               // installs from resolution to release, at most
+
+  var installed: List[int]       // the member's installed epochs, oldest first (its last CAP are kept)
+  var held: Set[(int, int)]      // held own rows: (epoch signed in, installs since it was resolved)
+  var demandHeld: bool
+
+  action initWith(h: bool): bool = all { installed' = [1], held' = Set((1, 0)), demandHeld' = h }
+  action init = initWith(false)
+  action initDemandHeld = initWith(true)
+
+  val current = installed[installed.length() - 1]
+  pure def resolvedAt(e: int, at: int): bool = e <= at - WINDOW
+
+  // An install `by` epochs ahead: a row is signed in the reached epoch; resolved rows wait one install
+  // more, and are released after `lag` of them.
+  action install = {
+    nondet by = 1.to(3).oneOf()
+    nondet lag = 1.to(LAG).oneOf()
+    val reached = current + by
+    all {
+      reached <= MAX_EPOCH, demandHeld' = demandHeld,
+      installed' = if (installed.length() >= CAP) installed.slice(1, installed.length()).append(reached)
+                   else installed.append(reached),
+      held' = held.map(r => (r._1, if (resolvedAt(r._1, current)) r._2 + 1 else 0))
+        .filter(r => r._2 < lag).union(Set((reached, 0))),
+    }
+  }
+  action step = install
+
+  // Every demanded anchor is authenticated by a kept generation.
+  val covered = {
+    val kept = installed.foldl(Set(), (acc, e) => acc.union(Set(e)))
+    held.forall(r => kept.contains(r._1) or (not(demandHeld) and resolvedAt(r._1, current)))
+  }
+}

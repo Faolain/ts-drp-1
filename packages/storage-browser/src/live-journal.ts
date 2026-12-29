@@ -1069,8 +1069,14 @@ async function readReservedPage(
 	});
 }
 
-function failed(kind: LiveJournalFailureKind): Readonly<{ readonly kind: LiveJournalFailureKind; readonly ok: false }> {
-	return Object.freeze({ kind, ok: false });
+function failed(
+	kind: LiveJournalFailureKind,
+	cause?: unknown
+): Readonly<{ readonly kind: LiveJournalFailureKind; readonly ok: false }> {
+	const failure = { kind, ok: false as const };
+	// Keep the native error available locally without copying its paths or bytes into serialized results.
+	if (cause !== undefined) Object.defineProperty(failure, "cause", { enumerable: false, value: cause });
+	return Object.freeze(failure);
 }
 
 function captureAddressedClosure(
@@ -1286,6 +1292,34 @@ type WriterOutcome = Readonly<{
 	readonly nativeImage?: Readonly<{ imageDigest: string; controlBytes: Uint8Array | null }>;
 }>;
 
+function observeWriterAbort<T extends WriterOutcome | BatchWriterOutcome>(
+	transaction: IDBTransaction,
+	outcome: () => T | undefined,
+	resolve: (value: T) => void,
+	reject: (error: unknown) => void
+): void {
+	// A request's error bubbles before transaction.error is set. Keep it until the abort has rolled back
+	// the write. A deliberate refusal can itself abort pending requests, whose errors must not replace it.
+	let requestError: DOMException | undefined;
+	transaction.addEventListener("error", (event) => {
+		if (event.defaultPrevented || outcome()?.rejected !== undefined) return;
+		if (event.target instanceof IDBRequest) requestError ??= event.target.error ?? undefined;
+	});
+	transaction.addEventListener(
+		"abort",
+		() => {
+			const result = outcome();
+			const terminal = transaction.error;
+			// A cancelled request reports AbortError even when the transaction ran out of space.
+			if (requestError?.name === "AbortError" && terminal !== null && terminal.name !== "AbortError") reject(terminal);
+			else if (requestError !== undefined) reject(requestError);
+			else if (result?.rejected !== undefined) resolve(result);
+			else reject(terminal ?? new Error("indexeddb-transaction-aborted"));
+		},
+		{ once: true }
+	);
+}
+
 function installWriter(database: IDBDatabase, input: StoredScope): Promise<WriterOutcome> {
 	return new Promise((resolve, reject) => {
 		let transaction: IDBTransaction;
@@ -1372,21 +1406,7 @@ function installWriter(database: IDBDatabase, input: StoredScope): Promise<Write
 			() => resolve(outcome ?? { before: null, idempotent: false, rejected: "internal-invariant" }),
 			{ once: true }
 		);
-		transaction.addEventListener(
-			"abort",
-			() =>
-				outcome?.rejected === undefined
-					? reject(transaction.error ?? new Error("indexeddb-transaction-aborted"))
-					: resolve(outcome),
-			{ once: true }
-		);
-		transaction.addEventListener(
-			"error",
-			() => {
-				if (outcome?.rejected === undefined) reject(transaction.error ?? new Error("indexeddb-transaction-failed"));
-			},
-			{ once: true }
-		);
+		observeWriterAbort(transaction, () => outcome, resolve, reject);
 	});
 }
 
@@ -1608,21 +1628,7 @@ function appendWriter(
 			() => resolve(outcome ?? { before: null, idempotent: false, rejected: "internal-invariant" }),
 			{ once: true }
 		);
-		transaction.addEventListener(
-			"abort",
-			() =>
-				outcome?.rejected === undefined
-					? reject(transaction.error ?? new Error("indexeddb-transaction-aborted"))
-					: resolve(outcome),
-			{ once: true }
-		);
-		transaction.addEventListener(
-			"error",
-			() => {
-				if (outcome?.rejected === undefined) reject(transaction.error ?? new Error("indexeddb-transaction-failed"));
-			},
-			{ once: true }
-		);
+		observeWriterAbort(transaction, () => outcome, resolve, reject);
 	});
 }
 
@@ -1789,21 +1795,7 @@ function appendLocalBatchWriter(
 				),
 			{ once: true }
 		);
-		transaction.addEventListener(
-			"abort",
-			() =>
-				outcome?.rejected === undefined
-					? reject(transaction.error ?? new Error("indexeddb-transaction-aborted"))
-					: resolve(outcome),
-			{ once: true }
-		);
-		transaction.addEventListener(
-			"error",
-			() => {
-				if (outcome?.rejected === undefined) reject(transaction.error ?? new Error("indexeddb-transaction-failed"));
-			},
-			{ once: true }
-		);
+		observeWriterAbort(transaction, () => outcome, resolve, reject);
 	});
 }
 
@@ -2015,8 +2007,8 @@ function createJournalStoreOver(
 		let outcome: WriterOutcome;
 		try {
 			outcome = await installWriter(database, selected.stored);
-		} catch {
-			return failed("substrate-failure");
+		} catch (error) {
+			return failed("substrate-failure", error);
 		}
 		// A definite fence refusal joins the native abort before any mutation.
 		// Retained headers may now have drained detail, not a live replay prefix.
@@ -2067,8 +2059,8 @@ function createJournalStoreOver(
 		let outcome: WriterOutcome;
 		try {
 			outcome = await appendWriter(database, candidate, expectedNativeImage, snapshotValidation);
-		} catch {
-			return failed("substrate-failure");
+		} catch (error) {
+			return failed("substrate-failure", error);
 		}
 		// Preserve the definite joined native refusal; applying full-prefix
 		// validation to deliberately drained old detail would poison this facade.
@@ -2161,8 +2153,8 @@ function createJournalStoreOver(
 		let outcome: BatchWriterOutcome;
 		try {
 			outcome = await appendLocalBatchWriter(database, candidates, expectedNativeImage, snapshotValidation);
-		} catch {
-			return failed("substrate-failure");
+		} catch (error) {
+			return failed("substrate-failure", error);
 		}
 		if (outcome.rejected === "retirement-fenced" || outcome.rejected === "retirement-stale")
 			return failed(outcome.rejected);
