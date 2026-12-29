@@ -169,7 +169,7 @@ export interface RoomOptions {
 	 */
 	onIngressCapacityRefusal?(reason: string): void;
 	/** Extra session options for every opened peer (measurement harnesses, e.g. the scheduled lull). */
-	readonly sessionOptions?: Readonly<{ recoveryPoolScheduledLull?: boolean }>;
+	readonly sessionOptions?: Pick<CreateV3RoomSessionInput, "recoveryPoolScheduledLull" | "rollbackMaintenance">;
 	/**
 	 * Harness control: wraps the retained publisher a peer's room installs on its transport (the room
 	 * network calls it for its open-time retained schedule and for each history request it answers).
