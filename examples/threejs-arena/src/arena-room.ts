@@ -12,7 +12,6 @@
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import type { EphemeralChannelOptions, EphemeralStats } from "@ts-drp/ephemeral";
 import {
-	closeV3RoomOwners,
 	createV3RoomCreatorInviteMaterial,
 	createV3RoomEphemeralManager,
 	createV3RoomRolloverPolicy,
@@ -30,6 +29,7 @@ import {
 	type V3RoomSession,
 	type V3RoomSuccessorDelivery,
 } from "@ts-drp/example-v3-room";
+import { closeV3RoomOwners } from "@ts-drp/example-v3-room/shutdown";
 import type { DRPNode } from "@ts-drp/node";
 import { createOutcomeCommitAdmissionPolicy } from "@ts-drp/outcome-commit";
 import { type BrowserRoomHeadAuthority, createBrowserRoomHeadAuthority } from "@ts-drp/storage-browser/room-head";

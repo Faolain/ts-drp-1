@@ -4,7 +4,8 @@
  */
 import { acquireBrowserIdentity } from "@ts-drp/example-browser-network";
 import { createModularBrowserNetwork } from "@ts-drp/example-browser-network/session";
-import { createV3RoomShutdown, v3RoomNoDirectConnectionNotice } from "@ts-drp/example-v3-room";
+import { v3RoomNoDirectConnectionNotice } from "@ts-drp/example-v3-room";
+import { createV3RoomShutdown } from "@ts-drp/example-v3-room/shutdown";
 import { DRPNode } from "@ts-drp/node";
 
 import { type ArenaTransportBridge, mountArenaPage } from "./arena-page";

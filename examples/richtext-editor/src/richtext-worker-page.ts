@@ -3,12 +3,12 @@
  */
 import { acquireBrowserIdentity } from "@ts-drp/example-browser-network";
 import {
-	createV3RoomWorkerShutdown,
 	forwardV3RoomWorkerObservation,
 	requestBrowserVoterPersistence,
 	V3_ROOM_WORKER_ERROR_CODECS,
 	v3RoomWorkerPeerCacheKeys,
 } from "@ts-drp/example-v3-room";
+import { createV3RoomWorkerShutdown } from "@ts-drp/example-v3-room/shutdown";
 import { RoomWorkerUnsupported } from "@ts-drp/room-worker";
 import { openRoomWorker } from "@ts-drp/room-worker/page";
 
