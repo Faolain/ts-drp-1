@@ -149,6 +149,22 @@ describe("Phase 6c-r / R10 64-active-writer continuous same-room endurance gate"
 		expect(() => evaluateR10Report(noLullRetirements)).toThrow("R10_LULL_RETIREMENT_ABSENT");
 	});
 
+	it("gates memory growth after retained history has filled, and still catches a leak", () => {
+		// Creator memory in MiB per epoch, measured on a healthy run: it fills until epoch 6 and then levels off.
+		const healthy = [63.2, 71.9, 82.1, 85.7, 94.1, 102, 110.6, 111.1, 112.2, 114.2, 113.9];
+		const report = (leakPerEpoch: number): ReturnType<typeof syntheticR10Report> => {
+			const result = syntheticR10Report(healthy.length - 1);
+			for (const [epoch, sample] of result.samples.entries()) {
+				const owned = Math.round(((healthy[epoch] ?? 0) + leakPerEpoch * epoch) * 1024 * 1024);
+				sample.memory.ownedBytes = owned;
+				sample.memory.heapUsed = owned - sample.memory.arrayBuffers;
+			}
+			return result;
+		};
+		expect(evaluateR10Report(report(0)).ownedBytesSlope).toBeLessThan(1024 * 1024);
+		expect(() => evaluateR10Report(report(1.25))).toThrow("SLOPE_EXCEEDED");
+	});
+
 	it(
 		"runs 64 genuine Ed25519 writers on one native SQLite V3 room with rotating offline cohorts, rebase, lull retirement, and post-GC heap + proof bounds",
 		async () => {
