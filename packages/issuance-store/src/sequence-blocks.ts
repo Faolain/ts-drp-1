@@ -120,7 +120,16 @@ export interface DurableIssuanceAdoptIssuedResult {
 }
 
 export interface DurableIssuanceSequenceBlockCapability {
+	/**
+	 * Ends the scope's active block in memory, as a restart does: its unused numbers are owed a gap record and are
+	 * never signed. Moves of the block that are not saved yet can still be flushed.
+	 */
+	abandonReservedBlock(scope: DurableIssueScope): void;
 	adoptIssued(input: DurableIssuanceAdoptIssuedInput): Promise<DurableIssuanceAdoptIssuedResult>;
+	/**
+	 * Saves the next moves of the block, in order. A move that is already saved with the same bytes is skipped, so a
+	 * save that failed or whose outcome is unknown can be repeated.
+	 */
 	flushIssued(input: DurableIssuanceFlushIssuedInput): Promise<readonly DurableIssueCommit[]>;
 	inspectSequenceBlockState(scope: DurableIssueScope): Promise<DurableIssuanceSequenceBlockState>;
 	issueGapAndReserve(input: DurableIssuanceGapAndReserveInput): Promise<DurableIssuanceGapAndReserveResult>;

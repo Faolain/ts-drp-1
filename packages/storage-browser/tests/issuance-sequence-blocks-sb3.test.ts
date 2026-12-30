@@ -144,6 +144,98 @@ function rawIdbTxComplete(tx: IDBTransaction): Promise<void> {
 }
 
 describe("SB3: Browser IndexedDB issuance-store sequence blocks parity", () => {
+	it("repeats a save exactly: a saved move is skipped, a new one is added, and a different one is refused", async () => {
+		const { store } = await openDedicatedStore();
+		const blocks = required(durableIssuanceSequenceBlocksForStore(store), "issuance blocks");
+		await blocks.reserveBlock({ blockSize: 8, maxRowBytes: 4_096, scope: SCOPE });
+		const sign = (x: number): Promise<DurableIssueCommit> =>
+			blocks.signFromBlock({
+				buildAndSign: (seq) => makeSignedCommit(SCOPE, seq, { action: "placeBlock", x, y: 0 }),
+				scope: SCOPE,
+			});
+		const signed = [await sign(0), await sign(1)];
+		const save = (commits: readonly DurableIssueCommit[]): ReturnType<typeof blocks.flushIssued> =>
+			blocks.flushIssued({ commits, publishState: "published", scope: SCOPE });
+		const saved = async (): Promise<readonly DurableIssueCommit[]> =>
+			(await store.readOutboxPage({ scope: SCOPE })).map((row) => row.commit);
+		await save(signed);
+		await save(signed);
+		expect(await saved()).toEqual(signed);
+		signed.push(await sign(2));
+		await save(signed);
+		await save(signed.slice(1));
+		expect(await saved()).toEqual(signed);
+		expect((await blocks.inspectSequenceBlockState(SCOPE)).issuedThrough).toBe(3);
+
+		const other = makeSignedCommit(SCOPE, 1, { action: "placeBlock", x: 9, y: 9 });
+		await expect(save([other])).rejects.toMatchObject({ code: "ISSUANCE_INVALID_ARGUMENT" });
+		const { digest, signature } = signed[1].envelope;
+		const envelope = { canonicalPreimageBytes: other.envelope.canonicalPreimageBytes, digest, signature };
+		const record = { authorSequence: 1, envelope, scope: SCOPE };
+		await expect(
+			save([{ authorSequence: 1, envelope, issuedRecord: record, outboxEntry: record }])
+		).rejects.toMatchObject({ code: "ISSUANCE_INVALID_ARGUMENT" });
+		await expect(save([signed[0], signed[2]] as DurableIssueCommit[])).rejects.toMatchObject({
+			code: "ISSUANCE_COMMIT_INVALID",
+		});
+		await expect(save([null as unknown as DurableIssueCommit])).rejects.toMatchObject({
+			code: "ISSUANCE_COMMIT_INVALID",
+		});
+		expect(await saved()).toEqual(signed);
+	});
+
+	it("a pure repeat keeps the evidence of a later issue that was signed and not committed", async () => {
+		const { idbName, store } = await openDedicatedStore();
+		const blocks = required(durableIssuanceSequenceBlocksForStore(store), "issuance blocks");
+		await blocks.reserveBlock({ blockSize: 1, maxRowBytes: 4_096, scope: SCOPE });
+		const last = await blocks.signFromBlock({
+			buildAndSign: (seq) => makeSignedCommit(SCOPE, seq, { action: "placeBlock" }),
+			scope: SCOPE,
+		});
+		await blocks.flushIssued({ commits: [last], publishState: "published", scope: SCOPE });
+		await expect(
+			store.transactIssue(SCOPE, async (seq, admit) => {
+				const { envelope } = makeSignedCommit(SCOPE, seq, { action: "other" });
+				await required(admit, "sign admission")(envelope.canonicalPreimageBytes, () =>
+					Promise.resolve(envelope.signature)
+				);
+				throw new Error("the commit is never reached");
+			})
+		).rejects.toThrow();
+		const lineage = async (): Promise<unknown> => {
+			const raw = await rawIdbRequest(indexedDB.open(idbName));
+			try {
+				const rows = raw.transaction(["lineages"], "readonly").objectStore("lineages");
+				return await rawIdbRequest(rows.get([SCOPE.objectId, SCOPE.author]));
+			} finally {
+				raw.close();
+			}
+		};
+		const before = await lineage();
+		expect(before).toHaveProperty("pendingUnsigned.authorSequence", 1);
+		await blocks.flushIssued({ commits: [last], publishState: "published", scope: SCOPE });
+		expect(await lineage()).toEqual(before);
+	});
+
+	it("gives a block up: its next number is owed a gap and never signed, and its unsaved moves can still be saved", async () => {
+		const { store } = await openDedicatedStore();
+		const blocks = required(durableIssuanceSequenceBlocksForStore(store), "issuance blocks");
+		await blocks.reserveBlock({ blockSize: 8, maxRowBytes: 4_096, scope: SCOPE });
+		const buildAndSign = (seq: number): DurableIssueCommit => makeSignedCommit(SCOPE, seq, { action: "placeBlock" });
+		const first = await blocks.signFromBlock({ buildAndSign, scope: SCOPE });
+		blocks.abandonReservedBlock(SCOPE);
+		await expect(blocks.signFromBlock({ buildAndSign, scope: SCOPE })).rejects.toMatchObject({
+			code: "ISSUANCE_RETRY_REQUIRED",
+		});
+		await blocks.flushIssued({ commits: [first], publishState: "published", scope: SCOPE });
+		expect(await blocks.inspectSequenceBlockState(SCOPE)).toMatchObject({
+			activeReservation: null,
+			issuedThrough: 1,
+			lineage: { next: 8 },
+			owedRange: { from: 1, to: 8 },
+		});
+	});
+
 	it("reserveBlock commits in 1 readwrite IDB txn, signFromBlock does 0 txns, flushIssued commits in 1 txn, and G4 session currency holds", async () => {
 		const { store } = await openDedicatedStore();
 		const blocks = required(durableIssuanceSequenceBlocksForStore(store), "issuance blocks");

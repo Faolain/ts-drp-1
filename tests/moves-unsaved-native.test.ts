@@ -50,8 +50,7 @@ function refuseCommits(code: string): Readonly<{ refused(): number; restore(): v
 async function room(
 	storageLayout: "legacy-six-store" | "room-database",
 	hook: (failure: V3RoomMovesUnsaved) => void | Promise<void>,
-	profileId?: "creator-trusted-v1",
-	sign?: NonNullable<Parameters<Awaited<ReturnType<typeof readinessHoldRoom>>["open"]>[1]>["sign"]
+	profileId?: "creator-trusted-v1"
 ): Promise<{
 	readonly fixture: Awaited<ReturnType<typeof readinessHoldRoom>>;
 	moved(): Awaited<HookPeer["session"]>;
@@ -77,7 +76,6 @@ async function room(
 	let target: Awaited<HookPeer["session"]> | undefined;
 	const peer = await fixture.open(profileId === undefined ? 0 : 1, {
 		onMovesUnsaved: hook,
-		...(sign === undefined ? {} : { sign }),
 		onMigrationTarget: (session) => {
 			target = session;
 		},
@@ -131,26 +129,20 @@ it("keeps a full device's own signal and retry, without calling its moves unsave
 	expect(failures).toEqual([]);
 });
 
-it.each([
-	["legacy-six-store", "EIO"],
-	["room-database", "EIO"],
-	["room-database", "ENOSPC"],
-] as const)(
-	"reports the earlier moves that a member's important action leaves unsaved when its save is refused (%s, %s)",
-	async (layout, code) => {
+it.each(["legacy-six-store", "room-database"] as const)(
+	"reports the earlier moves when an important action cannot save them (%s)",
+	async (layout) => {
 		const failures: V3RoomMovesUnsaved[] = [];
-		// Without settlement, a member's important action saves the earlier moves in its own transaction.
 		const { fixture, peer } = await room(layout, (failure) => void failures.push(failure), "creator-trusted-v1");
 		await peer.room.issue(block(1));
 		await peer.room.issue(block(2));
-		// The separate stores do not keep the rows for the final save, so only this report names them.
-		finalSaveFails = layout === "room-database";
-		refuseCommits(code);
+		finalSaveFails = true;
+		refuseCommits("EIO");
 		await expect(peer.room.issue(fixture.application.bootstrapOperation)).rejects.toThrow();
 		await expect.poll(() => failures.length).toBe(1);
 		expect(failures[0]).toMatchObject({
 			operations: [block(1), block(2)],
-			reason: code === "ENOSPC" ? "device-storage" : "save-failed",
+			reason: "save-failed",
 		});
 	}
 );
@@ -173,32 +165,6 @@ it("reports for the room this one moved to", async () => {
 	await expect.poll(() => failures.length).toBe(1);
 	expect(failures[0]?.operations).toEqual([block(7)]);
 }, 60_000);
-
-it("reports a full device's moves when a failed signature ends the retry", async () => {
-	const failures: V3RoomMovesUnsaved[] = [];
-	let hold = false;
-	let fail: ((error: Error) => void) | undefined;
-	const { peer, timer } = await room(
-		"room-database",
-		(failure) => void failures.push(failure),
-		undefined,
-		(digest, _request, genuine) => (hold ? new Promise((_resolve, reject) => (fail = reject)) : genuine(digest))
-	);
-	await peer.room.issue(block(1));
-	hold = true;
-	const second = peer.room.issue(block(2)).catch((error: unknown) => error);
-	await expect.poll(() => fail).toBeDefined();
-	refuseCommits("ENOSPC");
-	timer.expire();
-	await expect.poll(() => peer.room.historyStorage?.().state).toBe("full");
-	expect(failures).toEqual([]);
-	required(fail)(new Error("the signer failed"));
-	expect(await second).toBeInstanceOf(Error);
-	finalSaveFails = true;
-	timer.expire();
-	await expect.poll(() => failures.length).toBe(1);
-	expect(failures[0]).toMatchObject({ operations: [block(1)], reason: "device-storage" });
-});
 
 it.each(["EIO", "ENOSPC"])("names the moves of a failed final save too, which close() rejects (%s)", async (code) => {
 	const failures: V3RoomMovesUnsaved[] = [];

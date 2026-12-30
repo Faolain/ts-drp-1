@@ -4233,6 +4233,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 
 	const sequenceBlocks: DurableIssuanceSequenceBlockCapability = Object.freeze({
 		adoptIssued,
+		abandonReservedBlock: (scope: DurableIssueScope): void => void activeBlocks.delete(sequenceBlockScopeKey(scope)),
 		flushIssued,
 		inspectSequenceBlockState,
 		issueGapAndReserve,
