@@ -122,7 +122,11 @@ interface CapturedPublishInput {
 type Candidate = Readonly<{ readonly bytes: Uint8Array; readonly ref: GenerationRef }>;
 type Terminal =
 	| Readonly<{ readonly head: PresentHead; readonly kind: "active-new" }>
-	| Readonly<{ readonly head: PresentHead; readonly kind: "pending-old" }>
+	| Readonly<{
+			readonly generations: readonly GenerationRecord[];
+			readonly head: PresentHead;
+			readonly kind: "pending-old";
+	  }>
 	| Readonly<{ readonly kind: "stale-head" }>
 	| Readonly<{ readonly kind: "recovery-failed" }>
 	| Readonly<{ readonly kind: "chain-invalid" }>;
@@ -603,12 +607,37 @@ async function authenticatedTerminal(
 				sameRef(ref, material.predecessorLiveRef) &&
 				canonicalRecord(bytes)?.kind === predecessorProjectionKind(material)
 		);
-		return predecessor.length === 1
-			? Object.freeze({ head: Object.freeze({ ...active.head }), kind: candidate ? "active-new" : "pending-old" })
-			: Object.freeze({ kind: "chain-invalid" });
+		if (predecessor.length !== 1) return Object.freeze({ kind: "chain-invalid" });
+		const head = Object.freeze({ ...active.head });
+		return candidate
+			? Object.freeze({ head, kind: "active-new" })
+			: Object.freeze({ generations, head, kind: "pending-old" });
 	} catch {
 		return Object.freeze({ kind: "recovery-failed" });
 	}
+}
+
+/**
+ * The successor an earlier attempt prepared and could not publish (the room head's store refused, or the process
+ * died). A retry takes it up: another one beside it would be a generation no lineage explains, and the clean-up of
+ * closed epochs refuses such a store.
+ * @param material - This attempt's authenticated successor.
+ * @param generations - The census the caller's authenticated terminal just read.
+ * @returns The row with exactly this successor's base and content, a complete one first.
+ */
+function preparedSuccessor(
+	material: CreatorAdoptionIntentMaterial,
+	generations: readonly GenerationRecord[]
+): GenerationRecord | undefined {
+	const prepared = generations.filter(
+		({ baseExpectedHead, closure, closureDigest, state }) =>
+			(state === "Staged" || state === "Complete") &&
+			baseExpectedHead.kind === "present" &&
+			sameHead(baseExpectedHead, material.pendingHead) &&
+			sameClosure(closure, material.candidateReferences) &&
+			exactClosureDigest(closure, closureDigest)
+	);
+	return prepared.find(({ state }) => state === "Complete") ?? prepared[0];
 }
 
 async function authenticatedStaged(
@@ -692,7 +721,8 @@ function successfulMutation(result: unknown, accounting?: CreatorClosedRollbackP
 
 async function stageCandidate(
 	facts: SealedAdoptionFacts,
-	material: CreatorAdoptionIntentMaterial
+	material: CreatorAdoptionIntentMaterial,
+	generations: readonly GenerationRecord[]
 ): Promise<CreatorAdoptionIntentMaterial> {
 	await facts.promotion?.source.checkSnapshots();
 	if (facts.proofAccounting !== undefined) {
@@ -707,8 +737,21 @@ async function stageCandidate(
 	}
 	const native = await nominatedFuture(facts, material, "stage");
 	if (native) return native;
-	const scope = Object.freeze({ generationId: material.generationId, objectId: facts.objectId });
 	let existing: GenerationRecord | undefined;
+	if (facts.origin === "local-close") {
+		existing = preparedSuccessor(material, generations);
+		if (existing !== undefined) {
+			// Preparing it checked each reference it holds; this read checks them again before the room's head moves.
+			const complete = existing.state === "Complete";
+			if (complete && (await readLineage(facts.store, facts.objectId, true, facts.proofAccounting)) === undefined)
+				throw new TypeError("creator successor bounded retry census failed");
+			const rebound = rebindCreatorAdoptionNativeNominee(material, facts.store, existing.generationId);
+			if (rebound === undefined) throw new TypeError("creator successor retry custody refused");
+			material = rebound;
+			if (complete) return material;
+		}
+	}
+	const scope = Object.freeze({ generationId: material.generationId, objectId: facts.objectId });
 	if (facts.origin === "received") {
 		const lineage = await readLineage(facts.store, facts.objectId, true, facts.proofAccounting);
 		if (lineage === undefined) throw new TypeError("creator successor bounded retry census failed");
@@ -999,7 +1042,7 @@ async function stageCreatorSuccessorAdoptionKernel(input: unknown): Promise<Comm
 	let stageRequestFailed = false;
 	let stageRequestFailure: unknown;
 	try {
-		material = await stageCandidate(facts, material);
+		material = await stageCandidate(facts, material, terminal.generations);
 	} catch (error) {
 		stageRequestFailed = true;
 		stageRequestFailure = error;
@@ -1076,7 +1119,7 @@ export async function commitCreatorSuccessorAdoption(input: unknown): Promise<Co
 	if (terminal.kind === "chain-invalid") return failure("chain-invalid", "creator successor chain is invalid");
 	let stageRequestFailed = false;
 	try {
-		material = await stageCandidate(facts, material);
+		material = await stageCandidate(facts, material, terminal.generations);
 	} catch {
 		stageRequestFailed = true;
 		// A fresh authenticated reopen below is the only authority after an ambiguous write.

@@ -213,8 +213,9 @@ export function authorizeCreatorAdoptionNativeFuture(
 	return true;
 }
 
-/** Original commit owner calls only AFTER authenticatedStaged proves this exact
- * durable nominee. Retargets the same consumed custody entry; no replay or new registry.
+/** Original commit owner calls only for an exact durable row of this same successor: after
+ * authenticatedStaged proves a native nominee, or before it proves a taken-up earlier attempt
+ * (stageCandidate). Retargets the same consumed custody entry; no replay or new registry.
  */
 export function rebindCreatorAdoptionNativeNominee(
 	material: CreatorAdoptionIntentMaterial,

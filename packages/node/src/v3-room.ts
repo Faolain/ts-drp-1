@@ -5651,6 +5651,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		openedRoomHeadState = refreshed;
 	};
 	let logicalTime = input.initialLogicalTime;
+	/** How many rows of other authors this session committed; each may have raised the counter above numbers given out. */
+	let peerRowsCommitted = 0;
 	const roomCreatorAuthor = roomInviteAuthority === undefined ? input.author : roomInviteAuthority.creatorAuthor;
 	const stageRole = input.author === roomCreatorAuthor ? "creator" : "member";
 	const timedStage = async <T>(stage: string, run: () => Promise<T>): Promise<T> => {
@@ -6349,6 +6351,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			const expanded = expand(vertex);
 			const latestChild = expanded?.at(-1)?.logicalTime ?? vertex.logicalTime;
 			logicalTime = Math.max(logicalTime, vertex.logicalTime + 2, latestChild + 2);
+			if (vertex.author !== input.author) peerRowsCommitted += 1;
 		}
 		const candidate = stage(vertices, recoveryOrder);
 		presentationHook((overlay) =>
@@ -11293,6 +11296,54 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			);
 			plan = (await issuanceStore.readSettlementPlan(settlementScope)) ?? plan;
 		}
+		// A chunk refused before anything was signed gives its numbers back only while the counter still stands right
+		// after them. Set back past a new move made while the chunk was out, the counter gave that move's number out
+		// again (two held moves with one number: the second is refused as malformed) and a later move a lower one
+		// (held moves go out in this order, so the older placement won). The chunk's rows then keep their numbers,
+		// below that move's, and are issued with them, unless another author's row was committed since: a replay
+		// depends on that row, which may be numbered above it. Model: replay-fallback-logical-time.qnt.
+		type NumberedOperations = readonly Readonly<{
+			readonly logicalTime: number;
+			readonly operation: Readonly<Record<string, unknown>>;
+		}>[];
+		const replayNumbers = new Map<string, Readonly<{ operations: NumberedOperations; peerRows: number }>>();
+		let lastReplayTime = -1;
+		const numberOperations = (
+			entry: RoomSettlementPlanEntry,
+			operations: readonly Readonly<Record<string, unknown>>[]
+		): NumberedOperations => {
+			const key = settlementEntryKey(entry);
+			let numbered = replayNumbers.get(key);
+			if (
+				numbered === undefined ||
+				numbered.peerRows !== peerRowsCommitted ||
+				(numbered.operations[0]?.logicalTime ?? -1) <= lastReplayTime
+			) {
+				numbered = Object.freeze({
+					operations: Object.freeze(
+						operations.map((operation) => {
+							const selected = Object.freeze({ logicalTime, operation });
+							logicalTime += 2;
+							return selected;
+						})
+					),
+					peerRows: peerRowsCommitted,
+				});
+				replayNumbers.set(key, numbered);
+			}
+			lastReplayTime = numbered.operations.at(-1)?.logicalTime ?? lastReplayTime;
+			return numbered.operations;
+		};
+		const returnNumbers = (rows: readonly Readonly<{ entry: RoomSettlementPlanEntry }>[]): void => {
+			lastReplayTime = -1;
+			const numbers = rows.flatMap(
+				({ entry }) => replayNumbers.get(settlementEntryKey(entry))?.operations.map((row) => row.logicalTime) ?? []
+			);
+			const first = numbers[0];
+			if (first === undefined || logicalTime !== first + 2 * numbers.length) return;
+			logicalTime = first;
+			for (const { entry } of rows) replayNumbers.delete(settlementEntryKey(entry));
+		};
 		// Batched replacements: each chunk of at most V3_SETTLEMENT_DRAIN_TURN_ROWS legacy rows (no
 		// replacement progress) is re-checked against the plan as it now is and issued in ONE batched
 		// issuance transaction against that re-check's revision (issueReplacements): one entered marker
@@ -11359,7 +11410,6 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			}
 			const head = chunk[0]?.source;
 			if (head === undefined || typeof head.issueReplacements !== "function") break;
-			const firstLogicalTime = logicalTime;
 			let signed = false;
 			const signRegisteredVertexDigest = async (
 				value: Uint8Array,
@@ -11371,13 +11421,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			};
 			const inputs = chunk.map(({ entry, ordered }) =>
 				Object.freeze({
-					operations: Object.freeze(
-						ordered.map((operation) => {
-							const selected = Object.freeze({ logicalTime, operation });
-							logicalTime += 2;
-							return selected;
-						})
-					),
+					operations: numberOperations(entry, ordered),
 					planEffect: Object.freeze({ kind: "replacement" as const, sourceSequence: entry.sourceSequence }),
 					signRegisteredVertexDigest,
 				})
@@ -11399,12 +11443,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				continue;
 			}
 			if (issued.kind === "batch-unavailable") {
-				logicalTime = firstLogicalTime;
+				returnNumbers(chunk);
 				noteV3RoomSettlementFallback(issued.detail);
 				break;
 			}
 			if (issued.kind === "batch-retry") {
-				logicalTime = firstLogicalTime;
+				returnNumbers(chunk);
 				v3RoomSettlementBatchCounts.retries += 1;
 				if (++retries >= V3_SETTLEMENT_REFUSAL_CAS_ATTEMPTS) {
 					noteV3RoomSettlementFallback("retry-exhausted");
@@ -11423,7 +11467,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				// failing the install. A transient refusal is the plane's, not one row's: it counts as the head
 				// row's first attempt, so that row's single goes straight to its retries (one attempt and
 				// SETTLEMENT_TRANSIENT_RETRIES retries in all, never one more).
-				logicalTime = firstLogicalTime;
+				returnNumbers(chunk);
 				noteV3RoomSettlementFallback(`refused: ${issued.detail}`);
 				const headEntry = chunk[0]?.entry;
 				if (
@@ -11486,18 +11530,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			const consumed = durableProgress?.chunks.at(-1)?.throughIntent ?? 0;
 			const lastLogicalTime = durableProgress?.chunks.at(-1)?.lastLogicalTime;
 			if (lastLogicalTime !== undefined) logicalTime = Math.max(logicalTime, lastLogicalTime + 2);
-			const allocateOperations = (
-				fromIntent: number
-			): readonly Readonly<{ readonly logicalTime: number; readonly operation: Readonly<Record<string, unknown>> }>[] =>
-				Object.freeze(
-					ordered.slice(fromIntent).map((operation) => {
-						const selected = Object.freeze({ logicalTime, operation });
-						logicalTime += 2;
-						return selected;
-					})
-				);
 			const operationBaseIntent = consumed;
-			const operations = allocateOperations(consumed);
+			const operations = numberOperations(entry, ordered.slice(consumed));
 			let initialPrefixLength: number | undefined;
 			if (durableProgress === undefined) {
 				// Only the chunk's head row, and only as the first single this drain issues.
