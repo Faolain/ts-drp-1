@@ -959,6 +959,8 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 		close: () => {
 			stopSimulation();
 			return bridge.close().catch((error: unknown) => {
+				// Joining collapses this panel, and the status line is inside it.
+				lobbyPanel.classList.remove("collapsed");
 				setStatus("Could not confirm the final save. Recent blocks may be missing when you rejoin.");
 				throw error;
 			});
