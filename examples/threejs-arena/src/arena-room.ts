@@ -314,6 +314,7 @@ export function createArenaRoom(
 		resetState();
 		arenaId = selectedArenaId;
 		let opened: V3RoomSession<ArenaProjection> | undefined;
+		let openingMigration: V3RoomHostMigrationController | undefined;
 		let headToClose: BrowserRoomHeadAuthority | undefined;
 		try {
 			const separator = selectedArenaId.indexOf(":");
@@ -342,6 +343,20 @@ export function createArenaRoom(
 				creatorAuthor,
 				blueprintDigestFromInvite(creatorInvite)
 			);
+
+			// Subscribe before joining the room. Start discovery only once the room is bound.
+			openingMigration = openV3RoomHostMigration({
+				browserCustody: {
+					custodyMode: "fate-shared-webcrypto",
+					correlatedEvictionTrustLabel: "Browser quorum · simultaneous eviction may stall the room",
+				},
+				epochCloserPresent: () => delivery?.creatorReachable() ?? true,
+				isCreator,
+				node,
+				objectId: selectedArenaId,
+				onStateChange: () => emit(),
+				roomPeers: () => room?.connectedPeers() ?? [],
+			});
 
 			const successorDeliveryHooks = ephemeralManager.wrapSuccessorDeliveryHooks({
 				onError: (error) => console.warn("Arena successor delivery error; retrying", error),
@@ -458,18 +473,8 @@ export function createArenaRoom(
 				recordEpochTransition(adopted.epoch);
 			});
 
-			hostMigration = openV3RoomHostMigration({
-				browserCustody: {
-					custodyMode: "fate-shared-webcrypto",
-					correlatedEvictionTrustLabel: "Browser quorum · simultaneous eviction may stall the room",
-				},
-				epochCloserPresent: () => delivery?.creatorReachable() ?? true,
-				isCreator,
-				node,
-				objectId: selectedArenaId,
-				onStateChange: () => emit(),
-				roomPeers: () => room?.connectedPeers() ?? [],
-			});
+			hostMigration = openingMigration;
+			openingMigration = undefined;
 			await hostMigration.start();
 
 			if (operation === "create") {
@@ -490,6 +495,7 @@ export function createArenaRoom(
 		} catch (error) {
 			stopRoomAdopted?.();
 			stopRoomAdopted = undefined;
+			await openingMigration?.close().catch(() => undefined);
 			await hostMigration?.close().catch(() => undefined);
 			hostMigration = undefined;
 			rollover?.close();

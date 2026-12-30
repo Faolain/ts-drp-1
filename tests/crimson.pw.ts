@@ -5,7 +5,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { crimson, latency, tickMs, ticks, width } from "./fixtures/crimson/driver";
 import { checkpointSession, type Confirmation, intervalMs, savePartial, target } from "./fixtures/crimson/endurance";
 import { simulation } from "./fixtures/crimson/live";
-import { checkPresentation, checkRoute, observePeers, probe } from "./fixtures/crimson/remote";
+import { checkPresentation, checkRoute, observePeers, probePair } from "./fixtures/crimson/remote";
 import type {} from "../examples/threejs-arena/e2e/crimson";
 
 function checkLatency(ages: number[], rounds: number, label: string): void {
@@ -88,7 +88,7 @@ test("Crimson co-op inputs stay playable through WebRTC room rollovers", async (
 				.toBe(checkpoint.epoch);
 			console.log("Input room ready after enrollment checkpoint (ms)", Date.now() - started);
 		}
-		const before = remote ? await Promise.all(pages.map(probe)) : [];
+		const before = remote ? await probePair(pages) : [];
 		let offset = 0;
 		// Keep a fixed origin throughout play, including any drift or scheduling slips.
 		if (remote) {
@@ -102,7 +102,7 @@ test("Crimson co-op inputs stay playable through WebRTC room rollovers", async (
 		let after: typeof before = [];
 		const saveRemote = async (): Promise<void> => {
 			if (!remote) return;
-			after = await Promise.all(pages.map(probe));
+			after = await probePair(pages);
 			await writeFile(info.outputPath("remote.json"), JSON.stringify({ before, after, offset }));
 			for (const [seat, measurement] of after.entries())
 				expect.soft(() => checkRoute(before[seat], measurement)).not.toThrow();

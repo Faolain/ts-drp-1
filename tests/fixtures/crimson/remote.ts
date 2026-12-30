@@ -1,5 +1,7 @@
 import type { Page } from "@playwright/test";
 
+import { exchange, type Exchange } from "./remote-clock";
+
 declare global {
 	interface Window {
 		crimsonPeers: RTCPeerConnection[];
@@ -23,6 +25,7 @@ interface Route {
 }
 
 interface Probe {
+	exchanges?: Exchange[];
 	seat: number;
 	lower: number;
 	upper: number;
@@ -39,6 +42,8 @@ interface Probe {
  */
 export async function observePeers(page: Page): Promise<void> {
 	await page.addInitScript(() => {
+		// Keep disposable calibration connections out of the game route list.
+		window.crimsonClockPeer = RTCPeerConnection;
 		window.crimsonPeers = [];
 		window.RTCPeerConnection = class extends RTCPeerConnection {
 			constructor(config?: RTCConfiguration) {
@@ -96,17 +101,9 @@ async function routes(page: Page): Promise<Route[]> {
 	});
 }
 
-/**
- * Intersect controller round-trip bounds for a short burst. Allow 0.2 ms for
- * timer resolution and another millisecond for the Date.now() floor.
- * @param page - Enrolled player.
- * @param seat - Player index.
- * @returns Browser offset from the controller and wall clock offset from the browser.
- */
-export async function probe(page: Page, seat: number): Promise<Probe> {
-	const pairs = await routes(page);
+async function sample(page: Page): Promise<Probe["samples"]> {
 	const samples = [];
-	for (let i = 0; i < 20; i++) {
+	for (let i = 0; i < 10; i++) {
 		const before = performance.timeOrigin + performance.now();
 		const times = await page.evaluate(() => ({
 			at: performance.timeOrigin + performance.now(),
@@ -116,6 +113,18 @@ export async function probe(page: Page, seat: number): Promise<Probe> {
 		const after = performance.timeOrigin + performance.now();
 		samples.push({ before, ...times, after });
 	}
+	return samples;
+}
+
+/**
+ * Intersect controller round-trip bounds for a short burst. Allow 0.2 ms for
+ * timer resolution and another millisecond for the Date.now() floor.
+ * @param samples - Local calibration readings.
+ * @param pairs - Direct game channel counters.
+ * @param seat - Player index.
+ * @returns Browser offset from the controller and wall clock offset from the browser.
+ */
+function probe(samples: Probe["samples"], pairs: Route[], seat: number): Probe {
 	const lower = Math.max(...samples.map(({ at, after }) => at - after)) - 0.2;
 	const upper = Math.min(...samples.map(({ at, before }) => at - before)) + 0.2;
 	const midpoint = (lower + upper) / 2;
@@ -123,6 +132,24 @@ export async function probe(page: Page, seat: number): Promise<Probe> {
 	const wallUpper = Math.min(...samples.map(({ wall, at }) => wall + 1 - at)) + 0.2;
 	if (lower > upper || wallLower > wallUpper) throw new Error("Clock changed during calibration");
 	return { seat, lower, upper, midpoint, wallLower, wallUpper, samples, pairs };
+}
+
+/**
+ * Keep controller samples as the sole basis for the fixed play schedule.
+ * The separate exchange only supplies additional constraints for fresh audits.
+ * @param pages - Host and member in seat order.
+ * @returns Controller samples plus the host's clock transcript.
+ */
+export async function probePair(pages: Page[]): Promise<Probe[]> {
+	const pairs = await Promise.all(pages.map(routes));
+	const first = await Promise.all(pages.map(sample));
+	// Bracket every direct exchange with readings from both browsers in this
+	// calibration window. Never intersect a pre-play bound with a post-play one.
+	const exchanges = process.env.CRIMSON_FRESH === "1" ? await exchange(pages) : undefined;
+	const last = await Promise.all(pages.map(sample));
+	const probes = first.map((values, seat) => probe(values.concat(last[seat]), pairs[seat], seat));
+	if (exchanges) probes[0].exchanges = exchanges;
+	return probes;
 }
 
 /**

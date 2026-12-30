@@ -80,6 +80,121 @@ describe("Track W: Chat's device archive", () => {
 		await archive.close();
 	});
 
+	it.each(["sqlite", "indexeddb"] as const)(
+		"retains the same suffix after opposite arrival orders and a shared lane projection (%s)",
+		async (backend) => {
+			await import("fake-indexeddb/auto");
+			const left = message(A, "left", "left", Number.MAX_SAFE_INTEGER);
+			const right = message(B, "right", "right", 0);
+			const next = message(A, "next");
+			const last = message(B, "last");
+			for (const initial of [
+				[left, right],
+				[right, left],
+			]) {
+				const path = join(temporary(), "order.sqlite");
+				const open = async (): ReturnType<typeof openShippingChatLocalArchive> =>
+					openShippingChatLocalArchive({
+						store:
+							backend === "sqlite"
+								? openNodeShippingChatArchiveStore(path)
+								: await openBrowserShippingChatArchiveStore(path),
+						bound: { maxMessages: 3, maxBytes: 1_048_576 },
+					});
+				const archive = await open();
+				// A peer sees its own send first. A checkpoint later reconciles the two lanes.
+				archive.observe({ messages: initial, seq: 3, epoch: 1 });
+				await archive.flush();
+				archive.observe({ messages: [left, right, next], seq: 4, epoch: 2 });
+				await archive.flush();
+				expect(archive.records().map((row) => [row.clientOperationId, row.epoch])).toEqual([
+					["left", 1],
+					["right", 1],
+					["next", 2],
+				]);
+				const writes = archive.stats().transactions;
+				archive.observe({ messages: [left, right, next], seq: 4, epoch: 2 });
+				await archive.close();
+				expect(archive.stats().transactions).toBe(writes);
+
+				// Both disputed rows have left the window. Eviction must use the persisted order.
+				const reopened = await open();
+				reopened.observe({ messages: [next, last], seq: 5, epoch: 3 });
+				await reopened.flush();
+				expect(reopened.records().map(identity)).toEqual([right, next, last].map(identity));
+				expect(reopened.stats()).toMatchObject({ messages: 3, evicted: 1, invalidRows: 0 });
+				await reopened.close();
+			}
+		}
+	);
+
+	it("reorders a late row before byte eviction and retains its tombstone across reopen", async () => {
+		const file = join(temporary(), "order-bytes.sqlite");
+		const first = message(B, "first");
+		const second = message(A, "second");
+		const third = message(B, "third");
+		const bound = { maxMessages: 100, maxBytes: size(second) + size(third) };
+		const archive = await openShippingChatLocalArchive({ store: openNodeShippingChatArchiveStore(file), bound });
+		archive.observe({ messages: [second, third], seq: 3 });
+		await archive.flush();
+		archive.observe({ messages: [first, second, third], seq: 4 });
+		await archive.close();
+		const reopened = await openShippingChatLocalArchive({ store: openNodeShippingChatArchiveStore(file), bound });
+		reopened.observe({ messages: [first, second, third], seq: 4 });
+		await reopened.flush();
+		expect(reopened.records().map(identity)).toEqual([second, third].map(identity));
+		expect(reopened.stats()).toMatchObject({ bytes: bound.maxBytes, appended: 0, transactions: 0, invalidRows: 0 });
+		await reopened.close();
+	});
+
+	it("evicts the same two rows at the default 2,000-message boundary after a late checkpoint", async () => {
+		const messages = Array.from({ length: 2002 }, (_, i) => message(i % 2 === 0 ? A : B, String(i)));
+		const archive = await openShippingChatLocalArchive({
+			store: openNodeShippingChatArchiveStore(join(temporary(), "boundary.sqlite")),
+		});
+		archive.observe({ messages: messages.slice(0, 4).reverse(), seq: 5 });
+		await archive.flush();
+		for (let i = 0; i < messages.length; i += 100) {
+			const window = messages.slice(i, i + 100);
+			archive.observe({ messages: window, seq: i + window.length + 1 });
+			await archive.flush();
+		}
+		expect(archive.records().map(identity)).toEqual(messages.slice(2).map(identity));
+		expect(archive.stats()).toMatchObject({ messages: 2000, appended: 2002, evicted: 2 });
+		await archive.close();
+	});
+
+	it("retries a failed slot swap without dropping a message or changing the durable order prematurely", async () => {
+		const file = join(temporary(), "retry.sqlite");
+		const store = openNodeShippingChatArchiveStore(file);
+		let fail = false;
+		const archive = await openShippingChatLocalArchive({
+			store: {
+				...store,
+				commit(append, remove): Promise<void> {
+					if (fail) return Promise.reject(new Error("commit refused"));
+					return store.commit(append, remove);
+				},
+			},
+			schedule: () => undefined,
+		});
+		const first = message(A, "first");
+		const second = message(B, "second");
+		archive.observe({ messages: [second, first], seq: 3 });
+		await archive.flush();
+		fail = true;
+		archive.observe({ messages: [first, second], seq: 3 });
+		await expect(archive.flush()).rejects.toThrow("commit refused");
+		expect(archive.records().map(identity)).toEqual([second, first].map(identity));
+		fail = false;
+		await archive.flush();
+		expect(archive.stats()).toMatchObject({ failures: 1, transactions: 2, appended: 2 });
+		await archive.close();
+		const reopened = await openShippingChatLocalArchive({ store: openNodeShippingChatArchiveStore(file) });
+		expect(reopened.records().map(identity)).toEqual([first, second].map(identity));
+		await reopened.close();
+	});
+
 	it("observing does no store work and reads no message until a later task, and one flush is one transaction", async () => {
 		const { store, calls } = counted(openNodeShippingChatArchiveStore(join(temporary(), "archive.sqlite")));
 		const archive = await openShippingChatLocalArchive({ store });
@@ -253,6 +368,24 @@ describe("Track W: Chat's device archive", () => {
 		}
 	});
 
+	it("reuses immutable archive views but rereads a mutable external record", async () => {
+		const archive = await openShippingChatLocalArchive({
+			store: openNodeShippingChatArchiveStore(join(temporary(), "immutable.sqlite")),
+		});
+		archive.observe({ messages: [message(A, "a")] });
+		await archive.flush();
+		const rows = archive.records();
+		const [shown] = shippingChatHistory([], rows);
+		expect(Object.isFrozen(shown)).toBe(true);
+		expect(shippingChatHistory([], rows)[0]).toBe(shown);
+		const mutable = { ...required(rows[0]) };
+		expect(shippingChatHistory([], [mutable])[0]).toEqual(shown);
+		mutable.text = "edited";
+		expect(shippingChatHistory([], [mutable])[0].text).toBe("edited");
+		expect(shippingChatHistory(rows, rows)).toEqual([{ ...shown, inWindow: true }]);
+		await archive.close();
+	});
+
 	it("shows the window and the archive as one history, each message once, the window's copy first", () => {
 		const one = message(A, "one", "one", T + 1);
 		const two = message(B, "two", "two", T + 2);
@@ -282,6 +415,18 @@ describe("Track W: Chat's device archive", () => {
 		expect(shippingChatDisplayOrder([newer, between, older]).map(identity)).toEqual(
 			[older, between, newer].map(identity)
 		);
+	});
+
+	it("preserves the order and returns a separate list when every author is already ordered", () => {
+		const admitted = Object.freeze([
+			message(A, "a1", "a1", T + 30),
+			message(B, "b1", "b1", T),
+			message(A, "a2", "a2", T + 30),
+			message(B, "b2", "b2", T + 1),
+		]);
+		const shown = shippingChatDisplayOrder(admitted);
+		expect(shown).toEqual(admitted);
+		expect(shown).not.toBe(admitted);
 	});
 
 	it("a forged or skewed display time reorders only its own author's messages, never another author's", () => {

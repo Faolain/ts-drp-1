@@ -12,10 +12,7 @@ import { peerIdFromPublicKey } from "@libp2p/peer-id";
 import { type DRPNetworkNodeConfig, Message, MessageType } from "@ts-drp/types";
 import { afterEach, beforeAll, describe, expect, test } from "vitest";
 
-import {
-	SignPrefix,
-	validateToRawMessage,
-} from "../../../node_modules/.pnpm/@libp2p+gossipsub@17.2.7/node_modules/@libp2p/gossipsub/dist/src/utils/buildRawMessage.js";
+import { SignPrefix, validateToRawMessage } from "../node_modules/@libp2p/gossipsub/dist/src/utils/buildRawMessage.js";
 import { type DRPNetworkHostFactory, DRPNetworkNode } from "../src/node.js";
 
 const config: DRPNetworkNodeConfig = {

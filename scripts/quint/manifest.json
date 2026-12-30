@@ -1582,7 +1582,9 @@
 						"mergeOwnInstallHandBackStuckTest",
 						"fixOwnInstallHandBackTest",
 						"preFixLiveInstallReplacesTest",
-						"preFixColdReopenStuckTest"
+						"preFixColdReopenStuckTest",
+						"fixFullRecordsTest",
+						"deferAllFullRecordsStuckTest"
 					],
 					"checks": [
 						{
@@ -1605,6 +1607,20 @@
 							"invariants": [
 								"neverStuck"
 							]
+						},
+						{
+							"kind": "violate",
+							"init": "initDeferAll",
+							"invariants": ["neverStuck"],
+							"samples": 10000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "initDeferAll",
+							"invariants": ["noneOwedPastWindow"],
+							"samples": 10000,
+							"maxSteps": 25
 						}
 					]
 				}
@@ -5205,6 +5221,27 @@
 							"maxSteps": 30
 						}
 					]
+				},
+				{
+					"main": "steppedLullDrain",
+					"step": "step",
+					"tests": ["dueByPoolPilesUpTest", "fixDrainsTest"],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": ["scopesBounded"],
+							"claim": "an install finishes the lull turnover it interrupts (fix/richtext-nonstop-typing)"
+						},
+						{
+							"kind": "violate",
+							"init": "initDueByPool",
+							"invariants": ["scopesBounded"],
+							"samples": 5000,
+							"maxSteps": 40,
+							"claim": "turnover due by the pool alone strands the suppressed journal prefixes"
+						}
+					]
 				}
 			]
 		},
@@ -6580,6 +6617,24 @@
 							"maxSteps": 12,
 							"expect": "hold",
 							"timeoutMs": 1800000
+						}
+					]
+				},
+				{
+					"main": "resolvedRowAnchor",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": ["covered"],
+							"claim": "a resolved own row demands no anchor (fix/richtext-nonstop-typing)"
+						},
+						{
+							"kind": "violate",
+							"init": "initDemandHeld",
+							"invariants": ["covered"],
+							"claim": "a held resolved row outlives the kept generations"
 						}
 					]
 				}

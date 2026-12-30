@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 
 import { type AccumulatorSnapshot, asyncError, loadCompaction, sourceExists } from "./contract.js";
+import { buildMerkleTree, inclusionPrefixRoots, inclusionProof } from "../src/ct-merkle.js";
 
 function bytes(...values: number[]): Uint8Array {
 	return Uint8Array.from(values);
@@ -379,5 +380,20 @@ describe.skipIf(!sourceExists)("Phase 0b RFC 9162-style CT Merkle contract", () 
 		Object.defineProperty(spoofedRootA, "byteLength", { value: 0 });
 		Object.defineProperty(spoofedRootB, "byteLength", { value: 0 });
 		expect(await module.verifyConsistency(5, 5, spoofedRootA, spoofedRootB, [])).toBe(false);
+	});
+});
+
+describe("the earlier trees inside an inclusion proof", () => {
+	it("gives the root before and through every leaf, in trees of every shape", async () => {
+		const leaves = Array.from({ length: 33 }, (_, index) => new TextEncoder().encode(`leaf ${index}`));
+		for (let size = 1; size <= leaves.length; size++) {
+			const tree = await buildMerkleTree(leaves.slice(0, size));
+			for (let index = 0; index < size; index++) {
+				expect(inclusionPrefixRoots(leaves[index] as Uint8Array, inclusionProof(tree, index))).toEqual({
+					before: referenceRoot(leaves.slice(0, index)),
+					through: referenceRoot(leaves.slice(0, index + 1)),
+				});
+			}
+		}
 	});
 });

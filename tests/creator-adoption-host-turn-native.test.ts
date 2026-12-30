@@ -202,7 +202,7 @@ it.each(["begin", "publish", "commit", "recovery", "activate"] as const)(
 	60_000
 );
 
-it.each(["commit", "recovery"] as const)(
+it.each(["commit", "recovery", "activate"] as const)(
 	"joins session close while native adoption boundary %s is held",
 	async (boundary) => {
 		const gate = holdNativeReturn(boundary);
@@ -228,7 +228,7 @@ it.each(["commit", "recovery"] as const)(
 			await Promise.race([
 				gate.arrival,
 				adoption.then(() => {
-					throw new Error("native commit was not held");
+					throw new Error("native adoption boundary was not held");
 				}),
 			]);
 			let closed = false;
