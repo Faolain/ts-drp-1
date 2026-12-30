@@ -3,7 +3,7 @@ import path from "node:path";
 import { defineConfig, type UserConfig } from "vite";
 import tsconfigPaths from "vite-tsconfig-paths";
 
-import { DurationShardSequencer } from "./scripts/vitest-shard-sequencer.mjs";
+import { DurationShardSequencer, StaleWeightReporter } from "./scripts/vitest-shard-sequencer.mjs";
 
 const __dirname = import.meta.dirname;
 // The Test Packages workflow runs this suite as a matrix of shards: each job sets TEST_SHARD=<index>/<count>
@@ -14,7 +14,11 @@ const __dirname = import.meta.dirname;
 // Inside a test worker (VITEST_WORKER_ID is set) TEST_SHARD is ignored: a test that spawns its own
 // `vitest run <file>` inherits the variable, and must not run as a shard of itself or write over this shard's blob.
 const testShard = process.env.VITEST_WORKER_ID === undefined ? process.env.TEST_SHARD || undefined : undefined;
-const shardReporters = ["default", "blob", ...(process.env.GITHUB_ACTIONS === "true" ? ["github-actions"] : [])];
+const shardReporters = [
+	"default",
+	"blob",
+	...(process.env.GITHUB_ACTIONS === "true" ? ["github-actions", new StaleWeightReporter()] : []),
+];
 
 const config = defineConfig({
 	plugins: [

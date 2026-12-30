@@ -13,3 +13,5 @@ git sparse-checkout set src scripts crimson-re tests/fixtures/replays
 git fetch --filter=blob:none --depth=1 origin "$revision"
 git checkout --detach "$revision"
 uv sync --frozen --no-dev
+# The live and graphics fixtures serve each tab's simulator over a local WebSocket. The game does not depend on it.
+uv pip install --python .venv/bin/python --no-deps websockets==15.0.1

@@ -27,7 +27,7 @@ The game runs over the Chat worker's signed messages. [chess.js](https://github.
 
 ## Crimson co-op
 
-Install Git and uv, then prepare the pinned [banteg/crimson](https://github.com/banteg/crimson/tree/807a1347e75cb13d5a6b861b86f1fe02a8bc05cd) verifier once. The script creates a new checkout and a frozen Python environment outside this repository. Use a fresh path. Reuse the same exported variable for later tests.
+Install Git and uv, then prepare the pinned [banteg/crimson](https://github.com/banteg/crimson/tree/807a1347e75cb13d5a6b861b86f1fe02a8bc05cd) verifier once. The script creates a new checkout and a frozen Python environment outside this repository. It also adds the pinned `websockets` package, which the live and graphical fixtures need and the game does not. Use a fresh path. Reuse the same exported variable for later tests.
 
 ```sh
 export CRIMSON_ROOT="$HOME/crimson-ts-drp"
