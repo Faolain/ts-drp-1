@@ -284,6 +284,7 @@ import {
 	creatorClosedRollbackRefusalDiagnostic,
 	type CreatorOrdinaryIssuanceSuffixForSizing,
 	type CreatorOrdinarySourceCapture,
+	type CreatorOwnSavedRows,
 	type CreatorSnapshotRetirementReconstructionRequest,
 	readCreatorOrdinaryCapturedJournalReplay,
 	readCreatorOrdinaryPreimageCapacityForSizing,
@@ -3611,6 +3612,8 @@ interface V3PlaneRegistration {
 			readonly publishState: "pending" | "published";
 			readonly scope: DurableIssueScope;
 			readonly vertexDigest: string;
+			/** The plane's graph version just after this row was admitted. */
+			readonly graphVersion: number;
 		}>
 	>;
 	writeBehindPublishedDigests?: Set<string>;
@@ -3653,6 +3656,8 @@ interface V3PlaneRegistration {
 	}>;
 	creatorMaintenanceBound?: boolean;
 	creatorMaintenanceAdmission?: CreatorIssuanceMaintenanceConsumer;
+	/** The close actor's proof source follows the creator's own saved rows (creator-close.ts). */
+	creatorOwnSavedRows?(saved: CreatorOwnSavedRows): void;
 	/** This epoch's own close was interrupted: a creator reopen (successor
 	 * durable reopen, or the genesis plane's close binding) found its scope
 	 * (temporary or retained, unadopted) on disk, or the close failed in process
@@ -4307,12 +4312,13 @@ function advanceCreatorOrdinaryPreparedAdmission(
 	registration: V3PlaneRegistration,
 	previous: CreatorOrdinaryPreparedAdmission,
 	row: CreatorReplayRow,
-	issued?: IssuanceRetirementRows["issued"][number]
+	issued?: IssuanceRetirementRows["issued"][number],
+	later = 0
 ): CreatorOrdinaryPreparedAdmission {
 	if (
 		previous.index !== registration.index ||
 		row.journalSequence !== previous.rows.length ||
-		registration.closeVertices.size !== previous.vertices.length + 1 ||
+		registration.closeVertices.size !== previous.vertices.length + 1 + later ||
 		(row.sourceKind === "local-issued") !== (issued !== undefined) ||
 		(issued !== undefined &&
 			(issued.authorSequence >= Number.MAX_SAFE_INTEGER ||
@@ -4400,12 +4406,22 @@ function advanceCreatorOrdinaryPreparedAdmission(
 	});
 }
 
+/**
+ * Carries the capacity facts over one row that the journal now holds. Any doubt drops them.
+ * @param registration - The plane.
+ * @param acceptedRow - The row's census fields.
+ * @param nativeImage - The journal image that the row's own commit produced.
+ * @param accepted - The row, for the prepared admission.
+ * @param issued - The issued record of the creator's own row.
+ * @param later - Vertices admitted after this row: the rest of a write-behind batch and own moves not yet saved.
+ */
 function advanceCreatorOrdinaryRuntimeCapacityGeometry(
 	registration: V3PlaneRegistration,
 	acceptedRow: unknown,
 	nativeImage: Readonly<{ imageDigest: string; controlBytes: Uint8Array | null }> | undefined,
 	accepted?: CreatorReplayRow,
-	issued?: IssuanceRetirementRows["issued"][number]
+	issued?: IssuanceRetirementRows["issued"][number],
+	later = 0
 ): void {
 	const previous = ordinaryRuntimeCapacityGeometry.get(registration);
 	if (previous === undefined) return;
@@ -4414,7 +4430,7 @@ function advanceCreatorOrdinaryRuntimeCapacityGeometry(
 			nativeImage === undefined ||
 			!isDigestHex(nativeImage.imageDigest) ||
 			previous.sourceIdentity !== creatorOrdinaryIssuanceSourceIdentity(registration) ||
-			previous.graphVersion + 1 !== registration.graphVersion ||
+			previous.graphVersion + 1 + later !== registration.graphVersion ||
 			previous.widths.advance === undefined
 		)
 			throw new TypeError("ordinary runtime geometry lost accepted correspondence");
@@ -4422,16 +4438,101 @@ function advanceCreatorOrdinaryRuntimeCapacityGeometry(
 		const prepared =
 			previous.prepared === undefined || accepted === undefined
 				? undefined
-				: advanceCreatorOrdinaryPreparedAdmission(registration, previous.prepared, accepted, issued);
+				: advanceCreatorOrdinaryPreparedAdmission(registration, previous.prepared, accepted, issued, later);
 		ordinaryRuntimeCapacityGeometry.set(
 			registration,
 			ObjectFreeze({
 				...previous,
 				widths,
-				graphVersion: registration.graphVersion,
+				graphVersion: previous.graphVersion + 1,
 				rowCount: previous.rowCount + 1,
 				journalImageDigest: nativeImage.imageDigest,
 				prepared,
+			})
+		);
+	} catch {
+		ordinaryRuntimeCapacityGeometry.delete(registration);
+	}
+}
+
+/**
+ * Carries the creator's capacity facts over one saved write-behind batch, row by row, exactly as the strict path
+ * carries them over its own row; the close actor's proof source then follows the same rows. The facts are only
+ * expected values: each quote still reads every store again and compares. They are kept only when they end just
+ * before this batch and the commit itself answered with its journal image; otherwise they are dropped, and the
+ * next quote captures them again. Never throws: the batch is already saved.
+ * @param registration - The plane.
+ * @param chunk - The rows this commit saved.
+ * @param journalRows - Their places in the journal.
+ * @param nativeImage - The journal image that the commit produced.
+ */
+function advanceCreatorOrdinaryFactsOverOwnSaves(
+	registration: V3PlaneRegistration,
+	chunk: NonNullable<V3PlaneRegistration["writeBehindUnsaved"]>,
+	journalRows: readonly Readonly<{ journalSequence: number; vertexDigest: string }>[],
+	nativeImage: Readonly<{ imageDigest: string; controlBytes: Uint8Array | null }> | undefined
+): void {
+	const from = ordinaryRuntimeCapacityGeometry.get(registration);
+	if (from === undefined) return;
+	try {
+		if (nativeImage === undefined || journalRows.length !== chunk.length)
+			throw new TypeError("ordinary own save has no exact postimage");
+		const rows = chunk.map((entry, index) => {
+			const digest = entry.vertexDigest,
+				journalSequence = journalRows[index].journalSequence,
+				byteCharge = registration.closeCharges.get(digest),
+				effect = registration.closeAuthors.get(digest)?.applicationEffect,
+				envelope = entry.commit.issuedRecord.envelope;
+			if (
+				entry.graphVersion !== from.graphVersion + 1 + index ||
+				journalRows[index].vertexDigest !== digest ||
+				byteCharge === undefined ||
+				effect === undefined ||
+				registration.controlVertices.has(digest)
+			)
+				throw new TypeError("ordinary own save does not follow the capacity facts");
+			advanceCreatorOrdinaryRuntimeCapacityGeometry(
+				registration,
+				creatorLocalJournalCensusFields(journalSequence, entry.scope, entry.authorSequence, byteCharge, digest),
+				nativeImage,
+				{
+					journalSequence,
+					sourceKind: "local-issued",
+					byteCharge,
+					digest,
+					exactCanonicalPreimageBytes: envelope.canonicalPreimageBytes,
+					detachedSignature: envelope.signature,
+					exactCanonicalVertexBytes: effect.exactCanonicalEpochVertexBytes,
+				},
+				{
+					objectId: entry.scope.objectId,
+					author: entry.scope.author,
+					authorSequence: entry.authorSequence,
+					canonicalPreimageBytes: envelope.canonicalPreimageBytes,
+					digest: envelope.digest,
+					signature: envelope.signature,
+				},
+				registration.graphVersion - entry.graphVersion
+			);
+			if (ordinaryRuntimeCapacityGeometry.get(registration)?.graphVersion !== entry.graphVersion)
+				throw new TypeError("ordinary own save lost the capacity facts");
+			return ObjectFreeze({
+				author: entry.scope.author,
+				authorSequence: entry.authorSequence,
+				digest,
+				journalSequence,
+				exactCanonicalPreimageBytes: envelope.canonicalPreimageBytes,
+				detachedSignature: envelope.signature,
+				exactCanonicalEpochVertexBytes: effect.exactCanonicalEpochVertexBytes,
+				exactCanonicalIssuedBytes: encodeCanonical(entry.commit),
+			});
+		});
+		registration.creatorOwnSavedRows?.(
+			ObjectFreeze({
+				fromGraphVersion: from.graphVersion,
+				nativeJournal: nativeImage,
+				rows: ObjectFreeze(rows),
+				scope: liveJournalScope(registration.payload),
 			})
 		);
 	} catch {
@@ -23469,6 +23570,8 @@ interface LiveNodeRoomSingleCommitCoordinator {
 					readonly controlBytes: Uint8Array | null;
 				}>;
 				readonly enforceBatchRetirementBounds?: boolean;
+				/** Asks a store that does not always answer with the batch's journal image to do so. */
+				readonly includeNativeImage?: boolean;
 			}>;
 			readonly expectedCreatorRoomCurrencyDigest?: string;
 		}>
@@ -23625,8 +23728,9 @@ function startWriteBehindFlushRun(registration: V3PlaneRegistration, maxChunkRow
 					vertexDigest: entry.vertexDigest,
 				})
 			);
+			let saved: Awaited<ReturnType<typeof appendWriteBehindJournalRows>>;
 			if (coordinator !== undefined) {
-				await coordinator.commitSingleAtomic({
+				const single = await coordinator.commitSingleAtomic({
 					issuance: ObjectFreeze({
 						commits: chunk.map((entry) => entry.commit),
 						publishState,
@@ -23634,20 +23738,24 @@ function startWriteBehindFlushRun(registration: V3PlaneRegistration, maxChunkRow
 					}),
 					journal: ObjectFreeze({
 						enforceBatchRetirementBounds: true,
+						// Only capacity facts to carry over this batch need its image.
+						...(ordinaryRuntimeCapacityGeometry.has(registration) ? { includeNativeImage: true } : {}),
 						rows: journalRows,
 						scope: liveJournalScope(registration.payload),
 					}),
 				});
+				saved = { nativeImage: single.journalNativeImage, rows: single.journalRows };
 			} else {
 				await sequenceBlocks.flushIssued({
 					commits: chunk.map((entry) => entry.commit),
 					publishState,
 					scope: registration.issuanceScope,
 				});
-				await appendWriteBehindJournalRows(registration, journalRows);
+				saved = await appendWriteBehindJournalRows(registration, journalRows);
 			}
-			ordinaryRuntimeCapacityGeometry.delete(registration);
+			advanceCreatorOrdinaryFactsOverOwnSaves(registration, chunk, saved.rows, saved.nativeImage);
 		} catch (error) {
+			ordinaryRuntimeCapacityGeometry.delete(registration);
 			unsaved.unshift(...chunk);
 			// A split issuance/journal write may have committed just one side. Only retry
 			// the atomic transaction, with the same signed rows and publication state.
@@ -24460,6 +24568,7 @@ async function issueOneVertex(
 						registration.vertexFacts
 					);
 					registration.graphVersion += 1;
+					const graphVersion = registration.graphVersion;
 					if (acceptedAcl !== null && acceptedAcl !== undefined) {
 						registration.latchedOperations.set(acceptedAcl.digest, acceptedAcl);
 					}
@@ -24467,7 +24576,8 @@ async function issueOneVertex(
 						registration.operationAdmissionHalted = true;
 						return localIssueFailure("admission-rejected", "v3 local operation policy commit failed");
 					}
-					ordinaryRuntimeCapacityGeometry.delete(registration);
+					// The capacity facts now lag this unsaved row, and every reader compares the graph version, so none
+					// uses them until the row's own save carries them over it (advanceCreatorOrdinaryFactsOverOwnSaves).
 					if (currentRegistration(registration)) {
 						try {
 							await registration.onAdmittedVertex(
@@ -24506,6 +24616,7 @@ async function issueOneVertex(
 							publishState: publishedOnWire ? ("published" as const) : ("pending" as const),
 							scope,
 							vertexDigest: authenticated.digest,
+							graphVersion,
 						})
 					);
 					if (publishedOnWire) {
@@ -36156,13 +36267,19 @@ function creatorCloseRegistration(
 			projection: Uint8Array,
 			settlement?: CreatorPostAdoptionSettlementSizing
 		) => prospectiveCreatorPostAdoptionCensusSizing(registration, hold, bytes, close, projection, settlement),
-		installIssuanceMaintenanceConsumer: (consumer: CreatorIssuanceMaintenanceConsumer): (() => void) | undefined => {
+		installIssuanceMaintenanceConsumer: (
+			consumer: CreatorIssuanceMaintenanceConsumer,
+			ownSavedRows?: (saved: CreatorOwnSavedRows) => void
+		): (() => void) | undefined => {
 			if (!currentRegistration(registration) || registration.creatorMaintenanceBound || typeof consumer !== "function")
 				return undefined;
 			registration.creatorMaintenanceBound = true;
 			registration.creatorMaintenanceAdmission = consumer;
+			registration.creatorOwnSavedRows = ownSavedRows;
 			return () => {
-				if (registration.creatorMaintenanceAdmission === consumer) registration.creatorMaintenanceAdmission = undefined;
+				if (registration.creatorMaintenanceAdmission !== consumer) return;
+				registration.creatorMaintenanceAdmission = undefined;
+				registration.creatorOwnSavedRows = undefined;
 			};
 		},
 		bindSnapshotReadinessOwner: async (

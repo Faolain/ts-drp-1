@@ -700,6 +700,8 @@ const proofMaterialOwners = new WeakMap<
 		projectProtectedUnion(
 			source: readonly (CreatorProofMaterialUse & Readonly<{ bytes: Uint8Array }>)[]
 		): Readonly<{ whole: number; protected: number }>;
+		/** The same numeric union with ALL that this book read, its observations and their widths included. */
+		projectWholeUnion(source: readonly (CreatorProofMaterialUse & Readonly<{ bytes: Uint8Array }>)[]): number;
 		/** Parallel to the SAME owner's exact-byte union; no paid credit or reader. */
 		captureKnownMaterialUses(): readonly CreatorProofMaterialUse[];
 		captureKnownResourceTotals(): Readonly<{ knownBytes: number; protectedBytes: number; unknownEncodedBytes: number }>;
@@ -982,6 +984,12 @@ export function createCreatorClosedRollbackProofAccounting(
 					0,
 					sequences.filter((entry) => entry.protected).map((entry) => entry.bytes)
 				),
+			projectWholeUnion: (source) =>
+				projectCreatorProofMaterialByteLengths(
+					source,
+					observationWidthBytes,
+					sequences.map((entry) => entry.bytes)
+				).whole,
 			captureKnownMaterialUses: (): readonly CreatorProofMaterialUse[] =>
 				Object.freeze(
 					sequences.map((entry) =>
@@ -6106,6 +6114,19 @@ interface CreatorOrdinaryReadinessGeometry {
 	/** The source-bound append's FULL materialized journal control (0 when absent), charged on its own. */
 	readonly journalContextControlWidth: number;
 	readonly journal?: CreatorOrdinaryPreparedJournalGeometry;
+	/**
+	 * What a new capture would also have read and charged after the creator's own saves that these facts were carried
+	 * over: the issued record of each own row (`issuedRows` of them), and the journal rows since the boundary
+	 * (`journalRows`: how many of the journal's rows are in here or in the boundary's own read) with an empty page for
+	 * each page (`journalPages`) that those rows can add. Every later proof pays them, so carried facts never charge
+	 * a proof less than a new capture would.
+	 */
+	readonly ownSaves?: Readonly<{
+		issuedRows: number;
+		journalPages: number;
+		journalRows: number;
+		observations: readonly Uint8Array[];
+	}>;
 }
 
 /** Existing source's exact physical DATA and scalar schema projection. Only a
@@ -6118,7 +6139,33 @@ interface CreatorOrdinaryPreparedJournalGeometry {
 	readonly currentHeaderIndex: number;
 	readonly imageDigest: string;
 	readonly parametersBytes: Uint8Array;
-	readonly pending?: Readonly<{ imageDigest: string; controlBytes: Uint8Array | null; row: LiveJournalAcceptedRow }>;
+	/** Appended rows, in journal order, that no fresh image has confirmed yet, and the last append's postimage. */
+	readonly pending?: Readonly<{
+		imageDigest: string;
+		controlBytes: Uint8Array | null;
+		rows: readonly LiveJournalAcceptedRow[];
+	}>;
+}
+
+/** Rows in one page of a creator replay's journal read (v3-live.ts, readCreatorReplayRows). */
+const CREATOR_REPLAY_PAGE_ROWS = 128;
+/** The creator's own moves that one write-behind commit saved, in journal order. */
+export interface CreatorOwnSavedRows {
+	readonly scope: LiveJournalScope;
+	/** The live plane's graph version just before the first of these rows. */
+	readonly fromGraphVersion: number;
+	readonly nativeJournal: Readonly<{ imageDigest: string; controlBytes: Uint8Array | null }>;
+	readonly rows: readonly Readonly<{
+		author: string;
+		authorSequence: number;
+		digest: string;
+		journalSequence: number;
+		exactCanonicalPreimageBytes: Uint8Array;
+		detachedSignature: Uint8Array;
+		exactCanonicalEpochVertexBytes: Uint8Array;
+		/** The canonical issued record, as a proof's read of this row spells it. */
+		exactCanonicalIssuedBytes: Uint8Array;
+	}>[];
 }
 
 function creatorOrdinaryPreparedJournalCurrent(
@@ -6149,10 +6196,15 @@ function creatorOrdinaryPreparedJournalCurrent(
 		// The accepted append is a genuine mutation: it also shed the witness of every scope its
 		// control owed (creatorOrdinaryJournalShedScopes). Those headers compare in their shed form.
 		const old = shed.length === 0 ? seed.canonicalRows : journalRetirementShedRows(seed.canonicalRows, shed);
-		if (rows.length !== old.length + 1 || seed.currentRows.length !== seed.projection.snapshot.currentHeader.ordinal)
+		const appended = pending.rows.length;
+		if (
+			appended === 0 ||
+			rows.length !== old.length + appended ||
+			seed.currentRows.length !== seed.projection.snapshot.currentHeader.ordinal
+		)
 			return undefined;
 		// Preserve EVERY old accepted/closed frame byte-for-byte. Only the known
-		// current header can be replaced and exactly one actual frame inserted.
+		// current header can be replaced and exactly the appended frames inserted.
 		let prior = 0;
 		const changed: { bytes: Uint8Array; index: number }[] = [];
 		for (let index = 0; index < rows.length; index++) {
@@ -6160,12 +6212,13 @@ function creatorOrdinaryPreparedJournalCurrent(
 			if (prior < old.length && compareBytes(rows[index], old[prior]) === 0) prior++;
 			else {
 				changed.push({ bytes: rows[index], index });
-				if (changed.length > 2) return undefined;
+				if (changed.length > appended + 1) return undefined;
 			}
 		}
 		if (prior === seed.currentHeaderIndex) prior++;
-		if (prior !== old.length || changed.length !== 2) return undefined;
-		let header: (typeof changed)[number] | undefined, accepted: (typeof changed)[number] | undefined;
+		if (prior !== old.length || changed.length !== appended + 1) return undefined;
+		let header: ((typeof changed)[number] & Readonly<{ frame: readonly unknown[] }>) | undefined;
+		const accepted: Uint8Array[] = [];
 		for (const entry of changed) {
 			const frame = decodeCanonical(entry.bytes);
 			if (
@@ -6179,20 +6232,21 @@ function creatorOrdinaryPreparedJournalCurrent(
 				return undefined;
 			if (frame[0] === "scopes") {
 				if (header !== undefined) return undefined;
-				header = entry;
+				header = { ...entry, frame };
 				continue;
 			}
+			// The image orders one scope's rows by journal sequence, so the appended frames come in append order.
+			const expected = pending.rows[accepted.length];
 			if (
-				accepted !== undefined ||
+				expected === undefined ||
 				(frame[0] !== "acceptedEntries" && frame[0] !== "accepted_entries") ||
 				frame[1].length !== 4 ||
-				frame[1][3] !== pending.row.journalSequence ||
+				frame[1][3] !== expected.journalSequence ||
 				!creatorOrdinarySizingRecord(frame[2])
 			)
 				return undefined;
 			const sql = frame[0] === "accepted_entries",
-				row = frame[2],
-				expected = pending.row;
+				row = frame[2];
 			if (
 				row[sql ? "source_kind" : "sourceKind"] !== expected.sourceKind ||
 				row[sql ? "vertex_digest" : "vertexDigest"] !== expected.vertexDigest
@@ -6215,13 +6269,27 @@ function creatorOrdinaryPreparedJournalCurrent(
 				)
 					return undefined;
 			}
-			accepted = entry;
+			accepted.push(entry.bytes);
 		}
-		if (header === undefined || accepted === undefined) return undefined;
-		const projection = seed.projection.advance({
-			exactCanonicalHeaderFrameBytes: header.bytes,
-			exactCanonicalAcceptedFrameBytes: accepted.bytes,
-		});
+		if (header === undefined || accepted.length !== appended) return undefined;
+		const [headerTable, headerKey, headerRow] = header.frame;
+		if (!creatorOrdinarySizingRecord(headerRow)) return undefined;
+		const counter = Object.hasOwn(headerRow, "object_id") ? "next_journal_sequence" : "nextJournalSequence";
+		let projection = seed.projection;
+		// The batch left only its last header. An earlier row's header is that one with its own next sequence;
+		// the projection checks everything else in it, at each row, against the header it already holds.
+		for (const [index, bytes] of accepted.entries())
+			projection = projection.advance({
+				exactCanonicalHeaderFrameBytes:
+					index === appended - 1
+						? header.bytes
+						: encodeCanonical([
+								headerTable,
+								headerKey,
+								{ ...headerRow, [counter]: pending.rows[index].journalSequence + 1 },
+							]),
+				exactCanonicalAcceptedFrameBytes: bytes,
+			});
 		if (
 			projection.snapshot.scopeCount !== present.image.scopeCount ||
 			projection.snapshot.rowCount !== present.image.rowCount
@@ -6230,7 +6298,7 @@ function creatorOrdinaryPreparedJournalCurrent(
 		return Object.freeze({
 			projection,
 			canonicalRows: rows,
-			currentRows: Object.freeze([...seed.currentRows, pending.row]),
+			currentRows: Object.freeze([...seed.currentRows, ...pending.rows]),
 			currentHeaderIndex: header.index,
 			imageDigest: present.image.imageDigest,
 			parametersBytes: seed.parametersBytes,
@@ -6260,6 +6328,11 @@ interface CreatorOrdinaryFinishingMaterialIndex {
 		replacedRuntimeCensusObservation?: Uint8Array,
 		obsoleteIssuanceObservation?: Uint8Array
 	): Readonly<{ whole: number; protected: number }>;
+	/** The whole union with ALL that this book read, in place of the given observations of an older state. */
+	projectCurrentWhole(
+		accounting: CreatorClosedRollbackProofAccounting,
+		replaced: readonly (Uint8Array | undefined)[]
+	): number;
 	appendAccepted(exactRaw: readonly Uint8Array[]): CreatorOrdinaryFinishingMaterialIndex;
 }
 function createCreatorOrdinaryFinishingMaterialIndex(
@@ -6314,6 +6387,22 @@ function createCreatorOrdinaryFinishingMaterialIndex(
 							)
 				);
 			},
+			projectCurrentWhole: (
+				accounting: CreatorClosedRollbackProofAccounting,
+				replaced: readonly (Uint8Array | undefined)[]
+			) => {
+				const owner = proofMaterialOwners.get(accounting);
+				if (owner === undefined) throw new TypeError("ordinary finishing material owner unavailable");
+				return owner.projectWholeUnion(
+					rows.filter(
+						(row) =>
+							row.protected ||
+							row.nativeReaderRefs.length !== 0 ||
+							row.snapshotScopes.length !== 0 ||
+							!replaced.some((bytes) => bytes !== undefined && compareBytes(row.bytes, bytes) === 0)
+					)
+				);
+			},
 			appendAccepted: (raw: readonly Uint8Array[]) => {
 				// Only the SAME accepted-effect owner calls this, with actual raw
 				// preimages/signatures/derivatives. Exact aliases retain EVERY old use;
@@ -6353,8 +6442,21 @@ interface CreatorOrdinaryFinishingLifetimeMaterial {
 }
 function creatorOrdinaryFinishingLifetimeMaterialForSizing(
 	source: CreatorOrdinaryIssuanceSourceFacts,
-	retained: Readonly<{ whole: number; protected: number }> = source.capacity.material.project()
+	retained: Readonly<{ whole: number; protected: number }> = source.capacity.material.project(),
+	present?: Readonly<{ accounting: CreatorClosedRollbackProofAccounting; runtimeCensusByteLength: number }>
 ): CreatorOrdinaryFinishingLifetimeMaterial {
+	// Facts carried over own saves still hold the journal, issuance and runtime observations of the capture before
+	// those saves. A new capture would hold them as they are now, so the close owes the present ones: this proof's
+	// book has read the first two, and it sizes the third.
+	const closeAdopt =
+		source.capacity.readiness?.geometry.ownSaves === undefined || present === undefined
+			? retained.whole
+			: present.runtimeCensusByteLength +
+				source.capacity.material.projectCurrentWhole(present.accounting, [
+					source.replaceableJournalObservation?.bytes,
+					source.runtimeCensusObservation?.bytes,
+					source.replaceableIssuanceObservation?.bytes,
+				]);
 	// No retirement projection is needed for this first complete domain: retain
 	// EVERY original native ref and snapshot target in each fresh lifetime. Only
 	// OBS-only encodings differ from protected/default actual material. This is
@@ -6365,7 +6467,7 @@ function creatorOrdinaryFinishingLifetimeMaterialForSizing(
 	// correspondence; current generation/epoch DATA alone never proves that.
 	return Object.freeze({
 		currentTurnover: retained.protected,
-		closeAdopt: retained.whole,
+		closeAdopt,
 		successorJob: retained.protected,
 		serial: retained.protected,
 		cold: retained.protected,
@@ -6641,7 +6743,7 @@ export function captureCreatorOrdinaryAcceptedResourceUpdateForSizing(
 				pendingJournal = Object.freeze({
 					...journal,
 					pending: Object.freeze({
-						row,
+						rows: Object.freeze([row]),
 						imageDigest: signed.nativeJournal.imageDigest,
 						controlBytes: signed.nativeJournal.controlBytes === null ? null : signed.nativeJournal.controlBytes.slice(),
 					}),
@@ -6675,6 +6777,124 @@ export function captureCreatorOrdinaryAcceptedResourceUpdateForSizing(
 			source.capacity.application = undefined;
 		}
 	};
+}
+
+/**
+ * Carries a prepared proof source over the creator's own moves that write-behind just saved, with the same
+ * numbers as captureCreatorOrdinaryAcceptedResourceUpdateForSizing for one strict own move. It grants nothing:
+ * the next quote still reads every store again and compares the whole images with these expectations. On any
+ * doubt the source is left exactly as it was; its graph version then lags the plane, so the next quote refuses
+ * it and captures it again.
+ * @param source - The close actor's proof source.
+ * @param saved - The saved rows.
+ * @returns Whether the source now describes the saved state.
+ */
+export function advanceCreatorOrdinarySourceOverOwnSavesForSizing(
+	source: CreatorOrdinaryIssuanceProofSource,
+	saved: CreatorOwnSavedRows
+): boolean {
+	const facts = creatorOrdinaryIssuanceSourceFacts(source),
+		readiness = facts?.capacity.readiness,
+		journal = readiness?.geometry.journal;
+	if (
+		facts === undefined ||
+		readiness === undefined ||
+		journal === undefined ||
+		facts.capacity.application === undefined ||
+		// A finishing window counts what this epoch accepted since its boundary, and it refuses by that count. Its
+		// rooms keep today's fresh capture after each save.
+		readiness.window !== undefined ||
+		// An own move that was saved before it was sent advanced the source without its issued record.
+		readiness.geometry.localIssuedCount !== (readiness.geometry.ownSaves?.issuedRows ?? 0) ||
+		readiness.geometry.graphVersion !== saved.fromGraphVersion ||
+		saved.rows.length === 0 ||
+		!/^[a-f0-9]{64}$/u.test(saved.nativeJournal.imageDigest)
+	)
+		return false;
+	const previous = readiness.geometry,
+		pending = journal.pending?.rows ?? [],
+		first = journal.projection.snapshot.currentHeader.ordinal + pending.length,
+		scope = Object.freeze({ ...saved.scope });
+	if (
+		!saved.rows.every((row, index) => row.journalSequence === first + index && row.detachedSignature.byteLength === 64)
+	)
+		return false;
+	const rows = Object.freeze([
+		...pending,
+		...saved.rows.map((row) =>
+			Object.freeze({
+				scope,
+				journalSequence: row.journalSequence,
+				sourceKind: "local-issued" as const,
+				vertexDigest: row.digest,
+				author: row.author,
+				authorSequence: row.authorSequence,
+			})
+		),
+	]);
+	const observedRows = previous.ownSaves?.journalRows ?? first - previous.acceptedCount,
+		journalRows = [...journal.currentRows, ...rows];
+	if (observedRows < 0 || journalRows.length !== first + saved.rows.length) return false;
+	// A new capture reads the journal in pages, and each page repeats all but the rows.
+	const boundaryRows = first - previous.acceptedCount,
+		journalPages = Math.ceil((journalRows.length - boundaryRows) / CREATOR_REPLAY_PAGE_ROWS),
+		snapshot: LiveJournalSnapshotToken = {
+			genesisDigest: "0".repeat(64),
+			highWatermark: journalRows.length - 1,
+			kind: "v3-live-journal-snapshot-token-1",
+			orderedRowDigest: "0".repeat(64),
+			parametersDigest: "0".repeat(64),
+			scope,
+			snapshotDigest: "0".repeat(64),
+		},
+		page = { nextSequence: journalRows.length, ok: true, rows: [], scope, snapshot };
+	const observations = [
+		...saved.rows.map((row) => row.exactCanonicalIssuedBytes),
+		encodeCanonical({
+			nextSequence: null,
+			ok: true,
+			rows: journalRows.slice(observedRows),
+			// The image digest makes each save's carrier its own: the proof's book charges equal carriers once.
+			snapshot: { imageDigest: saved.nativeJournal.imageDigest, rowCount: journalRows.length, scope },
+			pages: Array.from({ length: journalPages - (previous.ownSaves?.journalPages ?? 0) }, () => page),
+		}),
+	];
+	facts.capacity.material = facts.capacity.material.appendAccepted([
+		...saved.rows.flatMap((row) => [
+			row.exactCanonicalPreimageBytes,
+			row.detachedSignature,
+			row.exactCanonicalEpochVertexBytes,
+		]),
+		...observations,
+	]);
+	facts.capacity.readiness = Object.freeze({
+		...readiness,
+		geometry: Object.freeze({
+			...previous,
+			graphVersion: previous.graphVersion + saved.rows.length,
+			acceptedCount: previous.acceptedCount + saved.rows.length,
+			localIssuedCount: previous.localIssuedCount + saved.rows.length,
+			acceptedWitnessPayloadBytes: saved.rows.reduce(
+				(sum, row) => sum + canonicalBytesResourceForSizing(row.exactCanonicalPreimageBytes.byteLength).byteLength,
+				previous.acceptedWitnessPayloadBytes
+			),
+			ownSaves: Object.freeze({
+				issuedRows: (previous.ownSaves?.issuedRows ?? 0) + saved.rows.length,
+				journalPages,
+				journalRows: journalRows.length,
+				observations: Object.freeze([...(previous.ownSaves?.observations ?? []), ...observations]),
+			}),
+			journal: Object.freeze({
+				...journal,
+				pending: Object.freeze({
+					rows,
+					imageDigest: saved.nativeJournal.imageDigest,
+					controlBytes: saved.nativeJournal.controlBytes === null ? null : saved.nativeJournal.controlBytes.slice(),
+				}),
+			}),
+		}),
+	});
+	return true;
 }
 function creatorOrdinaryIssuanceProofFacts(proof: unknown): CreatorOrdinaryIssuanceProofFacts | undefined {
 	const facts = proof !== null && typeof proof === "object" ? maintenanceTerminalCustody.get(proof) : undefined;
@@ -10992,6 +11212,8 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(
 			knownMaterialWork.examined += materialOwner.readExamined() - examinedBefore;
 		}
 		if (preparedCapacityOnly && preparedJournal === undefined) throw unavailable;
+		for (const bytes of readinessAtCapture?.geometry.ownSaves?.observations ?? [])
+			requireLaw(chargeProofObservation(accounting, bytes), "proof-budget-exceeded");
 		if (!(await runtime.checkCurrentJournal(accounting, journalCorrespondence.currentRows, preparedCapacityOnly)))
 			throw unavailable;
 		for (const dependency of seed.anchorPreimages) {
@@ -22014,7 +22236,8 @@ function deriveCreatorOrdinarySourceResourceProgramForSizing(
 				return undefined;
 			const material = creatorOrdinaryFinishingLifetimeMaterialForSizing(
 				source,
-				source.capacity.material.projectCurrentProtected(proof.accounting)
+				source.capacity.material.projectCurrentProtected(proof.accounting),
+				{ accounting: proof.accounting, runtimeCensusByteLength: runtimeWidths.currentClose }
 			);
 			for (const phase of ["currentTurnover", "closeAdopt", "successorJob", "serial", "cold"] as const)
 				parameters.set(`material.${phase}`, material[phase]);
@@ -23066,7 +23289,8 @@ function creatorOrdinarySuffixCapacityForSizing(
 		if (materialOwner === undefined) return undefined;
 		const lifetime = creatorOrdinaryFinishingLifetimeMaterialForSizing(
 			source,
-			source.capacity.material.projectCurrentProtected(proof.accounting)
+			source.capacity.material.projectCurrentProtected(proof.accounting),
+			{ accounting: proof.accounting, runtimeCensusByteLength: runtimeWidths.currentClose }
 		);
 		for (const phase of ["currentTurnover", "closeAdopt", "successorJob", "serial", "cold"] as const)
 			parameters.set(`material.${phase}`, lifetime[phase]);
@@ -23445,7 +23669,8 @@ function deriveCreatorOrdinaryFinishingCapacityScalarForSizing(
 						: {
 								lifetimeMaterial: creatorOrdinaryFinishingLifetimeMaterialForSizing(
 									facts.sourceFacts,
-									facts.sourceFacts.capacity.material.projectCurrentProtected(proof.accounting)
+									facts.sourceFacts.capacity.material.projectCurrentProtected(proof.accounting),
+									{ accounting: proof.accounting, runtimeCensusByteLength: nativeCapacity.runtimeWidths.currentClose }
 								),
 							}),
 				},
