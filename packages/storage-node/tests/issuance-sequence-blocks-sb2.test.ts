@@ -41,6 +41,7 @@ const AUTHOR = Array.from(PUBLIC_KEY, (b) => b.toString(16).padStart(2, "0")).jo
 const SCOPE: DurableIssueScope = Object.freeze({ author: AUTHOR, objectId: `creator:${"b2".repeat(16)}` });
 
 interface SequenceBlockCapabilitySurface {
+	abandonReservedBlock(scope: DurableIssueScope): void;
 	inspectSequenceBlockState(scope: DurableIssueScope): Promise<{
 		readonly scope: DurableIssueScope;
 		readonly lineage: { readonly exhausted: boolean; readonly next: number };
@@ -191,6 +192,65 @@ async function openTempStore(primaryFilename?: string): Promise<{
 }
 
 describe("SB2: Node issuance-store sequence block reservation, flush, gap recovery, adoption, and format fence", () => {
+	it("repeats a save exactly: a saved move is skipped, a new one is added, and a different one is refused", async () => {
+		const { store } = await openTempStore();
+		const blocks = await resolveSequenceBlocks(store);
+		await blocks.reserveBlock({ blockSize: 8, maxRowBytes: 4_096, scope: SCOPE });
+		const sign = (x: number): Promise<DurableIssueCommit> =>
+			blocks.signFromBlock({
+				buildAndSign: (seq) => makeSignedCommit(SCOPE, seq, { action: "placeBlock", x, y: 0 }),
+				scope: SCOPE,
+			});
+		const signed = [await sign(0), await sign(1)];
+		const save = (commits: readonly DurableIssueCommit[]): ReturnType<typeof blocks.flushIssued> =>
+			blocks.flushIssued({ commits, publishState: "published", scope: SCOPE });
+		const saved = async (): Promise<readonly DurableIssueCommit[]> =>
+			(await store.readOutboxPage({ scope: SCOPE })).map((row) => row.commit);
+		await save(signed);
+		await save(signed);
+		expect(await saved()).toEqual(signed);
+		signed.push(await sign(2));
+		await save(signed);
+		await save(signed.slice(1));
+		expect(await saved()).toEqual(signed);
+		expect((await blocks.inspectSequenceBlockState(SCOPE)).issuedThrough).toBe(3);
+
+		const other = makeSignedCommit(SCOPE, 1, { action: "placeBlock", x: 9, y: 9 });
+		await expect(save([other])).rejects.toMatchObject({ code: "ISSUANCE_INVALID_ARGUMENT" });
+		const { digest, signature } = signed[1].envelope;
+		const envelope = { canonicalPreimageBytes: other.envelope.canonicalPreimageBytes, digest, signature };
+		const record = { authorSequence: 1, envelope, scope: SCOPE };
+		await expect(
+			save([{ authorSequence: 1, envelope, issuedRecord: record, outboxEntry: record }])
+		).rejects.toMatchObject({ code: "ISSUANCE_INVALID_ARGUMENT" });
+		await expect(save([signed[0], signed[2]] as DurableIssueCommit[])).rejects.toMatchObject({
+			code: "ISSUANCE_COMMIT_INVALID",
+		});
+		await expect(save([null as unknown as DurableIssueCommit])).rejects.toMatchObject({
+			code: "ISSUANCE_COMMIT_INVALID",
+		});
+		expect(await saved()).toEqual(signed);
+	});
+
+	it("gives a block up: its next number is owed a gap and never signed, and its unsaved moves can still be saved", async () => {
+		const { store } = await openTempStore();
+		const blocks = await resolveSequenceBlocks(store);
+		await blocks.reserveBlock({ blockSize: 8, maxRowBytes: 4_096, scope: SCOPE });
+		const buildAndSign = (seq: number): DurableIssueCommit => makeSignedCommit(SCOPE, seq, { action: "placeBlock" });
+		const first = await blocks.signFromBlock({ buildAndSign, scope: SCOPE });
+		blocks.abandonReservedBlock(SCOPE);
+		await expect(blocks.signFromBlock({ buildAndSign, scope: SCOPE })).rejects.toMatchObject({
+			code: "ISSUANCE_RETRY_REQUIRED",
+		});
+		await blocks.flushIssued({ commits: [first], publishState: "published", scope: SCOPE });
+		expect(await blocks.inspectSequenceBlockState(SCOPE)).toMatchObject({
+			activeReservation: null,
+			issuedThrough: 1,
+			lineage: { next: 8 },
+			owedRange: { from: 1, to: 8 },
+		});
+	});
+
 	it("reserveBlock commits once (synchronous=FULL), signFromBlock does 0 commits, and flushIssued commits atomically in 1 txn", async () => {
 		const { dbFilename, store } = await openTempStore();
 		const blocks = await resolveSequenceBlocks(store);

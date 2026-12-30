@@ -4262,6 +4262,10 @@ class BrowserIssuanceImplementation {
 		return cloneDurableIssueCommit(candidate);
 	}
 
+	abandonReservedBlock(scope: DurableIssueScope): void {
+		this.#activeBlocks.delete(sequenceBlockScopeKey(scope));
+	}
+
 	async flushIssued(input: DurableIssuanceFlushIssuedInput): Promise<readonly DurableIssueCommit[]> {
 		this.#assertAvailable();
 		if (typeof input !== "object" || input === null) throw invalid("flushIssued input is malformed");
@@ -4291,17 +4295,36 @@ class BrowserIssuanceImplementation {
 			if (sb === undefined) {
 				throw createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "scope has no active sequence block reservation");
 			}
-			if (sb.issuedThrough + rawCommits.length > current.next) {
+			const first = Math.min(Number(rawCommits[0]?.authorSequence), sb.issuedThrough);
+			if (first + rawCommits.length > current.next) {
 				throw invalid("flushIssued batch exceeds reserved sequence block");
 			}
 			const validated: DurableIssueCommit[] = [];
 			for (let i = 0; i < rawCommits.length; i += 1) {
-				const seq = sb.issuedThrough + i;
+				const seq = first + i;
 				const commit = copyAndValidateDurableIssueCommit(rawCommits[i], detached, seq);
+				if (seq < sb.issuedThrough) {
+					const saved = copyNativeIssued(
+						await requestResult(issuedRecords.get([detached.objectId, detached.author, seq]))
+					);
+					if (
+						saved === undefined ||
+						!this.#bytesEqual(saved.canonicalPreimageBytes, commit.envelope.canonicalPreimageBytes) ||
+						!this.#bytesEqual(saved.digest, commit.envelope.digest) ||
+						!this.#bytesEqual(saved.signature, commit.envelope.signature)
+					)
+						throw invalid("flushed row differs from the saved row");
+					continue;
+				}
 				if (commit.envelope.canonicalPreimageBytes.byteLength > sb.reservedMaxRowBytes) {
 					throw invalid("flushed row exceeds reserved block maxRowBytes");
 				}
 				validated.push(commit);
+			}
+			// An exact repeat writes nothing: the lineage may since hold the evidence of another issue.
+			if (validated.length === 0) {
+				await terminal;
+				return Object.freeze([]);
 			}
 			for (const candidate of validated) {
 				await requestResult(issuedRecords.add(nativeIssued(candidate)));
@@ -5125,6 +5148,7 @@ async function createIssuanceStoreOver(
 		}
 		const sequenceBlocks: DurableIssuanceSequenceBlockCapability = Object.freeze({
 			adoptIssued: (input: DurableIssuanceAdoptIssuedInput) => implementation.adoptIssued(input),
+			abandonReservedBlock: (scope: DurableIssueScope): void => implementation.abandonReservedBlock(scope),
 			flushIssued: (input: DurableIssuanceFlushIssuedInput) => implementation.flushIssued(input),
 			inspectSequenceBlockState: (scope: DurableIssueScope) => implementation.inspectSequenceBlockState(scope),
 			issueGapAndReserve: (input: DurableIssuanceGapAndReserveInput) => implementation.issueGapAndReserve(input),

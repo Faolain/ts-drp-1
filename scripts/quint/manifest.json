@@ -4713,6 +4713,127 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/failed-save-keeps-moves.qnt",
+			"modules": [
+				{
+					"main": "failedSaveKeepsMoves",
+					"step": "step",
+					"tests": [
+						"signatureFailsOnFullDeviceTest",
+						"sendAcrossFullDeviceTest",
+						"gapWaitsForTheOwedMoveTest",
+						"repeatAfterHalfSaveTest",
+						"closeWaitsForTheNextSaveTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"repeatedSplitSave"
+							],
+							"samples": 20000,
+							"maxSteps": 18,
+							"claim": "after a failed save every accepted move is saved, still owed, or reported; a repeated save works and no number is signed twice"
+						},
+						{
+							"kind": "violate",
+							"init": "initDropsPrefix",
+							"invariants": [
+								"neverDropped"
+							],
+							"samples": 10000,
+							"maxSteps": 18,
+							"claim": "before: an important action drops the owed moves when the separate stores refuse them"
+						},
+						{
+							"kind": "violate",
+							"init": "initDropsPrefix",
+							"invariants": [
+								"closeHonest"
+							],
+							"samples": 10000,
+							"maxSteps": 18,
+							"claim": "before: close() then succeeds without those moves"
+						},
+						{
+							"kind": "violate",
+							"init": "initRefusesSaved",
+							"invariants": [
+								"retryWorks"
+							],
+							"samples": 10000,
+							"maxSteps": 18,
+							"claim": "before: a save that failed between the two stores can never be repeated"
+						},
+						{
+							"kind": "violate",
+							"init": "initSignHalts",
+							"invariants": [
+								"haltJustified"
+							],
+							"samples": 10000,
+							"maxSteps": 18,
+							"claim": "before: one failed signature on a full device halts the room for good and ends the retry"
+						},
+						{
+							"kind": "violate",
+							"init": "initCloseEarly",
+							"invariants": [
+								"closeHonest"
+							],
+							"samples": 10000,
+							"maxSteps": 18,
+							"claim": "before: close() joins one save and returns while the next one still runs"
+						},
+						{
+							"kind": "violate",
+							"init": "initGapFirst",
+							"invariants": [
+								"numbersOnce"
+							],
+							"samples": 10000,
+							"maxSteps": 18,
+							"claim": "before: the gap record covers an accepted move that is not saved yet"
+						},
+						{
+							"kind": "violate",
+							"init": "initSignsRefused",
+							"invariants": [
+								"numbersOnce"
+							],
+							"samples": 10000,
+							"maxSteps": 18,
+							"claim": "before: a move over the room's limits is signed, then refused, and its number is signed again"
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepsBlock",
+							"invariants": [
+								"numbersOnce"
+							],
+							"samples": 10000,
+							"maxSteps": 18,
+							"claim": "the refused move's number stays in the block and is signed again"
+						},
+						{
+							"kind": "violate",
+							"init": "initSilent",
+							"invariants": [
+								"reported"
+							],
+							"samples": 10000,
+							"maxSteps": 18,
+							"claim": "before PR 175: moves that a close leaves unsaved are not reported"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/journal-drain-ack-membership.qnt",
 			"modules": [
 				{

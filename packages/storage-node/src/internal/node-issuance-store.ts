@@ -7002,6 +7002,10 @@ class NodeIssuanceImplementation {
 		return cloneDurableIssueCommit(candidate);
 	}
 
+	abandonReservedBlock(scope: DurableIssueScope): void {
+		this.#activeBlocks.delete(sequenceBlockScopeKey(scope));
+	}
+
 	async flushIssued(input: DurableIssuanceFlushIssuedInput): Promise<readonly DurableIssueCommit[]> {
 		this.#assertAvailable();
 		if (typeof input !== "object" || input === null) throw invalid("flushIssued input is malformed");
@@ -7031,13 +7035,30 @@ class NodeIssuanceImplementation {
 			if (sbLineage === null) {
 				throw failure("ISSUANCE_RETRY_REQUIRED", "scope has no active sequence block reservation");
 			}
-			if (sbLineage.issuedThrough + rawCommits.length > current.next) {
+			const first = Math.min(Number(rawCommits[0]?.authorSequence), sbLineage.issuedThrough);
+			if (first + rawCommits.length > current.next) {
 				throw invalid("flushIssued batch exceeds reserved sequence block");
 			}
 			const validated: DurableIssueCommit[] = [];
 			for (let i = 0; i < rawCommits.length; i += 1) {
-				const seq = sbLineage.issuedThrough + i;
+				const seq = first + i;
 				const commit = copyAndValidateDurableIssueCommit(rawCommits[i], detached, seq);
+				if (seq < sbLineage.issuedThrough) {
+					const saved = configuredStatement(
+						this.#database,
+						"SELECT canonical_preimage,digest,signature FROM issued_records WHERE object_id=? AND author=? AND author_sequence=?"
+					).get(detached.objectId, detached.author, seq) as
+						| Readonly<{ canonical_preimage: Uint8Array; digest: Uint8Array; signature: Uint8Array }>
+						| undefined;
+					if (
+						saved === undefined ||
+						!bytesEqual(saved.canonical_preimage, commit.envelope.canonicalPreimageBytes) ||
+						!bytesEqual(saved.digest, commit.envelope.digest) ||
+						!bytesEqual(saved.signature, commit.envelope.signature)
+					)
+						throw invalid("flushed row differs from the saved row");
+					continue;
+				}
 				if (commit.envelope.canonicalPreimageBytes.byteLength > sbLineage.reservedMaxRowBytes) {
 					throw invalid("flushed row exceeds reserved block maxRowBytes");
 				}
@@ -8075,6 +8096,7 @@ export function createNodeDurableIssuanceStoreImplementation(
 		}
 		const sequenceBlocks: DurableIssuanceSequenceBlockCapability = Object.freeze({
 			adoptIssued: wrapWrite((input: DurableIssuanceAdoptIssuedInput) => implementation.adoptIssued(input)),
+			abandonReservedBlock: (scope: DurableIssueScope): void => implementation.abandonReservedBlock(scope),
 			flushIssued: wrapWrite((input: DurableIssuanceFlushIssuedInput) => implementation.flushIssued(input)),
 			inspectSequenceBlockState: (scope: DurableIssueScope) => implementation.inspectSequenceBlockState(scope),
 			issueGapAndReserve: (input: DurableIssuanceGapAndReserveInput) => implementation.issueGapAndReserve(input),
