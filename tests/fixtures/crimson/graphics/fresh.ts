@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
+import { naturalSession } from "./natural";
 import { latency, tickMs, ticks, width } from "../driver";
 import { checkpointSession, type Confirmation, savePartial } from "../endurance";
 import type {} from "../../../../examples/threejs-arena/e2e/crimson";
@@ -119,21 +120,24 @@ export async function fresh(
 	);
 	const players = Promise.all(pages.map((page, seat) => drive(page, seat, start)));
 	const confirmed: Confirmation[] = [];
-	const writes = checkpointSession(pages, start, confirmed, false);
+	const natural = process.env.CRIMSON_NATURAL === "1";
+	const writes = natural ? naturalSession(pages, start, confirmed) : checkpointSession(pages, start, confirmed, false);
 	const [samples, changes] = await Promise.all([matches, writes, players]).catch(async (error: unknown) => {
 		await savePartial(pages, info, start, 1, shared, confirmed, error);
 		throw error;
 	});
 	const path = info.outputPath("fresh.json");
-	await writeFile(path, JSON.stringify({ start, tickMs, samples, changes }));
+	await writeFile(path, JSON.stringify({ start, tickMs, samples, changes, natural }));
 	await saveRemote();
-	expect(changes.map((change) => change.epoch)).toEqual([1, 2, 3, 4]);
+	if (!natural) expect(changes.map((change) => change.epoch)).toEqual([1, 2, 3, 4]);
+	const states = await Promise.all(pages.map((page) => page.evaluate(() => window.coop.bridge.refresh())));
 	for (const [seat, sample] of samples.entries()) {
 		const other = samples[1 - seat];
 		expect(Buffer.from(sample.controls).equals(Buffer.from(other.sent))).toBe(true);
-		const state = await pages[seat].evaluate(() => window.coop.bridge.refresh());
-		expect(state.epoch).toBe(4);
-		expect(state.blocks).toHaveLength(4);
+		const state = states[seat];
+		expect(state.epoch).toBe(natural ? states[0].epoch : 4);
+		expect(state.epoch).toBeGreaterThan(0);
+		expect(state.blocks).toHaveLength(natural ? 48 : 4);
 		for (const change of changes) expect(state.blocks).toContainEqual(expect.objectContaining({ ...change.cell }));
 		const scheduled = latency(sample.ready.map((at, i) => at - start - i * tickMs));
 		const delivery = latency(sample.arrived.map((at, i) => at - other.captured[i]));

@@ -177,6 +177,7 @@ export async function savePartial(
 						rollover: view.rolloverStatus,
 						timing: window.coop.timing,
 						fresh: window.coop.freshTrace?.(),
+						natural: window.naturalTrace?.(),
 					};
 				})
 				.catch(() => null)
