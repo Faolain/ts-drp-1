@@ -106,7 +106,8 @@ it("the application projection order encodes per move independently of the epoch
 		expect(summary[name].deep, `${name} deep vs early`).toBe(summary[name].early);
 		expect(summary[name].deep, `${name} per move`).toBeLessThanOrEqual(1);
 	}
-});
+	// It counts encodes, not time: 56 real moves take 5-9 s on a CI runner.
+}, 60_000);
 
 it("every extended order equals the full derivation (debug cross-check on)", async () => {
 	const reports: { equal: boolean; appended: number; size: number }[] = [];

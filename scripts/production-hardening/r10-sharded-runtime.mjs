@@ -1808,6 +1808,7 @@ export async function runR10ShardedCoordinator(options) {
 		r10OfflineCohortSize,
 		r10OlsSlope,
 		r10SemanticDigest,
+		r10SteadyStart,
 		r10Writers,
 		relayHost,
 		relayPort,
@@ -2238,7 +2239,7 @@ export async function runR10ShardedCoordinator(options) {
 		const aggregateOwnedPeakBytes = Math.max(...samples.map(({ aggregateMemory }) => aggregateMemory.ownedBytes));
 		const aggregateHeapPeakBytes = Math.max(...samples.map(({ aggregateMemory }) => aggregateMemory.heapUsed));
 		const aggregateRssPeakBytes = Math.max(...samples.map(({ aggregateMemory }) => aggregateMemory.rss));
-		const steadyStart = Math.max(4, Math.floor(samples.length / 2));
+		const steadyStart = r10SteadyStart(samples.length);
 		const steadyWindow = samples.slice(steadyStart);
 		const aggregateOwnedSlope = r10OlsSlope(steadyWindow, ({ aggregateMemory }) => aggregateMemory.ownedBytes);
 		const aggregateHeapSlope = r10OlsSlope(steadyWindow, ({ aggregateMemory }) => aggregateMemory.heapUsed);

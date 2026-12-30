@@ -143,6 +143,16 @@ export function r10OlsSlope(samples, select) {
 	return (count * sumXY - sumX * sumY) / denominator;
 }
 
+/**
+ * First sample of the window whose memory growth is gated. Retained history fills until epoch 6, so a window that
+ * starts earlier measures the fill, not a leak. At least five samples stay in the window when the run is long enough.
+ * @param sampleCount - Samples of the run, one per epoch including epoch 0.
+ * @returns The index of the first sample of the window.
+ */
+export function r10SteadyStart(sampleCount) {
+	return Math.max(4, Math.min(6, sampleCount - 5), Math.floor(sampleCount / 2));
+}
+
 export function r10SemanticDigest(epochs) {
 	const hash = createHash("sha256");
 	for (const entry of epochs) {
@@ -347,7 +357,7 @@ export function evaluateR10Report(report) {
 				throw new TypeError(`${labelPrefix}R10_OWNED_BYTES_ABSOLUTE_EXCEEDED:${String(ownedBytes)}`);
 			}
 		}
-		const localSteadyStart = Math.max(4, Math.floor(series.length / 2));
+		const localSteadyStart = r10SteadyStart(series.length);
 		const localSteadyWindow = series.slice(localSteadyStart);
 		return {
 			arrayBufferSlope: r10OlsSlope(localSteadyWindow, ({ memory }) => memory.arrayBuffers),
@@ -1757,6 +1767,7 @@ export async function runR10Sharded(options = {}) {
 			r10OfflineCohortSize: offlineCohortSize,
 			r10OlsSlope,
 			r10SemanticDigest,
+			r10SteadyStart,
 			r10Writers: writers,
 			relayHost,
 			relayPort,
@@ -1825,6 +1836,7 @@ export async function runR10Sharded(options = {}) {
 					r10OfflineCohortSize: offlineCohortSize,
 					r10OlsSlope,
 					r10SemanticDigest,
+					r10SteadyStart,
 					r10Writers: R10_WRITERS,
 					relayHost,
 					relayPort: relayPort === 0 ? 0 : relayPort + zoneIndex,
@@ -1914,7 +1926,7 @@ export async function runR10Sharded(options = {}) {
 			postGc: true,
 		});
 	});
-	const steadyStart = Math.max(4, Math.floor(samples.length / 2));
+	const steadyStart = r10SteadyStart(samples.length);
 	const steadyWindow = samples.slice(steadyStart);
 	const aggregateOwnedPeakBytes = Math.max(...samples.map(({ aggregateMemory }) => aggregateMemory.ownedBytes));
 	const aggregateHeapPeakBytes = Math.max(...samples.map(({ aggregateMemory }) => aggregateMemory.heapUsed));
