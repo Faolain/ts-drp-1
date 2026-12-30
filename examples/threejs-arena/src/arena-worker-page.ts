@@ -10,6 +10,7 @@ import {
 	V3_ROOM_WORKER_ERROR_CODECS,
 	v3RoomWorkerPeerCacheKeys,
 } from "@ts-drp/example-v3-room";
+import { createV3RoomWorkerShutdown } from "@ts-drp/example-v3-room/shutdown";
 import { RoomWorkerUnsupported } from "@ts-drp/room-worker";
 import { openRoomWorker } from "@ts-drp/room-worker/page";
 
@@ -101,7 +102,7 @@ export async function mainWithRoomWorker(
 			return latestSnap;
 		},
 		session: () => handle.call("session"),
-		close: () => handle.close(),
+		close: createV3RoomWorkerShutdown(handle, identity),
 		sendEphemeral: (input) => handle.sendEphemeral(input),
 		subscribeEphemeral: (listener) => handle.subscribeEphemeral(listener),
 		onProjection: (listener) => {
@@ -126,7 +127,7 @@ export async function mainWithRoomWorker(
 		"beforeunload",
 		() => {
 			unmount();
-			void handle.close().catch(() => undefined);
+			void bridge.close().catch(() => console.error("Could not confirm the final save before leaving."));
 		},
 		{ once: true }
 	);

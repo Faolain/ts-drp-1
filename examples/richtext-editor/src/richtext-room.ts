@@ -35,6 +35,7 @@ import {
 	type V3RoomSession,
 	type V3RoomSuccessorDelivery,
 } from "@ts-drp/example-v3-room";
+import { closeV3RoomOwners } from "@ts-drp/example-v3-room/shutdown";
 import type { DRPNode } from "@ts-drp/node";
 import { detectOpfsSahpoolSupport } from "@ts-drp/storage-browser/maintenance";
 import { type BrowserRoomHeadAuthority, createBrowserRoomHeadAuthority } from "@ts-drp/storage-browser/room-head";
@@ -1238,7 +1239,7 @@ export function createRichTextRoom(
 				ownedHead = undefined;
 				ephemeralManager.close();
 				resetState();
-				await Promise.allSettled([hm?.close(), selected?.close(), head?.close()]);
+				await closeV3RoomOwners(selected, hm, head);
 			})().finally(() => {
 				if (closing === attempt) closing = undefined;
 				emit();

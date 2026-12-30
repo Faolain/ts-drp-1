@@ -154,6 +154,38 @@ export class DurationShardSequencer {
 }
 
 /**
+ * Finds the files whose weight hides a long run: over twice the packed seconds and over a minute more than them.
+ * One hosted runner can be about 1.6 times slower than the median one, so an accurate weight stays inside these bounds.
+ * @param seconds - Measured seconds of each file.
+ * @param weights - The weights table, as `readWeights` returns it.
+ * @returns One line per file.
+ */
+export function staleWeights(seconds, weights = readWeights()) {
+	const { table, median } = weights;
+	const lines = [];
+	for (const [path, measured] of Object.entries(seconds)) {
+		const weight = table[path] ?? median;
+		if (measured <= Math.max(2 * weight, weight + 60)) continue;
+		const source = path in table ? "" : " (it is not in the table)";
+		lines.push(`${path} took ${Math.round(measured)} s, but the shards pack it as ${weight} s${source}`);
+	}
+	return lines;
+}
+
+/** A Vitest reporter for the CI shards: warns about stale weights and never fails a run. */
+export class StaleWeightReporter {
+	/**
+	 * Prints a GitHub warning for each stale weight.
+	 * @param files - Every finished test file.
+	 */
+	onFinished(files = []) {
+		const seconds = files.map((file) => [repositoryPath(file.filepath), (file.result?.duration ?? 0) / 1000]);
+		for (const line of staleWeights(Object.fromEntries(seconds)))
+			process.stdout.write(`::warning file=scripts/vitest-shard-weights.json::${line}\n`);
+	}
+}
+
+/**
  * Rewrites the measured seconds of the weights table from the Vitest JSON reports (`--reporter=json`) of one complete
  * run, keeping its long files. A file reported more than once keeps its largest time.
  * @param reportRoot - Checkout root of the run that wrote the reports (their file names are absolute).

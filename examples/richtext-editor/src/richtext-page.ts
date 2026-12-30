@@ -763,6 +763,20 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 		void cursorSync.publishCursor(currentSnap.richTextState, sel.anchor, sel.head);
 	}, 1_000);
 
+	// Keep the document available for copying when a background save fails.
+	let closing = false;
+	const flushBestEffort = (): void => {
+		if (closing || !currentSnap.ready) return;
+		void bridge.flush().catch(() => {
+			if (!disposed && !closing) setStatus("Could not save your recent edits. Keep a copy before leaving.", true);
+		});
+	};
+	const onVisibilityChange = (): void => {
+		if (document.visibilityState === "hidden") flushBestEffort();
+	};
+	document.addEventListener("visibilitychange", onVisibilityChange);
+	window.addEventListener("pagehide", flushBestEffort);
+
 	const telemetry = (): RichTextPageTelemetry => {
 		const resolved = cursorSync.getPeerCursors(currentSnap.richTextState);
 		const remoteCursors: Record<
@@ -844,13 +858,21 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 		hostMigrationSeal: () => bridge.hostMigrationSeal(),
 		telemetry,
 		session: () => bridge.session(),
-		close: () => bridge.close(),
+		close: () => {
+			closing = true;
+			return bridge.close().catch((error: unknown) => {
+				setStatus("Could not confirm the final save. Recent edits may be missing when you reopen the document.", true);
+				throw error;
+			});
+		},
 	});
 
 	applySnapshot(currentSnap);
 
 	return (): void => {
 		disposed = true;
+		document.removeEventListener("visibilitychange", onVisibilityChange);
+		window.removeEventListener("pagehide", flushBestEffort);
 		clearInterval(cursorHeartbeat);
 		stopProjection();
 		stopNetwork();

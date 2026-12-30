@@ -4,6 +4,7 @@
 import { acquireBrowserIdentity } from "@ts-drp/example-browser-network";
 import { createModularBrowserNetwork } from "@ts-drp/example-browser-network/session";
 import { v3RoomNoDirectConnectionNotice } from "@ts-drp/example-v3-room";
+import { createV3RoomShutdown } from "@ts-drp/example-v3-room/shutdown";
 import { DRPNode } from "@ts-drp/node";
 
 import { env } from "./env";
@@ -12,6 +13,7 @@ import { mountRichTextPage, type RichTextTransportBridge } from "./richtext-page
 import { createRichTextRoom, type RichTextRoomSnapshot } from "./richtext-room";
 import type { RichTextWorkerNetwork, RichTextWorkerSessionSnapshot } from "./richtext-worker-contract";
 
+/** Open the editor and its room on the page when workers are unavailable or disabled. */
 export async function mainOnMainThread(): Promise<void> {
 	const identity = await acquireBrowserIdentity({
 		lockPrefix: "ts-drp:richtext-editor:v1:identity-slot",
@@ -82,12 +84,16 @@ export async function mainOnMainThread(): Promise<void> {
 			Promise.resolve(
 				(modular?.snapshot() as RichTextWorkerSessionSnapshot | undefined) ?? { peerId: node.networkNode.peerId }
 			),
-		close: async () => {
-			clearInterval(networkTimer);
-			await editorRoom.close();
-			await (modular ?? node).stop();
-			identity.release();
-		},
+		close: createV3RoomShutdown(
+			() => {
+				clearInterval(networkTimer);
+				return editorRoom.close();
+			},
+			async () => {
+				await (modular ?? node).stop();
+				identity.release();
+			}
+		),
 		sendEphemeral: (input) => {
 			void editorRoom.ephemeralManager.publishEphemeral({
 				class: input.class,
@@ -117,21 +123,11 @@ export async function mainOnMainThread(): Promise<void> {
 	};
 
 	const unmount = mountRichTextPage(bridge);
-	const flushBestEffort = (): void => {
-		void bridge.flush().catch(() => undefined);
-	};
-	const onVisibilityChange = (): void => {
-		if (document.visibilityState === "hidden") flushBestEffort();
-	};
-	document.addEventListener("visibilitychange", onVisibilityChange);
-	window.addEventListener("pagehide", flushBestEffort);
 	window.addEventListener(
 		"beforeunload",
 		() => {
-			document.removeEventListener("visibilitychange", onVisibilityChange);
-			window.removeEventListener("pagehide", flushBestEffort);
 			unmount();
-			void bridge.close().catch(() => undefined);
+			void bridge.close().catch(() => console.error("Could not confirm the final save before leaving."));
 		},
 		{ once: true }
 	);

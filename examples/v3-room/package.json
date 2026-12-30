@@ -9,6 +9,7 @@
 	"types": "./src/index.ts",
 	"exports": {
 		".": "./src/index.ts",
+		"./shutdown": "./src/shutdown.ts",
 		"./worker-observation": "./src/worker-observation.ts"
 	},
 	"scripts": {

@@ -3,7 +3,7 @@ import path from "node:path";
 import { defineConfig, type UserConfig } from "vite";
 import tsconfigPaths from "vite-tsconfig-paths";
 
-import { DurationShardSequencer } from "./scripts/vitest-shard-sequencer.mjs";
+import { DurationShardSequencer, StaleWeightReporter } from "./scripts/vitest-shard-sequencer.mjs";
 
 const __dirname = import.meta.dirname;
 // The Test Packages workflow runs this suite as a matrix of shards: each job sets TEST_SHARD=<index>/<count>
@@ -14,7 +14,11 @@ const __dirname = import.meta.dirname;
 // Inside a test worker (VITEST_WORKER_ID is set) TEST_SHARD is ignored: a test that spawns its own
 // `vitest run <file>` inherits the variable, and must not run as a shard of itself or write over this shard's blob.
 const testShard = process.env.VITEST_WORKER_ID === undefined ? process.env.TEST_SHARD || undefined : undefined;
-const shardReporters = ["default", "blob", ...(process.env.GITHUB_ACTIONS === "true" ? ["github-actions"] : [])];
+const shardReporters = [
+	"default",
+	"blob",
+	...(process.env.GITHUB_ACTIONS === "true" ? ["github-actions", new StaleWeightReporter()] : []),
+];
 
 const config = defineConfig({
 	plugins: [
@@ -45,6 +49,12 @@ const config = defineConfig({
 			),
 			"@ts-drp/storage/snapshot-transfer": path.resolve(__dirname, "packages/storage/src/snapshot-transfer.ts"),
 			"@ts-drp/network/snapshot-transfer": path.resolve(__dirname, "packages/network/src/snapshot-transfer.ts"),
+			// A string alias also matches subpaths, so each one must come before the package root.
+			"@ts-drp/example-v3-room/shutdown": path.resolve(__dirname, "examples/v3-room/src/shutdown.ts"),
+			"@ts-drp/example-v3-room/worker-observation": path.resolve(
+				__dirname,
+				"examples/v3-room/src/worker-observation.ts"
+			),
 			"@ts-drp/example-v3-room": path.resolve(__dirname, "examples/v3-room/src/index.ts"),
 			"@ts-drp/protocol-v3/internal/creator-forward-promotion": path.resolve(
 				__dirname,
