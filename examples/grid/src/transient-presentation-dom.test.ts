@@ -13,6 +13,8 @@ class Element {
 	textContent = "";
 	title = "";
 	replacements = 0;
+	hidden = false;
+	addEventListener(): void {}
 	appendChild(element: Element): Element {
 		element.remove();
 		this.children.push(element);
@@ -32,6 +34,7 @@ class Element {
 class Div extends Element {}
 function fixture(): {
 	grid: Div;
+	moveNotice: Div;
 	snapshot(
 		positions?: ZoneSnapshot["transientPositions"],
 		blocks?: ZoneSnapshot["blocks"],
@@ -46,11 +49,12 @@ function fixture(): {
 	last(): number;
 } {
 	const grid = new Div();
+	const moveNotice = new Div();
 	vi.stubGlobal("HTMLElement", Element);
 	vi.stubGlobal("HTMLDivElement", Div);
 	vi.stubGlobal("HTMLButtonElement", class extends Element {});
 	vi.stubGlobal("document", {
-		getElementById: (id: string) => (id === "grid" ? grid : null),
+		getElementById: (id: string) => (id === "grid" ? grid : id === "moveNotice" ? moveNotice : null),
 		createElement: (tag: string) => (tag === "div" ? new Div() : new Element()),
 	});
 	const snapshot = (
@@ -69,6 +73,7 @@ function fixture(): {
 			aoiBandwidth: {},
 			aoiProjection: {},
 			tradeIntent: { status: "absent" },
+			moveProblems: [],
 		}) as unknown as ZoneSnapshot;
 	const find = (key: string, value: string): Element | undefined =>
 		grid.children.find((element) => element.dataset[key] === value);
@@ -89,11 +94,21 @@ function fixture(): {
 		requests.delete(handle);
 		callback?.(0);
 	};
-	return { grid, snapshot, find, presentation, requests, cancelled, flush, last: (): number => next };
+	return { grid, moveNotice, snapshot, find, presentation, requests, cancelled, flush, last: (): number => next };
 }
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Grid transient DOM consumer", () => {
+	it("shows a placement that was refused after it returned", () => {
+		const f = fixture();
+		renderZone(f.snapshot());
+		expect(f.moveNotice.hidden).toBe(true);
+		const operation = { action: "placeBlock", id: "one", kind: "wall", x: 1, y: 2 };
+		renderZone({ ...f.snapshot(), moveProblems: [{ id: 1, operation, reason: "admission-rejected" }] });
+		expect(f.moveNotice.hidden).toBe(false);
+		expect(f.moveNotice.children[0]?.textContent).toBe("Refused by this room: block at (1, 2).");
+	});
+
 	it("keeps block and peer elements stable while positions change, and removes only absent elements", () => {
 		const f = fixture();
 		renderZone(f.snapshot({ alice: { x: 0, y: 0 } }));

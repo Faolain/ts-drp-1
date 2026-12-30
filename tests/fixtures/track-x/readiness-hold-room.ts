@@ -100,6 +100,8 @@ export async function readinessHoldRoom(
 		scheduledLull?: false;
 		/** Optional Node storage layout (`"legacy-six-store"` default or `"room-database"` Slice 14b). */
 		storageLayout?: "legacy-six-store" | "room-database";
+		/** "creator-trusted-v1": a room without settlement, as older rooms are. */
+		profileId?: "creator-trusted-v1";
 	}> = {}
 ) {
 	const directory = options.directory ?? mkdtempSync(join(tmpdir(), "track-x-readiness-hold-"));
@@ -140,14 +142,14 @@ export async function readinessHoldRoom(
 					.sort((left, right) => left.author.localeCompare(right.author)),
 				objectId: inviteObjectId,
 				permissionless: false,
-				version: 3,
+				version: options.profileId === undefined ? 3 : 1,
 			}),
 			exactCanonicalParametersCarrierBytes: encodeCanonical(parameters),
-			// Deliberately creator-trusted-settlement-v1: this fixture tests that profile's settlement,
+			// By default deliberately creator-trusted-settlement-v1: this fixture tests that profile's settlement,
 			// whatever profile a shipped app signs; it does not mirror a shipped app.
 			exactCanonicalProfileBytes: encodeCanonical({
 				cryptoSuiteId: "ed25519-sha256-v3",
-				profileId: "creator-trusted-settlement-v1",
+				profileId: options.profileId ?? "creator-trusted-settlement-v1",
 				quorum: 1,
 				signers,
 			}),
@@ -189,6 +191,8 @@ export async function readinessHoldRoom(
 			host?(host: V3RoomStorageHost): V3RoomStorageHost;
 			/** Receives the session of the new room after a move (this peer's `room` stays the old room's). */
 			onMigrationTarget?(target: Room): void;
+			/** Receives the moves this peer could not save after their issue() returned. */
+			onMovesUnsaved?: CreateV3RoomSessionInput["onMovesUnsaved"];
 			/** Optional SB9 rollout options passed straight to createV3RoomSession. */
 			authorSequenceBlocksRollout?: boolean;
 			memberSequenceBlocksSupport?(): ReadonlySet<string>;
@@ -335,6 +339,7 @@ export async function readinessHoldRoom(
 				return openOptions.sign === undefined ? genuine(digest) : openOptions.sign(digest, request, genuine);
 			},
 			onProjection: () => openOptions.onProjection?.(hookPeer),
+			...(openOptions.onMovesUnsaved === undefined ? {} : { onMovesUnsaved: openOptions.onMovesUnsaved }),
 			...(openOptions.onMigrationTarget === undefined
 				? {}
 				: { onMigrationTarget: (target) => openOptions.onMigrationTarget?.(target as Room) }),

@@ -152,7 +152,13 @@
 				</div>
 			</aside>
 
-			<div id="readOnlyNotice" class="read-only-notice" data-testid="read-only-notice" role="status" hidden></div>
+			<div class="notices">
+				<div id="readOnlyNotice" class="read-only-notice" data-testid="read-only-notice" role="status" hidden></div>
+				<div id="storageNotice" class="read-only-notice" role="alert" hidden>
+					This device has no storage left. Keep this tab open and free some space. Saving will retry automatically.
+				</div>
+				<div id="moveNotice" class="read-only-notice" role="alert" hidden></div>
+			</div>
 
 			<!-- Bottom-center: Block Palette & Controls Hint -->
 			<footer id="hudBottom" class="hud-panel hud-bar">

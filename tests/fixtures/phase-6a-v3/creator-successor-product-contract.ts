@@ -94,6 +94,7 @@ const D108D2_ROOM_INPUT_KEYS = Object.freeze([
 	"onDiagnostic",
 	"onIngressCapacityRefusal",
 	"onMigrationTarget",
+	"onMovesUnsaved",
 	"onProjection",
 	"openCreatorArchive",
 	"openTransport",

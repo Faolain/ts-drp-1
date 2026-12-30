@@ -133,6 +133,15 @@ export {
 	v3RoomNoDirectConnectionNotice,
 } from "./direct-connection.js";
 export {
+	createV3RoomMoveProblems,
+	isUnsavedV3RoomMove,
+	mountV3RoomMoveNotice,
+	V3_ROOM_MOVE_WAIT_NOTICE_MS,
+	type V3RoomMoveProblem,
+	v3RoomMoveNotice,
+	type V3RoomMoveNoticeWords,
+} from "./move-notice.js";
+export {
 	migrateV3RoomPlayerDatabase,
 	prepareV3RoomPlayerDatabase,
 	type V3RoomPlayerDatabaseApplication,

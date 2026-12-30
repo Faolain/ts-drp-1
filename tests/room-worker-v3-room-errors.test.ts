@@ -84,6 +84,10 @@ describe("v3 room errors across the room worker boundary", () => {
 				new room.V3RoomMoveDeclined({ action: "m" }, 8, "admission-rejected"),
 				{ operation: { action: "m" }, epoch: 8, reason: "admission-rejected" },
 			],
+			[
+				new nodeRoom.V3RoomMovesUnsaved([{ action: "m" }, { action: "n" }], 9, "save-failed"),
+				{ operations: [{ action: "m" }, { action: "n" }], epoch: 9, reason: "save-failed" },
+			],
 		];
 		for (const [error, fields] of cases) {
 			const decoded = roundTrip(error) as Error;

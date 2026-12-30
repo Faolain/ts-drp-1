@@ -3,7 +3,12 @@
  * keyboard/mouse controls, translucent HUD telemetry, and live `@ts-drp/ephemeral` pose/pulse
  * streaming over either the dedicated room worker (default) or main-thread fallback.
  */
-import { type HostMigrationState, showV3RoomNoDirectConnectionNotice } from "@ts-drp/example-v3-room";
+import {
+	type HostMigrationState,
+	isUnsavedV3RoomMove,
+	mountV3RoomMoveNotice,
+	showV3RoomNoDirectConnectionNotice,
+} from "@ts-drp/example-v3-room";
 import type { RoomWorkerEphemeralFrame, RoomWorkerEphemeralPublishInput } from "@ts-drp/room-worker";
 import * as THREE from "three";
 
@@ -177,6 +182,11 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 	const copyInviteBtn = requiredEl<HTMLButtonElement>("copyInviteBtn");
 	const statusToast = requiredEl<HTMLDivElement>("statusToast");
 	const readOnlyNotice = requiredEl<HTMLDivElement>("readOnlyNotice");
+	const storageNotice = requiredEl<HTMLDivElement>("storageNotice");
+	const showMoveProblems = mountV3RoomMoveNotice(requiredEl<HTMLDivElement>("moveNotice"), {
+		describe: ({ x, y }) => `block at (${String(x)}, ${String(y)})`,
+		whenUnsaved: "Copy the room invite, then reload the page and join again.",
+	});
 	const blockPalette = requiredEl<HTMLDivElement>("blockPalette");
 
 	const scene = createArenaScene(canvas);
@@ -374,6 +384,9 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 					: "Joined 3D Arena! Move with WASD, click to build, F to fire pulse."
 			);
 		}
+		showMoveProblems(snap.moveProblems);
+		// A failed save is final for this visit: do not also promise a retry.
+		storageNotice.hidden = !snap.storageFull || snap.moveProblems.some(isUnsavedV3RoomMove);
 		scene.syncDurableBlocks(snap.blocks);
 		updateHud(performance.now());
 	};
@@ -491,6 +504,8 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 					: `Placed ${selectedStyle} h=${nextHeight} at (${x}, ${z}) in ${issueMs.toFixed(2)} ms`
 			);
 		} catch (error) {
+			// Joining collapses this panel, and the status line is inside it.
+			lobbyPanel.classList.remove("collapsed");
 			setStatus(`Block placement failed: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	};

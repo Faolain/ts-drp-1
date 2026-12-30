@@ -1,4 +1,9 @@
-import { showV3RoomNoDirectConnectionNotice, v3RoomNoDirectConnectionNotice } from "@ts-drp/example-v3-room";
+import {
+	mountV3RoomMoveNotice,
+	showV3RoomNoDirectConnectionNotice,
+	type V3RoomMoveProblem,
+	v3RoomNoDirectConnectionNotice,
+} from "@ts-drp/example-v3-room";
 import type { DRPNode } from "@ts-drp/node";
 
 import type { ZoneSnapshot, ZoneTransientSnapshot } from "./v3-zone";
@@ -18,6 +23,22 @@ function gridElements(grid: HTMLDivElement): GridElements {
 		grids.set(grid, state);
 	}
 	return state;
+}
+
+const moveNotices = new WeakMap<HTMLElement, (moves: readonly V3RoomMoveProblem[]) => void>();
+function renderMoveProblems(moves: readonly V3RoomMoveProblem[]): void {
+	const host = document.getElementById("moveNotice");
+	if (host === null) return;
+	let show = moveNotices.get(host);
+	if (show === undefined) {
+		show = mountV3RoomMoveNotice(host, {
+			describe: ({ action, x, y }) =>
+				action === "placeBlock" ? `block at (${String(x)}, ${String(y)})` : `change "${String(action)}"`,
+			whenUnsaved: "Reload the page and join again to continue.",
+		});
+		moveNotices.set(host, show);
+	}
+	show(moves);
 }
 
 /**
@@ -146,6 +167,7 @@ export function renderZone(snapshot: ZoneSnapshot): void {
 	renderAoiProjection(snapshot);
 	renderTradeIntent(snapshot);
 	renderHostMigration(snapshot);
+	renderMoveProblems(snapshot.moveProblems);
 	const grid = document.getElementById("grid");
 	if (!(grid instanceof HTMLDivElement)) return;
 	const state = gridElements(grid);
