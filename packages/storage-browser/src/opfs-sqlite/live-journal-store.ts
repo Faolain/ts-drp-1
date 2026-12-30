@@ -1154,7 +1154,12 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 
 	// Readiness and a requested first page describe one complete SQLite snapshot.
 	// A standalone readiness call still validates the full journal without cloning rows.
-	type Replay = Readonly<{ readiness: LiveJournalReadinessResult; firstPage?: LiveJournalPageResult; limit?: number }>;
+	type Replay = Readonly<{
+		readiness: LiveJournalReadinessResult;
+		firstPage?: LiveJournalPageResult;
+		limit?: number;
+		isCurrent?(): boolean;
+	}>;
 	const currentSnapshot = (db: SqliteSyncDb, scope: LiveJournalScope, firstLimit?: number): Replay => {
 		const controlRec = readOpfsJournalRetirementControlRecord(db, scope.objectId);
 		if (controlRec !== null && !journalRetirementAllows(controlRec.control, scope)) {
@@ -1215,7 +1220,14 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 			const { scope, firstLimit } = input;
 			if (!Number.isSafeInteger(firstLimit) || firstLimit < 1 || firstLimit > 128)
 				throw new TypeError("malformed-input");
-			return readCurrent({ scope }, firstLimit, (replay) => Object.freeze(replay));
+			return readCurrent({ scope }, firstLimit, (replay) => {
+				if (replay.firstPage === undefined) return Object.freeze(replay);
+				// The consumer can yield before it uses the page. A journal write (a retirement fence included), a
+				// close or a poisoned store in between sends it back to readPage, which answers for that later state.
+				const revision = session.ownerRevision("journal");
+				const isCurrent = (): boolean => unavailable() === undefined && session.ownerRevision("journal") === revision;
+				return Object.freeze({ ...replay, isCurrent });
+			});
 		});
 
 	const readAnchorPreimage = (rawInput: LiveJournalAnchorReadInput): Promise<LiveJournalAnchorReadResult> =>

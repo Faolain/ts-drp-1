@@ -33,6 +33,10 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { createLiveJournalMaterial } from "./fixtures/phase-3a1b-p4/live-journal-contract.js";
 import { installInput, makeCertifiedGenesis } from "./fixtures/phase-3b-v3/certified-genesis-contract.js";
+import { closeFixtures } from "./fixtures/track-m/room-retention-fixture.js";
+import { readinessHoldRoom, stackHere } from "./fixtures/track-x/readiness-hold-room.js";
+import { controlSaveTimer } from "./fixtures/track-x/save-timers.js";
+import { linkSuccessorProtocol } from "./fixtures/track-x/successor-link.js";
 import { createOpfsBrowserV3RoomDatabaseStorageHost, createV3RoomSession } from "../examples/v3-room/src/index.js";
 import { NodeRoomNetworkAdapter } from "../packages/node/src/room-network.js";
 import { acquireOpfsRoomSession } from "../packages/storage-browser/dist/src/opfs-sqlite/room-database.js";
@@ -67,10 +71,13 @@ interface MockOpfsSahpoolEngine {
  * `OpfsSqliteError("OPFS_LOCK_CONTENTION")`, and close releases the lock cleanly
  * while preserving all committed SQLite data on disk.
  * @param rootDir - Temporary directory for the test database.
- * @param onGet - Optional observer for single-row query counts.
+ * @param onGet - Optional observer of single-row queries and the room they read.
  * @returns An injectable engine and test controls.
  */
-function createMockOpfsSahpoolEngine(rootDir: string, onGet?: (sql: string) => void): MockOpfsSahpoolEngine {
+function createMockOpfsSahpoolEngine(
+	rootDir: string,
+	onGet?: (sql: string, roomPath: string) => void
+): MockOpfsSahpoolEngine {
 	const heldLocks = new Set<string>();
 	const existingDirs = new Set<string>();
 	const rawDbs = new Map<string, DatabaseSync>();
@@ -115,7 +122,7 @@ function createMockOpfsSahpoolEngine(rootDir: string, onGet?: (sql: string) => v
 				return {
 					get(...params: readonly SqlParamValue[]): SqlRow | undefined {
 						if (closed) throw new OpfsSqliteError("STORE_CLOSED", "SQLite DB closed");
-						onGet?.(sql);
+						onGet?.(sql, roomPath);
 						const row = getStmt(sql).get(...(params as never[]));
 						return row === undefined ? undefined : (row as SqlRow);
 					},
@@ -941,8 +948,10 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 				readiness: Awaited<ReturnType<typeof journal.readiness>>;
 				firstPage?: Awaited<ReturnType<typeof journal.readPage>>;
 				limit?: number;
+				isCurrent?(): boolean;
 			}>;
 		};
+		const isCurrent = expect.any(Function);
 		const append = async (authorSequence: number): Promise<void> => {
 			const bytes = encodeCanonical({
 				anchor: anchorDigest,
@@ -994,13 +1003,20 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			gets.length = 0;
 			const replay = await readReplay({ scope, firstLimit: 128 });
 			expect(gets).toEqual(readinessGets);
-			expect(replay).toEqual({ readiness: original, firstPage, limit: 1 });
+			expect(replay).toEqual({ readiness: original, firstPage, limit: 1, isCurrent });
+			expect(replay.isCurrent?.()).toBe(true);
 			const row = replay.firstPage?.ok ? replay.firstPage.rows[0] : undefined;
 			if (row?.sourceKind !== "received") throw new Error("missing received row");
 			row.detachedSignature.fill(0);
 			row.exactCanonicalPreimageBytes.fill(0);
-			expect(await readReplay({ scope, firstLimit: 128 })).toEqual({ readiness: original, firstPage, limit: 1 });
+			expect(await readReplay({ scope, firstLimit: 128 })).toEqual({
+				readiness: original,
+				firstPage,
+				limit: 1,
+				isCurrent,
+			});
 			await append(1);
+			expect(replay.isCurrent?.()).toBe(false);
 			const refreshed = await readReplay({ scope, firstLimit: 1 });
 			expect(refreshed).toMatchObject({
 				readiness: { ready: true, rowCount: 2 },
@@ -1011,7 +1027,8 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(await readReplay({ scope: { ...scope, anchorDigest: "d".repeat(64) }, firstLimit: 1 })).toEqual({
 				readiness: { ok: false, kind: "wrong-scope" },
 			});
-			// A yielded caller may still own the detached point-in-time first page.
+			expect(refreshed.isCurrent?.()).toBe(true);
+			// A yielded caller may still own the detached point-in-time first page, which is no longer current.
 			// A new replay and the ordinary page reader must both observe a later fence.
 			const acquired = await requireDefined(journal.acquireRetirementControl, "journal retirement")({ objectId });
 			if (!acquired.ok) throw new Error(acquired.kind);
@@ -1027,6 +1044,7 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 				await acquired.value.release();
 			}
 			expect(refreshed.firstPage).toMatchObject({ ok: true, rows: [{ journalSequence: 0 }] });
+			expect(refreshed.isCurrent?.()).toBe(false);
 			const stale = { ok: false, kind: "stale-snapshot" };
 			expect(await readReplay({ scope, firstLimit: 128 })).toEqual({ readiness: stale });
 			expect(await journal.readPage(input)).toEqual(stale);
@@ -1037,6 +1055,126 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			readiness: { ok: false, kind: "store-closed" },
 		});
 	});
+
+	it("ends a prepared OPFS page's currency when its journal closes", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "opfs-journal-current-"));
+		tempDirs.push(dir);
+		setOpfsSqliteTestEngineForTests(createMockOpfsSahpoolEngine(dir).engine);
+		const databaseName = "opfs-journal-current";
+		await prepareOpfsBrowserRoomDatabase({ databaseName });
+		// Another facade keeps the shared database open.
+		const other = await createOpfsBrowserRoomLiveJournalStore({ databaseName });
+		const journal = await createOpfsBrowserRoomLiveJournalStore({ databaseName });
+		try {
+			const { objectId, anchorDigest, anchorBytes, signature, parametersBytes } = createLiveJournalMaterial();
+			await journal.installGenesis({
+				objectId,
+				exactCanonicalAnchorPreimageBytes: new Uint8Array(anchorBytes),
+				detachedAnchorSignature: new Uint8Array(signature),
+				exactCanonicalParametersCarrierBytes: new Uint8Array(parametersBytes),
+			});
+			const { readReplay } = journal as typeof journal & {
+				readReplay(input: unknown): Promise<{ isCurrent?(): boolean }>;
+			};
+			const replay = await readReplay({ scope: { objectId, anchorDigest, epoch: 0 }, firstLimit: 128 });
+			expect(replay.isCurrent?.()).toBe(true);
+			await journal.close();
+			expect(replay.isCurrent?.()).toBe(false);
+		} finally {
+			await journal.close();
+			await other.close();
+		}
+	});
+
+	// Recovery after a failed install saves the writer's accepted moves, then rebuilds from readiness and the first
+	// page read together (formal/prepared-replay-rebuild.qnt). That page must include the move just saved, and a
+	// journal written or closed after the read and before recovery consumes the page must be read again.
+	it.each(["unchanged", "written", "closed"] as const)(
+		"rebuilds from a page read after the save when an OPFS install fails, with the journal %s before its use",
+		async (journalState) => {
+			const dir = mkdtempSync(join(tmpdir(), "opfs-journal-rebuild-"));
+			tempDirs.push(dir);
+			const reads: string[] = [];
+			let afterReplay: (() => void) | undefined;
+			const writerRoom = opfsRoomIdentity("peer-1").directory;
+			const mock = createMockOpfsSahpoolEngine(dir, (sql, room) => {
+				if (room !== writerRoom || !sql.includes("FROM journal_scopes")) return;
+				const stack = stackHere();
+				const read = ["readReplay", "readPage"].find((name) => stack.includes(name)) ?? "other";
+				reads.push(read);
+				if (read !== "readReplay" || afterReplay === undefined) return;
+				// A microtask queued during the read runs before the consumer of its result.
+				queueMicrotask(afterReplay);
+				afterReplay = undefined;
+			});
+			setOpfsSqliteTestEngineForTests(mock.engine);
+			controlSaveTimer("scheduleWriteBehindFlush");
+			try {
+				const fixture = await readinessHoldRoom({
+					storageLayout: "room-database",
+					parameters: { authorSequenceBlocks: 1 } as never,
+					scheduledLull: false,
+				});
+				const host = createOpfsBrowserV3RoomDatabaseStorageHost({ roomRetention: true });
+				const creator = await fixture.open(0, { host: () => host });
+				let journal: Awaited<ReturnType<typeof host.openJournal>> | undefined;
+				const openJournal: typeof host.openJournal = async (name) => (journal = await host.openJournal(name));
+				const writer = await fixture.open(1, { host: () => ({ ...host, openJournal }) });
+				expect(opfsRoomIdentity(writer.name).directory).toBe(writerRoom);
+				linkSuccessorProtocol(creator, writer, { joinHandlersOnClose: true });
+				expect(await creator.room.sealEpoch()).toMatchObject({ ok: true });
+				await creator.room.adoptCreatorSuccessor();
+				const offer = await creator.room.exportCreatorSuccessor();
+				const peers = [creator.networkNode.peerId];
+				await expect(
+					writer.room.installCreatorSuccessor({
+						offer: { ...offer, exactCanonicalCommitQcBytes: Uint8Array.of(1) },
+						peers,
+					})
+				).rejects.toThrow(/signed adjacency/u);
+				await writer.room.issue({ action: "placeBlock", id: "between", kind: "stone", x: 1, y: 1 });
+				// Fill the journal's read cache before the save: the rebuild must not read the move's absence from it.
+				const session = await acquireOpfsRoomSession(writer.name);
+				const installed = session.runReadSync((db) =>
+					requireDefined(db.prepare("SELECT object_id, epoch, anchor_digest FROM journal_scopes").get())
+				);
+				const scope = {
+					objectId: String(installed.object_id),
+					epoch: Number(installed.epoch),
+					anchorDigest: String(installed.anchor_digest),
+				};
+				const before = await requireDefined(journal, "journal").readiness({ scope });
+				expect(before).toMatchObject({ ok: true, ready: true });
+				afterReplay = (): void => {
+					if (journalState === "written") session.runWriteSync(["journal"], () => undefined);
+					// Only the journal closes: the outbox recovery reads next still answers.
+					if (journalState === "closed") void requireDefined(journal, "journal").close();
+				};
+				reads.length = 0;
+				const retried = writer.room.installCreatorSuccessor({ offer, peers });
+				if (journalState === "closed") {
+					await expect(retried).rejects.toThrow(/recovery failed: journal-rejected/u);
+					expect(reads).toContain("readReplay");
+					expect(writer.room.authority()).not.toEqual(creator.room.authority());
+					return;
+				}
+				await retried;
+				session.releaseRef();
+				const replay = reads.indexOf("readReplay");
+				expect(replay).toBeGreaterThanOrEqual(0);
+				expect(reads[replay + 1] === "readPage").toBe(journalState === "written");
+				expect(writer.room.authority()).toEqual(creator.room.authority());
+				expect(writer.room.projection().blocks.map(({ id }) => id)).toEqual(["between"]);
+				await fixture.stop(writer);
+				const reopened = await fixture.open(1, { reopen: true, host: () => host });
+				expect(reopened.room.projection().blocks.map(({ id }) => id)).toEqual(["between"]);
+			} finally {
+				const failures = await closeFixtures();
+				if (journalState !== "closed") expect(failures).toEqual([]);
+			}
+		},
+		60_000
+	);
 
 	it("coalesces AHE staged-generation barrier into 1 strict COMMIT and eliminates no-op read COMMITs", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "opfs-w4-mi-batch-"));

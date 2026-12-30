@@ -14315,9 +14315,15 @@ type LiveJournalReplay = Readonly<{
 
 /** A journal store whose readiness and first page can be one durable operation (the durable worker's mirror). */
 type LiveJournalReplayReader = Readonly<{
-	readReplay?(
-		input: Readonly<{ scope: LiveJournalScope; firstLimit: number }>
-	): Promise<Readonly<{ readiness: LiveJournalReadinessResult; firstPage?: LiveJournalPageResult; limit?: number }>>;
+	readReplay?(input: Readonly<{ scope: LiveJournalScope; firstLimit: number }>): Promise<
+		Readonly<{
+			readiness: LiveJournalReadinessResult;
+			firstPage?: LiveJournalPageResult;
+			limit?: number;
+			/** Whether the store still answers the page as it was read; absent when the store cannot say. */
+			isCurrent?(): boolean;
+		}>
+	>;
 }>;
 
 /**
@@ -14325,9 +14331,10 @@ type LiveJournalReplayReader = Readonly<{
  * first page as the readiness's continuation in one durable operation: exactly the two calls placed adjacently. The
  * returned reader answers the FIRST page call with that page only when its arguments are exactly the shipped page's
  * (afterSequence null, the same limit, this readiness's scope and snapshot); every other call is the store's own.
- * Recovery can yield at a checkpoint before consuming that page. The detached page reports the snapshot observed
- * by readReplay, never new evidence of currency after the yield. Later pages and fresh replays check the store
- * again. A store without readReplay (such as IndexedDB) is read call by call.
+ * Recovery can yield at a checkpoint before consuming that page. A store that can tell (OPFS) reports whether its
+ * journal changed, closed or was poisoned since; then the first page is read again. The durable worker cannot: its
+ * page reports the snapshot observed by readReplay, never new evidence of currency after the yield. Later pages and
+ * fresh replays check the store again. A store without readReplay (such as IndexedDB) is read call by call.
  * @param journal - The journal store.
  * @param scope - The replayed scope.
  * @param firstLimit - The caller's first page limit when it reads min(firstLimit, rowCount) rows first.
@@ -14361,7 +14368,8 @@ async function readLiveJournalReplay(
 				input.afterSequence === null &&
 				input.limit === shippedLimit &&
 				input.snapshot === readiness.snapshot &&
-				sameLiveJournalScope(input.scope, scope)
+				sameLiveJournalScope(input.scope, scope) &&
+				(replay.isCurrent === undefined || replay.isCurrent())
 			)
 				return PromiseResolve(first);
 			return journal.readPage(input);
