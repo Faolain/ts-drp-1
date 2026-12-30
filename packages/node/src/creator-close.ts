@@ -174,6 +174,7 @@ import {
 	acquireCreatorIssuanceMaintenanceProof,
 	acquireCreatorLocalSessionWithdrawal,
 	acquireCreatorOrdinaryIssuanceMaintenanceProof,
+	advanceCreatorOrdinarySourceOverOwnSavesForSizing,
 	captureCreatorOrdinaryAcceptedResourceUpdateForSizing,
 	captureCreatorOrdinaryFinishingCapacityTemplate,
 	captureCreatorOrdinaryFinishingWindowLimitsForSizing,
@@ -197,6 +198,7 @@ import {
 	type CreatorOrdinaryIssuanceSourceMaterial,
 	creatorOrdinaryIssuanceSourceReadinessPrepared,
 	type CreatorOrdinaryIssuanceSuffixForSizing,
+	type CreatorOwnSavedRows,
 	type CreatorSnapshotRetirementReconstructionRequest,
 	type CreatorSpeculativeRecoveryPass,
 	evaluateCreatorOrdinaryFinishingCapacityTemplate,
@@ -661,7 +663,10 @@ export interface V3CreatorCloseRegistration {
 		exactCanonicalSuccessorProjectionBytes: Uint8Array,
 		settlement?: CreatorPostAdoptionSettlementSizing
 	): readonly CreatorPostAdoptionCensusSizing[];
-	installIssuanceMaintenanceConsumer(consumer: CreatorIssuanceMaintenanceConsumer): (() => void) | undefined;
+	installIssuanceMaintenanceConsumer(
+		consumer: CreatorIssuanceMaintenanceConsumer,
+		ownSavedRows?: (saved: CreatorOwnSavedRows) => void
+	): (() => void) | undefined;
 	abortSnapshotStage(): boolean;
 	/** This epoch's close failed after staging: hold ordinary admission (close-pending) until adoption. */
 	markInterruptedClose(): void;
@@ -5188,6 +5193,8 @@ export async function bindCreatorLiveClose(
 		// One immutable source token, never a cold proof, reader, paid book or
 		// per-operation observations. An unsupported template keeps exact sizing.
 		let ordinaryProofSource: CreatorOrdinaryIssuanceProofSource | undefined;
+		/** The proof source, once it was carried over saved own moves instead of being captured after them. */
+		let ownSavesCarriedSource: CreatorOrdinaryIssuanceProofSource | undefined;
 		let ordinaryTemplateReady = false;
 		// Decision row 130 (amends row 122): between the steps of a split lull the first ordinary quote
 		// runs the lull's readiness capture once, inside its own admitted job; every later quote in that
@@ -5331,21 +5338,34 @@ export async function bindCreatorLiveClose(
 									input.readOrdinaryApplicationResourceBound
 								);
 							let sourceUnavailable = false;
-							quote = await prepareCreatorIncrementalIssuanceMaintenanceQuote(
-								registration,
-								input,
-								unsignedBytes,
-								ordinaryProofSource,
-								receivedReceipt,
-								() => {
-									sourceUnavailable = true;
-									ordinaryProofSource = undefined;
-									ordinaryTemplateReady = false;
-								},
-								suffix
-							);
+							// Before facts were carried over own saves, this quote would have started from a fresh capture.
+							// So a carried source may only say yes: its "no" is asked again of a fresh capture, below.
+							const carried = ordinaryProofSource === ownSavesCarriedSource;
+							try {
+								quote = await prepareCreatorIncrementalIssuanceMaintenanceQuote(
+									registration,
+									input,
+									unsignedBytes,
+									ordinaryProofSource,
+									receivedReceipt,
+									() => {
+										sourceUnavailable = true;
+										ordinaryProofSource = undefined;
+										ordinaryTemplateReady = false;
+									},
+									suffix
+								);
+							} catch (primary) {
+								if (!carried || issuanceCapacityRefusalOf(primary) === undefined) throw primary;
+							}
+							if (quote === undefined && carried && !sourceUnavailable) {
+								sourceUnavailable = true;
+								ordinaryProofSource = undefined;
+								ordinaryTemplateReady = false;
+							}
 							// A genuine joined source mismatch (for example the first
-							// native issuer-control birth or a sequence-block reservation)
+							// native issuer-control birth or a sequence-block reservation), or
+							// a refusal by a source carried over own saves,
 							// needs fresh authenticated custody, not hypothetical future
 							// scenario construction. Re-prime and retry ONCE, preserving
 							// explicit readiness preparedness when the prior source had it.
@@ -8102,7 +8122,18 @@ export async function bindCreatorLiveClose(
 				throw primary;
 			}
 		}
-		const revokeMaintenanceConsumer = registration.installIssuanceMaintenanceConsumer(maintenanceConsumer);
+		const revokeMaintenanceConsumer = registration.installIssuanceMaintenanceConsumer(
+			maintenanceConsumer,
+			// The creator's own moves were saved: carry the proof source over them. A source it cannot carry stays as
+			// it was, behind the plane, so the next quote refuses it and captures it again.
+			(saved) => {
+				if (
+					ordinaryProofSource !== undefined &&
+					advanceCreatorOrdinarySourceOverOwnSavesForSizing(ordinaryProofSource, saved)
+				)
+					ownSavesCarriedSource = ordinaryProofSource;
+			}
+		);
 		if (revokeMaintenanceConsumer === undefined) {
 			await actor.stop();
 			runtimeReleaseOwners.delete(input.plane);

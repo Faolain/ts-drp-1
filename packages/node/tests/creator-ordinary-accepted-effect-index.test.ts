@@ -471,6 +471,8 @@ describe("original accepted-close numerical effect index", () => {
 				proofMaterialOwners,
 				reader,
 				sourceFacts,
+				// Owed only by facts that were carried over own saves; these are not.
+				runtimeWidths: { currentClose: 1_000_000 },
 				compareBytes,
 				closedRetirementEqual: (a: unknown, b: unknown) => equal(encodeCanonical(a), encodeCanonical(b)),
 				CREATOR_ORDINARY_PROOF_MAX_BYTES: 1_310_720,

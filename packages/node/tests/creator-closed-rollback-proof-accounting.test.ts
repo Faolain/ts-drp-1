@@ -68,6 +68,7 @@ import {
 	type issuanceUnsignedSuccessorFenceWidths,
 } from "../../issuance-store/src/retirement.js";
 import { openReceivedCertificate } from "../src/creator-adoption.js";
+import { issuanceCapacityRefusalOf } from "../src/creator-close.js";
 import { backgroundCheckpoint, createWorkCheckpoint } from "../src/internal/cooperative-work.js";
 import { creatorIssuanceUnionBytes } from "../src/internal/creator-capacity.js";
 import { encodeCreatorCloseMembership, openCreatorCloseMembership } from "../src/internal/creator-close-membership.js";
@@ -734,7 +735,7 @@ describe("ordinary prepared journal postimage DATA consumer controls", () => {
 		imageDigest: string;
 	};
 	type PendingJournalSeed = JournalSeed & {
-		pending: { row: LiveJournalAcceptedRow; imageDigest: string; controlBytes: Uint8Array };
+		pending: { rows: LiveJournalAcceptedRow[]; imageDigest: string; controlBytes: Uint8Array };
 	};
 	function fixture(
 		sql: boolean,
@@ -919,7 +920,11 @@ describe("ordinary prepared journal postimage DATA consumer controls", () => {
 		const present = observation(rows),
 			pending = {
 				...seed,
-				pending: { row, imageDigest: present.image.imageDigest, controlBytes: encodeJournalRetirementControl(control) },
+				pending: {
+					rows: [row],
+					imageDigest: present.image.imageDigest,
+					controlBytes: encodeJournalRetirementControl(control),
+				},
 			};
 		const run = execute<
 			(
@@ -21256,6 +21261,8 @@ describe("ordinary source prime joined lifecycle without future preparation", ()
 				initiallyMissing?: boolean;
 				initiallyReady?: boolean;
 				windowAdmission?: boolean;
+				/** The initial source was carried over the creator's own saves. */
+				carried?: boolean;
 			} = {}
 		): {
 			run(): Promise<QuoteResult>;
@@ -21330,12 +21337,14 @@ describe("ordinary source prime joined lifecycle without future preparation", ()
 					[
 						// The consumer's own diagnostics locals (which path sized the quote, whether it ran the capture between
 						// lull steps) and the lull's capture between steps, unarmed outside a lull (decision row 130).
-						'(async () => { let ordinaryProofSource = initialSource, ordinaryTemplateReady = initiallyReady, quote, quotePath = "cold", lullStep, lullStepCapture;',
+						'(async () => { let ordinaryProofSource = initialSource, ordinaryTemplateReady = initiallyReady, ownSavesCarriedSource = carriedSource, quote, quotePath = "cold", lullStep, lullStepCapture;',
 						consumer,
 						"return {quote, source: ordinaryProofSource, templateReady: ordinaryTemplateReady}; })();",
 					].join("\n"),
 					{
 						initialSource,
+						carriedSource: options.carried === true ? initialSource : undefined,
+						issuanceCapacityRefusalOf,
 						initiallyReady: options.initiallyReady ?? false,
 						ordinaryDomain: true,
 						suffix: undefined,
@@ -21490,6 +21499,28 @@ describe("ordinary source prime joined lifecycle without future preparation", ()
 				await expect(f.run()).rejects.toBe(primary);
 				expect(f.calls).toEqual({ prime: 1, incremental: initiallyMissing ? 0 : 1, warm: 0, cold: 0, charge: 0 });
 			}
+		});
+		it("asks a new source again when a source carried over own saves says no, once", async () => {
+			const refusal = new Error("creator closed rollback refusal: proof-budget-exceeded");
+			expect(issuanceCapacityRefusalOf(refusal), "a capacity refusal").toBeDefined();
+			for (const first of ["numerical", refusal] as const) {
+				const f = consumerFixture([first, "hit"], { carried: true, initiallyReady: true }),
+					result = await f.run();
+				expect(result.quote).toBe(f.quotes[1]);
+				expect(result.source).toBe(f.freshSource);
+				expect(result.templateReady).toBe(false);
+				expect(f.sources).toEqual([f.oldSource, f.freshSource]);
+				expect(f.calls).toEqual({ prime: 1, incremental: 2, warm: 0, cold: 0, charge: 0 });
+			}
+			// The new source is not a carried one: its own refusal is the answer.
+			const f = consumerFixture([refusal, refusal], { carried: true });
+			await expect(f.run()).rejects.toBe(refusal);
+			expect(f.calls).toEqual({ prime: 1, incremental: 2, warm: 0, cold: 0, charge: 0 });
+			// Any other failure of a carried source is still nobody's to retry.
+			const broken = new Error("store closed"),
+				g = consumerFixture([broken], { carried: true });
+			await expect(g.run()).rejects.toBe(broken);
+			expect(g.calls).toEqual({ prime: 0, incremental: 1, warm: 0, cold: 0, charge: 0 });
 		});
 		it("propagates exact fallback charge failure without refreshing or reusing a previous book", async () => {
 			const primary = new Error("exact charge refusal"),

@@ -1022,7 +1022,8 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 				readonly imageDigest: string;
 				readonly controlBytes: Uint8Array | null;
 			}>;
-			readonly includeNativeImage?: boolean;
+			/** `best-effort`: when the image cannot be made (past its limits, say), the rows are saved without it. */
+			readonly includeNativeImage?: true | "best-effort";
 		}>
 	):
 		| Readonly<{
@@ -1109,13 +1110,18 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 		if (controlRec !== null) {
 			nextCtrlBytes = advanceJournalControlOnMutation(db, controlRec.control);
 		}
-		const wantImage = input.includeNativeImage === true || input.expectedNativeImage !== undefined;
-		const journalNativeImage = wantImage
-			? Object.freeze({
+		let journalNativeImage: Readonly<{ imageDigest: string; controlBytes: Uint8Array | null }> | undefined;
+		if (input.includeNativeImage !== undefined || input.expectedNativeImage !== undefined) {
+			try {
+				journalNativeImage = Object.freeze({
 					imageDigest: captureOpfsJournalRetirementImage(db, input.scope.objectId).imageDigest,
 					controlBytes: nextCtrlBytes,
-				})
-			: undefined;
+				});
+			} catch (error) {
+				// Only the commit decides whether a best-effort caller's rows are saved.
+				if (input.includeNativeImage !== "best-effort" || input.expectedNativeImage !== undefined) throw error;
+			}
+		}
 		return Object.freeze({
 			ok: true,
 			journalRows: Object.freeze(inserted),
@@ -1794,7 +1800,7 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 				...(captured.value.expectedNativeImage === undefined
 					? {}
 					: { expectedNativeImage: captured.value.expectedNativeImage }),
-				...(input.includeNativeImage === true ? { includeNativeImage: true } : {}),
+				...(input.includeNativeImage === true ? { includeNativeImage: "best-effort" as const } : {}),
 			});
 			if (!res.ok) throw new Error(`LIVE_JOURNAL_APPEND_FAILED:${res.kind}`);
 			return Object.freeze({

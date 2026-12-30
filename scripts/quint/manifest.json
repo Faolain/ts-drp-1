@@ -11382,6 +11382,71 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/creator-own-saves-capacity-facts.qnt",
+			"modules": [
+				{
+					"main": "creatorOwnSavesCapacityFacts",
+					"step": "step",
+					"tests": [
+						"fixSavesCostNoCaptureTest",
+						"fixFailedSaveCapturesOnceTest",
+						"fixForeignRowBeforeSaveCapturesTest",
+						"fixSealCapturesTest",
+						"dropOnSaveCapturesTest",
+						"versionOnlyMissesTheSaveTest",
+						"keepOnFailureCountsTwiceTest",
+						"trustPostimageMissesForeignRowTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initDropOnSave",
+							"invariants": [
+								"savesCostNoCapture"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initVersionOnly",
+							"invariants": [
+								"quoteSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepOnFailure",
+							"invariants": [
+								"quoteSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initTrustPostimage",
+							"invariants": [
+								"quoteSound"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/creator-ordinary-quote-state.qnt",
 			"modules": [
 				{
