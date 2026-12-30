@@ -209,6 +209,7 @@ import {
 	type V3SourceAbandonmentRequest,
 	type V3TerminalMigrationSource,
 	type V3UnresolvedAcceptedWork,
+	type V3WriteBehindUnsavedListener,
 	withV3TerminalMigrationTargetFloor,
 } from "@ts-drp/node/v3-live";
 import {
@@ -1126,6 +1127,14 @@ export interface CreateV3RoomSessionInput<Projection extends V3RoomProjectionAut
 	 * Writer offers it again; a rollover policy may seal sooner (examples/v3-room rollover `refused`).
 	 */
 	onIngressCapacityRefusal?(reason: string): void;
+	/**
+	 * Moves the room signed in memory could not be saved on this device, for a reason the room does not retry: it
+	 * admits nothing more until it is opened again (V3RoomMovesUnsaved). Called once per move, also in a room this
+	 * one moved to, and while `close()` runs, which rejects by itself when its final save fails. A full device that
+	 * the room retries by itself is `onHistoryStorage` instead. Observation only: a throwing or rejecting hook is
+	 * ignored.
+	 */
+	onMovesUnsaved?(failure: V3RoomMovesUnsaved): void | Promise<void>;
 	onMigrationTarget?(session: V3RoomSession<Projection>, objectId: string, source: V3RoomMigrationSource): void;
 	/**
 	 * Observation only: typed diagnostics of paths the room is not expected to reach
@@ -2635,6 +2644,34 @@ export class V3RoomHandBackRefused extends TypeError {
 		super(`v3 room issue failed: ${kind}: ${detail}`);
 		this.name = "V3RoomHandBackRefused";
 		this.reason = lastingLocalRefusal(kind, detail);
+	}
+}
+
+/**
+ * Reported through `onMovesUnsaved` (never thrown): moves the room accepted and signed in memory, and may have sent,
+ * that this device then could not save. They may be missing once the room is opened again, unless another member
+ * received them.
+ */
+export class V3RoomMovesUnsaved extends Error {
+	/**
+	 * @param operations - The affected moves, in issue order.
+	 * @param epoch - The epoch they were issued in.
+	 * @param reason - Whether this device's storage is full, or saving failed for another reason.
+	 * @param options - The store's failure as `cause`.
+	 */
+	constructor(
+		readonly operations: readonly Readonly<Record<string, unknown>>[],
+		readonly epoch: number,
+		readonly reason: "device-storage" | "save-failed",
+		options?: ErrorOptions
+	) {
+		super(
+			reason === "device-storage"
+				? "this device has no storage left; recent moves could not be saved"
+				: "recent moves could not be saved on this device",
+			options
+		);
+		this.name = "V3RoomMovesUnsaved";
 	}
 }
 
@@ -7487,10 +7524,34 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		installSuccessorProjectionBase(plane, authority);
 		return path === "adopt" ? timedStage("adopt.projection", replaySuccessorProjection) : replaySuccessorProjection();
 	};
+	const reportMovesUnsaved: V3WriteBehindUnsavedListener = (error, commits) => {
+		const { onMovesUnsaved } = input;
+		if (onMovesUnsaved === undefined) return;
+		let epoch = 0;
+		const operations: Readonly<Record<string, unknown>>[] = [];
+		for (const { envelope } of commits) {
+			// The projection refused it, and so did its issue().
+			if (acceptedOperationRows.get(hex(envelope.digest)) === null) continue;
+			const vertex = decodeCanonical(envelope.canonicalPreimageBytes) as V3RoomAcceptedVertex;
+			epoch = vertex.epoch;
+			for (const { operation } of acceptedOperationsForVertex(input.application, {
+				...vertex,
+				digest: envelope.digest,
+			}) ?? [])
+				operations.push(operation);
+		}
+		const reason = storageFullReason(error) === "device-storage" ? "device-storage" : "save-failed";
+		if (operations.length === 0) return;
+		const failure = new V3RoomMovesUnsaved(Object.freeze(operations), epoch, reason, { cause: error });
+		void (async (): Promise<void> => onMovesUnsaved(failure))().catch(() => undefined);
+	};
 	const bindPlaneWriteBehind = (plane: RoomPlaneHandle): void => {
 		const actions = input.application.writeBehindOperationActions;
 		if (actions !== undefined && actions.length > 0)
-			bindV3PlaneWriteBehindPolicy(plane, actions, { onStorage: reportWriteBehindStorage });
+			bindV3PlaneWriteBehindPolicy(plane, actions, {
+				onStorage: reportWriteBehindStorage,
+				onUnsaved: reportMovesUnsaved,
+			});
 	};
 	const admittedSink = async ({
 		vertex,

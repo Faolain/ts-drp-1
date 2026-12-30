@@ -3596,6 +3596,9 @@ type V3RetainedReplayReadPhase =
 			source?: Parameters<V3CreatorCloseRegistration["terminalize"]>[0];
 	  };
 
+/** Receives a lasting save failure with the signed moves, already returned to their callers, that it left unsaved. */
+export type V3WriteBehindUnsavedListener = (error: unknown, commits: readonly DurableIssueCommit[]) => void;
+
 interface V3PlaneRegistration {
 	readonly receiveOnly: boolean;
 	/** SB4 (Owner #35): host-local write-behind actions, active ONLY when room parameter authorSequenceBlocks === 1 (or activated at epoch boundary in SB9). */
@@ -3619,6 +3622,9 @@ interface V3PlaneRegistration {
 	writeBehindFlushInFlight?: Promise<void>;
 	writeBehindInFlightCount?: number;
 	onWriteBehindStorage?(full: boolean): void;
+	onWriteBehindUnsaved?: V3WriteBehindUnsavedListener;
+	/** A lasting save failure, and the author sequence through which its moves were reported. */
+	writeBehindFailure?: Readonly<{ readonly error: unknown; readonly reportedThrough: number }>;
 	writeBehindRetryMs?: number;
 	/** Track 51 (f): the exact copies (preimage digest and signature) whose authentication this plane
 	 * refused, with the refusal. A pure function of the plane's immutable payload and authorization and
@@ -23591,6 +23597,35 @@ async function appendWriteBehindJournalRows(
 	return ObjectFreeze({ rows: ObjectFreeze(out) });
 }
 
+/**
+ * Reports the returned moves that a lasting save failure leaves unsaved, each once. Observation only: the halt is
+ * the caller's, and a failing listener changes neither it nor the save.
+ * @param registration - The plane whose save failed.
+ * @param error - The save failure.
+ * @param rows - The unsaved moves, when they are no longer in the plane's own list.
+ */
+function reportUnsavedWriteBehind(
+	registration: V3PlaneRegistration,
+	error: unknown,
+	rows: NonNullable<V3PlaneRegistration["writeBehindUnsaved"]> = registration.writeBehindUnsaved ?? []
+): void {
+	const reportedThrough = registration.writeBehindFailure?.reportedThrough ?? -1;
+	const unreported = rows.filter(({ authorSequence }) => authorSequence > reportedThrough);
+	registration.writeBehindFailure = ObjectFreeze({
+		error,
+		reportedThrough: unreported.at(-1)?.authorSequence ?? reportedThrough,
+	});
+	if (unreported.length === 0) return;
+	try {
+		registration.onWriteBehindUnsaved?.(
+			error,
+			unreported.map(({ commit }) => commit)
+		);
+	} catch {
+		// A listener cannot change the result of a save.
+	}
+}
+
 function startWriteBehindFlushRun(registration: V3PlaneRegistration, maxChunkRows: number): Promise<void> | undefined {
 	if (registration.writeBehindFlushInFlight !== undefined) return registration.writeBehindFlushInFlight;
 	const unsaved = registration.writeBehindUnsaved;
@@ -23653,9 +23688,15 @@ function startWriteBehindFlushRun(registration: V3PlaneRegistration, maxChunkRow
 			// the atomic transaction, with the same signed rows and publication state.
 			if (registration.operationAdmissionHalted !== true && coordinator !== undefined && isStorageFullError(error)) {
 				registration.operationAdmissionHalted = "write-behind-quota";
+				// The retry reports these moves if another failure makes the halt lasting first.
+				registration.writeBehindFailure = ObjectFreeze({
+					error,
+					reportedThrough: registration.writeBehindFailure?.reportedThrough ?? -1,
+				});
 				registration.onWriteBehindStorage?.(true);
 			} else {
 				registration.operationAdmissionHalted = true;
+				reportUnsavedWriteBehind(registration, error);
 			}
 			throw error;
 		} finally {
@@ -23673,6 +23714,7 @@ function startWriteBehindFlushRun(registration: V3PlaneRegistration, maxChunkRow
 					scheduleWriteBehindFlush(registration, delay);
 				} else {
 					registration.writeBehindRetryMs = undefined;
+					registration.writeBehindFailure = undefined;
 					// A rollback may invalidate the store's in-memory reservation. Let the
 					// next issue inspect it and close any abandoned tail with an author gap.
 					registration.writeBehindBlockCursor = undefined;
@@ -23722,7 +23764,13 @@ function scheduleWriteBehindHalfFlush(registration: V3PlaneRegistration): void {
 	if (!registration.active || registration.writeBehindFlushInFlight !== undefined) return;
 	if ((registration.writeBehindUnsaved?.length ?? 0) < WRITE_BEHIND_HALF_FLUSH_THRESHOLD) return;
 	const trigger = (): void => {
-		if (registration.operationAdmissionHalted) return;
+		if (registration.operationAdmissionHalted) {
+			// No save follows a lasting failure here: report a move that was still being issued when it happened.
+			const failure = registration.writeBehindFailure;
+			if (registration.operationAdmissionHalted === true && failure !== undefined)
+				reportUnsavedWriteBehind(registration, failure.error);
+			return;
+		}
 		if (!registration.active || registration.writeBehindFlushInFlight !== undefined) return;
 		if ((registration.writeBehindUnsaved?.length ?? 0) < WRITE_BEHIND_HALF_FLUSH_THRESHOLD) return;
 		void startWriteBehindFlushRun(registration, WRITE_BEHIND_HALF_FLUSH_THRESHOLD)?.catch(() => undefined);
@@ -23752,7 +23800,13 @@ function scheduleWriteBehindFlush(registration: V3PlaneRegistration, quotaRetryM
 	}
 	const trigger = (): void => {
 		if (!registration.active) return;
-		if (quotaRetryMs !== undefined && registration.operationAdmissionHalted !== "write-behind-quota") return;
+		if (quotaRetryMs !== undefined && registration.operationAdmissionHalted !== "write-behind-quota") {
+			// Another failure made the halt lasting, so this retry no longer runs.
+			const failure = registration.writeBehindFailure;
+			if (registration.operationAdmissionHalted === true && failure !== undefined)
+				reportUnsavedWriteBehind(registration, failure.error);
+			return;
+		}
 		void flushWriteBehindPrefix(registration).catch(() => undefined);
 	};
 	const idleTimer = setTimeout(trigger, quotaRetryMs ?? WRITE_BEHIND_IDLE_FLUSH_MS);
@@ -24118,12 +24172,17 @@ export async function recoverV3PlaneSequenceBlockGap(
  * installed successor cut activated `authorSequenceBlocks === 1` at an epoch boundary.
  * @param handle - Exact live plane handle.
  * @param actions - Validated write-behind action names.
- * @param options - Epoch-boundary activation and notification when saving pauses or resumes.
+ * @param options - Epoch-boundary activation, notification when saving pauses or resumes, and notification of the
+ * returned moves that a lasting save failure leaves unsaved.
  */
 export function bindV3PlaneWriteBehindPolicy(
 	handle: V3PlaneHandle,
 	actions: readonly string[],
-	options?: Readonly<{ epochActivated?: boolean; onStorage?(full: boolean): void }>
+	options?: Readonly<{
+		epochActivated?: boolean;
+		onStorage?(full: boolean): void;
+		onUnsaved?: V3WriteBehindUnsavedListener;
+	}>
 ): void {
 	const registration = v3HandleRegistrations.get(handle);
 	if (registration === undefined) return;
@@ -24135,6 +24194,7 @@ export function bindV3PlaneWriteBehindPolicy(
 	}
 	registration.writeBehindActions = new Set(actions);
 	registration.onWriteBehindStorage = options?.onStorage;
+	registration.onWriteBehindUnsaved = options?.onUnsaved;
 }
 
 /**
@@ -24526,8 +24586,12 @@ async function issueOneVertex(
 				// Important action inside active block (SB4): flush ALL unsaved normal prefix + commit own row
 				// atomically BEFORE sending (`importantDurable` + `importantPrefix`).
 				clearWriteBehindTimers(registration);
-				if (registration.writeBehindFlushInFlight !== undefined) {
+				try {
 					await registration.writeBehindFlushInFlight;
+				} catch (flushError) {
+					// The refusal of this signed move ends the retry of a full device too.
+					reportUnsavedWriteBehind(registration, flushError);
+					throw flushError;
 				}
 				const prefixRows = registration.writeBehindUnsaved?.splice(0) ?? [];
 				const allCommits = [...prefixRows.map((entry) => entry.commit), signedCommit];
@@ -24571,15 +24635,22 @@ async function issueOneVertex(
 						if (prefixRows.length > 0) {
 							registration.writeBehindUnsaved?.unshift(...prefixRows);
 						}
+						// This move's caller gets the refusal; the earlier moves already returned.
+						reportUnsavedWriteBehind(registration, commitError);
 						throw commitError;
 					}
 				} else {
-					await sequenceBlocks.flushIssued({
-						commits: allCommits,
-						publishState: "pending",
-						scope,
-					});
-					journaled = await appendWriteBehindJournalRows(registration, allJournalRows);
+					try {
+						await sequenceBlocks.flushIssued({
+							commits: allCommits,
+							publishState: "pending",
+							scope,
+						});
+						journaled = await appendWriteBehindJournalRows(registration, allJournalRows);
+					} catch (commitError) {
+						reportUnsavedWriteBehind(registration, commitError, prefixRows);
+						throw commitError;
+					}
 				}
 				ordinaryRuntimeCapacityGeometry.delete(registration);
 				const ownJournalRow = journaled.rows[journaled.rows.length - 1];
@@ -38984,6 +39055,8 @@ export async function deactivateV3LivePlaneJoined(handle: V3PlaneHandle): Promis
 		try {
 			await flushWriteBehindPrefix(registration);
 		} catch (error) {
+			// No retry follows a close, so a full device's moves are reported here too.
+			reportUnsavedWriteBehind(registration, error);
 			// These signed rows may only exist in memory. Report the failed save
 			// after releasing every owner, without passing native details to callers.
 			const message = "v3 room could not confirm the final save";
