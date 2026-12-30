@@ -4,6 +4,7 @@ import type { CanonicalResourceFootprint } from "@ts-drp/canonical/resource";
 import { decodeEntityDeltaBatch, encodeEntityDeltaBatch, type EphemeralChannel } from "@ts-drp/ephemeral";
 import {
 	createV3RoomCreatorInviteMaterial,
+	createV3RoomMoveProblems,
 	createV3RoomRolloverPolicy,
 	createV3RoomSession,
 	emptyHostMigrationState,
@@ -19,6 +20,7 @@ import {
 	type V3RoomMigrationActivationReceipt,
 	type V3RoomMigrationProjection,
 	type V3RoomMigrationRehearsalReceipt,
+	type V3RoomMoveProblem,
 	type V3RoomProjectionFoldInput,
 	type V3RoomProjectionInput,
 	type V3RoomRolloverHooks,
@@ -296,6 +298,8 @@ export interface ZoneSnapshot {
 	readonly localAuthor: string;
 	readonly localPeerId: string;
 	readonly localRoles: readonly string[];
+	/** Own placements that wait long, or were refused for good after they returned. */
+	readonly moveProblems: readonly V3RoomMoveProblem[];
 	/** The trades the zone still keeps (its latest GRID_ZONE_TRADES_KEPT), not every trade ever made. */
 	readonly outcomeCount: number;
 	readonly outcomeContext: OutcomeContext | null;
@@ -583,6 +587,7 @@ export function createV3ZoneApi(
 		for (const served of sourceDeliveries) served.close();
 		sourceDeliveries.clear();
 	};
+	const moveProblems = createV3RoomMoveProblems(() => emit());
 	const clearAoiProjection = (): void => {
 		for (const state of aoiReceivers.values()) clearTimeout(state.expiryTimer);
 		aoiPopulations.clear();
@@ -619,6 +624,7 @@ export function createV3ZoneApi(
 		tradeIntent = undefined;
 		recoveredTradeIntent = false;
 		fabricTrials.clear();
+		moveProblems.clear();
 	};
 	const latchedAclViewFor = (
 		selected: V3RoomSession<ZoneProjection> | undefined
@@ -790,6 +796,7 @@ export function createV3ZoneApi(
 			localAuthor,
 			localPeerId,
 			localRoles: aclView.localRoles,
+			moveProblems: moveProblems.list(),
 			outcomeCount: projection.outcomes.length,
 			outcomeContext,
 			ready: isReady(),
@@ -1016,11 +1023,13 @@ export function createV3ZoneApi(
 								);
 						},
 						// A given-back placement the room refused again for good (its state limit or admission policy).
-						onDeclined: (declined) =>
+						onDeclined: (declined) => {
 							console.warn(
 								`v3 zone: a placement that did not reach the host was dropped: ${declined.message}`,
 								declined.operation
-							),
+							);
+							moveProblems.declined(declined);
+						},
 						onError: (error) => console.warn("v3 zone rollover failed; it is retried", error),
 					},
 				});
@@ -1658,14 +1667,14 @@ export function createV3ZoneApi(
 				throw new TypeError("v3 zone block is invalid");
 			}
 			// A placement refused at the epoch's capacity is offered again after the next rollover.
-			await (rollover ?? selected).issue(
-				Object.freeze({ action: "placeBlock", id: input.id, kind: input.kind, x: input.x, y: input.y })
-			);
+			const operation = Object.freeze({ action: "placeBlock", id: input.id, kind: input.kind, x: input.x, y: input.y });
+			await moveProblems.watch(operation, (rollover ?? selected).issue(operation));
 		},
 		async placeCell(input: ZoneCell): Promise<void> {
 			const selected = room;
 			if (selected === undefined) throw new TypeError("v3 zone is not open");
-			await (rollover ?? selected).issue(zoneCellPlacement(input));
+			const operation = zoneCellPlacement(input);
+			await moveProblems.watch(operation, (rollover ?? selected).issue(operation));
 		},
 		prepareTradeIntent(input): Promise<PreparedTradeIntent> {
 			const selected = room;

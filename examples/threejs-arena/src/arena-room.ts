@@ -14,6 +14,7 @@ import type { EphemeralChannelOptions, EphemeralStats } from "@ts-drp/ephemeral"
 import {
 	createV3RoomCreatorInviteMaterial,
 	createV3RoomEphemeralManager,
+	createV3RoomMoveProblems,
 	createV3RoomRolloverPolicy,
 	createV3RoomSession,
 	emptyHostMigrationState,
@@ -25,6 +26,7 @@ import {
 	type V3RoomEphemeralManager,
 	type V3RoomHeadAuthority,
 	type V3RoomHostMigrationController,
+	type V3RoomMoveProblem,
 	type V3RoomRolloverPolicy,
 	type V3RoomSession,
 	type V3RoomSuccessorDelivery,
@@ -119,10 +121,14 @@ export interface ArenaSnapshot {
 	readonly lastIssueMs: number | null;
 	readonly localAuthor: string;
 	readonly localPeerId: string;
+	/** Own placements that wait long, or that were refused for good or not saved after they returned. */
+	readonly moveProblems: readonly V3RoomMoveProblem[];
 	readonly ready: boolean;
 	readonly role: "creator" | "member" | "idle";
 	readonly rollovers: number;
 	readonly rolloverStatus: string;
+	/** This device has no storage left; the room retries its saves by itself. */
+	readonly storageFull: boolean;
 	readonly roster: readonly Readonly<{ readonly author: string; readonly order: number; readonly peerId: string }>[];
 }
 
@@ -232,6 +238,8 @@ export function createArenaRoom(
 		onError: (error) => console.warn("Arena ephemeral manager error", error),
 	});
 
+	const moveProblems = createV3RoomMoveProblems(() => emit());
+
 	const installProjection = (value: ArenaProjection): void => {
 		projection = value;
 		acceptedOperationDigest = digest("ts-drp/threejs-arena-accepted/v1", encodeCanonical(value.acceptedDigests));
@@ -281,10 +289,12 @@ export function createArenaRoom(
 			lastIssueMs,
 			localAuthor,
 			localPeerId,
+			moveProblems: moveProblems.list(),
 			ready: room !== undefined,
 			role,
 			rollovers,
 			rolloverStatus,
+			storageFull: room?.historyStorage?.().state === "full",
 			roster: projection.roster,
 		});
 	};
@@ -304,6 +314,7 @@ export function createArenaRoom(
 		rolloverStatus = "ready";
 		lastIssueMs = null;
 		issueCount = 0;
+		moveProblems.clear();
 	};
 
 	const performOpen = async (
@@ -385,7 +396,10 @@ export function createArenaRoom(
 					rolloverStatus = status.state;
 					emit();
 				},
-				onDeclined: (declined) => console.warn("Arena placement declined:", declined.message),
+				onDeclined: (declined) => {
+					console.warn("Arena placement declined:", declined.message);
+					moveProblems.declined(declined);
+				},
 				onError: (error) => console.warn("Arena rollover failed; retrying", error),
 			});
 
@@ -439,6 +453,10 @@ export function createArenaRoom(
 				objectId: selectedArenaId,
 				onAcceptedVertex: (vertex) => policy.observe(vertex),
 				onIngressCapacityRefusal: (reason) => policy.refused(reason),
+				onMovesUnsaved: (failure) => {
+					console.error("Arena placements could not be saved", failure);
+					moveProblems.unsaved(failure);
+				},
 				onProjection: (value) => {
 					installProjection(value);
 					const selected = room;
@@ -469,6 +487,7 @@ export function createArenaRoom(
 			currentEpoch = opened.authority()?.epoch ?? 0;
 			policy.bind(opened);
 			delivery.bind(opened);
+			opened.onHistoryStorage?.(() => emit());
 			ephemeralManager.openEphemeralChannel(opened);
 			stopRoomAdopted = opened.onAdopted?.((adopted) => {
 				recordEpochTransition(adopted.epoch);
@@ -576,7 +595,7 @@ export function createArenaRoom(
 			if (selected === undefined || closeRequested) throw new TypeError("arena room is not open");
 			const operation = arenaCellPlacement(input);
 			const start = performance.now();
-			await (rollover ?? selected).issue(operation);
+			await moveProblems.watch(operation, (rollover ?? selected).issue(operation));
 			const issueMs = Math.round((performance.now() - start) * 100) / 100;
 			lastIssueMs = issueMs;
 			issueCount += 1;

@@ -16,6 +16,7 @@ import type { EphemeralChannelOptions, EphemeralStats } from "@ts-drp/ephemeral"
 import {
 	createV3RoomCreatorInviteMaterial,
 	createV3RoomEphemeralManager,
+	createV3RoomMoveProblems,
 	createV3RoomRolloverPolicy,
 	createV3RoomSession,
 	emptyHostMigrationState,
@@ -29,6 +30,7 @@ import {
 	type V3RoomHeadAuthority,
 	type V3RoomHostMigrationController,
 	type V3RoomMigrationProjection,
+	type V3RoomMoveProblem,
 	type V3RoomProjectionFoldInput,
 	type V3RoomProjectionInput,
 	type V3RoomRolloverPolicy,
@@ -189,6 +191,8 @@ export interface RichTextRoomSnapshot {
 	readonly localAuthor: string;
 	readonly authorSeqFloor: number;
 	readonly localPeerId: string;
+	/** Own edits that wait long, or that were refused for good or not saved after they returned. */
+	readonly moveProblems: readonly V3RoomMoveProblem[];
 	readonly ready: boolean;
 	readonly role: "creator" | "member" | "idle";
 	readonly rollovers: number;
@@ -537,6 +541,7 @@ export function createRichTextRoom(
 			localAuthor,
 			authorSeqFloor,
 			localPeerId,
+			moveProblems: moveProblems.list(),
 			ready: room !== undefined,
 			role,
 			rollovers,
@@ -554,6 +559,8 @@ export function createRichTextRoom(
 	const emit = (): void => {
 		onSnapshot(snapshot());
 	};
+
+	const moveProblems = createV3RoomMoveProblems(() => emit());
 
 	const resetState = (): void => {
 		pendingArchives.clear();
@@ -574,6 +581,7 @@ export function createRichTextRoom(
 		authorSeqFloor = 0;
 		nextAuthorSeq = 0;
 		lastTombstonesBeforeCompaction = null;
+		moveProblems.clear();
 	};
 
 	const performOpen = async (
@@ -660,7 +668,10 @@ export function createRichTextRoom(
 					rolloverStatus = status.state;
 					emit();
 				},
-				onDeclined: (declined) => console.warn("Rich-text edit declined:", declined.message),
+				onDeclined: (declined) => {
+					console.warn("Rich-text edit declined:", declined.message);
+					moveProblems.declined(declined);
+				},
 				onError: (error) => console.warn("Rich-text rollover failed; retrying", error),
 			});
 
@@ -703,6 +714,10 @@ export function createRichTextRoom(
 				objectId: selectedDocId,
 				onAcceptedVertex: (vertex) => policy.observe(vertex),
 				onIngressCapacityRefusal: (reason) => policy.refused(reason),
+				onMovesUnsaved: (failure) => {
+					console.error("Rich-text edits could not be saved", failure);
+					moveProblems.unsaved(failure);
+				},
 				onProjection: (value) => {
 					installProjection(value);
 					const selected = room;
@@ -903,7 +918,8 @@ export function createRichTextRoom(
 			edit: RichTextLocalEditInput
 		): Promise<Readonly<{ readonly issueMs: number; readonly opCount: number }>> {
 			if (manualRolloverInFlight !== undefined) {
-				await manualRolloverInFlight.catch(() => undefined);
+				const op = edit.kind === "precomputedOps" ? edit.ops[0] : { ...edit, action: edit.kind };
+				await moveProblems.watch({ action: "rtEdit", op }, manualRolloverInFlight).catch(() => undefined);
 			}
 			const selected = room;
 			if (selected === undefined || closeRequested) throw new TypeError("richtext room is not open");
@@ -999,7 +1015,8 @@ export function createRichTextRoom(
 				if (op.action === "addMark" || op.action === "removeMark") hasMarkToggle = true;
 				localEditCounter += 1;
 				const id = `${localAuthor.slice(0, 12)}:e${currentEpoch}:${sessionNonce}:${localEditCounter}`;
-				await (rollover ?? selected).issue(Object.freeze({ action: "rtEdit", id, op }));
+				const operation = Object.freeze({ action: "rtEdit", id, op });
+				await moveProblems.watch(operation, (rollover ?? selected).issue(operation));
 				void hostMigration?.recordOperation({
 					key: `rt:head:${localAuthor.slice(0, 12)}`,
 					type: "set",

@@ -7,7 +7,12 @@
  * - Exposes live Phase 7a/7c Version History & Cryptographic Key Erasure panel
  * - Publishes clean `window.__richtextDebug` test hook for real-browser Playwright E2E
  */
-import { type HostMigrationState, showV3RoomNoDirectConnectionNotice } from "@ts-drp/example-v3-room";
+import {
+	type HostMigrationState,
+	isUnsavedV3RoomMove,
+	mountV3RoomMoveNotice,
+	showV3RoomNoDirectConnectionNotice,
+} from "@ts-drp/example-v3-room";
 import type { RoomWorkerEphemeralFrame, RoomWorkerEphemeralPublishInput } from "@ts-drp/room-worker";
 
 import { codeMirrorSurface, prosemirrorSurface } from "./native-editors";
@@ -40,6 +45,19 @@ const V4_FIXED_HEADER_BYTES = 34;
 /** The number of the sender's start: 49 bits as a varint. */
 const V4_START_BYTES = 7;
 const pageDescriptor = createV3RichTextDescriptor("");
+/** The characters of an inserted text that a notice quotes. */
+const QUOTED_TEXT = 40;
+
+function describeEdit(edit: unknown): string {
+	const op = (edit ?? {}) as Readonly<{ action?: unknown; text?: unknown; insert?: Readonly<{ text?: unknown }> }>;
+	const text = op.text ?? op.insert?.text;
+	if (typeof text === "string" && text.length > 0) {
+		const characters = [...text];
+		return `"${characters.slice(0, QUOTED_TEXT).join("")}${characters.length > QUOTED_TEXT ? "..." : ""}"`;
+	}
+	if (op.action === "addMark" || op.action === "removeMark") return "a formatting change";
+	return op.action === "delete" || op.action === "replaceRange" ? "a deletion" : "an edit";
+}
 
 export interface RichTextTransportBridge {
 	readonly mode: "worker" | "main-thread";
@@ -237,6 +255,10 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	const hmFailoverBadge = requiredEl<HTMLSpanElement>("hmFailoverBadge");
 
 	const storageNotice = requiredEl<HTMLDivElement>("storageNotice");
+	const showMoveProblems = mountV3RoomMoveNotice(requiredEl<HTMLDivElement>("moveNotice"), {
+		describe: ({ op }) => describeEdit(op),
+		whenUnsaved: "Copy your text and the room invite, then reload the page and join again.",
+	});
 	const readOnlyNotice = requiredEl<HTMLDivElement>("readOnlyNotice");
 	const archiveRootValue = requiredEl<HTMLSpanElement>("archiveRootValue");
 	const archiveListEl = requiredEl<HTMLDivElement>("archiveList");
@@ -245,8 +267,12 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	const markButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-mark-type]"));
 
 	let currentSnap = bridge.snapshot();
+	const unsaved = (): boolean => currentSnap.moveProblems.some(isUnsavedV3RoomMove);
 	const writable = (): boolean =>
-		currentSnap.ready && currentSnap.hostMigration.readOnlyNotice === null && currentSnap.storageNotice === null;
+		currentSnap.ready &&
+		currentSnap.hostMigration.readOnlyNotice === null &&
+		currentSnap.storageNotice === null &&
+		!unsaved();
 	let latestNetwork: RichTextWorkerNetwork = {
 		peerId: currentSnap.localPeerId,
 		peers: [],
@@ -585,7 +611,9 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	const renderHud = (): void => {
 		roleBadge.textContent = currentSnap.role.toUpperCase();
 		storageBadge.textContent = currentSnap.storageBackend;
-		storageNotice.hidden = currentSnap.storageNotice === null;
+		showMoveProblems(currentSnap.moveProblems);
+		// A failed save is final for this visit: do not also promise a retry.
+		storageNotice.hidden = currentSnap.storageNotice === null || unsaved();
 		storageNotice.textContent = currentSnap.storageNotice ?? "";
 		peerIdValue.textContent = shortId(currentSnap.localPeerId);
 		peersCountValue.textContent = `${currentSnap.connectedRoomPeers.length} room / ${latestNetwork.peers.length} net`;
