@@ -18,6 +18,8 @@
  * (one unsharded run, or every shard of one sharded run):
  * `node scripts/vitest-shard-sequencer.mjs weights <checkout-root-of-that-run> <vitest-json-report>...`.
  * `node scripts/vitest-shard-sequencer.mjs long-files` prints the long files as a JSON array (the workflow matrix).
+ * `node scripts/vitest-shard-sequencer.mjs stale <checkout-root-of-that-run> <vitest-json-report>...` prints a GitHub
+ * warning for each file that took far longer than its weight. The coverage job runs it; it never fails a build.
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -154,13 +156,12 @@ export class DurationShardSequencer {
 }
 
 /**
- * Rewrites the measured seconds of the weights table from the Vitest JSON reports (`--reporter=json`) of one complete
- * run, keeping its long files. A file reported more than once keeps its largest time.
+ * Reads the seconds each file took from Vitest JSON reports. A file reported more than once keeps its largest time.
  * @param reportRoot - Checkout root of the run that wrote the reports (their file names are absolute).
  * @param reportPaths - The JSON reports.
+ * @returns Repository-relative test path to seconds.
  */
-function writeWeights(reportRoot, reportPaths) {
-	const previous = JSON.parse(readFileSync(weightsPath, "utf8"));
+function reportedSeconds(reportRoot, reportPaths) {
 	const seconds = {};
 	for (const reportPath of reportPaths) {
 		for (const file of JSON.parse(readFileSync(reportPath, "utf8")).testResults) {
@@ -169,6 +170,33 @@ function writeWeights(reportRoot, reportPaths) {
 			seconds[path] = Math.max(seconds[path] ?? 0, Math.round(elapsed * 10) / 10);
 		}
 	}
+	return seconds;
+}
+
+/**
+ * Finds the files whose weight hides a long run: more than twice the packed seconds and at least a minute over them.
+ * One hosted runner can be about 1.6 times slower than the median one, so an accurate weight stays below both bounds.
+ * @param seconds - Measured seconds of each file.
+ * @param weights - The weights table, as `readWeights` returns it.
+ * @returns The files with their measured and packed seconds, largest excess first.
+ */
+export function staleWeights(seconds, { table, median, longFiles } = readWeights()) {
+	return Object.entries(seconds)
+		.filter(([path]) => !longFiles.has(path))
+		.map(([path, measured]) => ({ path, measured, weight: table[path] ?? median, listed: path in table }))
+		.filter(({ measured, weight }) => measured > 2 * weight && measured - weight >= 60)
+		.sort((left, right) => right.measured - right.weight - (left.measured - left.weight));
+}
+
+/**
+ * Rewrites the measured seconds of the weights table from the Vitest JSON reports (`--reporter=json`) of one complete
+ * run, keeping its long files.
+ * @param reportRoot - Checkout root of the run that wrote the reports (their file names are absolute).
+ * @param reportPaths - The JSON reports.
+ */
+function writeWeights(reportRoot, reportPaths) {
+	const previous = JSON.parse(readFileSync(weightsPath, "utf8"));
+	const seconds = reportedSeconds(reportRoot, reportPaths);
 	const sorted = Object.fromEntries(Object.entries(seconds).sort(([left], [right]) => (left < right ? -1 : 1)));
 	const document = { source: previous.source, longFiles: previous.longFiles, seconds: sorted };
 	writeFileSync(weightsPath, `${JSON.stringify(document, null, "\t")}\n`);
@@ -178,5 +206,13 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
 	const [command, ...rest] = process.argv.slice(2);
 	if (command === "weights") writeWeights(rest[0], rest.slice(1));
 	else if (command === "long-files") process.stdout.write(`${JSON.stringify([...readWeights().longFiles])}\n`);
-	else throw new Error("usage: vitest-shard-sequencer.mjs weights <report-root> <report.json>... | long-files");
+	else if (command === "stale") {
+		for (const { path, measured, weight, listed } of staleWeights(reportedSeconds(rest[0], rest.slice(1))))
+			process.stdout.write(
+				`::warning file=scripts/vitest-shard-weights.json::${path} took ${measured} s; the shards pack it as ${weight} s (${listed ? "stale" : "not in the table"})\n`
+			);
+	} else
+		throw new Error(
+			"usage: vitest-shard-sequencer.mjs weights <report-root> <report.json>... | stale <report-root> <report.json>... | long-files"
+		);
 }

@@ -3,7 +3,7 @@ import { relative, resolve } from "node:path";
 import { expect, it } from "vitest";
 
 import { historicalProtocolV3Tests } from "../scripts/protocol-v3-history-files.mjs";
-import { DurationShardSequencer, readWeights } from "../scripts/vitest-shard-sequencer.mjs";
+import { DurationShardSequencer, readWeights, staleWeights } from "../scripts/vitest-shard-sequencer.mjs";
 
 it("isolates browser and timing checks on shard 1 and covers each file once across shards, long tests and history", async () => {
 	const { table, longFiles } = readWeights();
@@ -61,4 +61,13 @@ it("isolates browser and timing checks on shard 1 and covers each file once acro
 	expect(shards[0].sort()).toEqual(serial.sort());
 	const local = new DurationShardSequencer({ config: { shard: { index: 1, count: 1 } } });
 	expect((await local.shard(files)).map((file) => file.moduleId).sort()).toEqual(shards.flat().sort());
+});
+
+it("reports the weights that hide a long file and nothing for a slow runner", () => {
+	const weights = { table: { listed: 100, stale: 28, quick: 1 }, median: 0.8, longFiles: new Set(["long"]) };
+	const measured = { listed: 165, stale: 101, quick: 30, missing: 326, long: 900 };
+	expect(staleWeights(measured, weights)).toEqual([
+		{ path: "missing", measured: 326, weight: 0.8, listed: false },
+		{ path: "stale", measured: 101, weight: 28, listed: true },
+	]);
 });
