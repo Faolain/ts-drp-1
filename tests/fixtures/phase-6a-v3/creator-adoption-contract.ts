@@ -18,6 +18,7 @@ import type {
 } from "@ts-drp/live-journal";
 import { MessageQueueManager } from "@ts-drp/message-queue";
 import {
+	type AheBoundedRecoveryRoleStore,
 	type AheDurableStore,
 	digestBlob,
 	type GenerationRecord,
@@ -630,8 +631,13 @@ function decoratedAheStore(
 			return result;
 		});
 	}
-	return Object.freeze<AheDurableStore>({
+	const { acquireBoundedRecoveryRoleRead } = backend as Partial<AheBoundedRecoveryRoleStore>;
+	return Object.freeze<AheDurableStore & Partial<AheBoundedRecoveryRoleStore>>({
 		capabilities: backend.capabilities,
+		// Every native store has it; a store without it takes up no prepared successor.
+		...(acquireBoundedRecoveryRoleRead === undefined
+			? {}
+			: { acquireBoundedRecoveryRoleRead: acquireBoundedRecoveryRoleRead.bind(backend) }),
 		acquireBoundedActiveRead: (input) => backend.acquireBoundedActiveRead(input),
 		beginGeneration: (input) => mutate("beginGeneration", () => backend.beginGeneration(input)),
 		close: () => backend.close(),

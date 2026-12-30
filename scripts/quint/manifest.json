@@ -7307,6 +7307,61 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/creator-refused-head-retry.qnt",
+			"modules": [
+				{
+					"main": "creatorRefusedHeadRetry",
+					"step": "step",
+					"tests": [
+						"crashAfterBeginTest",
+						"crashAfterStageTest",
+						"dropBaseBrokenTest",
+						"freshContentBrokenTest",
+						"prepareAgainBrokenTest",
+						"refusedRecoveryTest",
+						"refusedTwiceTest",
+						"rollTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"neverRetried",
+								"neverReopened",
+								"neverFinished"
+							],
+							"maxSteps": 35
+						},
+						{
+							"kind": "violate",
+							"init": "initPrepareAgain",
+							"invariants": [
+								"alwaysOpens"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFreshContent",
+							"invariants": [
+								"alwaysOpens"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initDropBase",
+							"invariants": [
+								"referencedStays"
+							]
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/creator-sealed-successor-retry.qnt",
 			"modules": [
 				{

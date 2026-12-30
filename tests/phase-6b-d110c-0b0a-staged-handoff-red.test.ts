@@ -116,16 +116,22 @@ async function generations(fixture: GenuineCreatorAdoptionFixture): Promise<read
 	return page.value.generations;
 }
 
-async function installDifferentClosureCandidate(fixture: GenuineCreatorAdoptionFixture): Promise<void> {
+async function installCompleteCandidate(
+	fixture: GenuineCreatorAdoptionFixture,
+	projection: "equivalent" | "different-closure"
+): Promise<void> {
 	const complete = (await generations(fixture)).filter(({ state }) => state === "Complete");
 	if (complete.length !== 1) throw new TypeError("D.110c-0b0a fork control requires one complete candidate");
 	const original = complete[0] as GenerationRecord;
 	const originalProjectionDigest = digestBlob(fixture.evidence.exactCanonicalProjectionBytes);
 	if (!originalProjectionDigest.ok) throw new TypeError("D.110c-0b0a projection digest is invalid");
-	const variantBytes = encodeCanonical({
-		...record(decodeCanonical(fixture.evidence.exactCanonicalProjectionBytes)),
-		forkControl: "different-authenticated-closure",
-	});
+	const variantBytes =
+		projection === "equivalent"
+			? fixture.evidence.exactCanonicalProjectionBytes
+			: encodeCanonical({
+					...record(decodeCanonical(fixture.evidence.exactCanonicalProjectionBytes)),
+					forkControl: "different-authenticated-closure",
+				});
 	const variantDigest = digestBlob(variantBytes);
 	if (!variantDigest.ok) throw new TypeError("D.110c-0b0a fork projection digest is invalid");
 	const variantRef: GenerationRef = Object.freeze({
@@ -252,16 +258,29 @@ describe("D.110c-0b0a staged adoption and pending recovery GREEN", () => {
 			const fixture = await acquire();
 			const first = await verifiedIntent(fixture);
 			const second = await verifiedIntent(fixture);
+			fixture.controls.aheOperationCounts.clear();
 			expect(await stageCreatorSuccessorAdoption({ handle: fixture.handle, intent: first })).toMatchObject({
 				ok: true,
 			});
+			const firstTrips = new Map(fixture.controls.aheOperationCounts);
+			fixture.controls.aheOperationCounts.clear();
 			expect(await stageCreatorSuccessorAdoption({ handle: fixture.handle, intent: second })).toMatchObject({
 				ok: true,
 			});
-			const completeIds = (await generations(fixture))
-				.filter(({ state }) => state === "Complete")
-				.map(({ generationId }) => generationId)
-				.sort();
+			const retryTrips = Object.fromEntries(fixture.controls.aheOperationCounts);
+			expect(firstTrips.get("beginGeneration")).toBe(1);
+			for (const [operation, trips] of Object.entries(retryTrips))
+				expect(trips, `a retry makes no more writes: ${operation}`).toBeLessThanOrEqual(firstTrips.get(operation) ?? 0);
+			expect(Object.keys(retryTrips), "a retry writes nothing").not.toContain("beginGeneration");
+			const completeCandidates = async (): Promise<readonly string[]> =>
+				(await generations(fixture))
+					.filter(({ state }) => state === "Complete")
+					.map(({ generationId }) => generationId)
+					.sort();
+			expect(await completeCandidates(), "a retry takes up the candidate that is there").toHaveLength(1);
+			// Older versions prepared another one per retry.
+			await installCompleteCandidate(fixture, "equivalent");
+			const completeIds = await completeCandidates();
 			expect(completeIds).toHaveLength(2);
 			fixture.controls.aheOperationCounts.clear();
 			fixture.controls.aheMutationHook = ({ edge, operation }): void => {
@@ -338,7 +357,7 @@ describe("D.110c-0b0a staged adoption and pending recovery GREEN", () => {
 			expect(
 				await stageCreatorSuccessorAdoption({ handle: forked.handle, intent: await verifiedIntent(forked) })
 			).toMatchObject({ ok: true });
-			await installDifferentClosureCandidate(forked);
+			await installCompleteCandidate(forked, "different-closure");
 			expect(await recoverPendingCreatorSuccessorAdoption(recoveryInput(forked))).toMatchObject({
 				kind: "true-fork",
 				ok: false,
