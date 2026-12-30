@@ -300,6 +300,7 @@ async function openRebasePair(
 		prepareActivation?: boolean;
 		staleSourceFloor?: boolean;
 		missingSourceAhe?: boolean;
+		writeBehindOperationActions?: readonly string[];
 	} = {}
 ) {
 	const identity = ++ordinal;
@@ -318,6 +319,9 @@ async function openRebasePair(
 	const base = writer ? createTransientPayloadApplication() : withChatMigration(createV3ChatApplication("alice"));
 	const application = Object.freeze({
 		...base,
+		...(options.writeBehindOperationActions === undefined
+			? {}
+			: { writeBehindOperationActions: options.writeBehindOperationActions }),
 		displacementPolicies: Object.freeze({
 			message: options.hold ? ("manual-review" as const) : ("transform" as const),
 		}),
@@ -990,6 +994,38 @@ describe("D.110c-0c1f5b0u genuine room Node settlement composition", () => {
 		).toBeLessThanOrEqual(1);
 		await target.close();
 		expect(observation.activate.filter((plane) => plane.currentEphemeralAuthority() !== undefined)).toHaveLength(0);
+	});
+	it("releases the successor after a policy read fails following close rebind and reopens the committed epoch", async () => {
+		const failure = new Error("successor write-behind policy unavailable");
+		let fail = false;
+		const actions = new Proxy(Object.freeze(["message"]), {
+			get(target, key, receiver) {
+				if (key === "length" && fail) throw failure;
+				return Reflect.get(target, key, receiver) as unknown;
+			},
+		});
+		const { target, input } = await openRebasePair(1, 100, true, false, {
+			singleGeneration: true,
+			writeBehindOperationActions: actions,
+		});
+		await expect(target.sealEpoch()).resolves.toMatchObject({ ok: true, lifecycle: "successor-pending-adoption" });
+		fail = true;
+		await expect(target.adoptCreatorSuccessor()).rejects.toThrow(failure);
+		fail = false;
+		expect(observation.bound).toHaveLength(2);
+		await target.close();
+		expect
+			.soft(observation.bound.filter(({ plane }) => plane.currentEphemeralAuthority() !== undefined))
+			.toHaveLength(0);
+		const reopened = await createV3RoomSession({
+			...input,
+			roomHeadAuthority: { ...input.roomHeadAuthority, initialization: { kind: "reopen" } },
+		});
+		sessions.push(reopened);
+		expect(reopened.authority()?.epoch).toBe(1);
+		expect(reopened.projection()).toMatchObject({
+			accepted: [{ clientOperationId: "message-0", text: "original", provenance: "authenticated-snapshot" }],
+		});
 	});
 	it("keeps a store-close cleanup failure terminal after signed recovery", async () => {
 		observation.fault = "partial-unknown";

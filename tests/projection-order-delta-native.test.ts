@@ -35,6 +35,8 @@ it("the application projection order encodes per move independently of the epoch
 	let ordinal = -1;
 	observeCanonicalCalls((kind) => {
 		if (kind !== "encode" || (step !== "writer.issue" && step !== "creator.admit")) return;
+		// Only the two sampled windows need a stack for every encode. Still play all intervening moves.
+		if (ordinal < EARLY[0] || (ordinal >= EARLY[1] && ordinal < DEEP[0]) || ordinal >= DEEP[1]) return;
 		const limit = Error.stackTraceLimit;
 		Error.stackTraceLimit = 80;
 		const stack = new Error().stack ?? "";

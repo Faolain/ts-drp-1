@@ -385,10 +385,12 @@ export function realtimeProbeInitScript(options: RealtimeProbeOptions): void {
 		} else if (options.app === "canvas") {
 			if (node.parentElement?.id === "canvas" && node.id !== "") record(node.id, node.style.backgroundColor);
 		} else if (options.app === "chat") {
-			// The page rebuilds every row on each render and appends complete rows: one record per new row.
+			// A row may move or be rebuilt. Record its first render once per author-scoped operation.
 			if (!node.classList.contains("message")) return;
-			const id = node.dataset.clientOperationId;
-			if (id === undefined || seenRows.has(id)) return;
+			const { author, clientOperationId } = node.dataset;
+			if (clientOperationId === undefined) return;
+			const id = `${author ?? ""}/${clientOperationId}`;
+			if (seenRows.has(id)) return;
 			if (seenRows.size >= 16_384) {
 				observationRing.push([now(), "chat:seen-overflow", id]);
 				return;

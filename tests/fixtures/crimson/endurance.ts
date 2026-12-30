@@ -59,7 +59,7 @@ async function runEdits(pages: Page[], start: number, changes: Confirmation[], l
 		const due = start + i * (long ? intervalMs : 6400);
 		const edit = await pages[seat].evaluate(
 			async ({ i, seat, due, long }) => {
-				const now = (): number => performance.timeOrigin + performance.now();
+				const now = (): number => performance.timeOrigin + performance.now() - (window.coop.clockOffset ?? 0);
 				while (now() < due) await new Promise((r) => setTimeout(r, Math.ceil(due - now())));
 				const before = now();
 				const row = window.coop.lastAimRow;
@@ -91,7 +91,7 @@ async function runEdits(pages: Page[], start: number, changes: Confirmation[], l
 			pages.map((page, replica) =>
 				page.evaluate(
 					async ({ i, markers, replica }) => {
-						const now = (): number => performance.timeOrigin + performance.now();
+						const now = (): number => performance.timeOrigin + performance.now() - (window.coop.clockOffset ?? 0);
 						const deadline = now() + 30000;
 						for (;;) {
 							const snap = await window.coop.bridge.refresh();
