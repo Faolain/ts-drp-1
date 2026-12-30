@@ -99,6 +99,7 @@ interface UnreliableWebRtcSnapshot {
 }
 
 interface UnreliableWebRtcRoute {
+	linkPeerIds(): readonly string[];
 	readonly maxPayloadBytes: number;
 	close(): void;
 	onMessage(listener: (ingress: { readonly bytes: Uint8Array; readonly sender: string }) => void): () => void;
@@ -1159,8 +1160,8 @@ it("E3-01 RED exposes the missing authenticated unreliable WebRTC owner", () => 
 describe.skipIf(!ownerExists)("E3-01 authenticated unreliable WebRTC", () => {
 	it("adapts the exact authenticated libp2p connection and signaling stream", async () => {
 		const module = await loadOwnerModule();
-		const outboundStream = Object.freeze(Object.assign(new EventTarget(), { id: "outbound-stream", status: "open" }));
-		const inboundStream = Object.freeze(Object.assign(new EventTarget(), { id: "inbound-stream", status: "open" }));
+		const outboundStream = Object.assign(new EventTarget(), { id: "outbound-stream", status: "open" });
+		const inboundStream = Object.assign(new EventTarget(), { id: "inbound-stream", status: "open" });
 		let closeListener: (() => void) | undefined;
 		let incoming: ((input: IncomingSignalingStream) => Promise<void>) | undefined;
 		const newStream = vi.fn<(protocol: string, options?: Readonly<{ signal?: AbortSignal }>) => Promise<unknown>>(() =>
@@ -1539,6 +1540,35 @@ describe.skipIf(!ownerExists)("E3-01 authenticated unreliable WebRTC", () => {
 			const entries = [pair("relayed", 1_000, 1_000), pair("direct", 20, 50), transport("direct")];
 			expect(await evidence(entries, { relayed: "relay" })).toMatchObject({ bytesReceived: 50, bytesSent: 20 });
 		});
+	});
+
+	it("reads signaling once per established peer and copies only the selected payload into the route envelope", async () => {
+		const module = await loadOwnerModule();
+		const bus = new FakeSignalingBus();
+		const left = owner(module, bus, "peer-a");
+		const right = owner(module, bus, "peer-b");
+		bus.connect("peer-a", "peer-b");
+		const route = left.owner.openUnreliableWebRtcRoute("controls");
+		const receiver = right.owner.openUnreliableWebRtcRoute("controls");
+		try {
+			await Promise.all([route.reconcile(["peer-b"]), receiver.reconcile(["peer-a"])]);
+			expect(route.linkPeerIds()).toEqual(["peer-b"]);
+			const reads = vi.spyOn(left.signaling, "connections");
+			const payload = Uint8Array.of(9, 1, 2, 9).subarray(1, 3);
+			const received: Uint8Array[] = [];
+			receiver.onMessage(({ bytes }) => received.push(bytes));
+			const sent = route.send(["peer-b"], payload);
+			payload.fill(0);
+			expect(await sent).toBe(true);
+			expect(reads).toHaveBeenCalledTimes(1);
+			await tick();
+			expect(received).toEqual([Uint8Array.of(1, 2)]);
+			route.close();
+			expect(route.linkPeerIds()).toEqual([]);
+		} finally {
+			left.owner.close();
+			right.owner.close();
+		}
 	});
 
 	it("uses the lower authenticated peer, exact raw channel, ICE, route header, and detached ingress", async () => {
@@ -2137,6 +2167,8 @@ describe.skipIf(!ownerExists)("E3-01 authenticated unreliable WebRTC", () => {
 
 		leftAlpha.close();
 		rightAlpha.close();
+		expect(leftAlpha.linkPeerIds()).toEqual([]);
+		expect(leftBeta.linkPeerIds()).toEqual(["peer-b"]);
 		expect(await leftAlpha.send(["peer-b"], Uint8Array.of(3))).toBe(false);
 		expect(await leftBeta.send(["peer-b"], Uint8Array.of(4))).toBe(true);
 		expect(leftBeta.snapshot().activeLinks).toBe(1);
@@ -2153,6 +2185,10 @@ describe.skipIf(!ownerExists)("E3-01 authenticated unreliable WebRTC", () => {
 		expect(await leftGamma.send(["peer-b"], Uint8Array.of(6))).toBe(true);
 		expect(left.peerConnections).toHaveLength(3);
 		expect(leftGamma.snapshot().activeLinks).toBe(1);
+		expect(leftBeta.linkPeerIds()).toEqual([]);
+		left.owner.close();
+		expect(left.owner.openUnreliableWebRtcRoute("zone:closed").linkPeerIds()).toEqual([]);
+		right.owner.close();
 	});
 
 	it("preflights routed size, enforces SCTP/SDP/ICE bounds, and drops backpressure", async () => {

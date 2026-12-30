@@ -76,6 +76,8 @@ export interface DRPUnreliableWebRtcSnapshot {
 }
 
 export interface DRPUnreliableWebRtcRoute {
+	/** Shared raw link peers without per-channel diagnostics. Empty after this route closes. */
+	linkPeerIds?(): readonly string[];
 	readonly maxPayloadBytes: number;
 	close(): void;
 	onMessage(listener: (ingress: { readonly bytes: Uint8Array; readonly sender: string }) => void): () => void;
@@ -769,6 +771,7 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 	#closedRoute(): DRPUnreliableWebRtcRoute {
 		return Object.freeze({
 			close(): void {},
+			linkPeerIds: (): readonly string[] => [],
 			maxPayloadBytes: MAX_PAYLOAD_BYTES,
 			onMessage: (): (() => void) => (): void => undefined,
 			reconcile: (): Promise<void> => Promise.resolve(),
@@ -781,6 +784,7 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 	#route(registration: RouteRegistration): DRPUnreliableWebRtcRoute {
 		return Object.freeze({
 			close: (): void => this.#closeRoute(registration),
+			linkPeerIds: (): readonly string[] => (registration.closed ? [] : [...this.#links.keys()]),
 			maxPayloadBytes: MAX_PAYLOAD_BYTES,
 			onMessage: (
 				listener: (ingress: { readonly bytes: Uint8Array; readonly sender: string }) => void
@@ -879,7 +883,6 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 		const targets: { readonly link: ActiveLink; readonly peerId: string }[] = [];
 		for (const peerId of peers) {
 			let link = this.#links.get(peerId);
-			const connection = this.#connectionFor(peerId);
 			if (link === undefined || link.channel.readyState !== "open") {
 				if (link === undefined || !this.#desiredPeers().includes(peerId)) return false;
 				void this.#linkFor(peerId);
@@ -887,7 +890,15 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 				if (rebound === undefined || rebound === link || rebound.channel.readyState !== "open") return false;
 				link = rebound;
 			}
-			if (connection !== undefined && !this.#isCurrent(link.connection) && this.#desiredPeers().includes(peerId)) {
+			// A live link only needs a replacement when its signaling connection has
+			// disappeared and another WebRTC connection is available for this peer.
+			const connections = this.#signaling.connections();
+			const current = link.connection;
+			if (
+				!connections.some((candidate) => this.#sameConnection(candidate, current)) &&
+				connections.some((candidate) => candidate.remotePeerId === peerId && candidate.transport === "webrtc") &&
+				this.#desiredPeers().includes(peerId)
+			) {
 				void this.#linkFor(peerId);
 			}
 			targets.push({ link, peerId });
@@ -896,11 +907,10 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 			this.#backpressuredDrops += 1;
 			return false;
 		}
-		const payload = bytes.slice();
-		const envelope = new Uint8Array(ROUTE_HEADER_BYTES + payload.byteLength);
+		const envelope = new Uint8Array(ROUTE_HEADER_BYTES + bytes.byteLength);
 		envelope[0] = ROUTE_VERSION;
 		envelope.set(registration.digest, 1);
-		envelope.set(payload, ROUTE_HEADER_BYTES);
+		envelope.set(bytes, ROUTE_HEADER_BYTES);
 		let sent = true;
 		for (const { link, peerId } of targets) {
 			try {
