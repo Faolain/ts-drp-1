@@ -65,6 +65,7 @@ import {
 import { createCurrentAnchorTrustStore } from "@ts-drp/control-plane";
 import type { EphemeralChannel, EphemeralChannelOptions } from "@ts-drp/ephemeral";
 import {
+	type DurableIssueCommit,
 	normalizeSettlementSourceAuthorities,
 	SETTLEMENT_HAND_BACK_LIMITS,
 	SETTLEMENT_REPLACEMENT_DIGEST_LIMITS,
@@ -209,7 +210,6 @@ import {
 	type V3SourceAbandonmentRequest,
 	type V3TerminalMigrationSource,
 	type V3UnresolvedAcceptedWork,
-	type V3WriteBehindUnsavedListener,
 	withV3TerminalMigrationTargetFloor,
 } from "@ts-drp/node/v3-live";
 import {
@@ -7524,7 +7524,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		installSuccessorProjectionBase(plane, authority);
 		return path === "adopt" ? timedStage("adopt.projection", replaySuccessorProjection) : replaySuccessorProjection();
 	};
-	const reportMovesUnsaved: V3WriteBehindUnsavedListener = (error, commits) => {
+	const reportMovesUnsaved = (error: unknown, commits: readonly DurableIssueCommit[]): void => {
 		const { onMovesUnsaved } = input;
 		if (onMovesUnsaved === undefined) return;
 		let epoch = 0;

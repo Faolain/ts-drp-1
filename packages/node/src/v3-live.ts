@@ -3597,7 +3597,7 @@ type V3RetainedReplayReadPhase =
 	  };
 
 /** Receives a lasting save failure with the signed moves, already returned to their callers, that it left unsaved. */
-export type V3WriteBehindUnsavedListener = (error: unknown, commits: readonly DurableIssueCommit[]) => void;
+type V3WriteBehindUnsavedListener = (error: unknown, commits: readonly DurableIssueCommit[]) => void;
 
 interface V3PlaneRegistration {
 	readonly receiveOnly: boolean;
