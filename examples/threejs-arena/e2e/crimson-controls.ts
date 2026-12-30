@@ -9,6 +9,9 @@ export class ControlStream {
 	readonly arrived: number[] = [];
 	readonly controls: Uint8Array;
 	readonly #local: Uint8Array;
+	readonly #pending: number[] = [];
+	#submitted = 0;
+	#presented = 0;
 	#captured = 0;
 	#received = 0;
 	#acknowledged = 0;
@@ -21,6 +24,36 @@ export class ControlStream {
 	/** @returns Whether both peers acknowledged every input. */
 	get complete(): boolean {
 		return this.#received === this.ticks && this.#acknowledged === this.ticks;
+	}
+
+	/** @returns The first tick without a renderer acknowledgement. */
+	get presented(): number {
+		return this.#presented;
+	}
+
+	/**
+	 * Intermediate draws may be batched. Withhold an incomplete pair and keep
+	 * at most one control packet's worth of ticks outstanding across all sends.
+	 * @returns An exclusive range for the renderer, if more input is ready.
+	 */
+	takeReady(): { first: number; end: number } | undefined {
+		const first = this.#submitted;
+		const end = Math.min(this.#captured, this.#received, this.#presented + maxFrames);
+		if (end === first) return;
+		this.#submitted = end;
+		this.#pending.push(end);
+		return { first, end };
+	}
+
+	/**
+	 * A single draw may complete several queued requests, always in order.
+	 * @param count - Total simulated ticks including the last completed request.
+	 */
+	confirm(count: number): void {
+		const last = this.#pending.indexOf(count);
+		if (last < 0) throw new Error("Unexpected simulation state");
+		this.#pending.splice(0, last + 1);
+		this.#presented = count;
 	}
 
 	/** @param frame - Local player input bytes for the next tick. */

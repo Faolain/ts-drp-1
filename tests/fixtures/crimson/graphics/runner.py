@@ -15,6 +15,7 @@ import time
 from contextlib import ExitStack
 
 import msgspec
+from websockets.exceptions import ConnectionClosed
 from websockets.sync.server import serve
 from crimson.aim_schemes import AimScheme
 from crimson.modes.replay_playback_mode import ReplayPlaybackMode
@@ -36,6 +37,8 @@ from grim.view import ViewContext
 WIDTH, HEIGHT = 800, 600
 SOURCE = Path("tests/fixtures/replays/rules2-survival-coop.crd")
 FRAME = struct.Struct("<ffffI")
+# Same one-player packet budget as crimson-controls.ts (two uint32 header fields).
+MAX_PENDING = (1024 - 8) // FRAME.size
 
 
 def now():
@@ -196,11 +199,26 @@ class Client:
         total = matches * size
         count = drawn = 0
         for line in socket:
-            request = json.loads(line)
-            data = bytes(request["bytes"])
-            if request["first"] != count or not data or len(data) % (2 * FRAME.size):
-                raise ValueError(f"Invalid control batch at {count}")
-            batch_end = count + len(data) // (2 * FRAME.size)
+            # The browser may submit controls while we draw. Consume only complete
+            # requests already waiting, without delaying a ready frame for more input.
+            data = bytearray()
+            batch_end = count
+            while True:
+                request = json.loads(line)
+                chunk = bytes(request["bytes"])
+                if request["first"] != batch_end or not chunk or len(chunk) % (2 * FRAME.size):
+                    raise ValueError(f"Invalid control batch at {batch_end}")
+                data.extend(chunk)
+                batch_end += len(chunk) // (2 * FRAME.size)
+                if batch_end > total or batch_end - count > MAX_PENDING:
+                    raise ValueError("Control window exceeded")
+                if batch_end == total or batch_end - count == MAX_PENDING:
+                    break
+                try:
+                    line = socket.recv(timeout=0)
+                except (TimeoutError, ConnectionClosed):
+                    # Record any inputs already received before reporting a closed socket.
+                    break
             seats = FRAME.iter_unpack(data)
             for a, b in zip(seats, seats, strict=True):
                 i = count % size

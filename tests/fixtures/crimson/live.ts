@@ -4,8 +4,8 @@ import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 
 /**
- * Run one independent Crimson session per browser. Requests are serialized
- * by the page so a response includes every preceding tick, even during catch-up.
+ * Run one independent Crimson session per browser. Responses acknowledge
+ * the continuous prefix actually processed by the simulator.
  * @param page - Browser peer owning this simulation.
  * @param remoteSeat - Seat receiving controls from the other browser.
  * @param log - Per-seat evidence from the optional graphical simulator.
@@ -53,26 +53,31 @@ export async function simulation(page: Page, remoteSeat: number, log: string): P
 			return JSON.parse(await read()) as unknown;
 		});
 		await page.addInitScript((url) => {
-			// Keep the Playwright control channel off the per-tick path. One
-			// outstanding batch preserves lockstep and bounds request memory.
+			// Open during setup. Controls still traverse the room before they enter this local socket.
 			if (window !== window.top || location.origin !== "http://127.0.0.1:4182") return;
-			let socket: WebSocket | undefined;
-			window.advanceCrimson = (first, bytes): Promise<{ count: number; hp: number[] }> =>
-				new Promise((resolve, reject) => {
-					const peer = (socket ??= new WebSocket(url));
-					const send = (): void => peer.send(JSON.stringify({ first, bytes }));
-					peer.onmessage = (event: MessageEvent<string>): void => {
-						try {
-							resolve(JSON.parse(event.data) as { count: number; hp: number[] });
-						} catch (error) {
-							reject(error);
-						}
-					};
-					peer.onclose = (): void => reject(new Error("Crimson stopped at tick " + first));
-					if (peer.readyState === WebSocket.CONNECTING) peer.onopen = send;
-					else if (peer.readyState === WebSocket.OPEN) send();
-					else reject(new Error("Crimson unavailable at tick " + first));
-				});
+			window.connectCrimson = (ack, fail) => {
+				const peer = new WebSocket(url);
+				const waiting: string[] = [];
+				peer.onopen = (): void => {
+					for (const message of waiting) peer.send(message);
+					waiting.length = 0;
+				};
+				peer.onmessage = (event: MessageEvent<string>): void => {
+					try {
+						const { count, hp } = JSON.parse(event.data) as { count: number; hp: number[] };
+						ack(count, hp);
+					} catch (error) {
+						fail(String(error));
+					}
+				};
+				peer.onclose = (): void => fail("Crimson stopped", true);
+				return (first, bytes): void => {
+					const message = JSON.stringify({ first, bytes });
+					if (peer.readyState === WebSocket.CONNECTING) waiting.push(message);
+					else if (peer.readyState === WebSocket.OPEN) peer.send(message);
+					else fail("Crimson unavailable");
+				};
+			};
 		}, endpoint);
 		return close;
 	} catch (error) {
