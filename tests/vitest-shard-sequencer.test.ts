@@ -63,11 +63,10 @@ it("isolates browser and timing checks on shard 1 and covers each file once acro
 	expect((await local.shard(files)).map((file) => file.moduleId).sort()).toEqual(shards.flat().sort());
 });
 
-it("reports the weights that hide a long file and nothing for a slow runner", () => {
-	const weights = { table: { listed: 100, stale: 28, quick: 1 }, median: 0.8, longFiles: new Set(["long"]) };
-	const measured = { listed: 165, stale: 101, quick: 30, missing: 326, long: 900 };
-	expect(staleWeights(measured, weights)).toEqual([
-		{ path: "missing", measured: 326, weight: 0.8, listed: false },
-		{ path: "stale", measured: 101, weight: 28, listed: true },
+it("reports a weight that hides a long file, and nothing for a slow runner", () => {
+	const weights = { table: { accurate: 100, short: 1, stale: 28 }, median: 0.8, longFiles: new Set<string>() };
+	expect(staleWeights({ accurate: 165, short: 30, stale: 101, missing: 326 }, weights)).toEqual([
+		"stale took 101 s, but the shards pack it as 28 s",
+		"missing took 326 s, but the shards pack it as 0.8 s (it is not in the table)",
 	]);
 });

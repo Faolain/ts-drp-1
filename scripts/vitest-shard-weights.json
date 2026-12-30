@@ -1,5 +1,5 @@
 {
-	"source": "Per-file seconds of the Test Packages shards on GitHub's 4-vCPU runners (3 workers, coverage on): the median of the seven main runs from d576c2e75 to df243858b (2026-12-29) in which every shard finished its tests, read from the job logs. Files those shards do not run (long, history, skipped) keep their earlier measurement.",
+	"source": "Per-file seconds of the Test Packages shards on GitHub's 4-vCPU runners (3 workers, 1 on shard 1, coverage on), read from the job logs: each file's median over the seven main runs from d576c2e75 to df243858b (2026-12-29) in which every shard finished its tests. A file added during them has fewer samples. Files those shards do not run (long, history, skipped) keep their earlier measurement.",
 	"longFiles": [
 		"tests/app-observation-carrier-cap-native.test.ts",
 		"tests/app-rollover-catch-up-convergence-native.test.ts",
