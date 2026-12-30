@@ -273,6 +273,7 @@ import { permitsStagedCreatorCheckpointFloorAdvance } from "./internal/creator-a
 import {
 	type CreatorArchiveKeeper,
 	keepCreatorArchive,
+	storageFullReason,
 	type V3RoomHistoryStorageStatus,
 } from "./internal/creator-archive-keeper.js";
 import { CREATOR_BOOTSTRAP_LIMITS } from "./internal/creator-capacity.js";
@@ -10467,6 +10468,19 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		const predecessorClose = creatorCloseHandle;
 		if ((!receivedRetry && predecessor === undefined) || recoverStartupPlane === undefined)
 			throw new TypeError("v3 room recovery custody is unavailable");
+		// An install can fail before taking the native hold. Until retry, this writer may
+		// still accept moves. Save them before capturing ingress or retiring the plane,
+		// outside terminal cleanup so a failed save leaves the same owner available.
+		if (predecessor !== undefined) {
+			try {
+				await flushV3PlaneWriteBehind(predecessor);
+			} catch (error) {
+				const detail = "v3 room recovery could not save pending changes";
+				if (storageFullReason(error) === "device-storage") throw new DOMException(detail, "QuotaExceededError");
+				throw new TypeError(detail);
+			}
+			assertSessionOpen();
+		}
 		// Deactivation clears the predecessor's pending ingress, and its in-flight ingress jobs end on a
 		// revoked plane; the carry takes both and the recovered successor of the same epoch re-offers
 		// them through its ordinary ingress (model plane-recovery-pending-carry.qnt).
