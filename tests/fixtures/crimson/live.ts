@@ -70,7 +70,7 @@ export async function simulation(page: Page, remoteSeat: number, log: string): P
 						fail(String(error));
 					}
 				};
-				peer.onclose = (): void => fail("Crimson stopped");
+				peer.onclose = (): void => fail("Crimson stopped", true);
 				return (first, bytes): void => {
 					const message = JSON.stringify({ first, bytes });
 					if (peer.readyState === WebSocket.CONNECTING) waiting.push(message);

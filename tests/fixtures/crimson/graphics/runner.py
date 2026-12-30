@@ -15,6 +15,7 @@ import time
 from contextlib import ExitStack
 
 import msgspec
+from websockets.exceptions import ConnectionClosed
 from websockets.sync.server import serve
 from crimson.aim_schemes import AimScheme
 from crimson.modes.replay_playback_mode import ReplayPlaybackMode
@@ -215,7 +216,8 @@ class Client:
                     break
                 try:
                     line = socket.recv(timeout=0)
-                except TimeoutError:
+                except (TimeoutError, ConnectionClosed):
+                    # Record any inputs already received before reporting a closed socket.
                     break
             seats = FRAME.iter_unpack(data)
             for a, b in zip(seats, seats, strict=True):

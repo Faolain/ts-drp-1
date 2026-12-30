@@ -28,7 +28,7 @@ declare global {
 		crimsonGesture(control: string, x: number, y: number): Promise<{ dy: number; shots: number }>;
 		connectCrimson(
 			ack: (count: number, health: number[]) => void,
-			fail: (reason: string) => void
+			fail: (reason: string, closed?: boolean) => void
 		): (first: number, bytes: number[]) => void;
 	}
 }
@@ -62,8 +62,9 @@ async function play(
 			health = hp;
 			pump();
 		},
-		(reason) => {
-			if (stream.presented < ticks) fault = reason + " at tick " + stream.presented;
+		(reason, closed) => {
+			// The simulator closes its socket after the last tick. An unexpected reply is an error at any point.
+			if (!closed || stream.presented < ticks) fault = reason + " at tick " + stream.presented;
 		}
 	);
 
