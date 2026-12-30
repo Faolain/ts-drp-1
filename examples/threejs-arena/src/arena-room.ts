@@ -25,6 +25,7 @@ import {
 	type V3RoomEphemeralManager,
 	type V3RoomHeadAuthority,
 	type V3RoomHostMigrationController,
+	type V3RoomOwnPendingMove,
 	type V3RoomRolloverPolicy,
 	type V3RoomSession,
 	type V3RoomSuccessorDelivery,
@@ -107,7 +108,10 @@ export interface ArenaSnapshot {
 	readonly acceptedOperationDigest: string;
 	readonly arenaId: string;
 	readonly authorSequenceBlocks: boolean;
+	/** What the player sees: the confirmed blocks plus this player's own placements still on their way in. */
 	readonly blocks: readonly ArenaVoxelBlock[];
+	/** Ids of the blocks in `blocks` placed by this player and not confirmed by the room at the moment. */
+	readonly pendingBlockIds: readonly string[];
 	readonly connectedRoomPeers: readonly string[];
 	readonly durableVertexCount: number;
 	readonly enrollment: string;
@@ -204,6 +208,10 @@ export function createArenaRoom(
 	let delivery: V3RoomSuccessorDelivery | undefined;
 	let hostMigration: V3RoomHostMigrationController | undefined;
 	let projection = emptyProjection(localAuthor, localPeerId);
+	// What the player sees (the room's onViewProjection): the confirmed blocks plus this player's own placements
+	// still on their way into the room. Everything else reads the confirmed projection.
+	let viewBlocks = projection.blocks;
+	let pendingBlockIds: readonly string[] = Object.freeze([]);
 	let acceptedOperationDigest = digest("ts-drp/threejs-arena-accepted/v1", encodeCanonical(projection.acceptedDigests));
 	let arenaId = "";
 	let invite = "";
@@ -231,6 +239,15 @@ export function createArenaRoom(
 		},
 		onError: (error) => console.warn("Arena ephemeral manager error", error),
 	});
+
+	const installView = (value: ArenaProjection, pending: readonly V3RoomOwnPendingMove[] = []): void => {
+		viewBlocks = value.blocks;
+		pendingBlockIds = Object.freeze(
+			pending.flatMap(({ operation: { action, id } }) =>
+				action === "placeBlock" && typeof id === "string" ? [id] : []
+			)
+		);
+	};
 
 	const installProjection = (value: ArenaProjection): void => {
 		projection = value;
@@ -262,7 +279,8 @@ export function createArenaRoom(
 			acceptedOperationDigest,
 			arenaId,
 			authorSequenceBlocks: ARENA_ROOM_PARAMETERS.authorSequenceBlocks === 1,
-			blocks: projectArenaBlocks(projection.blocks),
+			blocks: projectArenaBlocks(viewBlocks),
+			pendingBlockIds,
 			connectedRoomPeers: Object.freeze([...(room?.connectedPeers() ?? [])]),
 			durableVertexCount: projection.acceptedDigests.length,
 			enrollment,
@@ -294,7 +312,9 @@ export function createArenaRoom(
 	};
 
 	const resetState = (): void => {
-		installProjection(emptyProjection(localAuthor, localPeerId));
+		const empty = emptyProjection(localAuthor, localPeerId);
+		installProjection(empty);
+		installView(empty);
 		arenaId = "";
 		invite = "";
 		role = "idle";
@@ -452,6 +472,10 @@ export function createArenaRoom(
 							}
 						});
 					}
+				},
+				// The room calls this right after every onProjection, so one snapshot shows both.
+				onViewProjection: (value, pending) => {
+					installView(value, pending);
 					emit();
 				},
 				openTransport: (openedObjectId) => node.openRoomNetwork(openedObjectId),

@@ -292,6 +292,17 @@ import { type InterruptedCloseRetry, startInterruptedCloseRetry } from "./intern
 import { createLullPassScheduler } from "./internal/lull-passes.js";
 import { activeMoveTrace, localMoveKey } from "./internal/move-trace.js";
 import {
+	createOwnMoveLedger,
+	type OwnMoveExit,
+	type OwnMoveHandBack,
+	type OwnMoveLedger,
+	type OwnMoveOverlayState,
+	type OwnMoveOverlayView,
+	ownMoveReplacementIndexes,
+	type OwnMoveRow,
+	type OwnMoveViewRow,
+} from "./internal/own-move-overlay.js";
+import {
 	bindPeerDurableIngressGuard,
 	createNetworkPeerDurableIngressGuard,
 	getPeerDurableIngressGuard,
@@ -744,6 +755,24 @@ export type V3RoomHandBack = Readonly<{ sourceSequence: number; intent: number }
  */
 export type V3RoomHandBackDecline = Readonly<{ kind: "declined" | "consumed" | "absent"; handBack: V3RoomHandBack }>;
 
+/**
+ * Why an application declines a given-back move (V3RoomSession.declineHandBack): "superseded", a newer
+ * own move of its identity stands in its place; "application-state-limit" or "admission-rejected", the
+ * room refused its reissue for that lasting reason (V3RoomHandBackRefused); "application", any other
+ * reason of the application's. The member's view reports it with the move's exit.
+ */
+export type V3RoomHandBackDeclineReason =
+	| "superseded"
+	| "application-state-limit"
+	| "admission-rejected"
+	| "application";
+const HAND_BACK_DECLINE_REASONS: readonly V3RoomHandBackDeclineReason[] = Object.freeze([
+	"superseded",
+	"application-state-limit",
+	"admission-rejected",
+	"application",
+]);
+
 /** Options of one issued move. */
 export type V3RoomIssueOptions = Readonly<{
 	/** The move is the given-back operation of this record; its row consumes the record. */
@@ -1133,6 +1162,21 @@ export interface CreateV3RoomSessionInput<Projection extends V3RoomProjectionAut
 	 */
 	onDiagnostic?(event: V3RoomDiagnosticEvent): void;
 	onProjection(projection: Projection): void;
+	/**
+	 * Opt-in local view (docs/realtime-latency/tracks/47-own-move-overlay): `onProjection`'s projection with
+	 * this author's own moves that are not in it yet folded after it, in the order the room will give them:
+	 * accepted moves the last epoch closed without (displaced, or given back) until they are signed again,
+	 * and the moves its application keeps (setPendingLocalMoves). An accepted move is therefore in every view
+	 * until it settles or is declined. `pending` names the moves shown that way: everything else in the view
+	 * is in `onProjection`'s projection, and a pending move must not be shown as confirmed. Called after
+	 * every `onProjection` (once, after the last, for those of one install or reopening) and whenever those moves
+	 * change; with none it is the same projection object. An
+	 * application that renders own moves renders this and not `onProjection`, whose projection lacks them
+	 * for a moment at every install. Display only: it is never signed, sent, stored or hashed, and never feeds
+	 * admission, ACL, migration or any authority check. A pending move the projector refuses is left out and
+	 * reported (`view-projection-refused`).
+	 */
+	onViewProjection?(projection: Projection, pending: readonly V3RoomOwnPendingMove[]): void;
 	readonly publicKeyBytes: Uint8Array;
 	readonly rebaseSourceInvite?: string | V3RoomCreatorInviteMaterial;
 	/** Original host custody for an invite-authorized same-object rebase; names/floors grant no protocol permission. */
@@ -1312,7 +1356,10 @@ export interface V3RoomSession<Projection extends V3RoomProjectionAuthority = V3
 	 * record is either still listed or gone. A record already consumed by a reissued row, or absent, is
 	 * left as it is and reported ("consumed" / "absent"). Absent on room stubs.
 	 */
-	declineHandBack?(handBack: V3RoomHandBack): Promise<V3RoomHandBackDecline>;
+	declineHandBack?(
+		handBack: V3RoomHandBack,
+		options?: Readonly<{ reason?: V3RoomHandBackDeclineReason }>
+	): Promise<V3RoomHandBackDecline>;
 	/**
 	 * Explicit, terminal local-author abandonment of one durable unresolved,
 	 * never-published accepted source. Owned local sessions only; it signs an
@@ -1326,10 +1373,17 @@ export interface V3RoomSession<Projection extends V3RoomProjectionAuthority = V3
 	projection(): Projection;
 	/**
 	 * Display-only view: projection() followed by memory-only pending moves.
+	 * Those are pendingOperations() and, with it, this author's own moves of `onViewProjection` (named there).
 	 * It never feeds admission, ACL, ephemeral or seal authority, and it is the
 	 * same object as projection() whenever nothing is pending.
 	 */
 	speculativeProjection(): Projection;
+	/**
+	 * The moves the application keeps and has not offered to the room (a rollover policy's kept
+	 * moves), in its request order, for `onViewProjection`. Replaces the previous list. Display only:
+	 * nothing is issued, signed or stored. Absent on room stubs.
+	 */
+	setPendingLocalMoves?(moves: readonly V3RoomPendingLocalMove[]): void;
 	rehearseMigration(input: V3RoomMigrationRehearsalInput): Promise<V3RoomMigrationRehearsalReceipt>;
 	/**
 	 * Optional early bounded-recovery turnover at a caller-chosen lull (soft
@@ -2770,8 +2824,63 @@ export type V3RoomAwaitingFencePinnedSourceDiagnostic = Readonly<{
 	generationBound: number;
 }>;
 
+/**
+ * A move of the application the room has not accepted (V3RoomSession.setPendingLocalMoves), at its place in
+ * the order the application was asked for moves. `kept`: refused for now; `offered`: kept, and in `issue()`
+ * again; both are shown. `issuing`: a new move in `issue()`; not shown until it is accepted, and from then on
+ * the older kept moves of its identity are not. Every listed move in `issue()` is named so: a row that commits
+ * is then never taken for an equal move that only waits.
+ */
+export type V3RoomPendingLocalMove = Readonly<{
+	order: number;
+	operation: Readonly<Record<string, unknown>>;
+	state: "kept" | "offered" | "issuing";
+}>;
+
+/**
+ * An own move the view (`onViewProjection`) shows and the authoritative projection does not: "displaced" or
+ * "given-back", accepted and waiting to be signed again in this epoch or a later one; "kept", refused for
+ * now and kept by the application. Never confirmed.
+ */
+export type V3RoomOwnPendingMove = Readonly<{
+	operation: Readonly<Record<string, unknown>>;
+	state: OwnMoveOverlayState;
+}>;
+
+/**
+ * The application's projector refused a pending own move of the view (`onViewProjection`): the view leaves
+ * it out. The authoritative projection is unaffected. Reported once per move. Observation only.
+ */
+export type V3RoomViewProjectionRefusedDiagnostic = Readonly<{
+	kind: "view-projection-refused";
+	operation: Readonly<Record<string, unknown>>;
+	/** The projector's error, as `name: message`. */
+	reason: string;
+}>;
+
+/**
+ * An accepted own move left the view (`onViewProjection`) without settling: `expired`, the application's
+ * expire policy ended it in the settlement plan; `superseded`, the room ended it there because a newer own
+ * move of its identity stands; `declined`, its given-back record was declined (declineHandBack), with
+ * `cause` the decline's reason, or "absent" when the record left the plan without this session being told;
+ * `abandoned`, abandonUnresolvedAcceptedWork ended its row;
+ * or `evicted`, the view's bound (a safety net, expected never). Observation only.
+ */
+export type V3RoomOwnMoveLeftViewDiagnostic = Readonly<{
+	kind: "own-move-left-view";
+	reason: OwnMoveExit["reason"];
+	/** Only for "declined". */
+	cause?: V3RoomHandBackDeclineReason | "absent";
+	operation: Readonly<Record<string, unknown>>;
+	/** The move's first own row: its author sequence and operation index. */
+	origin: Readonly<{ sequence: number; index: number }>;
+}>;
+
 /** Typed diagnostics a room reports through `onDiagnostic` (CreateV3RoomSessionInput). */
-export type V3RoomDiagnosticEvent = V3RoomAwaitingFencePinnedSourceDiagnostic;
+export type V3RoomDiagnosticEvent =
+	| V3RoomAwaitingFencePinnedSourceDiagnostic
+	| V3RoomViewProjectionRefusedDiagnostic
+	| V3RoomOwnMoveLeftViewDiagnostic;
 
 /**
  * The diagnostic of one settlement drain's author-fence decision, if any (pure).
@@ -4661,7 +4770,8 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 	};
 	const sign = signing.signRequest;
 	const accept = applicationInput.onAcceptedVertex,
-		project = applicationInput.onProjection;
+		project = applicationInput.onProjection,
+		projectView = applicationInput.onViewProjection;
 	const migrate = applicationInput.onMigrationTarget,
 		openTransport = applicationInput.openTransport;
 	const authorize = applicationInput.authorizeSettlementSource;
@@ -4750,6 +4860,15 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 						project(projection);
 						owner.assertCurrent();
 					},
+					...(projectView === undefined
+						? {}
+						: {
+								onViewProjection: (projection: Projection, pending: readonly V3RoomOwnPendingMove[]): void => {
+									owner.assertCurrent();
+									projectView(projection, pending);
+									owner.assertCurrent();
+								},
+							}),
 					...(authorize === undefined
 						? {}
 						: {
@@ -5049,9 +5168,19 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		rebaseSourceStorage: _rebaseSourceStorage,
 		...inputWithoutRebase
 	} = input;
+	// This author's authenticated settlement frontier (terminalThrough) of each successor epoch's
+	// admission context, for the own-move view at that epoch's install: rows of the closed epoch at or
+	// below it were admitted, rows above it are displaced. Undefined when the context carries none.
+	const ownSettlementFrontiers = new Map<number, number | null | undefined>();
 	const successorAdmissionFactory: NonNullable<CreateV3RoomSessionInput["createOperationAdmissionPolicy"]> = (
 		context
-	) => createRoomOperationAdmissionPolicy(input, material, context);
+	) => {
+		const frontier = context.authenticatedSettlementFrontiers?.find(([author]) => author === input.author);
+		ownSettlementFrontiers.set(context.epoch, frontier === undefined ? undefined : frontier[2]);
+		for (const epoch of [...ownSettlementFrontiers.keys()])
+			if (epoch < context.epoch - 2) ownSettlementFrontiers.delete(epoch);
+		return createRoomOperationAdmissionPolicy(input, material, context);
+	};
 	const roomInviteAuthority = input.application.migration === undefined ? undefined : inviteAuthority;
 	const upgradeTarget = input.application.migration?.upgradeTarget;
 	const upgradeAuthority = {
@@ -5665,6 +5794,80 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (left > 0) uncountedLocalMoves.set(counted.epoch, left);
 		else uncountedLocalMoves.delete(counted.epoch);
 	};
+	// The own-move view (onViewProjection; docs/realtime-latency/tracks/47-own-move-overlay): this
+	// author's own accepted moves not yet settled, and the moves its application keeps. Memory only;
+	// it feeds nothing but the view input. Members of the v1 settlement profile hold accepted moves
+	// (the creator's own moves are admitted with its rows); every session with the view holds kept moves.
+	const ownMoveSignedAgain = (operation: Readonly<Record<string, unknown>>): boolean => {
+		const action = Reflect.get(operation, "action");
+		const policy = typeof action === "string" ? input.application.displacementPolicies[action] : undefined;
+		return policy !== undefined && policy !== "expire";
+	};
+	// The ledger's sequence of an own row. The rows of a room this one was moved from (settlementEntrySourceRoom)
+	// share ordinals with this room's: they get a range of their own below it, so they are older too.
+	const ownMoveRooms: string[] = [];
+	const ownMoveSequence = (room: string | undefined, sequence: number): number => {
+		if (room === undefined) return sequence;
+		if (!ownMoveRooms.includes(room)) ownMoveRooms.push(room);
+		return sequence - (ownMoveRooms.indexOf(room) + 1) * 2 ** 40;
+	};
+	const ownMoves: OwnMoveLedger | undefined =
+		(input.onViewProjection === undefined && input.presentation === undefined) || input.receiveOnly === true
+			? undefined
+			: createOwnMoveLedger({
+					author: input.author,
+					// A safety net: the room refuses new moves past the undelivered-move bound itself.
+					limit: V3_ROOM_LOCAL_BACKLOG_LIMIT * 4,
+					signedAgain: ownMoveSignedAgain,
+					identityOf: (operation) => {
+						const action = Reflect.get(operation, "action");
+						if (typeof action !== "string" || input.application.displacementPolicies[action] !== "rebase")
+							return undefined;
+						return `${action}\u0000${input.application.displacedOperationIdentity(operation)}`;
+					},
+				});
+	const ownMovesAccepted = ownMoves !== undefined && input.author !== roomCreatorAuthor && settlementProfile === "v1";
+	// The own rows being issued that carry an older move: the drain's replacements (one, or a batched
+	// chunk's rows in order) and a given-back move's reissue. The own-move ledger is told as the row
+	// commits, before the view is published, so in one step the row shows the move and the overlay stops.
+	// Armed before the issue: the live plane commits the rows (admitted sink) before the issue returns.
+	// Local issues are serialized by the plane, so an own row committed meanwhile with exactly an armed row's
+	// operations is that row; each is armed once and taken once, in order.
+	type OwnRowCarrier = Readonly<{ operations: Uint8Array }> &
+		(
+			| Readonly<{ sourceSequence: number; replacedIndexes: readonly number[]; fromIntent: number }>
+			| Readonly<{ handBack: OwnMoveHandBack }>
+		);
+	let issuingOwnRows: readonly OwnRowCarrier[] = Object.freeze([]);
+	const issueCarrying = async <Issued>(
+		carriers: readonly OwnRowCarrier[],
+		issue: () => Promise<Issued>
+	): Promise<Issued> => {
+		issuingOwnRows = Object.freeze([...issuingOwnRows, ...carriers]);
+		try {
+			return await issue();
+		} finally {
+			issuingOwnRows = Object.freeze(issuingOwnRows.filter((row) => !carriers.includes(row)));
+		}
+	};
+	const noteOwnRowCommitted = (vertex: V3RoomAcceptedVertex): readonly OwnMoveExit[] => {
+		const row = ownMovesAccepted ? ownRowOf(vertex) : undefined;
+		if (row === undefined || ownMoves === undefined) return [];
+		if (issuingOwnRows.length !== 0) {
+			const bytes = encodeCanonical(row.operations.map(({ operation }) => operation));
+			const position = issuingOwnRows.findIndex((armed) => sameBytes(bytes, armed.operations));
+			const armed = issuingOwnRows[position];
+			if (armed !== undefined) {
+				issuingOwnRows = Object.freeze(issuingOwnRows.filter((_, index) => index !== position));
+				if ("handBack" in armed) return ownMoves.accepted(row, [armed.handBack]);
+				ownMoves.carried(armed.sourceSequence, armed.replacedIndexes, armed.fromIntent, row);
+			}
+		}
+		// A row the ledger knows (a carried one) is left as it is.
+		const exits = ownMoves.accepted(row);
+		if (creatorReachedOwnSequences.has(row.sequence)) ownMoves.reached(row.sequence);
+		return exits;
+	};
 	const markCreatorReached = (creatorRow: V3RoomAcceptedVertex): void => {
 		const pending = [hex(creatorRow.digest)];
 		for (let identity = pending.pop(); identity !== undefined; identity = pending.pop()) {
@@ -5675,6 +5878,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			if (reached.author === input.author) {
 				creatorReachedOwnSequences.add(reached.authorSequence);
 				noteCreatorReachedOwnRow(identity);
+				if (ownMovesAccepted) ownMoves?.reached(reached.authorSequence);
 			}
 			pending.push(...reached.dependencies);
 		}
@@ -6294,6 +6498,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			throw new TypeError("v3 room successor projection state differs");
 		}
 		authenticatedProjectionBase = base;
+		// The own moves of the closed epochs: admitted (settled) at or below this author's frontier,
+		// displaced above it. The view waits for the successor projection (commitSuccessorProjection).
+		if (ownMovesAccepted) ownMoves?.installed(authority.epoch, ownSettlementFrontiers.get(authority.epoch));
+		viewSuspended = true;
 		acceptedVertices.clear();
 		creatorReachedRows.clear();
 		creatorReachedOwnSequences.clear();
@@ -6302,6 +6510,177 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		orderLog = undefined;
 		orderLineage = undefined;
 		presentationHook((overlay) => overlay.epochChanged(authority.epoch));
+	};
+	// The own-move view (onViewProjection): the authoritative projection with the own-move ledger's overlay
+	// rows folded after it. Recomputed when either changes, and it costs the overlay's rows only: with the
+	// application's fold step the epoch's rows are not read again.
+	let viewSuspended = false;
+	let ownView:
+		| Readonly<{
+				authoritative: Projection;
+				overlay: OwnMoveOverlayView;
+				/** The overlay rows the projector took. */
+				rows: readonly OwnMoveViewRow[];
+				pending: readonly V3RoomOwnPendingMove[];
+				view: Projection;
+		  }>
+		| undefined;
+	const NO_OWN_OVERLAY: OwnMoveOverlayView = Object.freeze({ rows: Object.freeze([]), states: Object.freeze([]) });
+	const NO_OWN_PENDING: readonly V3RoomOwnPendingMove[] = Object.freeze([]);
+	const refusedOwnRows = new WeakSet<object>();
+	// Display rows of the committed projection, derived only when it or its authenticated base changes.
+	let displayRows: readonly V3RoomAcceptedOperation[] = Object.freeze([]);
+	let displayRowsKey: readonly [Projection, V3RoomAuthenticatedProjectionBase | undefined] | undefined;
+	const authoritativeRows = (): readonly V3RoomAcceptedOperation[] => {
+		if (displayRowsKey?.[0] !== projection || displayRowsKey[1] !== authenticatedProjectionBase) {
+			displayRows = Object.freeze(
+				orderedProjectionVertices(acceptedVertices).flatMap((vertex) => expand(vertex) ?? [])
+			);
+			displayRowsKey = [projection, authenticatedProjectionBase];
+		}
+		return displayRows;
+	};
+	const reportDiagnostic = (event: V3RoomDiagnosticEvent): void => {
+		try {
+			input.onDiagnostic?.(event);
+		} catch {
+			// Observation only: a throwing hook is ignored.
+		}
+	};
+	const reportOwnMoveExits = (exits: readonly OwnMoveExit[]): void => {
+		for (const exit of exits)
+			reportDiagnostic(
+				Object.freeze({
+					kind: "own-move-left-view" as const,
+					reason: exit.reason,
+					...(exit.cause === undefined ? {} : { cause: exit.cause as V3RoomHandBackDeclineReason | "absent" }),
+					operation: exit.operation,
+					origin: exit.origin,
+				})
+			);
+	};
+	const projectViewRows = (rows: readonly V3RoomAcceptedOperation[]): Projection => {
+		const base = authenticatedProjectionBase;
+		const baseBytes =
+			base === undefined ? undefined : new INTRINSIC_UINT8_ARRAY(base.exactCanonicalApplicationStateBytes);
+		return input.application.projectAcceptedOperations(
+			Object.freeze({
+				authenticatedBase:
+					base === undefined || baseBytes === undefined
+						? undefined
+						: Object.freeze({
+								blueprintDigest: base.blueprintDigest,
+								epoch: base.epoch,
+								exactCanonicalApplicationStateBytes: baseBytes,
+								objectId: base.objectId,
+								stateDigest: base.stateDigest,
+							}),
+				currentEpochOperations: rows,
+			})
+		);
+	};
+	/**
+	 * Folds overlay rows after the authoritative rows.
+	 * @param authoritative - The committed projection.
+	 * @param rows - The overlay rows, in order.
+	 * @returns The projection of both.
+	 */
+	const foldOverlayRows = (authoritative: Projection, rows: readonly OwnMoveViewRow[]): Projection =>
+		foldAcceptedOperations === undefined
+			? projectViewRows(Object.freeze([...authoritativeRows(), ...rows]))
+			: (Reflect.apply(foldAcceptedOperations, input.application, [
+					Object.freeze({ projection: authoritative, operations: rows }),
+				]) as Projection);
+	const reportRefusedOwnRow = (row: OwnMoveViewRow, error: unknown): void => {
+		if (refusedOwnRows.has(row)) return;
+		refusedOwnRows.add(row);
+		reportDiagnostic(
+			Object.freeze({
+				kind: "view-projection-refused" as const,
+				operation: row.operation,
+				reason: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+			})
+		);
+	};
+	/**
+	 * Recomputes the own-move view and hands it to `onViewProjection` when it changed.
+	 * @param projected - `onProjection` was just called: the view follows it, changed or not.
+	 * @returns Whether it changed.
+	 */
+	const publishView = (projected = false): boolean => {
+		// The view follows the authoritative projection (commit emits it with no terminal check, also at
+		// open before the session's terminal state exists), so it has none either.
+		if (viewSuspended || (input.onViewProjection === undefined && ownMoves === undefined)) return false;
+		const authoritative = projection;
+		if (authoritative === undefined) return false;
+		const ownOverlay = ownMoves?.overlay() ?? NO_OWN_OVERLAY;
+		if (ownView !== undefined && ownView.authoritative === authoritative && ownView.overlay === ownOverlay) {
+			if (projected) input.onViewProjection?.(ownView.view, ownView.pending);
+			return false;
+		}
+		let view = authoritative;
+		let rows = ownOverlay.rows;
+		// Reported once the view is out: the application may change its moves from the report.
+		const refused: (readonly [OwnMoveViewRow, unknown])[] = [];
+		if (rows.length > 0) {
+			try {
+				view = foldOverlayRows(authoritative, rows);
+			} catch {
+				// Contained, as the durable fold is: each move the projector takes stays, the others are left out.
+				const taken: OwnMoveViewRow[] = [];
+				view = authoritative;
+				for (const row of rows) {
+					try {
+						view =
+							foldAcceptedOperations === undefined
+								? foldOverlayRows(authoritative, Object.freeze([...taken, row]))
+								: foldOverlayRows(view, Object.freeze([row]));
+						taken.push(row);
+					} catch (error) {
+						refused.push([row, error]);
+					}
+				}
+				rows = Object.freeze(taken);
+			}
+		}
+		const pending =
+			rows.length === 0
+				? NO_OWN_PENDING
+				: Object.freeze(
+						rows.map((row) =>
+							Object.freeze({
+								operation: row.operation,
+								state: ownOverlay.states[ownOverlay.rows.indexOf(row)] as OwnMoveOverlayState,
+							})
+						)
+					);
+		ownView = Object.freeze({ authoritative, overlay: ownOverlay, rows, pending, view });
+		input.onViewProjection?.(view, pending);
+		for (const [row, error] of refused) reportRefusedOwnRow(row, error);
+		return true;
+	};
+	/** After a change of the own moves alone: the view, then presentation's pending entries over it. */
+	const refreshView = (): void => {
+		if (publishView()) presentationHook((overlay) => overlay.durableChanged());
+	};
+	/**
+	 * One own accepted vertex as a ledger row: its author sequence, epoch and operations.
+	 * @param vertex - An accepted vertex, or undefined.
+	 * @returns The row, or undefined when the vertex is absent, another author's, or unexpandable.
+	 */
+	const ownRowOf = (vertex: V3RoomAcceptedVertex | undefined): OwnMoveRow | undefined => {
+		if (vertex === undefined || vertex.author !== input.author) return undefined;
+		const rows = expand(vertex);
+		if (rows === undefined) return undefined;
+		return Object.freeze({
+			sequence: vertex.authorSequence,
+			epoch: vertex.epoch,
+			operations: Object.freeze(
+				rows.map((row) =>
+					Object.freeze({ operation: row.operation, operationIndex: row.operationIndex, logicalTime: row.logicalTime })
+				)
+			),
+		});
 	};
 	const commit = async (
 		vertices: readonly V3RoomAcceptedVertex[],
@@ -6371,6 +6750,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			for (const { vertex } of candidate.additions) if (vertex.author === roomCreatorAuthor) markCreatorReached(vertex);
 		projection = candidate.projection;
 		carryCommitted(candidate, projection);
+		const ownExits = candidate.additions.flatMap(({ vertex }) => noteOwnRowCommitted(vertex));
+		// The view first: presentation folds its pending entries over it.
+		publishView(true);
 		// Confirmation is atomic with the durable projection that now contains the
 		// move: one synchronous step removes the pending copy and re-bases the rest.
 		presentationHook((overlay) =>
@@ -6385,6 +6767,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				})
 			)
 		);
+		reportOwnMoveExits(ownExits);
 		return true;
 	};
 	const acceptedOperationSnapshot = (
@@ -6425,6 +6808,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					Object.freeze({ authenticatedBase: undefined, currentEpochOperations: Object.freeze([]) })
 				);
 				input.onProjection(projection);
+				publishView(true);
 			}
 		} catch (error) {
 			await Promise.all([
@@ -6443,48 +6827,31 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			acceptedOperationRows.get(hex(vertex.digest)) === null
 	);
 	if (input.presentation !== undefined) {
-		// Durable rows are re-derived only when the durable projection or its
-		// authenticated base changes, never per pending move.
+		// Its durable rows are the own-move view's: the authoritative rows, then this author's own moves not
+		// settled yet. Re-derived only when the view changes, never per pending move.
 		let durableRows: readonly PresentationRow[] = Object.freeze([]);
-		let durableRowsKey: readonly [Projection, V3RoomAuthenticatedProjectionBase | undefined] | undefined;
+		let durableRowsKey: readonly [readonly PresentationRow[], readonly PresentationRow[]] | undefined;
+		const settledView = (): typeof ownView => (ownView?.authoritative === projection ? ownView : undefined);
 		presentation = createPresentationOverlay<Projection>({
 			localAuthor: input.author,
 			options: input.presentation,
 			batchableOperationActions: input.application.batchableOperationActions,
 			durable: () =>
 				Object.freeze({
-					projection,
+					projection: settledView()?.view ?? projection,
 					epoch: successorProjectionAuthority?.epoch ?? 0,
 					rows: (): readonly PresentationRow[] => {
-						if (durableRowsKey?.[0] !== projection || durableRowsKey[1] !== authenticatedProjectionBase) {
-							durableRows = Object.freeze(
-								orderedProjectionVertices(acceptedVertices).flatMap((vertex) => expand(vertex) ?? [])
-							);
-							durableRowsKey = [projection, authenticatedProjectionBase];
+						const accepted = authoritativeRows(),
+							own = settledView()?.rows ?? NO_OWN_OVERLAY.rows;
+						if (durableRowsKey?.[0] !== accepted || durableRowsKey[1] !== own) {
+							durableRows = own.length === 0 ? accepted : Object.freeze([...accepted, ...own]);
+							durableRowsKey = [accepted, own];
 						}
 						return durableRows;
 					},
 				}),
-			project: (rows) => {
-				const base = authenticatedProjectionBase;
-				return input.application.projectAcceptedOperations(
-					Object.freeze({
-						authenticatedBase:
-							base === undefined
-								? undefined
-								: Object.freeze({
-										blueprintDigest: base.blueprintDigest,
-										epoch: base.epoch,
-										exactCanonicalApplicationStateBytes: new INTRINSIC_UINT8_ARRAY(
-											base.exactCanonicalApplicationStateBytes
-										),
-										objectId: base.objectId,
-										stateDigest: base.stateDigest,
-									}),
-						currentEpochOperations: rows,
-					})
-				);
-			},
+			held: () => viewSuspended,
+			project: projectViewRows,
 			now: () => performance.now(),
 			setTimer: (callback, milliseconds) => {
 				const handle = setTimeout(callback, milliseconds);
@@ -7244,6 +7611,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			let callbacksReady = false;
 			let migrationTargetCallbacksReady = false;
 			let pendingProjection: Projection | undefined;
+			let pendingViewProjection: Readonly<{ view: Projection; pending: readonly V3RoomOwnPendingMove[] }> | undefined;
 			let selectedTargetObjectId = targetObjectId;
 			let selectedSession: V3RoomSession<Projection> | undefined;
 			const attempt = createV3RoomSessionOwned(
@@ -7276,6 +7644,17 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						}
 						pendingProjection = targetProjection;
 					},
+					...(input.onViewProjection === undefined
+						? {}
+						: {
+								onViewProjection: (targetView: Projection, pending: readonly V3RoomOwnPendingMove[]): void => {
+									if (callbacksReady) {
+										input.onViewProjection?.(targetView, pending);
+										return;
+									}
+									pendingViewProjection = Object.freeze({ view: targetView, pending });
+								},
+							}),
 					rebaseSourceInvite: material,
 				}),
 				false,
@@ -7313,6 +7692,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						const selectedProjection = pendingProjection;
 						pendingProjection = undefined;
 						if (selectedProjection !== undefined) input.onProjection(selectedProjection);
+						const selectedView = pendingViewProjection;
+						pendingViewProjection = undefined;
+						if (selectedView !== undefined) input.onViewProjection?.(selectedView.view, selectedView.pending);
 					},
 					session,
 				});
@@ -7475,6 +7857,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		projection = restaged.projection;
 		carryCommitted(restaged, projection);
 		input.onProjection(projection);
+		viewSuspended = false;
+		publishView(true);
 		presentationHook((overlay) => overlay.durableChanged());
 	};
 	// Reopen, recovery and live adoption install the authenticated base before consuming
@@ -9324,6 +9708,17 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			rejectOwned(owned, error);
 		}
 	};
+	/**
+	 * Issues moves (issueOwned); a given-back move's reissue is named to the own-move ledger.
+	 * @param owned - The moves of one row.
+	 * @returns Settles with the issue.
+	 */
+	const issueCarried = (owned: readonly PendingIssue[]): Promise<void> => {
+		const [reissued] = owned;
+		if (!ownMovesAccepted || owned.length !== 1 || reissued?.handBack === undefined) return issueOwned(owned);
+		const carrier = { handBack: reissued.handBack, operations: encodeCanonical([reissued.operation]) };
+		return issueCarrying(Object.freeze([Object.freeze(carrier)]), () => issueOwned(owned));
+	};
 	const drainSnapshot = async (snapshot: readonly PendingIssue[]): Promise<void> => {
 		let offset = 0;
 		while (offset < snapshot.length) {
@@ -9331,7 +9726,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			if (head === undefined) return;
 			const action = Reflect.get(head.operation, "action");
 			if (typeof action !== "string" || !input.application.batchableOperationActions.includes(action)) {
-				await issueOwned(Object.freeze([head]));
+				await issueCarried(Object.freeze([head]));
 				offset += 1;
 				continue;
 			}
@@ -9349,7 +9744,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				}
 				end += 1;
 			}
-			await issueOwned(Object.freeze(snapshot.slice(offset, end)));
+			await issueCarried(Object.freeze(snapshot.slice(offset, end)));
 			offset = end;
 		}
 	};
@@ -9527,6 +9922,68 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		const backlog = settlementBacklogOf(plan, settlementDisplaced);
 		settlementBacklog = backlog.fixed;
 		settlementPendingRows = backlog.pending;
+	};
+	/**
+	 * The own-move view after a settlement drain (and, at open, its hydration): every own move is where
+	 * the drain's scan and plan put it (this epoch's rows, a displaced or retained row, a hand-back
+	 * record), or it settled, or the plan's expire policy ended it (reported).
+	 * @param sources - The drain's scan: this author's displaced and retained rows.
+	 * @param plan - The durable plan after the drain.
+	 */
+	const handBackRoom = (plan: RoomSettlementPlan, record: RoomHandBack): string | undefined => {
+		// A record names its source row by sequence and digest: the digest tells the rooms' rows apart.
+		const entry = plan.entries.find(
+			(candidate) =>
+				candidate.sourceSequence === record.sourceSequence && sameBytes(candidate.sourceDigest, record.sourceDigest)
+		);
+		return entry === undefined ? undefined : settlementEntrySourceRoom(entry);
+	};
+	const reconcileOwnMoves = (sources: readonly DisplacedSource[], plan: RoomSettlementPlan | null): void => {
+		if (!ownMovesAccepted || ownMoves === undefined) return;
+		const ownCurrentRows: (OwnMoveRow & Readonly<{ reached: boolean }>)[] = [];
+		for (const vertex of acceptedVertices.values()) {
+			const row = ownRowOf(vertex);
+			if (row !== undefined)
+				ownCurrentRows.push(Object.freeze({ ...row, reached: creatorReachedOwnSequences.has(row.sequence) }));
+		}
+		const exits = ownMoves.reconcile({
+			epoch: successorProjectionAuthority?.epoch ?? 0,
+			ownCurrentRows,
+			sources: sources.map((source) =>
+				Object.freeze({
+					authorSequence: ownMoveSequence(source.sourceObjectId, source.authorSequence),
+					epoch: source.epoch,
+					intents: source.intents,
+				})
+			),
+			plan:
+				plan === null
+					? null
+					: Object.freeze({
+							entries: plan.entries.map((entry) =>
+								settlementEntrySourceRoom(entry) === undefined
+									? entry
+									: Object.freeze({
+											...entry,
+											sourceSequence: ownMoveSequence(settlementEntrySourceRoom(entry), entry.sourceSequence),
+										})
+							),
+							handBacks: (plan.handBacks ?? []).map((record) =>
+								Object.freeze({
+									sourceSequence: record.sourceSequence,
+									rowSequence: ownMoveSequence(handBackRoom(plan, record), record.sourceSequence),
+									intent: record.intent,
+									...(record.originSequence === undefined ? {} : { originSequence: record.originSequence }),
+									operation: decodeCanonical(record.exactCanonicalOperationBytes) as Readonly<Record<string, unknown>>,
+									reissueSequence: record.reissueSequence,
+								})
+							),
+							...(plan.reissueOrigins === undefined ? {} : { reissueOrigins: plan.reissueOrigins }),
+						}),
+			superseded: new Set(handBackSupersession?.superseded.keys()),
+		});
+		refreshView();
+		reportOwnMoveExits(exits);
 	};
 	// The plan's backlog now: a pending move whose newest rows a creator row reached is delivered.
 	const settlementBacklogNow = (): number => {
@@ -10704,11 +11161,23 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (effect.kind === "replacement" && source === undefined)
 			throw new TypeError("v3 room replacement owning source is unavailable");
 		const handle = activeHandle;
-		const attemptIssue = (): ReturnType<RoomPlaneHandle["issueLocal"]> =>
+		const carrier =
+			effect.kind === "replacement" && source !== undefined && ownMovesAccepted
+				? Object.freeze({
+						sourceSequence: ownMoveSequence(source.sourceObjectId, effect.sourceSequence),
+						replacedIndexes: ownMoveReplacementIndexes(source.intents, ownMoveSignedAgain),
+						fromIntent: "fromIntent" in effect ? effect.fromIntent : 0,
+						operations: encodeCanonical(operations.map(({ operation }) => operation)),
+					})
+				: undefined;
+		const carriers: readonly OwnRowCarrier[] = Object.freeze(carrier === undefined ? [] : [carrier]);
+		const issueOnce = (): ReturnType<RoomPlaneHandle["issueLocal"]> =>
 			effect.kind === "replacement"
 				? (source as DisplacedSource).issueReplacement(localInput)
 				: // The settlement lane: received rows and caller moves can never refuse this mandatory fence.
 					(handle.issueSettlementLocal ?? handle.issueLocal)(localInput);
+		// Each attempt (a transient retry too) names the carrier for its own duration.
+		const attemptIssue = (): ReturnType<RoomPlaneHandle["issueLocal"]> => issueCarrying(carriers, issueOnce);
 		let issued =
 			firstTransientRefusal !== undefined &&
 			effect.kind === "replacement" &&
@@ -11323,11 +11792,26 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			);
 			// Rule R inside the chunk: a newer offer that arrives while the chunk signs stops it before the next
 			// row's signature; the rows signed commit alone and the rest stay eligible (the check above defers them).
-			const issued = await head.issueReplacements(
-				chunk.map((row) => row.source),
-				inputs,
-				current.revision,
-				() => mayDefer && newerOfferQueued()
+			// Each row of the chunk carries its displaced source's moves.
+			const carriers: readonly OwnRowCarrier[] = Object.freeze(
+				!ownMovesAccepted
+					? []
+					: chunk.map(({ entry, source, ordered }) =>
+							Object.freeze({
+								sourceSequence: ownMoveSequence(source.sourceObjectId, entry.sourceSequence),
+								replacedIndexes: ownMoveReplacementIndexes(source.intents, ownMoveSignedAgain),
+								fromIntent: 0,
+								operations: encodeCanonical(ordered),
+							})
+						)
+			);
+			const issued = await issueCarrying(carriers, () =>
+				head.issueReplacements(
+					chunk.map((row) => row.source),
+					inputs,
+					current.revision,
+					() => mayDefer && newerOfferQueued()
+				)
 			);
 			if (issued.ok) {
 				v3RoomSettlementBatchCounts.batches += 1;
@@ -11702,7 +12186,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						throw error;
 				});
 				// The drain's replacements are in the plan now: their moves are pending (settlementBacklogOf).
-				recordSettlementBacklog(await issuanceStore.readSettlementPlan(settlementScope));
+				const drained = await issuanceStore.readSettlementPlan(settlementScope);
+				recordSettlementBacklog(drained);
+				reconcileOwnMoves(sources, drained);
 			} finally {
 				settlementDrainPublication = "immediate";
 				// These nominal sources authorize only this joined drain. Do not
@@ -12538,9 +13024,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		const scratchDatabaseName = migrationScratchDatabaseName(scratchDigest);
 		const verifyRehearsedTarget = async (): Promise<void> => {
 			const recoveredRecords: V3RoomAcceptedOperation[] = [];
+			// The rehearsal's scratch target renders nothing: no view of it reaches the application.
+			const { onViewProjection: _scratchView, ...scratchInput } = inputWithoutRebase;
 			const target = await createV3RoomSessionOwned(
 				Object.freeze({
-					...inputWithoutRebase,
+					...scratchInput,
 					application: targetApplication,
 					creatorInvite: targetCreatorInvite,
 					databaseName: scratchDatabaseName,
@@ -14855,18 +15343,32 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				})
 			);
 		},
-		async declineHandBack(handBack: V3RoomHandBack): Promise<V3RoomHandBackDecline> {
+		async declineHandBack(
+			handBack: V3RoomHandBack,
+			options?: Readonly<{ reason?: V3RoomHandBackDeclineReason }>
+		): Promise<V3RoomHandBackDecline> {
 			if (redirectedSession !== undefined) {
 				if (redirectedSession.declineHandBack === undefined)
 					throw new TypeError("v3 room hand-back decline is unavailable");
-				return redirectedSession.declineHandBack(handBack);
+				return redirectedSession.declineHandBack(handBack, options);
 			}
 			localOwner?.assertCurrent();
 			assertSessionOpen();
 			const key = issueHandBack({ handBack });
 			if (key === undefined) throw new TypeError("v3 room hand-back is invalid");
+			const reason = options?.reason ?? "application";
+			if (!HAND_BACK_DECLINE_REASONS.includes(reason))
+				throw new TypeError("v3 room hand-back decline reason is invalid");
 			if (input.receiveOnly) throw new TypeError("v3 room is receive-only");
-			return enqueueLifetimeTransition(() => declineSettlementHandBack(key));
+			const outcome = await enqueueLifetimeTransition(() => declineSettlementHandBack(key));
+			// The member's view drops the move in this same call (it never lands), typed with the reason.
+			// "absent": the record is gone without a reissue, so the move is declined too.
+			if (ownMoves !== undefined && outcome.kind !== "consumed") {
+				const exits = ownMoves.declined(key, reason);
+				refreshView();
+				reportOwnMoveExits(exits);
+			}
+			return outcome;
 		},
 		async unresolvedAcceptedWork(): Promise<readonly V3UnresolvedAcceptedWork[]> {
 			if (redirectedSession !== undefined) return redirectedSession.unresolvedAcceptedWork();
@@ -14884,15 +15386,38 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			localOwner.assertCurrent();
 			await rebasePromise;
 			if (activeHandle === undefined) throw new TypeError("v3 room source custody owner is unavailable");
-			return abandonV3UnresolvedAcceptedWork(activeHandle, {
+			const abandoned = await abandonV3UnresolvedAcceptedWork(activeHandle, {
 				...request,
 				signRegisteredVertexDigest: input.signRegisteredVertexDigest,
 			});
+			if (ownMoves !== undefined && ownMovesAccepted) {
+				const exits = ownMoves.abandoned(abandoned.sourceSequence);
+				refreshView();
+				reportOwnMoveExits(exits);
+			}
+			return abandoned;
 		},
 		speculativeProjection(): Projection {
 			if (redirectedSession !== undefined) return redirectedSession.speculativeProjection();
 			if (terminalFailure !== undefined) throw terminalFailure;
-			return presentation?.projection() ?? projection;
+			return presentation?.projection() ?? (ownView?.authoritative === projection ? ownView.view : projection);
+		},
+		setPendingLocalMoves(moves: readonly V3RoomPendingLocalMove[]): void {
+			if (redirectedSession !== undefined) {
+				redirectedSession.setPendingLocalMoves?.(moves);
+				return;
+			}
+			if (ownMoves === undefined || closed) return;
+			const pending: V3RoomPendingLocalMove[] = [];
+			for (const move of moves) {
+				if (!Number.isFinite(move.order)) continue;
+				const operation = detachedRoomOperation(move.operation);
+				// Display only: a move the room could not carry is not shown.
+				if (operation === undefined) continue;
+				pending.push(Object.freeze({ order: move.order, operation, state: move.state }));
+			}
+			ownMoves.setPending(pending);
+			refreshView();
 		},
 		openEphemeral(options: EphemeralChannelOptions): EphemeralChannel {
 			localOwner?.assertCurrent();

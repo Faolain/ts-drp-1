@@ -19,6 +19,7 @@ import {
 	type V3RoomMigrationActivationReceipt,
 	type V3RoomMigrationProjection,
 	type V3RoomMigrationRehearsalReceipt,
+	type V3RoomOwnPendingMove,
 	type V3RoomProjectionFoldInput,
 	type V3RoomProjectionInput,
 	type V3RoomRolloverHooks,
@@ -287,7 +288,10 @@ export interface ZoneSnapshot {
 			}>
 		>
 	>;
+	/** What the player sees: the confirmed blocks plus this player's own placements still on their way in. */
 	readonly blocks: readonly ZoneBlock[];
+	/** Ids of the blocks in `blocks` placed by this player and not confirmed by the room at the moment. */
+	readonly pendingBlockIds: readonly string[];
 	readonly durableVertexCount: number;
 	readonly enrollment: string;
 	readonly fabricTrials: readonly FabricTrialView[];
@@ -549,6 +553,18 @@ export function createV3ZoneApi(
 	let refereeChange: Promise<void> = Promise.resolve();
 	let ephemeral: EphemeralChannel | undefined;
 	let projection = emptyProjection(localAuthor, localPeerId);
+	// What the player sees (the room's onViewProjection): the confirmed blocks plus this player's own placements
+	// still on their way into the room, named by pendingBlockIds. Everything else reads the confirmed projection.
+	let viewBlocks = projection.blocks;
+	let pendingBlockIds: readonly string[] = Object.freeze([]);
+	const installView = (value: ZoneProjection, pending: readonly V3RoomOwnPendingMove[] = []): void => {
+		viewBlocks = value.blocks;
+		pendingBlockIds = Object.freeze(
+			pending.flatMap(({ operation: { action, id } }) =>
+				action === "placeBlock" && typeof id === "string" ? [id] : []
+			)
+		);
+	};
 	// Accepted-history identity belongs to the durable projection, not to an
 	// input event or a frame. No parsed authority or native observation is cached.
 	let acceptedOperationDigest = digest(
@@ -605,7 +621,9 @@ export function createV3ZoneApi(
 	};
 	const resetZoneState = (): void => {
 		clearTimeout(positionRepeatTimer);
-		installProjection(emptyProjection(localAuthor, localPeerId));
+		const empty = emptyProjection(localAuthor, localPeerId);
+		installProjection(empty);
+		installView(empty);
 		migrationCreatorAuthor = "";
 		migrationMembers = Object.freeze([]);
 		refereeChange = Promise.resolve();
@@ -776,7 +794,8 @@ export function createV3ZoneApi(
 			aoiBandwidth: Object.freeze(Object.fromEntries(aoiBandwidthEntries)),
 			aoiPopulations: Object.freeze(Object.fromEntries(aoiEntries)),
 			aoiProjection: Object.freeze(Object.fromEntries(aoiProjectionEntries)),
-			blocks: projection.blocks,
+			blocks: viewBlocks,
+			pendingBlockIds,
 			durableVertexCount: projection.acceptedDigests.length,
 			enrollment,
 			fabricTrials: Object.freeze(
@@ -1137,6 +1156,10 @@ export function createV3ZoneApi(
 							}
 						});
 					}
+				},
+				// The room calls this right after every onProjection, so one snapshot shows both.
+				onViewProjection: (value, pending): void => {
+					installView(value, pending);
 					emit();
 				},
 				openTransport: (openedObjectId) => node.openRoomNetwork(openedObjectId),

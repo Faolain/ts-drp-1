@@ -278,7 +278,9 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 		peerIdValue.textContent = shortId(currentSnap.localPeerId);
 		peersCountValue.textContent = `${networkPeers.length} (${currentSnap.connectedRoomPeers.length} room)`;
 		epochValue.textContent = `Ep ${currentSnap.epoch} · ${currentSnap.rollovers} roll`;
-		blocksCountValue.textContent = String(currentSnap.blocks.length);
+		blocksCountValue.textContent = String(
+			currentSnap.blocks.filter(({ id }) => !currentSnap.pendingBlockIds.includes(id)).length
+		);
 		lastIssueMsValue.textContent =
 			currentSnap.lastIssueMs === null ? "—" : `${currentSnap.lastIssueMs.toFixed(2)} ms (#${currentSnap.issueCount})`;
 

@@ -9,6 +9,7 @@ import {
 import type {
 	V3RoomAcceptedVertex,
 	V3RoomHandBack,
+	V3RoomPendingLocalMove,
 	V3RoomSession,
 	V3RoomSettlementStatus,
 	V3RoomStorageFullReason,
@@ -397,7 +398,12 @@ type RolloverRoom = Pick<
 	V3RoomSession,
 	"adoptCreatorSuccessor" | "authority" | "exportCreatorSuccessor" | "issue" | "sealEpoch"
 > &
-	Partial<Pick<V3RoomSession, "settlementStatus" | "onAdopted" | "declineHandBack" | "historyStorage">>;
+	Partial<
+		Pick<
+			V3RoomSession,
+			"settlementStatus" | "onAdopted" | "declineHandBack" | "historyStorage" | "setPendingLocalMoves"
+		>
+	>;
 
 export interface V3RoomRolloverPolicy {
 	/** "creator" seals; a "member" (Writer) never seals and only re-offers refused moves. */
@@ -1154,7 +1160,7 @@ export function createV3RoomRolloverPolicy(
 	// the move itself (a stale carrier row of the same move) is no supersession (sameMove): the move is
 	// offered with its record. A newer new move of its identity still kept (kept, in this batch, or set
 	// aside) stands in its place too: offered again, it lands after it.
-	const supersededBy = (
+	const supersededByAccepted = (
 		operation: Readonly<Record<string, unknown>>
 	): Readonly<Record<string, unknown>> | undefined => {
 		const identity = identityOf(operation);
@@ -1165,7 +1171,14 @@ export function createV3RoomRolloverPolicy(
 			newer !== undefined &&
 			!sameMove(newer, operation) &&
 			(givenBack || (requestOrder.get(operation) ?? 0) < (newest?.order ?? 0));
-		if (superseded) return newer;
+		return superseded ? newer : undefined;
+	};
+	const supersededBy = (
+		operation: Readonly<Record<string, unknown>>
+	): Readonly<Record<string, unknown>> | undefined => {
+		const newer = supersededByAccepted(operation);
+		if (newer !== undefined) return newer;
+		const identity = identityOf(operation);
 		if (identity === undefined) return undefined;
 		const place = placeOf(operation);
 		return listedKept().find(
@@ -1215,7 +1228,7 @@ export function createV3RoomRolloverPolicy(
 			try {
 				const selected = room;
 				if (selected?.declineHandBack === undefined) throw new TypeError("v3 room hand-back decline is unavailable");
-				await selected.declineHandBack(handBack);
+				await selected.declineHandBack(handBack, { reason: "superseded" });
 			} catch (error) {
 				// Not declined: the room still lists the record, so the next settlement poll keeps the move
 				// again, and it is handled again past this epoch (one attempt per record per epoch).
@@ -1228,6 +1241,7 @@ export function createV3RoomRolloverPolicy(
 			}
 			handBackOf.delete(operation);
 		}
+		unpendLocal(operation);
 		hooks.onError?.(new V3RoomKeptMoveSuperseded(operation, newer, currentEpoch(), handBack !== undefined));
 		return "next";
 	};
@@ -1273,11 +1287,51 @@ export function createV3RoomRolloverPolicy(
 	const answered = (operation: Readonly<Record<string, unknown>>): void => {
 		if (reofferPending.includes(operation)) reofferPending = reofferPending.filter((pending) => pending !== operation);
 	};
+	// The kept new moves the room has not accepted yet, for the member's view (the room's
+	// setPendingLocalMoves; docs/realtime-latency/tracks/47-own-move-overlay): from the moment a move is
+	// kept until the room accepts it (offered again or not), or a newer accepted move of its identity
+	// supersedes it. A given-back move is not one: the room holds it (and shows it) itself.
+	const pendingLocal = new Set<Readonly<Record<string, unknown>>>();
+	// The new moves in issue() now. One of a kept move's identity is listed as `issuing`: the room then knows,
+	// as its row commits, which of the two is newer, and never shows the older one over it.
+	const issuingLocal = new Set<Readonly<Record<string, unknown>>>();
+	const publishPendingLocal = (): void => {
+		const selected = room;
+		if (closed || selected?.setPendingLocalMoves === undefined) return;
+		const moves: V3RoomPendingLocalMove[] = [];
+		const identities = new Set<string>();
+		for (const operation of pendingLocal) {
+			// Superseded by an accepted move (offerKept reports it): the newer move stands in its place.
+			if (supersededByAccepted(operation) !== undefined) continue;
+			const identity = identityOf(operation);
+			if (identity !== undefined) identities.add(identity);
+			const state = issuingLocal.has(operation) ? ("offered" as const) : ("kept" as const);
+			moves.push(Object.freeze({ order: placeOf(operation), operation, state }));
+		}
+		for (const operation of issuingLocal) {
+			const identity = identityOf(operation);
+			if (identity === undefined || !identities.has(identity) || pendingLocal.has(operation)) continue;
+			moves.push(Object.freeze({ order: placeOf(operation), operation, state: "issuing" as const }));
+		}
+		moves.sort((left, right) => left.order - right.order);
+		try {
+			selected.setPendingLocalMoves(Object.freeze(moves));
+		} catch (error) {
+			hooks.onError?.(error);
+		}
+	};
+	const unpendLocal = (operation: Readonly<Record<string, unknown>>): void => {
+		if (pendingLocal.delete(operation)) publishPendingLocal();
+	};
 	// A kept move waits for the room to be past `waitPast` (the epoch that refused it; one before it for
 	// a move that may be offered again in the same epoch).
 	const keep = (operation: Readonly<Record<string, unknown>>, waitPast: number): void => {
 		answered(operation);
 		kept.push(operation);
+		if (!handBackOf.has(operation) && !pendingLocal.has(operation)) {
+			pendingLocal.add(operation);
+			publishPendingLocal();
+		}
 		if (handBackOf.has(operation)) givenBackWait.set(operation, waitPast);
 		else keptEpoch = Math.max(keptEpoch, waitPast);
 		reportStatus();
@@ -1358,11 +1412,16 @@ export function createV3RoomRolloverPolicy(
 		flying.set(identity, moves);
 		const settle = (): void => {
 			moves.delete(settled);
+			if (issuingLocal.delete(operation) && pendingLocal.size > 0) publishPendingLocal();
 			if (moves.size === 0 && flying.get(identity) === moves) flying.delete(identity);
 		};
 		const settled: Promise<void> = issued.then(settle, settle);
 		// issueMove gave a new move its place before its first await; a given-back move has place 0.
 		moves.set(settled, placeOf(operation));
+		if (!handBackOf.has(operation)) {
+			issuingLocal.add(operation);
+			if (pendingLocal.size > 0) publishPendingLocal();
+		}
 		return issued;
 	}
 
@@ -1393,6 +1452,8 @@ export function createV3RoomRolloverPolicy(
 				advance(currentEpoch());
 				if (currentEpoch() === attempted) acceptedThisEpoch++;
 				noteAccepted(operation, handBack === undefined ? (requestOrder.get(operation) ?? 0) : 0);
+				// The room holds the accepted move now (and a newer one may supersede a kept move).
+				if (pendingLocal.delete(operation) || pendingLocal.size > 0) publishPendingLocal();
 				// A given-back move's reissue never counted against the bound; only a new move reopens it.
 				// Any move, a reissue too, still waits for the author fence (the node refuses it until then).
 				if ((handBack === undefined && backlogFullEpoch !== undefined) || awaitingFenceEpoch !== undefined) {
@@ -1412,7 +1473,7 @@ export function createV3RoomRolloverPolicy(
 					// and its record would hold a backlog slot for good. Decline it and tell the page.
 					handBackOf.delete(operation);
 					try {
-						await selected.declineHandBack?.(refused.handBack);
+						await selected.declineHandBack?.(refused.handBack, { reason: refused.reason });
 					} catch (declineError) {
 						hooks.onError?.(declineError);
 					}
@@ -1536,6 +1597,8 @@ export function createV3RoomRolloverPolicy(
 		for (const [index, operation] of operations.entries())
 			requestOrder.set(operation, (index + 1) / (operations.length + 1));
 		kept.unshift(...operations);
+		for (const operation of operations) pendingLocal.add(operation);
+		publishPendingLocal();
 		reportStatus();
 		watchKept();
 	});
@@ -1562,6 +1625,7 @@ export function createV3RoomRolloverPolicy(
 			// A successor the room adopted by itself (its interrupted-close retry) is published at once.
 			if (role === "creator") stopAdoptions = selected.onAdopted?.(() => void publishCurrent());
 			watchSettlement();
+			if (pendingLocal.size > 0) publishPendingLocal();
 		},
 		observe(vertex: Pick<V3RoomAcceptedVertex, "author" | "epoch"> & Partial<V3RoomAcceptedVertex>): void {
 			if (closed) return;

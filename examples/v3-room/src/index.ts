@@ -73,6 +73,7 @@ export type {
 	V3RoomMigrationProjection,
 	V3RoomMigrationRehearsalInput,
 	V3RoomMigrationRehearsalReceipt,
+	V3RoomOwnPendingMove,
 	V3RoomProjectionAuthority,
 	V3RoomProjectionFoldInput,
 	V3RoomProjectionInput,

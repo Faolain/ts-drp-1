@@ -143,6 +143,15 @@ export interface RoleEnvironment {
 			operation: string;
 		}>
 	): void;
+	/**
+	 * Records every projection the role renders (`views()`) and every authoritative projection with
+	 * its input (`authoritativeAudit()`). The rendered view is the session's `onViewProjection` (with
+	 * `presentation`, its speculative projection), or `onProjection` while the session never called it.
+	 * Memory grows per projection: short tests only.
+	 */
+	readonly recordViews?: true;
+	/** The application's projector refuses overlay rows (own moves the view adds). */
+	readonly viewProjectorThrows?: true;
 }
 
 export interface LongRoomHost {
@@ -556,11 +565,17 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 	const originalApplication = selected.application;
 	const recordProjection = (value: V3RoomProjectionInput, result: object): void => {
 		projectionInputs.set(result, value);
-		if (appMode) {
+		// A view's input (overlay rows) is never a closed cut.
+		if (appMode && !value.currentEpochOperations.some((row) => row.vertexDigest.startsWith("pending:"))) {
 			const epoch = value.authenticatedBase?.epoch ?? 0;
 			lastProjections.set(epoch, { input: value, result });
 			for (const kept of lastProjections.keys()) if (kept < epoch - 3) lastProjections.delete(kept);
 		}
+	};
+	// RoleEnvironment.viewProjectorThrows: overlay rows (`pending:` markers) are refused.
+	const refuseOverlayRows = (rows: V3RoomProjectionInput["currentEpochOperations"]): void => {
+		if (env.viewProjectorThrows === true && rows.some((row) => row.vertexDigest.startsWith("pending:")))
+			throw new TypeError("fixture projector refuses the overlay rows");
 	};
 	// P1: a fold step's result is the projection of the folded projection's input plus the new rows; it is
 	// recorded as that input, so the audits read the same projection inputs as before.
@@ -570,6 +585,7 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 	const application = {
 		...originalApplication,
 		projectAcceptedOperations: (value: V3RoomProjectionInput) => {
+			refuseOverlayRows(value.currentEpochOperations);
 			const result = originalApplication.projectAcceptedOperations(value);
 			recordProjection(value, result);
 			return result;
@@ -580,6 +596,7 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 					foldAcceptedOperations: (
 						value: Readonly<{ projection: object; operations: V3RoomProjectionInput["currentEpochOperations"] }>
 					) => {
+						refuseOverlayRows(value.operations);
 						const result = Reflect.apply(originalFold, originalApplication, [value]) as object;
 						const prior = projectionInputs.get(value.projection);
 						if (prior !== undefined)
@@ -603,7 +620,17 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 	const archive =
 		archiveHandle === undefined ? undefined : await openShippingChatLocalArchive({ store: archiveHandle.store });
 	const observed = { calls: 0, ms: 0 };
+	// recordViews: every rendered and every authoritative projection, with the time it was emitted.
+	const emitted = {
+		views: [] as { at: number; projection: object }[],
+		authoritative: [] as { at: number; projection: object }[],
+		diagnostics: [] as Readonly<Record<string, unknown>>[],
+	};
+	const recordView = (projection: object): void => void emitted.views.push({ at: performance.now(), projection });
+	const presented: { view?(): object } = {};
 	const observe = (projection: unknown): void => {
+		if (env.recordViews === true)
+			emitted.authoritative.push({ at: performance.now(), projection: projection as object });
 		if (archive === undefined) return;
 		const started = performance.now();
 		archive.observe(projection as ShippingChatProjection);
@@ -783,7 +810,14 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 		// 2026-11-22), so harness mode also gets one per close unless a role opts out.
 		...(appMode ? { recoveryPoolScheduledLull: true } : {}),
 		...(env.scheduledLull === false ? { recoveryPoolScheduledLull: false } : {}),
-		...(env.presentation === undefined ? {} : { presentation: { onPresentationEvent: env.presentation } }),
+		...(env.presentation === undefined
+			? {}
+			: {
+					presentation: {
+						onPresentationEvent: env.presentation,
+						...(env.recordViews === true ? { onSpeculativeProjection: recordView } : {}),
+					},
+				}),
 		...(index === 0
 			? { creatorFinalitySigner: (await createRecoverableFinalitySigner({ seed: creator.seed })).signer }
 			: {}),
@@ -801,6 +835,16 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 				? Promise.resolve(ed25519.sign(digest, identity.seed))
 				: env.sign(digest, () => Promise.resolve(ed25519.sign(digest, identity.seed))),
 		onProjection: observe,
+		...(env.recordViews === true
+			? {
+					// With presentation the page renders its projection, which folds the staged moves over this view.
+					onViewProjection:
+						env.presentation === undefined
+							? recordView
+							: (): void => queueMicrotask(() => presented.view !== undefined && recordView(presented.view())),
+					onDiagnostic: (event: Readonly<Record<string, unknown>>) => emitted.diagnostics.push(event),
+				}
+			: {}),
 		onIngressCapacityRefusal: (reason: string) => policy?.refused(reason),
 		onAcceptedVertex: (
 			vertex: Readonly<{
@@ -853,6 +897,12 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 	};
 	const room = await createV3RoomSession(input as unknown as Parameters<typeof createV3RoomSession>[0]);
 	track.rooms.add(room);
+	presented.view = (): object => room.speculativeProjection();
+	// RoleEnvironment.presentation: every staged move's durable outcome, in issue order.
+	const staged: {
+		operation: Readonly<Record<string, unknown>>;
+		settled: Promise<Readonly<{ ok: true } | { ok: false; message: string }>>;
+	}[] = [];
 	policy?.bind(env.rolloverRoom?.(room) ?? room);
 	await waitForV3RoomStartupForDiagnostics(room);
 	delivery?.bind(env.deliveryRoom?.(room) ?? room);
@@ -1035,6 +1085,79 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 			const operation = operationFor(options.app, index, epoch, ordinal);
 			await (policy === undefined ? room.issue(operation) : policy.issue(operation));
 			return performance.now() - started;
+		},
+		// One given operation through the application's rollover policy (or the room without one).
+		issueMove: async (operation: Readonly<Record<string, unknown>>) => {
+			try {
+				await (policy === undefined ? room.issue(operation) : policy.issue(operation));
+				return { ok: true as const };
+			} catch (error) {
+				return {
+					ok: false as const,
+					name: error instanceof Error ? error.name : typeof error,
+					message: describeError(error),
+				};
+			}
+		},
+		// recordViews: the rendered view's blocks at every emission (Grid).
+		views: async () => {
+			const source = emitted.views.length > 0 ? ("view" as const) : ("projection" as const);
+			const selected = source === "view" ? emitted.views : emitted.authoritative;
+			// The view's layers, from the exact input it was projected from: the own-move view's overlay rows
+			// (displaced, given back or kept) and presentation's pending rows, by block id.
+			const layer = (projection: object, speculative: boolean): string[] =>
+				(projectionInputs.get(projection)?.currentEpochOperations ?? [])
+					.filter(
+						(row) =>
+							row.vertexDigest.startsWith("pending:") && row.vertexDigest.startsWith("pending:own:") === !speculative
+					)
+					.map((row) => String(row.operation.id));
+			return {
+				source,
+				emissions: selected.map(({ at, projection }) => ({
+					at,
+					blocks: ((Reflect.get(projection, "blocks") as readonly Record<string, unknown>[] | undefined) ?? []).map(
+						(block) => ({ id: String(block.id), kind: String(block.kind), x: Number(block.x), y: Number(block.y) })
+					),
+					predicted: layer(projection, false),
+					speculative: layer(projection, true),
+				})),
+			};
+		},
+		// RoleEnvironment.presentation: one staged move (issueWithReceipt), resolved once it is shown.
+		issueStaged: async (operation: Readonly<Record<string, unknown>>) => {
+			const receipt = room.issueWithReceipt(operation);
+			const settled = receipt.durable.then(
+				() => ({ ok: true as const }),
+				(error: unknown) => ({ ok: false as const, message: describeError(error) })
+			);
+			staged.push({ operation, settled });
+			const shown = await receipt.visible.then(
+				(entry) => entry !== undefined,
+				() => false
+			);
+			return { shown, at: performance.now() };
+		},
+		stagedSettled: async () =>
+			Promise.all(staged.map(async ({ operation, settled }) => ({ operation, ...(await settled) }))),
+		diagnostics: async () => [...emitted.diagnostics],
+		// recordViews: every authoritative projection against a fresh application over its exact input.
+		authoritativeAudit: async () => {
+			const fresh = await applicationFor(options.app, exactCanonicalLatchedAclBytes, options.creatorLull, chatFormat);
+			const stateOf = (value: object) => hex(required(fresh.application.migration).canonicalStateBytes(value as never));
+			let missingInput = 0;
+			let predictedInInput = 0;
+			let mismatches = 0;
+			for (const { projection } of emitted.authoritative) {
+				const value = projectionInputs.get(projection);
+				if (value === undefined) {
+					missingInput++;
+					continue;
+				}
+				if (value.currentEpochOperations.some((row) => row.vertexDigest.startsWith("pending:"))) predictedInInput++;
+				if (stateOf(fresh.application.projectAcceptedOperations(value)) !== stateOf(projection)) mismatches++;
+			}
+			return { emissions: emitted.authoritative.length, missingInput, predictedInInput, mismatches };
 		},
 		// The same move straight to the room, past the application's rollover policy.
 		issueRoom: async (epoch: number, ordinal: number) => {
