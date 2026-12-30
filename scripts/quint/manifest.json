@@ -19248,6 +19248,118 @@
 			]
 		},
 		{
+			"file": "packages/storage-browser/formal/prepared-replay-rebuild.qnt",
+			"modules": [
+				{
+					"main": "preparedReplayRebuild",
+					"step": "step",
+					"tests": [
+						"failedInstallTest",
+						"secondRebuildTest",
+						"otherWriteAfterReadTest",
+						"fenceAfterReadTest",
+						"fenceBeforeReadTest",
+						"closeAfterReadTest",
+						"unsavedTest",
+						"carriedPageTest",
+						"unfencedTest",
+						"unguardedFenceTest",
+						"unguardedCloseTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"rebuiltWithMovesWitness",
+								"rereadWitness",
+								"fencedAfterReadWitness",
+								"closedAfterReadWitness"
+							],
+							"samples": 5000,
+							"maxSteps": 16,
+							"claim": "a rebuild after a failed install saves the writer's moves, then consumes only its own prepared readiness and first page, and only while the journal is as it was read: it holds every accepted move and refuses a journal retired or closed before the consumption"
+						},
+						{
+							"kind": "violate",
+							"init": "initUnsaved",
+							"invariants": [
+								"rebuildComplete"
+							],
+							"samples": 5000,
+							"maxSteps": 16,
+							"claim": "before PR 167: the retry rebuilds without saving the moves accepted after the failed install"
+						},
+						{
+							"kind": "violate",
+							"init": "initCarried",
+							"invariants": [
+								"rebuildComplete"
+							],
+							"samples": 5000,
+							"maxSteps": 16,
+							"claim": "the rebuild consumes a page prepared by the earlier read"
+						},
+						{
+							"kind": "violate",
+							"init": "initUnfenced",
+							"invariants": [
+								"fencedRefused"
+							],
+							"samples": 5000,
+							"maxSteps": 16,
+							"claim": "the prepared read skips the retirement control"
+						},
+						{
+							"kind": "violate",
+							"init": "initUnguarded",
+							"invariants": [
+								"fencedRefused"
+							],
+							"samples": 5000,
+							"maxSteps": 16,
+							"claim": "the prepared page is consumed after a retirement fence committed since its read"
+						},
+						{
+							"kind": "violate",
+							"init": "initUnguarded",
+							"invariants": [
+								"closedRefused"
+							],
+							"samples": 5000,
+							"maxSteps": 16,
+							"claim": "the prepared page is consumed after the journal store closed since its read"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "Apalache: exact to 8 steps"
+						},
+						{
+							"kind": "verify",
+							"init": "initUnguarded",
+							"invariants": [
+								"fencedRefused"
+							],
+							"maxSteps": 8,
+							"expect": "violation",
+							"timeoutMs": 1800000,
+							"claim": "Apalache pins the stale consumption after a fence"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/storage-browser/formal/browser-opfs-sqlite-strict.qnt",
 			"modules": [
 				{
