@@ -49,6 +49,12 @@ const config = defineConfig({
 			),
 			"@ts-drp/storage/snapshot-transfer": path.resolve(__dirname, "packages/storage/src/snapshot-transfer.ts"),
 			"@ts-drp/network/snapshot-transfer": path.resolve(__dirname, "packages/network/src/snapshot-transfer.ts"),
+			// A string alias also matches subpaths, so each one must come before the package root.
+			"@ts-drp/example-v3-room/shutdown": path.resolve(__dirname, "examples/v3-room/src/shutdown.ts"),
+			"@ts-drp/example-v3-room/worker-observation": path.resolve(
+				__dirname,
+				"examples/v3-room/src/worker-observation.ts"
+			),
 			"@ts-drp/example-v3-room": path.resolve(__dirname, "examples/v3-room/src/index.ts"),
 			"@ts-drp/protocol-v3/internal/creator-forward-promotion": path.resolve(
 				__dirname,

@@ -355,8 +355,19 @@ async function main() {
 
 			const beforePose = await page.evaluate(() => window.__TS_DRP_ARENA__.telemetry().localPose);
 			await page.locator("#arenaCanvas").click({ position: { x: 640, y: 400 } });
+			// The avatar moves on the page's next simulation tick. On a busy runner, the first WebRTC connection or a
+			// software-rendered frame can block every tick for longer than a fixed hold, so hold until it has moved.
 			await page.keyboard.down("KeyW");
-			await page.waitForTimeout(450);
+			await page
+				.waitForFunction(
+					({ x, z }) => {
+						const pose = window.__TS_DRP_ARENA__.telemetry().localPose;
+						return Math.hypot(pose.x - x, pose.z - z) > 0.2;
+					},
+					beforePose,
+					{ polling: 50, timeout: 10_000 }
+				)
+				.catch(() => undefined);
 			await page.keyboard.up("KeyW");
 			const afterPose = await page.evaluate(() => window.__TS_DRP_ARENA__.telemetry().localPose);
 			const movedUnits = Math.hypot(afterPose.x - beforePose.x, afterPose.z - beforePose.z);
