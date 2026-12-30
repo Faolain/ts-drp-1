@@ -1,4 +1,4 @@
-import { encodeCanonical } from "@ts-drp/canonical";
+import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import type { DurableIssueCommit } from "@ts-drp/issuance-store";
 import {
 	durableIssuancePruningMaintenanceForStore,
@@ -19,7 +19,7 @@ import {
 	RoomRetentionRefusal,
 	type RoomRetentionSelection,
 } from "@ts-drp/storage/room-head";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -35,15 +35,30 @@ import {
 	type SqlRow,
 } from "../src/opfs-sqlite/engine.js";
 import { createOpfsBrowserRoomDurableIssuanceStore } from "../src/opfs-sqlite/issuance-store.js";
+import { createOpfsBrowserRoomLiveJournalStore } from "../src/opfs-sqlite/live-journal-store.js";
 import {
 	acquireOpfsRoomSession,
 	OPFS_ROOM_TABLES,
+	type OpfsJournalCoordinatorParticipant,
 	prepareOpfsBrowserRoomDatabase,
 } from "../src/opfs-sqlite/room-database.js";
 import {
 	acquireOpfsSigningRetirementObservation,
 	prepareOpfsSigningRetentionSection,
 } from "../src/opfs-sqlite/signing-store.js";
+
+// The room's one-commit save calls the journal's participant; this test calls it without an issuance store.
+const coordinated = vi.hoisted(() => ({ journal: undefined as unknown }));
+vi.mock(import("../src/opfs-sqlite/room-database.js"), async (importOriginal) => {
+	const original = await importOriginal();
+	return {
+		...original,
+		registerOpfsJournalCoordinatorParticipant: (store, participant): void => {
+			coordinated.journal = participant;
+			original.registerOpfsJournalCoordinatorParticipant(store, participant);
+		},
+	};
+});
 
 function createTestOpfsSqliteEngine(rootDir: string): Readonly<{
 	engine: {
@@ -250,6 +265,67 @@ describe("OPFS SQLite transaction cache bypass, external tx commit callbacks, an
 			// After rollback, committed state is still revision 0.
 			const afterRollbackPlan = await store.readSettlementPlan(scope);
 			expect(afterRollbackPlan?.revision).toBe(0);
+		} finally {
+			session.releaseRef();
+			await store.close();
+		}
+	});
+
+	it("saves a coordinated batch whose journal is past the image's limits, and omits only the image", async () => {
+		const rootDir = mkdtempSync(join(tmpdir(), "opfs-image-limit-"));
+		tempDirs.push(rootDir);
+		setOpfsSqliteTestEngineForTests(createTestOpfsSqliteEngine(rootDir).engine);
+		const databaseName = "opfs-image-limit-room";
+		await prepareOpfsBrowserRoomDatabase({ databaseName });
+		const store = await createOpfsBrowserRoomLiveJournalStore({ databaseName });
+		const session = await acquireOpfsRoomSession(databaseName);
+		try {
+			const archived = JSON.parse(
+				readFileSync(new URL("../../../tests/fixtures/phase-3a1b-p4/material.json", import.meta.url), "utf8")
+			) as { anchorHex: string; objectId: string; parametersHex: string; signatureHex: string };
+			const fromHex = (hex: string): Uint8Array => Uint8Array.from(Buffer.from(hex, "hex"));
+			const anchor = fromHex(archived.anchorHex);
+			expect(
+				await store.installGenesis({
+					objectId: archived.objectId,
+					exactCanonicalAnchorPreimageBytes: anchor,
+					detachedAnchorSignature: fromHex(archived.signatureHex),
+					exactCanonicalParametersCarrierBytes: fromHex(archived.parametersHex),
+				})
+			).toMatchObject({ ok: true });
+			const { epoch } = decodeCanonical(anchor) as { epoch: number };
+			const scope = {
+				objectId: archived.objectId,
+				epoch,
+				anchorDigest: Buffer.from(hashDomain("ts-drp/epoch-anchor/v3", anchor)).toString("hex"),
+			};
+			const journal = coordinated.journal as OpfsJournalCoordinatorParticipant;
+			const append = (
+				authorSequence: number,
+				image: Partial<Parameters<OpfsJournalCoordinatorParticipant["appendInTx"]>[1]>
+			): ReturnType<OpfsJournalCoordinatorParticipant["appendInTx"]> =>
+				session.runWriteSync(["journal"], (db) =>
+					journal.appendInTx(db, {
+						scope,
+						rows: [{ author: "author", authorSequence, vertexDigest: String(authorSequence).repeat(64) }],
+						...image,
+					})
+				);
+			const first = append(1, { includeNativeImage: true });
+			expect(first.journalNativeImage?.imageDigest).toMatch(/^[a-f0-9]{64}$/u);
+			session.runWriteSync(["journal"], (db) => {
+				db.prepare(
+					`UPDATE ${OPFS_ROOM_TABLES.journal.acceptedEntries} SET source_kind = 'received', received_preimage = zeroblob(3000000), received_signature = zeroblob(64), local_author = NULL, local_author_sequence = NULL WHERE local_author_sequence = 1`
+				).run();
+			});
+			const second = append(2, { includeNativeImage: true });
+			expect(second.journalRows).toEqual([{ journalSequence: 1, vertexDigest: "2".repeat(64) }]);
+			expect(second.journalNativeImage).toBeUndefined();
+			// A caller that names the image it expects still gets the refusal, and its row is not saved.
+			expect(() => append(3, { expectedNativeImage: first.journalNativeImage, includeNativeImage: true })).toThrow(
+				"retirement-fenced"
+			);
+			expect(append(4, {}).journalRows).toEqual([{ journalSequence: 2, vertexDigest: "4".repeat(64) }]);
 		} finally {
 			session.releaseRef();
 			await store.close();
