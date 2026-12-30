@@ -237,6 +237,8 @@ export function createPresentationOverlay<Projection>(input: {
 	readonly options: V3RoomPresentationOptions<Projection>;
 	readonly batchableOperationActions: readonly string[];
 	readonly durable: ReadDurablePresentation<Projection>;
+	/** True while the durable snapshot is between epochs: the last view stays until durableChanged() after it. */
+	held?(): boolean;
 	/** Pure application fold of durable rows followed by speculative rows. */
 	readonly project: ProjectPresentation<Projection>;
 	readonly now: PresentationClock;
@@ -348,6 +350,7 @@ export function createPresentationOverlay<Projection>(input: {
 		return result;
 	};
 	const notify = (): void => {
+		if (input.held?.() === true) return;
 		cached = undefined;
 		if (closed) return;
 		// Without an observer the view stays lazy; projection() computes it on demand.

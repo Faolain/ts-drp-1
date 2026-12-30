@@ -299,6 +299,47 @@ export interface RoleEndpoint {
 	issue(epoch: number, ordinal: number): Promise<number>;
 	/** The same move straight to the room, past an application rollover policy. */
 	issueRoom?(epoch: number, ordinal: number): Promise<number>;
+	/** One given operation through the application's rollover policy; a refusal is returned, not thrown. */
+	issueMove?(
+		operation: Readonly<Record<string, unknown>>
+	): Promise<Readonly<{ ok: true } | { ok: false; name: string; message: string }>>;
+	/**
+	 * RoleEnvironment.recordViews: the rendered view's Grid blocks at every emission (the session's
+	 * `onViewProjection`, or `onProjection` when the session never called it).
+	 */
+	views?(): Promise<
+		Readonly<{
+			source: "view" | "projection";
+			emissions: readonly Readonly<{
+				at: number;
+				blocks: readonly Readonly<{ id: string; kind: string; x: number; y: number }>[];
+				/** Block ids of the view input's predicted rows (the own-move view: displaced, given back, kept). */
+				predicted: readonly string[];
+				/** Block ids of the view input's speculative tail (presentation's pending entries). */
+				speculative: readonly string[];
+			}>[];
+		}>
+	>;
+	/**
+	 * RoleEnvironment.presentation: one move through the session's staged issue (issueWithReceipt),
+	 * resolved when it is first shown (`shown` false: not speculated) with the time it resolved.
+	 */
+	issueStaged?(operation: Readonly<Record<string, unknown>>): Promise<Readonly<{ shown: boolean; at: number }>>;
+	/** RoleEnvironment.presentation: every staged move's durable outcome, in issue order. */
+	stagedSettled?(): Promise<
+		readonly Readonly<
+			{ operation: Readonly<Record<string, unknown>> } & ({ ok: true } | { ok: false; message: string })
+		>[]
+	>;
+	/**
+	 * RoleEnvironment.recordViews: every authoritative projection (`onProjection`) recomputed by a fresh
+	 * application from its exact input: inputs with predicted operations and state mismatches (both 0).
+	 */
+	authoritativeAudit?(): Promise<
+		Readonly<{ emissions: number; missingInput: number; predictedInInput: number; mismatches: number }>
+	>;
+	/** RoleEnvironment.recordViews: every typed diagnostic the session reported (`onDiagnostic`). */
+	diagnostics?(): Promise<readonly Readonly<Record<string, unknown>>[]>;
 	/** Every published own row above `after` (an author sequence), in issue order. */
 	published(after: number | null): Promise<WireRow[]>;
 	/** Delivers the other role's rows; returns the wall time until the last one is accepted. */

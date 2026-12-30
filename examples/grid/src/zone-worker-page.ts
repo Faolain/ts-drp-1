@@ -125,6 +125,8 @@ export type BlockPlacementRecovery = "landed" | "offered" | "kept";
  */
 export async function recoverBlockPlacement(zone: V3ZoneWorkerApi, block: ZoneBlock): Promise<BlockPlacementRecovery> {
 	const current = await zone.refresh();
+	// Shown but not in the room yet: the room, or its rollover policy, offers it again itself.
+	if (current.pendingBlockIds.includes(block.id)) return "kept";
 	if (current.blocks.some((placed) => placed.id === block.id)) return "landed";
 	try {
 		await zone.placeBlock(block);

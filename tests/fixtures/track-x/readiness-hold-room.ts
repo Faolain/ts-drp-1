@@ -169,7 +169,7 @@ export async function readinessHoldRoom(
 			presentation?(event: unknown): void;
 			floor?: FloorHooks;
 			/** Observes each projection the room reports (it may deliver rows; it changes nothing). */
-			onProjection?(peer: HookPeer): void;
+			onProjection?(peer: HookPeer, projection: unknown): void;
 			/**
 			 * This peer's own displacement policies (the trusted local room policy, not signed),
 			 * replacing the application's for the given actions.
@@ -205,6 +205,10 @@ export async function readinessHoldRoom(
 				request: unknown,
 				sign: (digest: Uint8Array) => Promise<Uint8Array>
 			): Promise<Uint8Array>;
+			/** Observes this peer's rendered view (the session's `onViewProjection`); it changes nothing. */
+			onViewProjection?(projection: unknown, pending: readonly unknown[]): void;
+			/** Observes this peer's typed diagnostics (the session's `onDiagnostic`); it changes nothing. */
+			onDiagnostic?(event: unknown): void;
 		}> = {}
 	) => {
 		const identity = required(identities[index]);
@@ -334,10 +338,12 @@ export async function readinessHoldRoom(
 				const genuine = (value: Uint8Array): Promise<Uint8Array> => Promise.resolve(ed25519.sign(value, identity.seed));
 				return openOptions.sign === undefined ? genuine(digest) : openOptions.sign(digest, request, genuine);
 			},
-			onProjection: () => openOptions.onProjection?.(hookPeer),
+			onProjection: (projection) => openOptions.onProjection?.(hookPeer, projection),
 			...(openOptions.onMigrationTarget === undefined
 				? {}
 				: { onMigrationTarget: (target) => openOptions.onMigrationTarget?.(target as Room) }),
+			...(openOptions.onViewProjection === undefined ? {} : { onViewProjection: openOptions.onViewProjection }),
+			...(openOptions.onDiagnostic === undefined ? {} : { onDiagnostic: openOptions.onDiagnostic }),
 			onAcceptedVertex: (vertex) => {
 				const digest = hex(vertex.digest);
 				if (!accepted.has(digest)) accepted.set(digest, performance.now());

@@ -191,18 +191,20 @@ async function fixture(transient = true): Promise<{
 	await zone.create(recipient.snapshot().enrollment);
 	const project = (acceptedDigests: readonly string[], blocks: ZoneSnapshot["blocks"] = Object.freeze([])): void => {
 		probe.history.add(acceptedDigests);
-		currentRoom(rooms).input.onProjection(
-			Object.freeze({
-				acceptedDigests,
-				blocks,
-				outcomes: Object.freeze([]),
-				creatorAuthor: keychain.localAuthorId,
-				creatorPeerId: "creator",
-				roster: Object.freeze([]),
-				transportPeerAuthors: Object.freeze([]),
-				writerAuthors: Object.freeze([]),
-			}) as never
-		);
+		const value = Object.freeze({
+			acceptedDigests,
+			blocks,
+			outcomes: Object.freeze([]),
+			creatorAuthor: keychain.localAuthorId,
+			creatorPeerId: "creator",
+			roster: Object.freeze([]),
+			transportPeerAuthors: Object.freeze([]),
+			writerAuthors: Object.freeze([]),
+		}) as never;
+		const { input } = currentRoom(rooms);
+		input.onProjection(value);
+		// As the room does: its view follows every projection, the same one while no own move is pending.
+		input.onViewProjection?.(value, Object.freeze([]));
 	};
 	const deliver = (
 		sequence: number,

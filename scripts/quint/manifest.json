@@ -4135,6 +4135,105 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/own-move-view.qnt",
+			"modules": [
+				{
+					"main": "ownMoveView",
+					"step": "step",
+					"tests": [
+						"declineTest",
+						"declinedNewerTest",
+						"inPlaceTest",
+						"keptOnTopTest",
+						"keptTest",
+						"lingersTest",
+						"noHydrateTest",
+						"noSettleTest",
+						"oneAtATimeTest",
+						"peerDuringGapTest",
+						"preGapTest",
+						"reloadTest",
+						"twoRolloversTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"neverDisplacedTwice",
+								"neverOverPeer",
+								"neverDeclined"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPre",
+							"invariants": [
+								"acceptedMoveVisible"
+							],
+							"claim": "the author renders the authoritative projection: an accepted own move the closed epoch does not carry is gone from its screen until the settlement drain signs it again"
+						},
+						{
+							"kind": "violate",
+							"init": "initInPlace",
+							"invariants": [
+								"acceptedMoveVisible"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initLingers",
+							"invariants": [
+								"noVisibleAfterDecline"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoSettle",
+							"invariants": [
+								"settledViewIsAuthoritative"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeptOnTop",
+							"invariants": [
+								"noOlderOverNewer"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoHydrate",
+							"invariants": [
+								"acceptedMoveVisible"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 5,
+							"expect": "hold"
+						},
+						{
+							"kind": "verify",
+							"init": "initPre",
+							"invariants": [
+								"acceptedMoveVisible"
+							],
+							"maxSteps": 5,
+							"expect": "violation"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/held-anchor-retention.qnt",
 			"modules": [
 				{
