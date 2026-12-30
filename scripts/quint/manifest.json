@@ -5800,6 +5800,95 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/replay-fallback-logical-time.qnt",
+			"modules": [
+				{
+					"main": "replayFallbackLogicalTime",
+					"step": "step",
+					"tests": [
+						"fixLegTest",
+						"fixPeerTest",
+						"fixQuietTest",
+						"fixRetryTest",
+						"keepPeerTest",
+						"todayLegTest",
+						"todayQuietTest",
+						"todayRetryTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedMoveDuringFallback",
+								"reachedAllSigned"
+							],
+							"claim": "a replay chunk that falls back sets the counter back only past itself: no two operations share a time, no accepted move is refused, moves keep their order and come after the replays, and a single is numbered above every row accepted before it"
+						},
+						{
+							"kind": "violate",
+							"init": "initToday",
+							"invariants": [
+								"numbersUnique"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initToday",
+							"invariants": [
+								"neverDropped"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initToday",
+							"invariants": [
+								"madeOrder"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initToday",
+							"invariants": [
+								"replaysFirst"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeep",
+							"invariants": [
+								"singlesAbove"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 9,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initToday",
+							"invariants": [
+								"neverDropped"
+							],
+							"maxSteps": 11,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+
+		{
 			"file": "packages/node/formal/reissue-origin-plan-write.qnt",
 			"modules": [
 				{
