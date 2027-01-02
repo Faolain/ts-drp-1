@@ -150,5 +150,233 @@
     "sha": "ac59770810da6709ea13868b05645bbe486714c4",
     "shards": 100,
     "tier": "nightly"
+  },
+  {
+    "appliedVertices": 30000,
+    "browsers": [],
+    "completedEpochs": 10000,
+    "completedShards": 100,
+    "date": "2026-12-22",
+    "epochs": 10000,
+    "mismatches": [],
+    "nonemptyStates": 10000,
+    "referenceSamples": 1000,
+    "runtimes": [
+      "node-22"
+    ],
+    "schemaVersion": 1,
+    "seed": 2502777425,
+    "sha": "754fb5a5578d2866ef553134d23ac3950caf73a1",
+    "shards": 100,
+    "tier": "nightly"
+  },
+  {
+    "appliedVertices": 30000,
+    "browsers": [],
+    "completedEpochs": 10000,
+    "completedShards": 100,
+    "date": "2026-12-23",
+    "epochs": 10000,
+    "mismatches": [],
+    "nonemptyStates": 10000,
+    "referenceSamples": 1000,
+    "runtimes": [
+      "node-22"
+    ],
+    "schemaVersion": 1,
+    "seed": 2979389481,
+    "sha": "5194fa8bdb6babaf09977f7189f10c6556bd22c0",
+    "shards": 100,
+    "tier": "nightly"
+  },
+  {
+    "appliedVertices": 30000,
+    "browsers": [],
+    "completedEpochs": 10000,
+    "completedShards": 100,
+    "date": "2026-12-24",
+    "epochs": 10000,
+    "mismatches": [],
+    "nonemptyStates": 10000,
+    "referenceSamples": 1000,
+    "runtimes": [
+      "node-22"
+    ],
+    "schemaVersion": 1,
+    "seed": 38130171,
+    "sha": "e3a7851f359f2383f9d4fd2d476a8ba3c956d8ff",
+    "shards": 100,
+    "tier": "nightly"
+  },
+  {
+    "appliedVertices": 30000,
+    "browsers": [],
+    "completedEpochs": 10000,
+    "completedShards": 100,
+    "date": "2026-12-25",
+    "epochs": 10000,
+    "mismatches": [],
+    "nonemptyStates": 10000,
+    "referenceSamples": 1000,
+    "runtimes": [
+      "node-22"
+    ],
+    "schemaVersion": 1,
+    "seed": 2170104425,
+    "sha": "a7598fffeffc07b2f64499a0361a6d621a1a6ca1",
+    "shards": 100,
+    "tier": "nightly"
+  },
+  {
+    "appliedVertices": 30000,
+    "browsers": [],
+    "completedEpochs": 10000,
+    "completedShards": 100,
+    "date": "2026-12-26",
+    "epochs": 10000,
+    "mismatches": [],
+    "nonemptyStates": 10000,
+    "referenceSamples": 1000,
+    "runtimes": [
+      "node-22"
+    ],
+    "schemaVersion": 1,
+    "seed": 3346811279,
+    "sha": "aca68c6660d53cfd655d583f135d3d3a8b58b4e6",
+    "shards": 100,
+    "tier": "nightly"
+  },
+  {
+    "appliedVertices": 30000,
+    "browsers": [],
+    "completedEpochs": 10000,
+    "completedShards": 100,
+    "date": "2026-12-27",
+    "epochs": 10000,
+    "mismatches": [],
+    "nonemptyStates": 10000,
+    "referenceSamples": 1000,
+    "runtimes": [
+      "node-22"
+    ],
+    "schemaVersion": 1,
+    "seed": 2882236250,
+    "sha": "9ef14aa45789e469b23e05d004a735d576c7c601",
+    "shards": 100,
+    "tier": "nightly"
+  },
+  {
+    "appliedVertices": 30000,
+    "browsers": [],
+    "completedEpochs": 10000,
+    "completedShards": 100,
+    "date": "2026-12-28",
+    "epochs": 10000,
+    "mismatches": [],
+    "nonemptyStates": 10000,
+    "referenceSamples": 1000,
+    "runtimes": [
+      "node-22"
+    ],
+    "schemaVersion": 1,
+    "seed": 2911535956,
+    "sha": "aa2a7721b31846822bd7a6f29444dfc2be205e98",
+    "shards": 100,
+    "tier": "nightly"
+  },
+  {
+    "appliedVertices": 30000,
+    "browsers": [],
+    "completedEpochs": 10000,
+    "completedShards": 100,
+    "date": "2026-12-29",
+    "epochs": 10000,
+    "mismatches": [],
+    "nonemptyStates": 10000,
+    "referenceSamples": 1000,
+    "runtimes": [
+      "node-22"
+    ],
+    "schemaVersion": 1,
+    "seed": 3283692335,
+    "sha": "1631b6a0dc956b595cdfa114642588b1fabc717c",
+    "shards": 100,
+    "tier": "nightly"
+  },
+  {
+    "appliedVertices": 30000,
+    "browsers": [],
+    "completedEpochs": 10000,
+    "completedShards": 100,
+    "date": "2026-12-30",
+    "epochs": 10000,
+    "mismatches": [],
+    "nonemptyStates": 10000,
+    "referenceSamples": 1000,
+    "runtimes": [
+      "node-22"
+    ],
+    "schemaVersion": 1,
+    "seed": 795789155,
+    "sha": "df243858b777671240fd9d111b694b35178b2f28",
+    "shards": 100,
+    "tier": "nightly"
+  },
+  {
+    "appliedVertices": 30000,
+    "browsers": [],
+    "completedEpochs": 10000,
+    "completedShards": 100,
+    "date": "2026-12-31",
+    "epochs": 10000,
+    "mismatches": [],
+    "nonemptyStates": 10000,
+    "referenceSamples": 1000,
+    "runtimes": [
+      "node-22"
+    ],
+    "schemaVersion": 1,
+    "seed": 2034103432,
+    "sha": "989f11aeb1548ed7202e602bb4d522ea7836e16d",
+    "shards": 100,
+    "tier": "nightly"
+  },
+  {
+    "appliedVertices": 30000,
+    "browsers": [],
+    "completedEpochs": 10000,
+    "completedShards": 100,
+    "date": "2027-01-01",
+    "epochs": 10000,
+    "mismatches": [],
+    "nonemptyStates": 10000,
+    "referenceSamples": 1000,
+    "runtimes": [
+      "node-22"
+    ],
+    "schemaVersion": 1,
+    "seed": 1399644020,
+    "sha": "989f11aeb1548ed7202e602bb4d522ea7836e16d",
+    "shards": 100,
+    "tier": "nightly"
+  },
+  {
+    "appliedVertices": 30000,
+    "browsers": [],
+    "completedEpochs": 10000,
+    "completedShards": 100,
+    "date": "2027-01-02",
+    "epochs": 10000,
+    "mismatches": [],
+    "nonemptyStates": 10000,
+    "referenceSamples": 1000,
+    "runtimes": [
+      "node-22"
+    ],
+    "schemaVersion": 1,
+    "seed": 2550859977,
+    "sha": "48ca375de4a21b5c359e6693673f430679bf72c7",
+    "shards": 100,
+    "tier": "nightly"
   }
 ]
