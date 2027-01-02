@@ -212,7 +212,7 @@ export async function runRecordFailure(fault: RecordFault, context: ProbeContext
 	const server = registryServer(
 		"record-validator",
 		clock,
-		fault === "sybil-registration-flood" ? { maxRecordsPerNamespace: 63 } : undefined
+		fault === "sybil-registration-flood" ? { maxRegistrationsPerWindow: 63 } : undefined
 	);
 	const rows = fault === "sybil-registration-flood" ? 64 : 1;
 	const observedCodes: RecordRejectionCode[] = [];
@@ -235,7 +235,9 @@ export async function runRecordFailure(fault: RecordFault, context: ProbeContext
 
 	for (let index = 0; index < rows; index += 1) {
 		const candidate = fault === "sybil-registration-flood" ? await signedRecord(140 + index, clock.now()) : baseRecord;
-		const result = await register(server, candidate, context.signal);
+		// One flooding client signs every Sybil record: a Peer ID is free, a network address is not.
+		const clientId = fault === "sybil-registration-flood" ? "sybil-client" : candidate.peerId;
+		const result = await register(server, candidate, context.signal, clientId);
 		context.emit("registry-register", {
 			endpointPseudonym: endpointPseudonym(0),
 			outcome: result.accepted ? "accepted" : result.code === "record-rejected" ? "invalid" : "refused",
@@ -252,8 +254,8 @@ export async function runRecordFailure(fault: RecordFault, context: ProbeContext
 		}
 	}
 	if (fault === "sybil-registration-flood") {
-		if (!observedRegistryCodes.includes("quota-exceeded")) {
-			throw new Error("Sybil pressure did not reach the registry namespace quota");
+		if (!observedRegistryCodes.includes("rate-limited")) {
+			throw new Error("Sybil pressure did not reach the client's registration limit");
 		}
 		return { attempts: rows, backoffs: 0, terminal: "registration-rejected" };
 	}
@@ -385,10 +387,11 @@ async function signedRecord(
 function register(
 	server: RegistryServer,
 	record: SignedDrpRecordV1,
-	signal: AbortSignal
+	signal: AbortSignal,
+	clientId = record.peerId
 ): Promise<RegistrationReceipt | RegistryRejection> {
 	return server.register({
-		clientId: record.peerId,
+		clientId,
 		credential: { kind: "invite" as const, token: INVITE_TOKEN },
 		record,
 		signal,

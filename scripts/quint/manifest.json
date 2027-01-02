@@ -9812,6 +9812,115 @@
 			]
 		},
 		{
+			"file": "packages/rendezvous/formal/registry-fair-places.qnt",
+			"modules": [
+				{
+					"main": "registryFairPlaces",
+					"step": "step",
+					"tests": [
+						"floodGivesWayTest",
+						"fullOfHonestMembersTakesTurnsTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"membersTakeTurns",
+								"floodHeld"
+							],
+							"samples": 10000,
+							"maxSteps": 20,
+							"claim": "in a full room every honest registration gets a place, and a client that floods the room only replaces its own records"
+						},
+						{
+							"kind": "violate",
+							"init": "initRefuses",
+							"invariants": [
+								"admitted"
+							],
+							"samples": 10000,
+							"maxSteps": 20,
+							"claim": "before: a full room refuses every further member"
+						},
+						{
+							"kind": "violate",
+							"init": "initByPeer",
+							"invariants": [
+								"lookupServed"
+							],
+							"samples": 10000,
+							"maxSteps": 20,
+							"claim": "before: invented Peer IDs use up the tracked clients, and lookups are refused"
+						},
+						{
+							"kind": "violate",
+							"init": "initByPeer",
+							"invariants": [
+								"admitted"
+							],
+							"samples": 10000,
+							"maxSteps": 20,
+							"claim": "before: they also shut out honest registrations"
+						},
+						{
+							"kind": "violate",
+							"init": "initChecksEarly",
+							"invariants": [
+								"bounded"
+							],
+							"samples": 10000,
+							"maxSteps": 20,
+							"claim": "before: registrations that are checked at the same time exceed the room's places"
+						},
+						{
+							"kind": "violate",
+							"init": "initAny",
+							"invariants": [
+								"fair"
+							],
+							"samples": 10000,
+							"maxSteps": 20,
+							"claim": "a random victim lets a flooding client push honest members out"
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepsLedger",
+							"invariants": [
+								"admitted"
+							],
+							"samples": 10000,
+							"maxSteps": 20,
+							"claim": "replay entries of records without a place fill the ledger and refuse honest members"
+						},
+						{
+							"kind": "violate",
+							"init": "initLeaverTakes",
+							"invariants": [
+								"leaverFree"
+							],
+							"samples": 10000,
+							"maxSteps": 20,
+							"claim": "the last record of a leaving member takes the place of a live one"
+						},
+						{
+							"kind": "verify",
+							"backend": "tlc",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/room-worker/formal/room-worker-bridge.qnt",
 			"modules": [
 				{

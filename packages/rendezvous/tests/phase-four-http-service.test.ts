@@ -3,10 +3,11 @@ import {
 	RecordValidator,
 	RegistryClient,
 	type RegistryEndpoint,
+	type RegistryRejection,
 	RegistryServer,
 	type SignedDrpRecordV1,
 } from "@ts-drp/rendezvous";
-import { request as httpRequest } from "node:http";
+import { request as httpRequest, type IncomingMessage } from "node:http";
 import { createConnection } from "node:net";
 import { describe, expect, it } from "vitest";
 
@@ -19,6 +20,7 @@ interface RegistryHttpService {
 
 interface RegistryServiceModule {
 	createRegistryHttpService(options: {
+		clientAddress?(request: IncomingMessage): string | undefined;
 		readonly host?: string;
 		readonly port?: number;
 		readonly requestTimeoutMs?: number;
@@ -129,6 +131,76 @@ describe("Phase 4a real HTTP registry round trip", () => {
 		}
 	});
 
+	it("does not let one address use up the clients with invented Peer IDs", async () => {
+		const modules = await loadHttpModules();
+		if (modules === undefined) return;
+		const service = await modules.service.createRegistryHttpService({
+			clientAddress: visitorAddress,
+			host: "127.0.0.1",
+			port: 0,
+			server: registryServer("invented-peers", { maxClients: 4 }),
+		});
+		try {
+			const member = await freshRecord(503);
+			const credential = { kind: "invite", token: INVITE };
+			for (let index = 0; index < 10; index += 1) {
+				const invented = { ...member, peerId: `invented-${index}` };
+				await post(service.url, "v1/register", "192.0.2.1", { credential, record: invented });
+			}
+
+			expect(await post(service.url, "v1/register", "192.0.2.2", { credential, record: member })).toMatchObject({
+				accepted: true,
+			});
+			expect(await post(service.url, "v1/discover", "192.0.2.3", { namespace: member.namespace })).toMatchObject({
+				records: [{ record: { peerId: member.peerId } }],
+			});
+		} finally {
+			await service.close();
+		}
+	});
+
+	it("takes the client of every request from its network address", async () => {
+		const modules = await loadHttpModules();
+		if (modules === undefined) return;
+		const clients: string[] = [];
+		const capture = ({ clientId }: { readonly clientId: string }): Promise<RegistryRejection> => {
+			clients.push(clientId);
+			return Promise.resolve({ accepted: false, code: "endpoint-unavailable" });
+		};
+		const server = { discover: capture, register: capture };
+		const service = await modules.service.createRegistryHttpService({
+			clientAddress: visitorAddress,
+			host: "127.0.0.1",
+			port: 0,
+			server,
+		});
+		const direct = await modules.service.createRegistryHttpService({ host: "127.0.0.1", port: 0, server });
+		try {
+			const clientOf = async (url: string, address: string): Promise<string | undefined> => {
+				await post(url, "v1/register", address, { record: { peerId: "claimed-peer" } });
+				await post(url, "v1/discover", address, { namespace: "any" });
+				const [registration, lookup] = clients.splice(0);
+				expect(registration).toBe(lookup);
+				expect(registration).toMatch(/^[A-Za-z0-9_-]{1,64}$/u);
+				return registration;
+			};
+
+			// Without the option a header changes nothing.
+			expect(await clientOf(direct.url, "192.0.2.9")).toBe("http-127-0-0-1");
+			expect(await clientOf(service.url, "192.0.2.1")).toBe("http-192-0-2-1");
+			expect(await clientOf(service.url, "::ffff:192.0.2.1")).toBe("http-192-0-2-1");
+			// One IPv6 subscriber holds a whole /64.
+			const subscriber = await clientOf(service.url, "2001:db8:0:7::1");
+			expect(await clientOf(service.url, "2001:0db8:0000:0007:aaaa:bbbb:cccc:dddd")).toBe(subscriber);
+			expect(await clientOf(service.url, "2001:db8:0:8::1")).not.toBe(subscriber);
+			expect(await clientOf(service.url, "2001:db8::7:0:0:0:1")).toBe(subscriber);
+			expect(await clientOf(service.url, "2001:db8::7:0:0:1")).not.toBe(subscriber);
+			expect(await clientOf(service.url, "")).toBe("http-unknown");
+		} finally {
+			await Promise.all([service.close(), direct.close()]);
+		}
+	});
+
 	it("destroys a slow-drip request socket at the configured deadline", async () => {
 		const modules = await loadHttpModules();
 		if (modules === undefined) return;
@@ -182,9 +254,27 @@ async function loadHttpModules(): Promise<{ http: HttpEndpointModule; service: R
 	return { http: http as HttpEndpointModule, service: service as RegistryServiceModule };
 }
 
-function registryServer(endpointId: string): RegistryServer {
+function visitorAddress(request: IncomingMessage): string | undefined {
+	const value = request.headers["x-visitor-address"];
+	return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+async function post(base: string, path: string, address: string, body: unknown): Promise<unknown> {
+	const response = await fetch(new URL(path, base), {
+		body: JSON.stringify(body),
+		headers: { "content-type": "application/json", "x-visitor-address": address },
+		method: "POST",
+	});
+	return response.json();
+}
+
+function registryServer(
+	endpointId: string,
+	limits?: ConstructorParameters<typeof RegistryServer>[0]["limits"]
+): RegistryServer {
 	return new RegistryServer({
 		endpointId,
+		limits,
 		policy: new AdmissionPolicy({ inviteToken: INVITE }),
 		validator: new RecordValidator({
 			resolver: { resolve: () => Promise.resolve(["93.184.216.34"]) },

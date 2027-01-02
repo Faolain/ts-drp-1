@@ -294,6 +294,134 @@ describe("current room-presence rendezvous fallback", () => {
 	});
 });
 
+describe("joining a large room through registries with default limits", () => {
+	const nodes: DRPNode[] = [];
+
+	afterEach(async () => {
+		await Promise.allSettled(nodes.splice(0).map((node) => node.stop()));
+	});
+
+	it.each([
+		{ creatorOnline: true, joiners: 5, members: 64 },
+		{ creatorOnline: false, joiners: 5, members: 64 },
+		{ creatorOnline: true, joiners: 5, members: 65 },
+		{ creatorOnline: false, joiners: 5, members: 65 },
+		{ creatorOnline: true, joiners: 5, members: 256 },
+		{ creatorOnline: false, joiners: 5, members: 256 },
+		{ creatorOnline: true, joiners: 5, members: 1_000 },
+		{ creatorOnline: false, joiners: 40, members: 1_000 },
+	])(
+		"admits every joiner to a room of $members members, creator online: $creatorOnline",
+		async ({ creatorOnline, joiners, members }) => {
+			const room = await largeRoom(members, creatorOnline);
+			const fixture = await startedNode(room.ensembleFor(0));
+			nodes.push(fixture.node);
+
+			const { dialsByPeer, joined } = await joinTimes(joiners, room, fixture);
+
+			expect(joined).toBe(joiners);
+			// Above 256 members the creator has a place only part of the time. Otherwise it is found and dialed first.
+			if (creatorOnline && members <= 256) expect([...dialsByPeer]).toEqual([[room.creatorPeerId, joiners]]);
+			if (joiners === 40) {
+				// 320 dials, and two registries hold some 450 members between them.
+				expect(dialsByPeer.size).toBeGreaterThan(150);
+				expect(Math.max(...dialsByPeer.values())).toBeLessThan(12);
+			} else if (!creatorOnline) expect(dialsByPeer.size).toBeGreaterThan(16);
+		},
+		120_000
+	);
+});
+
+interface LargeRoom {
+	readonly creatorPeerId: string;
+	ensembleFor(joiner: number): RendezvousEnsemble;
+	readonly id: string;
+}
+
+/**
+ * Registers a whole room, every member from its own address, as running nodes do: in the app namespace and the room's.
+ * @param members - Members online, with the creator if it is online.
+ * @param creatorOnline - Whether the creator is registered.
+ * @returns The room and a directory for each joiner.
+ */
+async function largeRoom(members: number, creatorOnline: boolean): Promise<LargeRoom> {
+	const now = Date.now();
+	const creator = await signedRecord(0, now, NAMESPACE, 4_100);
+	const id = objectId(creator, `large-${members}-${creatorOnline}`);
+	const servers = ["large-registry-a", "large-registry-b"].map(
+		(endpointId) =>
+			new RegistryServer({
+				endpointId,
+				now: (): number => now,
+				policy: new AdmissionPolicy({ inviteToken: INVITE }),
+				validator: new RecordValidator({ now: (): number => now, resolver }),
+			})
+	);
+	const firstMember = creatorOnline ? 0 : 1;
+	for (let index = firstMember; index < firstMember + members; index += 1) {
+		for (const namespace of [NAMESPACE, roomNamespace(id)]) {
+			const record = await signedRecord(index, now, namespace, 4_100 + index);
+			for (const server of servers) {
+				const receipt = await server.register({
+					clientId: record.peerId,
+					credential: { kind: "invite", token: INVITE },
+					record,
+					signal: signal(),
+				});
+				expect(receipt).toMatchObject({ accepted: true });
+			}
+		}
+	}
+	return {
+		creatorPeerId: creator.peerId,
+		ensembleFor: (joiner): RendezvousEnsemble =>
+			createRendezvousEnsemble({
+				addressPolicy: { policy: new AddressPolicy({ target: "node" }), resolver },
+				registries: new RegistryClient({
+					backoffMs: 0,
+					clientId: `joiner-${joiner}`,
+					endpoints: servers.map((server) => new FixtureRegistryEndpoint(server)),
+					validatorFactory: (): RecordValidator => validator(now),
+				}),
+				validatorFactory: () => validator(now),
+			}),
+		id,
+	};
+}
+
+/**
+ * Lets one joiner after another enter the room. Nobody leaves, and a member holds 48 connections, as a browser does.
+ * @param joiners - Number of joiners.
+ * @param room - Room to join.
+ * @param fixture - Node that plays every joiner.
+ * @returns Who got in, and how often each member was dialed.
+ */
+async function joinTimes(
+	joiners: number,
+	room: LargeRoom,
+	fixture: NodeFixture
+): Promise<{ readonly dialsByPeer: ReadonlyMap<string, number>; readonly joined: number }> {
+	const dialsByPeer = new Map<string, number>();
+	let connected: string[] = [];
+	fixture.getAllPeers.mockImplementation(() => connected);
+	fixture.connect.mockImplementation((addresses: readonly string[]): Promise<void> => {
+		const peerId = addresses[0]?.split("/p2p/")[1] ?? "";
+		const dials = (dialsByPeer.get(peerId) ?? 0) + 1;
+		dialsByPeer.set(peerId, dials);
+		if (dials > 48) return Promise.reject(new Error("no connection left"));
+		connected.push(peerId);
+		return Promise.resolve();
+	});
+	let joined = 0;
+	for (let joiner = 0; joiner < joiners; joiner += 1) {
+		connected = [];
+		fixture.node["_rendezvous"] = room.ensembleFor(joiner);
+		await connectRoom(fixture.node, room.id);
+		if (connected.length > 0) joined += 1;
+	}
+	return { dialsByPeer, joined };
+}
+
 async function directoryFixture(records: readonly SignedDrpRecordV1[], now: number): Promise<DirectoryFixture> {
 	const servers = ["room-registry-a", "room-registry-b"].map(
 		(endpointId) =>
@@ -404,7 +532,8 @@ function fakeNetwork(
 async function signedRecord(index: number, now: number, namespace: string, port: number): Promise<SignedDrpRecordV1> {
 	const key = await generateKeyPairFromSeed(
 		"Ed25519",
-		Uint8Array.from({ length: 32 }, (_, offset) => (index * 31 + offset * 11) % 256)
+		// The last byte keeps the keys of a large room apart.
+		Uint8Array.from({ length: 32 }, (_, offset) => (offset === 31 ? index >> 8 : index * 31 + offset * 11) % 256)
 	);
 	const peerId = peerIdFromPublicKey(key.publicKey).toString();
 	return new RecordSigner(key).sign({

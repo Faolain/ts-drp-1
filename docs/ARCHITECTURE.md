@@ -725,7 +725,9 @@ scale-hardening series):
   record under `drp-room:v1:<base64url(sha256(objectId))>` (config-gated:
   `rendezvous.room_presence`). Joiners fall back from the creator to *any*
   validated replica — self excluded, dial fan-out capped — so a room is
-  joinable while any member is online, not only its creator. The namespace is
+  joinable while any member is online, not only its creator. The candidates come
+  in a random order for each joiner, so that joiners do not all dial the same
+  members; the order never decides who is accepted. The namespace is
   a hash so the salted room id never appears in relay-visible text; the
   accepted disclosure is that anyone who already holds a room id can enumerate
   that room's members. Leaving a room retracts its record by re-registering a
@@ -764,13 +766,28 @@ reservation, first record publication) is unaffected. One adjacent effect of
 the TTL-based republish default: a peer whose addresses change mid-session
 propagates the update within the refresh interval rather than immediately.
 
-Scale posture in one line: joining needs *any* live member, so the response
-cap that made "find one specific peer in a crowded namespace" unreliable makes
-"find some member of a large room" reliable — the cap returns a rotating,
-freshest-first sample of members, which also spreads join-dial load. What room
-rendezvous does not address is the data plane (GossipSub mesh size, hash-graph
-growth, sync fan-in) and room durability with zero members online; those are
-the next scaling axes, deliberately out of scope here.
+**Rooms larger than an answer.** Joining needs *any* live member, and an answer
+holds at most 64 records, so a large room is always seen in part:
+
+- **HTTP registry** (`RegistryServer`, `packages/rendezvous/src/registry.ts`). A
+  room has 256 places. When they are taken, a new record takes the place of a
+  random record of the client that holds the most, where a client is a network
+  address (an IPv6 /64). Members therefore take turns as they republish, and a
+  client that floods the room only replaces its own records. An answer is a
+  random part of the places, in which every client gets one record before any
+  client gets a second one. Lookups need no place. A member without one is as
+  able to join as any other, but is not found itself until its turn comes. This
+  also holds for the creator in an app namespace of more than 256 members: the
+  targeted lookup may miss it, and the joiner then takes any replica.
+  `packages/rendezvous/formal/registry-fair-places.qnt` models the places.
+- **Nostr.** Each relay answers with its newest events, so the part changes as
+  members republish but is the same for all who ask at one moment. Relays admit
+  everyone, and one publisher can fill an answer.
+- **Several sources.** The client unites the answers and keeps a random 64.
+
+What room rendezvous does not address is the data plane (GossipSub mesh size,
+hash-graph growth, sync fan-in) and room durability with zero members online;
+those are the next scaling axes, deliberately out of scope here.
 
 ## Pointers
 

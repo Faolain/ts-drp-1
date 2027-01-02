@@ -1,4 +1,10 @@
-import { DEFAULT_RECORD_LIMITS, type DrpCapability, type RecordSigner, type SignedDrpRecordV1 } from "./record.js";
+import {
+	DEFAULT_RECORD_LIMITS,
+	type DrpCapability,
+	type RecordSigner,
+	RETIRED_RECORD_LIFETIME_MS,
+	type SignedDrpRecordV1,
+} from "./record.js";
 
 export interface SequenceStore {
 	load(): Promise<number>;
@@ -106,7 +112,7 @@ export function createRecordProducer(options: RecordProducerOptions): RecordProd
 		}
 		loadedSequence = Promise.resolve(next);
 		const nowMs = clock();
-		const expiresAtMs = retiring ? nowMs + 5_000 : nowMs + options.ttlMs;
+		const expiresAtMs = retiring ? nowMs + RETIRED_RECORD_LIFETIME_MS : nowMs + options.ttlMs;
 		const issuedAtMs = retiring ? expiresAtMs - DEFAULT_RECORD_LIMITS.minTtlMs : nowMs;
 		if (!Number.isSafeInteger(issuedAtMs) || !Number.isSafeInteger(expiresAtMs)) {
 			throw new Error("record clock and expiry must be safe integers");

@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { isIPv6 } from "node:net";
 
 import type {
 	AdmissionCredential,
@@ -13,6 +14,12 @@ const MAX_REQUEST_BYTES = 64 * 1024;
 const REQUEST_TIMEOUT_MS = 5_000;
 
 export interface RegistryHttpServiceOptions {
+	/**
+	 * Names the network address that sent a request; the default is the socket's. Behind a reverse proxy every
+	 * socket has the proxy's address, so all visitors would share one client's limits. Read it there from the header
+	 * that the proxy itself writes, never from one that a visitor can set.
+	 */
+	clientAddress?(request: IncomingMessage): string | undefined;
 	readonly host?: string;
 	readonly port?: number;
 	readonly requestTimeoutMs?: number;
@@ -40,7 +47,7 @@ export async function createRegistryHttpService(options: RegistryHttpServiceOpti
 		"requestTimeoutMs"
 	);
 	const httpServer = createServer(
-		(request, response) => void handleRequest(request, response, options.server, requestTimeoutMs)
+		(request, response) => void handleRequest(request, response, options, requestTimeoutMs)
 	);
 	httpServer.requestTimeout = requestTimeoutMs;
 	httpServer.headersTimeout = requestTimeoutMs;
@@ -78,7 +85,7 @@ export async function createRegistryHttpService(options: RegistryHttpServiceOpti
 async function handleRequest(
 	request: IncomingMessage,
 	response: ServerResponse,
-	registry: Pick<RegistryServer, "discover" | "register">,
+	{ clientAddress, server: registry }: RegistryHttpServiceOptions,
 	requestTimeoutMs: number
 ): Promise<void> {
 	const controller = new AbortController();
@@ -110,7 +117,7 @@ async function handleRequest(
 				return sendJson(response, 400, rejection("record-rejected"));
 			}
 			const result = await registry.register({
-				clientId: body.record.peerId,
+				clientId: clientKey(request, clientAddress),
 				...(body.credential === undefined ? {} : { credential: body.credential as AdmissionCredential }),
 				record: body.record as unknown as SignedDrpRecordV1,
 				signal: controller.signal,
@@ -126,7 +133,7 @@ async function handleRequest(
 				return sendJson(response, 400, rejection("record-rejected"));
 			}
 			const result = await registry.discover({
-				clientId: transportClientId(request),
+				clientId: clientKey(request, clientAddress),
 				namespace: body.namespace,
 				signal: controller.signal,
 				...(body.targetPeerId === undefined ? {} : { targetPeerId: body.targetPeerId }),
@@ -204,9 +211,28 @@ function sendJson(
 	response.end(body);
 }
 
-function transportClientId(request: IncomingMessage): string {
-	const address = request.socket.remoteAddress ?? "unknown";
-	return `http-${address.replaceAll(/[^A-Za-z0-9_-]/gu, "-").slice(0, 59)}`;
+function clientKey(request: IncomingMessage, clientAddress: RegistryHttpServiceOptions["clientAddress"]): string {
+	const address = (clientAddress === undefined ? request.socket.remoteAddress : clientAddress(request)) ?? "unknown";
+	return `http-${addressOwner(address)
+		.replaceAll(/[^A-Za-z0-9_-]/gu, "-")
+		.slice(0, 59)}`;
+}
+
+// One subscriber normally gets a whole IPv6 /64 and could otherwise pose as any number of clients.
+function addressOwner(address: string): string {
+	if (!isIPv6(address)) return address;
+	const ipv4 = /^::ffff:(\d+(?:\.\d+){3})$/iu.exec(address)?.[1];
+	if (ipv4 !== undefined) return ipv4;
+	const [front = "", back] = address.split("::");
+	const groups = front === "" ? [] : front.split(":");
+	if (back !== undefined) {
+		const tail = back === "" ? [] : back.split(":");
+		groups.push(...Array.from({ length: Math.max(0, 8 - groups.length - tail.length) }, () => "0"), ...tail);
+	}
+	return groups
+		.slice(0, 4)
+		.map((group) => Number.parseInt(group, 16).toString(16))
+		.join(":");
 }
 
 function parseJson(value: string): unknown {

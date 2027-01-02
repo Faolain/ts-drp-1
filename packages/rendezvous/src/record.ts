@@ -118,12 +118,17 @@ export interface RecordLimits {
 	readonly minTtlMs: number;
 }
 
+/** Remaining lifetime of the record that a member publishes when it leaves. */
+export const RETIRED_RECORD_LIFETIME_MS = 5_000;
+
+// maxReplayEntries: twice the places of a registry with default limits (64 namespaces of 256 records), which
+// forgets a record that loses its place. Entries beyond the places are registrations still being checked.
 export const DEFAULT_RECORD_LIMITS: Readonly<RecordLimits> = Object.freeze({
 	maxAddresses: 8,
 	maxCapabilities: 4,
 	maxClockSkewMs: 30_000,
 	maxRecordBytes: 8_192,
-	maxReplayEntries: 4_096,
+	maxReplayEntries: 32_768,
 	maxResponseRecords: 64,
 	maxTtlMs: 300_000,
 	minTtlMs: 10_000,
@@ -287,7 +292,7 @@ export class RecordValidator {
 			return reject("invalid-signature", error instanceof Error ? error.message : undefined);
 		}
 
-		const sequenceKey = `${record.namespace}\u0000${record.peerId}`;
+		const sequenceKey = replayKey(record.namespace, record.peerId);
 		this.#sweepExpiredReplayState(now);
 		const prior = this.#sequences.get(sequenceKey);
 		if (prior !== undefined && record.sequence <= prior.sequence) {
@@ -312,6 +317,16 @@ export class RecordValidator {
 			canonicalBytes: serializedBytes,
 			record,
 		};
+	}
+
+	/**
+	 * Drops the replay entry of a record that its owner no longer stores. An older record of the same peer is
+	 * then accepted again while it is fresh, as if this validator had never seen the peer.
+	 * @param namespace - Namespace of the dropped record.
+	 * @param peerId - Publisher of the dropped record.
+	 */
+	forget(namespace: string, peerId: string): void {
+		this.#sequences.delete(replayKey(namespace, peerId));
 	}
 
 	/**
@@ -473,6 +488,10 @@ function isCanonical(record: SignedDrpRecordV1, canonical: SignedDrpRecordPayloa
 		JSON.stringify(record.addresses) === JSON.stringify(canonical.addresses) &&
 		JSON.stringify(record.capabilities) === JSON.stringify(canonical.capabilities)
 	);
+}
+
+function replayKey(namespace: string, peerId: string): string {
+	return `${namespace}\u0000${peerId}`;
 }
 
 function isSupportedCapability(value: string): value is DrpCapability {

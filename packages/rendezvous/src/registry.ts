@@ -10,11 +10,25 @@ import * as raw from "multiformats/codecs/raw";
 import { sha256 } from "multiformats/hashes/sha2";
 
 import type { AddressDecision } from "./address-policy.js";
-import { reconcileValidatedRecords, ReconciliationCapacityError } from "./reconciliation.js";
-import { type AdmissionDecision, type AdmissionMode, type RecordValidator, type SignedDrpRecordV1 } from "./record.js";
+import { shuffled } from "./random-sample.js";
+import { reconcileValidatedRecords } from "./reconciliation.js";
+import {
+	type AdmissionDecision,
+	type AdmissionMode,
+	isValidRendezvousNamespace,
+	type RecordValidator,
+	RETIRED_RECORD_LIFETIME_MS,
+	type SignedDrpRecordV1,
+} from "./record.js";
 
 const encoder = new TextEncoder();
 const CLIENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/u;
+// What one record adds to an answer besides its own bytes, and the answer's own frame, rounded up.
+const RESPONSE_RECORD_OVERHEAD_BYTES = 64;
+const RESPONSE_OVERHEAD_BYTES = 1_024;
+
+/** Largest answer that a registry sends and that an HTTP client reads by default. */
+export const MAX_REGISTRY_RESPONSE_BYTES = 256 * 1_024;
 
 export type RegistryRejectionCode =
 	| "admission-rejected"
@@ -32,23 +46,33 @@ export type RegistryRejectionCode =
 	| "response-cap-exceeded";
 
 export interface RegistryLimits {
+	/** Clients, by network address, that are tracked in one request window. */
 	readonly maxClients: number;
 	readonly maxEndpoints: number;
 	readonly maxNamespaces: number;
+	/** Namespaces that one signed Peer ID may be registered in. */
 	readonly maxRecordsPerClient: number;
+	/** Places in one room. In a full room, members take turns (see `RegistryServer.register`). */
 	readonly maxRecordsPerNamespace: number;
+	/** Registrations of one client in one window: a household or office shares it. */
+	readonly maxRegistrationsPerWindow: number;
+	/** Lookups of one client in one namespace in one window. */
 	readonly maxRequestsPerNamespaceWindow: number;
+	/** Lookups of one client in one window. */
 	readonly maxRequestsPerWindow: number;
 	readonly maxResponseRecords: number;
 	readonly requestWindowMs: number;
 }
 
+// maxRecordsPerNamespace: 1,000 members that join at once make 8 dials each, and a browser holds 48 connections, so the
+// dials need at least 1,000 * 8 / 48 = 167 members to go to.
 export const DEFAULT_REGISTRY_LIMITS: Readonly<RegistryLimits> = Object.freeze({
-	maxClients: 256,
+	maxClients: 4_096,
 	maxEndpoints: 4,
 	maxNamespaces: 64,
 	maxRecordsPerClient: 8,
-	maxRecordsPerNamespace: 64,
+	maxRecordsPerNamespace: 256,
+	maxRegistrationsPerWindow: 1_000,
 	maxRequestsPerNamespaceWindow: 15,
 	maxRequestsPerWindow: 30,
 	maxResponseRecords: 64,
@@ -334,7 +358,10 @@ export async function solveProofOfWork(
 }
 
 export interface RegistryRegistrationRequest {
-	/** Must equal the signed record Peer ID; it is not a caller-selected quota bucket. */
+	/**
+	 * Endpoint/transport-derived key, as for discovery. It decides who shares a full room's places, so network
+	 * adapters must not take it from the request: anyone can sign with any number of Peer IDs.
+	 */
 	readonly clientId: string;
 	readonly credential?: AdmissionCredential;
 	readonly record: SignedDrpRecordV1;
@@ -385,14 +412,16 @@ export interface RegistryEndpoint {
 
 interface StoredRecord {
 	readonly admissionMode: AdmissionMode;
+	readonly bytes: number;
 	readonly clientId: string;
-	record: SignedDrpRecordV1;
+	readonly record: SignedDrpRecordV1;
 }
 
 interface ClientWindow {
-	count: number;
-	readonly namespaceCounts: Map<string, number>;
-	startedAtMs: number;
+	lookups: number;
+	readonly namespaceLookups: Map<string, number>;
+	registrations: number;
+	readonly startedAtMs: number;
 }
 
 export interface RegistryServerOptions {
@@ -400,6 +429,8 @@ export interface RegistryServerOptions {
 	readonly limits?: Partial<RegistryLimits>;
 	now?(): number;
 	readonly policy: AdmissionPolicy;
+	/** Numbers in [0, 1) that pick who leaves a full room and who is in an answer. */
+	random?(): number;
 	readonly validator: RecordValidator;
 }
 
@@ -413,6 +444,7 @@ export class RegistryServer implements RegistryEndpoint {
 	readonly #limits: Readonly<RegistryLimits>;
 	readonly #now: () => number;
 	readonly #policy: AdmissionPolicy;
+	readonly #random: () => number;
 	readonly #records = new Map<string, Map<string, StoredRecord>>();
 	readonly #validator: RecordValidator;
 
@@ -424,42 +456,31 @@ export class RegistryServer implements RegistryEndpoint {
 		this.#limits = validateRegistryLimits({ ...DEFAULT_REGISTRY_LIMITS, ...options.limits });
 		this.#now = options.now ?? Date.now;
 		this.#policy = options.policy;
+		this.#random = options.random ?? Math.random;
 		this.#validator = options.validator;
 	}
 
 	/**
-	 * Validates and stores or refreshes one record.
+	 * Validates and stores or refreshes one record. In a full room a new record takes the place of a random record
+	 * of the client that holds the most places. So members take turns, a client that floods the room only
+	 * replaces its own records, and a member that lost its place returns when it publishes again.
 	 * @param request - Untrusted registration request.
 	 * @returns Typed acceptance or stable rejection.
 	 */
 	async register(request: RegistryRegistrationRequest): Promise<RegistrationReceipt | RegistryRejection> {
 		request.signal.throwIfAborted();
-		if (request.clientId !== request.record.peerId) {
-			return rejection("invalid-client", "registration rate key must equal the signed Peer ID");
-		}
-		const rateRejection = this.#consumeRequest(request.clientId, request.record.namespace);
-		if (rateRejection !== undefined) return rateRejection;
+		const window = this.#clientWindow(request.clientId);
+		if ("code" in window) return window;
+		if (window.registrations >= this.#limits.maxRegistrationsPerWindow) return rejection("rate-limited");
+		window.registrations += 1;
 		this.#sweepExpired();
-		const namespaceRecords = this.#records.get(request.record.namespace);
-		const existing = namespaceRecords?.get(request.record.peerId);
-		if (existing !== undefined && request.record.sequence <= existing.record.sequence) {
-			return rejection("record-rejected", "replayed-sequence");
-		}
-		if (existing === undefined) {
-			if (namespaceRecords === undefined && this.#records.size >= this.#limits.maxNamespaces) {
-				return rejection("namespace-capacity-exceeded");
-			}
-			if ((namespaceRecords?.size ?? 0) >= this.#limits.maxRecordsPerNamespace) {
-				return rejection("quota-exceeded", "namespace record quota");
-			}
-			if (this.#countClientRecords(request.clientId) >= this.#limits.maxRecordsPerClient) {
-				return rejection("quota-exceeded", "client record quota");
-			}
-		}
-		const admission = await this.#policy.evaluate(request);
+		const refusal = this.#placeRefusal(request.record);
+		if (refusal !== undefined) return refusal;
+		const { namespace, peerId } = request.record;
+		const admission = await this.#policy.evaluate({ ...request, clientId: peerId });
 		const validation = await this.#validator.validate(request.record, {
 			admission,
-			expectedNamespace: request.record.namespace,
+			expectedNamespace: namespace,
 			signal: request.signal,
 		});
 		if (!validation.accepted) {
@@ -468,13 +489,26 @@ export class RegistryServer implements RegistryEndpoint {
 				validation.code
 			);
 		}
-		const records = namespaceRecords ?? new Map<string, StoredRecord>();
-		records.set(request.record.peerId, {
+		// Other registrations ran during the checks, so the places are counted again and taken in one turn.
+		const existing = this.#records.get(namespace)?.get(peerId);
+		const lateRefusal = this.#placeRefusal(validation.record);
+		if (lateRefusal !== undefined) {
+			if (existing === undefined) this.#validator.forget(namespace, peerId);
+			return lateRefusal;
+		}
+		const records = this.#records.get(namespace) ?? new Map<string, StoredRecord>();
+		if (existing === undefined && records.size >= this.#limits.maxRecordsPerNamespace) {
+			const displaced = displacedPeerId(records, request.clientId, this.#random);
+			records.delete(displaced);
+			this.#validator.forget(namespace, displaced);
+		}
+		records.set(peerId, {
 			admissionMode: validation.admissionMode,
+			bytes: validation.canonicalBytes,
 			clientId: request.clientId,
 			record: validation.record,
 		});
-		if (namespaceRecords === undefined) this.#records.set(request.record.namespace, records);
+		this.#records.set(namespace, records);
 		return {
 			accepted: true,
 			admissionMode: validation.admissionMode,
@@ -486,30 +520,49 @@ export class RegistryServer implements RegistryEndpoint {
 	}
 
 	/**
-	 * Returns a capped, freshness-filtered namespace snapshot.
+	 * Returns the fresh records of one namespace, or a random part of them when they exceed the count or byte bound
+	 * of one answer. Every client gets one record in before any client gets a second one.
 	 * @param request - Namespace and bounded client identity.
 	 * @returns Sanitized endpoint receipt or typed rejection.
 	 */
 	discover(request: RegistryDiscoveryRequest): Promise<RegistryDiscoveryReceipt | RegistryRejection> {
 		request.signal.throwIfAborted();
-		const rateRejection = this.#consumeRequest(request.clientId, request.namespace);
-		if (rateRejection !== undefined) return Promise.resolve(rateRejection);
+		const refusal = this.#consumeLookup(request.clientId, request.namespace);
+		if (refusal !== undefined) return Promise.resolve(refusal);
 		this.#sweepExpired();
-		const records = [...(this.#records.get(request.namespace)?.values() ?? [])].filter(
+		const stored = [...(this.#records.get(request.namespace)?.values() ?? [])].filter(
 			({ record }) => request.targetPeerId === undefined || record.peerId === request.targetPeerId
 		);
-		if (records.length > this.#limits.maxResponseRecords) {
-			return Promise.resolve(rejection("response-cap-exceeded"));
-		}
 		return Promise.resolve({
 			endpointId: this.id,
-			records: records
+			records: this.#answer(stored)
 				.sort((left, right) => left.record.peerId.localeCompare(right.record.peerId))
 				.map(({ admissionMode, record }) => ({ admissionMode, record })),
 		});
 	}
 
-	#consumeRequest(clientId: string, namespace: string): RegistryRejection | undefined {
+	#answer(stored: readonly StoredRecord[]): StoredRecord[] {
+		const turns = new Map<string, number>();
+		const ordered = shuffled(stored, this.#random)
+			.map((entry) => {
+				const turn = turns.get(entry.clientId) ?? 0;
+				turns.set(entry.clientId, turn + 1);
+				return { entry, turn };
+			})
+			.sort((left, right) => left.turn - right.turn);
+		const answer: StoredRecord[] = [];
+		let remainingBytes = MAX_REGISTRY_RESPONSE_BYTES - RESPONSE_OVERHEAD_BYTES;
+		for (const { entry } of ordered) {
+			if (answer.length >= this.#limits.maxResponseRecords) break;
+			const bytes = entry.bytes + RESPONSE_RECORD_OVERHEAD_BYTES;
+			if (bytes > remainingBytes) continue;
+			remainingBytes -= bytes;
+			answer.push(entry);
+		}
+		return answer;
+	}
+
+	#clientWindow(clientId: string): ClientWindow | RegistryRejection {
 		if (!CLIENT_ID_PATTERN.test(clientId)) return rejection("invalid-client");
 		const now = this.#now();
 		for (const [trackedClientId, window] of this.#clientWindows) {
@@ -518,38 +571,54 @@ export class RegistryServer implements RegistryEndpoint {
 			}
 		}
 		const existing = this.#clientWindows.get(clientId);
-		if (existing === undefined) {
-			if (this.#clientWindows.size >= this.#limits.maxClients) return rejection("client-capacity-exceeded");
-			this.#clientWindows.set(clientId, {
-				count: 1,
-				namespaceCounts: new Map([[namespace, 1]]),
-				startedAtMs: now,
-			});
-			return;
-		}
-		if (now - existing.startedAtMs >= this.#limits.requestWindowMs) {
-			existing.count = 1;
-			existing.namespaceCounts.clear();
-			existing.namespaceCounts.set(namespace, 1);
-			existing.startedAtMs = now;
-			return;
-		}
-		existing.count += 1;
-		const namespaceCount = (existing.namespaceCounts.get(namespace) ?? 0) + 1;
-		existing.namespaceCounts.set(namespace, namespaceCount);
+		if (existing !== undefined) return existing;
+		if (this.#clientWindows.size >= this.#limits.maxClients) return rejection("client-capacity-exceeded");
+		const window = { lookups: 0, namespaceLookups: new Map<string, number>(), registrations: 0, startedAtMs: now };
+		this.#clientWindows.set(clientId, window);
+		return window;
+	}
+
+	#consumeLookup(clientId: string, namespace: string): RegistryRejection | undefined {
+		if (!isValidRendezvousNamespace(namespace)) return rejection("record-rejected", "invalid-namespace");
+		const window = this.#clientWindow(clientId);
+		if ("code" in window) return window;
+		const namespaceLookups = window.namespaceLookups.get(namespace) ?? 0;
 		if (
-			existing.count > this.#limits.maxRequestsPerWindow ||
-			namespaceCount > this.#limits.maxRequestsPerNamespaceWindow
+			window.lookups >= this.#limits.maxRequestsPerWindow ||
+			namespaceLookups >= this.#limits.maxRequestsPerNamespaceWindow
 		) {
 			return rejection("rate-limited");
 		}
+		window.lookups += 1;
+		window.namespaceLookups.set(namespace, namespaceLookups + 1);
 	}
 
-	#countClientRecords(clientId: string): number {
-		let count = 0;
-		for (const records of this.#records.values()) {
-			for (const record of records.values()) if (record.clientId === clientId) count += 1;
+	#placeRefusal(record: SignedDrpRecordV1): RegistryRejection | undefined {
+		const records = this.#records.get(record.namespace);
+		const existing = records?.get(record.peerId);
+		if (existing !== undefined) {
+			return record.sequence <= existing.record.sequence
+				? rejection("record-rejected", "replayed-sequence")
+				: undefined;
 		}
+		if (records === undefined && this.#records.size >= this.#limits.maxNamespaces) {
+			return rejection("namespace-capacity-exceeded");
+		}
+		if (this.#countPeerRecords(record.peerId) >= this.#limits.maxRecordsPerClient) {
+			return rejection("quota-exceeded", "client record quota");
+		}
+		// A member that leaves has nothing to withdraw here, and its last record must not cost a live member its place.
+		if (
+			(records?.size ?? 0) >= this.#limits.maxRecordsPerNamespace &&
+			record.expiresAtMs - this.#now() <= RETIRED_RECORD_LIFETIME_MS
+		) {
+			return rejection("quota-exceeded", "namespace record quota");
+		}
+	}
+
+	#countPeerRecords(peerId: string): number {
+		let count = 0;
+		for (const records of this.#records.values()) if (records.has(peerId)) count += 1;
 		return count;
 	}
 
@@ -562,6 +631,21 @@ export class RegistryServer implements RegistryEndpoint {
 			if (records.size === 0) this.#records.delete(namespace);
 		}
 	}
+}
+
+// The newcomer is counted in, so a client that already holds the most places replaces one of its own records.
+function displacedPeerId(
+	records: ReadonlyMap<string, StoredRecord>,
+	newcomerClientId: string,
+	random: () => number
+): string {
+	const held = new Map([[newcomerClientId, 1]]);
+	for (const { clientId } of records.values()) held.set(clientId, (held.get(clientId) ?? 0) + 1);
+	const most = Math.max(...held.values());
+	const candidates = [...records].filter(([, { clientId }]) => held.get(clientId) === most);
+	const [displaced] = candidates[Math.floor(random() * candidates.length)] ?? [];
+	if (displaced === undefined) throw new Error("a full room has a record to displace");
+	return displaced;
 }
 
 /** Independently stoppable in-memory endpoint used by deterministic fixtures. */
@@ -616,6 +700,8 @@ export interface RegistryClientOptions {
 	readonly clientId: string;
 	readonly endpoints: readonly RegistryEndpoint[];
 	readonly limits?: Partial<Pick<RegistryLimits, "maxEndpoints" | "maxResponseRecords">>;
+	/** Numbers in [0, 1) that pick which records stay when all answers together exceed `maxResponseRecords`. */
+	random?(): number;
 	sleep?(durationMs: number, signal: AbortSignal): Promise<void>;
 	readonly timeoutMs?: number;
 	validatorFactory(): RecordValidator;
@@ -663,6 +749,7 @@ export class RegistryClient implements RendezvousDirectory {
 	readonly #clientId: string;
 	readonly #endpoints: readonly RegistryEndpoint[];
 	readonly #maxResponseRecords: number;
+	readonly #random: (() => number) | undefined;
 	readonly #sleep: (durationMs: number, signal: AbortSignal) => Promise<void>;
 	readonly #timeoutMs: number;
 	readonly #validatorFactory: () => RecordValidator;
@@ -682,6 +769,7 @@ export class RegistryClient implements RendezvousDirectory {
 		this.#clientId = options.clientId;
 		this.#endpoints = [...options.endpoints];
 		this.#maxResponseRecords = options.limits?.maxResponseRecords ?? DEFAULT_REGISTRY_LIMITS.maxResponseRecords;
+		this.#random = options.random;
 		this.#timeoutMs = options.timeoutMs ?? 4_000;
 		this.#backoffMs = options.backoffMs ?? 100;
 		this.#sleep = options.sleep ?? defaultSleep;
@@ -821,21 +909,6 @@ export class RegistryClient implements RendezvousDirectory {
 				});
 				continue;
 			}
-			try {
-				reconcileValidatedRecords([...acceptedRecordSets, validated], {
-					maxRecords: this.#maxResponseRecords,
-					now: Number.NEGATIVE_INFINITY,
-				});
-			} catch (error) {
-				if (!(error instanceof ReconciliationCapacityError)) throw error;
-				attempts.push({
-					code: "response-cap-exceeded",
-					endpointId: endpoint.id,
-					operation: "discover",
-					status: "rejected",
-				});
-				continue;
-			}
 			acceptedRecordSets.push(validated);
 			healthyDirectoryCount += 1;
 			attempts.push({
@@ -849,6 +922,7 @@ export class RegistryClient implements RendezvousDirectory {
 			const reconciled = reconcileValidatedRecords(acceptedRecordSets, {
 				maxRecords: this.#maxResponseRecords,
 				now: Number.NEGATIVE_INFINITY,
+				random: this.#random,
 			});
 			return selection.targetPeerId === undefined
 				? reconciled
@@ -1049,6 +1123,7 @@ function validateRegistryLimits(limits: RegistryLimits): Readonly<RegistryLimits
 	if (limits.maxNamespaces > 1_024) throw new Error("maxNamespaces cannot exceed 1024");
 	if (limits.maxRecordsPerClient > 64) throw new Error("maxRecordsPerClient cannot exceed 64");
 	if (limits.maxRecordsPerNamespace > 256) throw new Error("maxRecordsPerNamespace cannot exceed 256");
+	if (limits.maxRegistrationsPerWindow > 10_000) throw new Error("maxRegistrationsPerWindow cannot exceed 10000");
 	if (limits.maxRequestsPerNamespaceWindow > 1_000) {
 		throw new Error("maxRequestsPerNamespaceWindow cannot exceed 1000");
 	}

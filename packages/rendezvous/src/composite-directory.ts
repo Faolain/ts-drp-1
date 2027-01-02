@@ -1,7 +1,9 @@
+import { reconcileValidatedRecords } from "./reconciliation.js";
 import type { SignedDrpRecordV1 } from "./record.js";
 import {
 	type AdmissionCredential,
 	type ClientRegistrationReceipt,
+	DEFAULT_REGISTRY_LIMITS,
 	type RegistryAttempt,
 	type RegistryBackendSelection,
 	RegistryExhaustedError,
@@ -47,8 +49,14 @@ class CompositeRendezvousDirectory implements RendezvousDirectory {
 			}
 		}
 		if (successfulChildren === 0) throw new RegistryExhaustedError("discover", attempts);
+		// In a large room each child answers with other members. The ensemble refuses a source that exceeds the cap.
+		const maxRecords = DEFAULT_REGISTRY_LIMITS.maxResponseRecords;
+		const union =
+			records.length > maxRecords
+				? reconcileValidatedRecords([records], { maxRecords, now: Number.NEGATIVE_INFINITY })
+				: records;
 		return selection?.targetPeerId === undefined
-			? records
+			? union
 			: records.filter(({ record }) => record.peerId === selection.targetPeerId);
 	}
 
