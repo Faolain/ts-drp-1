@@ -1,24 +1,19 @@
+import { shuffled } from "./random-sample.js";
 import type { ValidatedDrpRecord } from "./registry.js";
 
 interface ReconciliationOptions {
 	readonly maxRecords?: number;
 	readonly now?: number;
-}
-
-/** Raised internally when one candidate union exceeds its caller-owned cap. */
-export class ReconciliationCapacityError extends Error {
-	/** Creates the fixed reconciliation-cap error. */
-	constructor() {
-		super("reconciled record cap exceeded");
-		this.name = "ReconciliationCapacityError";
-	}
+	random?(): number;
 }
 
 /**
  * Unions validated record sets, retaining the highest fresh sequence per peer
- * and dropping both sides of an equal-sequence conflict.
+ * and dropping both sides of an equal-sequence conflict. A union above
+ * `maxRecords` is cut to a random part: the sources of a large room each answer
+ * with other members, so a larger union is normal and no source is at fault.
  * @param recordSets - Independently validated source snapshots.
- * @param options - Internal clock and union bound overrides.
+ * @param options - Internal clock, union bound, and random source overrides.
  * @returns A stable Peer-ID ordered snapshot.
  */
 export function reconcileValidatedRecords(
@@ -35,7 +30,6 @@ export function reconcileValidatedRecords(
 			if (candidate.record.expiresAtMs <= now || conflictedPeerIds.has(candidate.record.peerId)) continue;
 			const existing = candidates.get(candidate.record.peerId);
 			if (existing === undefined) {
-				if (candidates.size >= maximum) throw new ReconciliationCapacityError();
 				candidates.set(candidate.record.peerId, candidate);
 				continue;
 			}
@@ -53,5 +47,7 @@ export function reconcileValidatedRecords(
 		}
 	}
 
-	return [...candidates.values()].sort((left, right) => left.record.peerId.localeCompare(right.record.peerId));
+	const union = [...candidates.values()];
+	const kept = union.length > maximum ? shuffled(union, options.random ?? Math.random).slice(0, maximum) : union;
+	return kept.sort((left, right) => left.record.peerId.localeCompare(right.record.peerId));
 }

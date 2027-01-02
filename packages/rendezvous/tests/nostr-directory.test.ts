@@ -605,6 +605,24 @@ describe("NostrRelayDirectory", () => {
 		expect(pool.activeConnections).toBe(0);
 	});
 
+	it("keeps a part of every relay's answer when the relays know more members than one answer holds", async () => {
+		const createDirectory = await loadFactory();
+		if (createDirectory === undefined) return;
+		const events = await Promise.all(
+			Array.from({ length: 120 }, async (_, index) => eventFor(await signedFixture(index)))
+		);
+		const pool = new FakeRelayPool([
+			new FakeRelay("relay-a", { events: events.slice(0, 60) }),
+			new FakeRelay("relay-b", { events: events.slice(60) }),
+		]);
+		const directory = createDirectory(options(pool));
+
+		const discovered = await directory.discover(NAMESPACE, signal());
+		expect(discovered).toHaveLength(DEFAULT_REGISTRY_LIMITS.maxResponseRecords);
+		expect(new Set(discovered.map(({ sourceEndpointId }) => sourceEndpointId)).size).toBe(2);
+		expect(directory.lastAttempts.map(({ status }) => status)).toEqual(["accepted", "accepted"]);
+	});
+
 	it("times out a relay that never completes EOSE, cleans up, and returns a responsive result", async () => {
 		const createDirectory = await loadFactory();
 		if (createDirectory === undefined) return;

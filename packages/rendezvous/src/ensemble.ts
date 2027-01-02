@@ -1,5 +1,6 @@
 import { type AddressPolicy, type Resolver } from "./address-policy.js";
 import { type PeerCache } from "./peer-cache.js";
+import { shuffled } from "./random-sample.js";
 import { reconcileValidatedRecords } from "./reconciliation.js";
 import { type AdmissionMode, RecordValidator, type SignedDrpRecordV1 } from "./record.js";
 import {
@@ -49,6 +50,8 @@ export interface RendezvousEnsembleOptions {
 	readonly limits?: RendezvousEnsembleLimits;
 	now?(): number;
 	readonly peerExchange?: BootstrapDirectory;
+	/** Numbers in [0, 1) that order the bootstrap candidates, and pick them when there are too many. */
+	random?(): number;
 	readonly registries?: RendezvousDirectory | readonly RegistryEndpoint[];
 	/** Creates identically configured validators for every untrusted bootstrap ingress. */
 	validatorFactory?(): RecordValidator;
@@ -69,6 +72,10 @@ export interface RendezvousEnsembleTrace {
 }
 
 export interface RendezvousEnsemble extends RendezvousDirectory {
+	/**
+	 * Yields cached candidates first, then those of the network, each group in a random order: callers dial the first
+	 * few, and the joiners of one room must not all dial the same members. The order never decides who is accepted.
+	 */
 	bootstrap(
 		namespace: string,
 		signal: AbortSignal,
@@ -109,10 +116,11 @@ export function createRendezvousEnsemble(options: RendezvousEnsembleOptions): Re
 	const maximum = boundedInteger(options.limits?.maxRecordsPerSource ?? 64, 1, 256, "maxRecordsPerSource");
 	const timeoutMs = boundedInteger(options.limits?.timeoutMs ?? 4_000, 1, 30_000, "timeoutMs");
 	const now = options.now ?? Date.now;
+	const random = options.random ?? Math.random;
 	const validatorFactory =
 		options.validatorFactory ??
 		((): RecordValidator => new RecordValidator({ resolver: options.addressPolicy.resolver }));
-	const registries = normalizeRegistries(options.registries, maximum, timeoutMs, validatorFactory);
+	const registries = normalizeRegistries(options.registries, maximum, timeoutMs, validatorFactory, random);
 	if (
 		registries === undefined &&
 		options.anchors === undefined &&
@@ -166,11 +174,11 @@ export function createRendezvousEnsemble(options: RendezvousEnsembleOptions): Re
 					const cached = await runCacheSource(options.cache, namespace, maximum, deadline.signal);
 					results.push(cached);
 					const filtered = await filterAddresses(
-						reconcileValidatedRecords([cached.records], { maxRecords: maximum }),
+						reconcileValidatedRecords([cached.records], { maxRecords: maximum, random }),
 						options.addressPolicy,
 						deadline.signal
 					);
-					for (const candidate of filtered.records) {
+					for (const candidate of shuffled(filtered.records, random)) {
 						if (selection.targetPeerId !== undefined && candidate.record.peerId !== selection.targetPeerId) {
 							continue;
 						}
@@ -197,10 +205,10 @@ export function createRendezvousEnsemble(options: RendezvousEnsembleOptions): Re
 				const failedSourceIds = nonCacheResults.filter(({ status }) => status === "failed").map(({ id }) => id);
 				const networkRecords = reconcileValidatedRecords(
 					nonCacheResults.filter(({ status }) => status !== "failed").map(({ records }) => records),
-					{ maxRecords: maximum }
+					{ maxRecords: maximum, random }
 				);
 				const filtered = await filterAddresses(networkRecords, options.addressPolicy, deadline.signal);
-				for (const candidate of filtered.records) {
+				for (const candidate of shuffled(filtered.records, random)) {
 					if (selection.targetPeerId !== undefined && candidate.record.peerId !== selection.targetPeerId) {
 						continue;
 					}
@@ -478,7 +486,8 @@ function normalizeRegistries(
 	input: RendezvousEnsembleOptions["registries"],
 	maximum: number,
 	timeoutMs: number,
-	validatorFactory: () => RecordValidator
+	validatorFactory: () => RecordValidator,
+	random: () => number
 ): RendezvousDirectory | undefined {
 	if (input === undefined) return undefined;
 	if (!Array.isArray(input)) return input as RendezvousDirectory;
@@ -487,6 +496,7 @@ function normalizeRegistries(
 		clientId: "rendezvous-client",
 		endpoints: input,
 		limits: { maxEndpoints: 8, maxResponseRecords: maximum },
+		random,
 		timeoutMs,
 		validatorFactory,
 	});

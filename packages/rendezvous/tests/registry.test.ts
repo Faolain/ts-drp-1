@@ -190,21 +190,15 @@ describe("two-endpoint registry", () => {
 		expect(await register(record)).toMatchObject({ accepted: true });
 	});
 
-	it("binds registration accounting to the signed Peer ID", async () => {
+	it("counts a registration for the client that sent it, and refuses a malformed client key", async () => {
 		const record = await signedRecord(4);
-		const server = registryServer("primary");
-		expect(
-			await server.register({
-				clientId: "self-asserted-client",
-				credential: { kind: "invite", token: INVITE },
-				record,
-				signal: signal(),
-			})
-		).toMatchObject({
-			accepted: false,
-			code: "invalid-client",
-			detail: "registration rate key must equal the signed Peer ID",
-		});
+		const server = registryServer("primary", undefined, undefined, { maxRegistrationsPerWindow: 1 });
+		const register = (clientId: string): ReturnType<RegistryServer["register"]> =>
+			server.register({ clientId, credential: { kind: "invite", token: INVITE }, record, signal: signal() });
+
+		expect(await register("192.0.2.1")).toMatchObject({ accepted: false, code: "invalid-client" });
+		expect(await register("http-192-0-2-1")).toMatchObject({ accepted: true });
+		expect(await register("http-192-0-2-1")).toMatchObject({ accepted: false, code: "rate-limited" });
 	});
 
 	it("hard-bounds client tracking, rate, namespace, record, and response pressure", async () => {
@@ -213,6 +207,7 @@ describe("two-endpoint registry", () => {
 			maxNamespaces: 2,
 			maxRecordsPerClient: 1,
 			maxRecordsPerNamespace: 1,
+			maxRegistrationsPerWindow: 2,
 			maxRequestsPerNamespaceWindow: 2,
 			maxRequestsPerWindow: 2,
 			maxResponseRecords: 1,
@@ -230,21 +225,19 @@ describe("two-endpoint registry", () => {
 				signal: signal(),
 			});
 
+		const lookup = (clientId: string): ReturnType<RegistryServer["discover"]> =>
+			server.discover({ clientId, namespace: first.namespace, signal: signal() });
+
+		expect(await register(secondPeer)).toMatchObject({ accepted: true });
 		expect(await register(first)).toMatchObject({ accepted: true });
-		expect(await register(secondPeer)).toMatchObject({ code: "quota-exceeded" });
 		expect(await register(samePeerSecondNamespace)).toMatchObject({ code: "quota-exceeded" });
 		expect(await register(secondNamespace)).toMatchObject({ accepted: true });
 		expect(await register(thirdNamespace)).toMatchObject({ code: "namespace-capacity-exceeded" });
-		expect(await server.discover({ clientId: "client-c", namespace: first.namespace, signal: signal() })).toMatchObject(
-			{
-				code: "client-capacity-exceeded",
-			}
-		);
-		expect(
-			await server.discover({ clientId: first.peerId, namespace: first.namespace, signal: signal() })
-		).toMatchObject({
-			code: "rate-limited",
-		});
+		expect(await lookup("client-c")).toMatchObject({ code: "client-capacity-exceeded" });
+		expect(await register(samePeerSecondNamespace)).toMatchObject({ code: "rate-limited" });
+		expect(await lookup(first.peerId)).toMatchObject({ records: [{ record: { peerId: first.peerId } }] });
+		expect(await lookup(first.peerId)).toMatchObject({ endpointId: "primary" });
+		expect(await lookup(first.peerId)).toMatchObject({ code: "rate-limited" });
 	});
 
 	it("reclaims rate-window client slots only after the configured window closes", async () => {

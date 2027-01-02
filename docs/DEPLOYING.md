@@ -235,6 +235,11 @@ Minimum viable:
    Browsers require plaintext only for a loopback fixture; production must be
    HTTPS. Two independent registries give you the "survive one registry down"
    property; one is enough to function.
+   The registry limits each visitor by network address. Behind a reverse proxy
+   all visitors have the proxy's address and would share one visitor's limits
+   (30 lookups a minute), so pass `clientAddress` to `createRegistryHttpService`
+   and return the address from the header that your proxy writes. Do not use a
+   header that a visitor can set.
 2. **1–2 relays** — `DRPNode`s with `relay_service.enabled`, reachable by
    browsers over **WSS/TLS** (browsers cannot use raw TCP or `webrtc-direct`
    listeners). Put them on different hosts/operators for operator diversity.

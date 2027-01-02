@@ -2,7 +2,7 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 
-import { reconcileValidatedRecords, ReconciliationCapacityError } from "./reconciliation.js";
+import { reconcileValidatedRecords } from "./reconciliation.js";
 import {
 	canonicalPayloadBytes,
 	type RecordRejectionCode,
@@ -288,16 +288,6 @@ export class NostrRelayDirectory implements RendezvousDirectory {
 				attempts.push(result.attempt);
 				continue;
 			}
-			try {
-				reconcileValidatedRecords([...acceptedRecordSets, result.records], {
-					maxRecords: this.#maxResponseRecords,
-					now: this.#now(),
-				});
-			} catch (error) {
-				if (!(error instanceof ReconciliationCapacityError)) throw error;
-				attempts.push(rejectedAttempt(result.attempt.endpointId, "discover", "response-cap-exceeded"));
-				continue;
-			}
 			acceptedRecordSets.push(result.records);
 			healthyRelayCount += 1;
 			attempts.push(result.attempt);
@@ -349,10 +339,10 @@ export class NostrRelayDirectory implements RendezvousDirectory {
 			);
 			return result.accepted
 				? { endpointId: relay.id, operation: "register", status: "accepted" }
-				: rejectedAttempt(relay.id, "register", "endpoint-unavailable");
+				: unavailableAttempt(relay.id, "register");
 		} catch {
 			parentSignal.throwIfAborted();
-			return rejectedAttempt(relay.id, "register", "endpoint-unavailable");
+			return unavailableAttempt(relay.id, "register");
 		}
 	}
 
@@ -417,7 +407,7 @@ export class NostrRelayDirectory implements RendezvousDirectory {
 			};
 		} catch {
 			parentSignal.throwIfAborted();
-			return { attempt: rejectedAttempt(relay.id, "discover", "endpoint-unavailable") };
+			return { attempt: unavailableAttempt(relay.id, "discover") };
 		}
 	}
 
@@ -498,12 +488,8 @@ function selectedRelays(
 		});
 }
 
-function rejectedAttempt(
-	endpointId: string,
-	operation: "discover" | "register",
-	code: "endpoint-unavailable" | "response-cap-exceeded"
-): RegistryAttempt {
-	return { code, endpointId, operation, status: "rejected" };
+function unavailableAttempt(endpointId: string, operation: "discover" | "register"): RegistryAttempt {
+	return { code: "endpoint-unavailable", endpointId, operation, status: "rejected" };
 }
 
 function validateEndpointId(value: string): string {

@@ -1,13 +1,13 @@
-import type {
-	RegistrationReceipt,
-	RegistryDiscoveryReceipt,
-	RegistryDiscoveryRequest,
-	RegistryEndpoint,
-	RegistryRegistrationRequest,
-	RegistryRejection,
+import {
+	MAX_REGISTRY_RESPONSE_BYTES,
+	type RegistrationReceipt,
+	type RegistryDiscoveryReceipt,
+	type RegistryDiscoveryRequest,
+	type RegistryEndpoint,
+	type RegistryRegistrationRequest,
+	type RegistryRejection,
 } from "./registry.js";
 
-const DEFAULT_MAX_RESPONSE_BYTES = 256 * 1024;
 const DEFAULT_REQUEST_TIMEOUT_MS = 4_000;
 
 export interface HttpRegistryLimits {
@@ -32,7 +32,7 @@ export function createHttpRegistryEndpoint(options: HttpRegistryEndpointOptions)
 	const baseUrl = validateRegistryUrl(options.url, options.allow_insecure_loopback_fixture === true);
 	const fetchImpl = options.fetchImpl ?? globalThis.fetch;
 	const maxResponseBytes = boundedInteger(
-		options.limits?.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES,
+		options.limits?.maxResponseBytes ?? MAX_REGISTRY_RESPONSE_BYTES,
 		1_024,
 		1024 * 1024,
 		"maxResponseBytes"
